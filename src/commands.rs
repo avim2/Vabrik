@@ -35,19 +35,19 @@ use Go::{Ask, Here, There};
 pub const ALL: &[Cmd] = &[
     c("btw", &["aside"], "[question]", "Ask something on the side while it works. Alone: how far is it?", There, true),
     c("compact", &[], "[what to keep]", "Sum up older messages now to make room", There, true),
-    c("context", &[], "", "What fills the model's memory of this chat", There, true),
+    c("context", &[], "[300k or off]", "What fills this chat's memory, and the most it may hold", There, true),
     c("new", &["clear"], "", "Start a new chat", There, false),
     c("model", &[], "[name]", "Choose who answers", There, false),
     c("effort", &["think"], "[level]", "How hard it thinks", There, false),
     c("subagents", &[], "[model or off]", "Give the model helpers on any model you like", Here, true),
-    c("permissions", &["mode"], "[manual, edits or auto]", "How much this chat asks you first", There, false),
+    c("permissions", &["mode"], "[manual, edits, auto or auto+]", "How much this chat asks you first", There, false),
     c("plan", &[], "[what]", "Plan it first, then do it step by step", There, false),
     c("copy", &[], "", "Copy the last answer", Here, true),
     c("rename", &["title"], "<name>", "Give this chat another name", Here, true),
     c("fork", &["branch"], "", "Go on in a copy of this chat", Here, true),
     c("export", &["download"], "", "Save this chat as a text file", Here, true),
     c("find", &[], "[words]", "Find something in this chat", There, true),
-    c("usage", &["cost"], "", "What this chat has used so far", Here, true),
+    c("usage", &["cost"], "", "What this chat used, and how full your subscriptions are", Here, true),
     c("stop", &[], "", "Stop what works in this chat", Here, true),
     c("pin", &[], "", "Pin this chat, or let it go again", Here, true),
     c("archive", &[], "", "Put this chat away, or bring it back", Here, true),
@@ -255,6 +255,7 @@ pub fn freedom_like(w: &str) -> Option<Freedom> {
         "ask" | "default" | "manual" => Some(Freedom::Manual),
         "edit" | "accept" | "acceptedits" | "edits" => Some(Freedom::Edits),
         "auto" | "automatic" => Some(Freedom::Auto),
+        "auto+" | "auto +" | "autoplus" | "auto plus" | "auto-plus" => Some(Freedom::Plus),
         _ => None,
     }
 }
@@ -335,7 +336,15 @@ impl Shared {
                 let f = self.chat_export(sid)?;
                 Ok(json!({"file": f, "say": format!("Saved: {}", f.display())}))
             }
-            "usage" => say(self.chat_usage(sid)?),
+            "usage" => {
+                let plans = self.plans_words();
+                say(match self.chat_usage(sid) {
+                    Ok(t) if plans.is_empty() => t,
+                    Ok(t) => format!("{}\n{}", t, plans),
+                    Err(e) if plans.is_empty() => return Err(e),
+                    Err(_) => plans,
+                })
+            }
             "subagents" => {
                 let now = |v: &Value| v["subagents"]["label"].as_str().map(String::from);
                 match rest.trim() {
@@ -415,7 +424,7 @@ impl Shared {
             let mut c = self.lock();
             let mut r = c.index["chats"][id].clone();
             if let Some(o) = r.as_object_mut() {
-                o.retain(|k, _| matches!(k.as_str(), "model" | "thinking" | "free" | "auto"));
+                o.retain(|k, _| matches!(k.as_str(), "model" | "thinking" | "free" | "auto" | "plus" | "cap"));
                 o.insert("made".into(), json!(now_ms()));
                 c.index["chats"][&new] = r;
             }
@@ -476,7 +485,7 @@ impl Shared {
         std::fs::write(&f, t).map_err(|e| format!("Could not save it: {}", e))?;
         Ok(f)
     }
-    fn chat_usage(&self, id: &str) -> Result<String, String> {
+    pub(crate) fn chat_usage(&self, id: &str) -> Result<String, String> {
         let row = self.chat_row(id).ok_or("This chat has nothing in it yet.")?;
         let (mut n, mut read_, mut again, mut wrote, mut cost, mut paid, mut away) = (0u64, 0u64, 0u64, 0u64, 0.0, 0.0, false);
         for m in crate::chats::file_msgs(Path::new(str_of(&row, "file"))).iter().filter(|m| m["role"] == json!("assistant") && m["usage"].is_object()) {

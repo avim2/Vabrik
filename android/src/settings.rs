@@ -345,7 +345,12 @@ impl PhoneApp {
                 icon(&p, Ic::Check, pos2(r.right() - 12.0, r.center().y), 21.0, ACCENT());
             }
             let w = r.width() - 34.0;
-            let a = rich::line(&p, s(&o, "t"), strong(16.0), TEXT(), w);
+            // (what never asks is tapped twice)
+            let at = ui.input(|i| i.time);
+            let twice = o["sure"] == json!(true) && !on;
+            let armed = twice && self.set_sure.as_ref().is_some_and(|(k, t)| k == "auto+" && at - t < 8.0);
+            let name = if armed { format!("Tap again for {}", s(&o, "t")) } else { s(&o, "t").to_string() };
+            let a = rich::line(&p, &name, strong(16.0), TEXT(), w);
             let b = (!say.is_empty()).then(|| galley(&p, say, sans(13.5), MUTED(), w));
             let y = r.center().y - (a.size().y + b.as_ref().map_or(0.0, |b| b.size().y + HAIR)) / 2.0;
             a.paint(&p, pos2(r.left(), y));
@@ -353,7 +358,9 @@ impl PhoneApp {
                 p.galley(pos2(r.left(), y + a.size().y + HAIR), b, MUTED());
             }
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, s(&o, "t")));
-            if resp.clicked() {
+            if resp.clicked() && twice && !armed {
+                self.set_sure = Some(("auto+".into(), at));
+            } else if resp.clicked() {
                 if !on {
                     self.set_do(page, pid, key, o["v"].clone());
                 }

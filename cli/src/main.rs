@@ -24,7 +24,8 @@ With ask:
       --no-folder            it works in no folder of yours
   -a, --attach <file>        a file or picture for it (more than once if you like)
       --mode <mode>          manual (asks before each change), edits (changes files
-                             without asking) or auto (runs commands as well)
+                             without asking), auto (works on its own in the folder)
+                             or auto+ (never asks)
       --effort <level>       how long it thinks, for example low or high
       --project <name>       a chat in that project
   -c, --more                 goes on with the last question asked in this folder
@@ -279,7 +280,7 @@ fn ask(p: &Place, args: &[String]) -> i32 {
             "chat" => {
                 ticket = text(&v, "ticket");
                 *OPEN.lock().unwrap() = Some((name.clone(), ticket.clone()));
-                let how = match text(&v, "mode").as_str() { "auto" => "runs commands without asking", "edits" => "changes files without asking", _ => "asks before each change" };
+                let how = match text(&v, "mode").as_str() { "auto" => "works on its own in the folder", "auto+" => "never asks", "edits" => "changes files without asking", _ => "asks before each change" };
                 note(&format!("{}, in {}, {}.", text(&v, "model"), text(&v, "folder"), how));
                 if let Some(h) = v["held"].as_str() {
                     note(h);

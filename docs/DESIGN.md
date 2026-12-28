@@ -56,7 +56,7 @@ page in a light palette too.
   Each opens one panel right above itself (`src/ui/pickui.rs`), and a press beside the panel closes it. A new setting for "how it
   answers" goes into the panel of the pill, a new way to give it something goes behind `+`. No second row of buttons.
 - Where a new chat starts is a quiet word above the box. It never has to be answered.
-- A model, an effort and permissions (Manual, Edits, Auto; a button of its own beside the model) belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat
+- A model, an effort and permissions (Manual, Edits, Auto, Auto+; a button of its own beside the model) belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat
   begins with the last choice. A message whose model is not loaded yet stands in the chat and says what it waits for.
 - A message for a chat that is at work goes into its queue (`src/queue.rs`; `composer.rs queue_rows`, on the phone `compose.rs queue_rows`):
   one row each above the box, with one button in words ("Send now", "Stop and send", or "Send" when nothing works), a pencil and a cross.

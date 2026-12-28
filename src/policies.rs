@@ -350,7 +350,7 @@ impl Shared {
         let contract = crate::board::contract_for(&rec, &rname).cloned();
         let done = tid.as_deref().and_then(|t| rec["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(t)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default();
         let spec = crate::projects::SubSpec { pid: pid.into(), parent: str_of(&refusal, "parent").into(), role: role_v, task, files: vec![], kind: "delegate".into(), call: "owner-reassign".into(),
-            via: None, step: None, board: tid.clone(), done, contract, sess_dir: None, base: None, folder: None };
+            via: None, step: None, board: tid.clone(), done, contract, sess_dir: None, base: None, folder: None, fresh: false };
         let me = self.clone();
         let p2 = pid.to_string();
         std::thread::spawn(move || {

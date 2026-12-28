@@ -197,7 +197,7 @@ pub fn remove_gate(folder: &Path) {
 }
 
 /// how a role runs the CLI: the executable (or a test's fake script under node), in the clean environment
-fn cli_command(cfg: &Config) -> Command {
+pub(crate) fn cli_command(cfg: &Config) -> Command {
     let b = &cfg.gemini_now();
     let ext = b.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut c = if ext == "mjs" || ext == "js" {
@@ -428,7 +428,7 @@ impl Shared {
             "append": rc["append"], "model": model, "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
             "gateConf": conf_path.to_string_lossy(), "gateLog": gdir.join("logs").join(format!("{}.jsonl", rand_hex(6))).to_string_lossy(),
             "resultsDir": gdir.join("results").to_string_lossy(), "briefsDir": gdir.join("briefs").to_string_lossy(),
-            "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"],
+            "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain,
             "printTimeoutS": PRINT_TIMEOUT_S, "hookTimeoutS": HOOK_TIMEOUT_S});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(&run_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

@@ -60,11 +60,16 @@ pub fn levels(model: &str) -> Vec<&'static str> {
         LEVELS.to_vec()
     }
 }
+/// how many tokens a Claude model holds (its maker's list, Dec 2026). The program says it again with every answer, and that counts
+/// (claude-rpc.mjs)
+pub fn window(model: &str) -> u64 {
+    if ["claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5", "claude-opus-4-1", "claude-opus-4-0", "claude-sonnet-4-0", "claude-opus-4-2", "claude-sonnet-4-2"].iter().any(|p| model.starts_with(p)) { 200_000 } else { 1_000_000 }
+}
 /// a model card for a Claude model (so roles, levels and the scheduler treat it like any card)
 pub fn card(model: &str) -> Option<Value> {
     let label = label_of(model)?;
     Some(json!({"id": card_id(model), "provider": "claude", "label": label, "valid": true,
-        "api": {"modelId": model, "contextWindow": 200000, "reasoning": true, "thinkingLevels": levels(model), "effortDefault": "high"}}))
+        "api": {"modelId": model, "contextWindow": window(model), "reasoning": true, "thinkingLevels": levels(model), "effortDefault": "high"}}))
 }
 
 const GIT_VERBS: [&str; 30] = [
@@ -151,7 +156,7 @@ pub fn parse_status(code: Option<i32>, out: &str) -> bool {
 }
 
 /// how a role runs the CLI: the executable (or a test's fake script under node)
-fn cli_command(cfg: &Config) -> Command {
+pub(crate) fn cli_command(cfg: &Config) -> Command {
     let b = &cfg.claude_now();
     let ext = b.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut c = if ext == "mjs" || ext == "js" {
@@ -296,7 +301,7 @@ impl Shared {
             "args": args, "cwd": cwd, "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(),
             "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"], "odTools": od, "toolbox": crate::toolbox::way::offer(&|_| true),
             "mainFolder": rc["mainFolder"], "stateDir": cfg.state_dir.to_string_lossy(), "model": model, "label": card["label"],
-            "thinking": thinking.unwrap_or("high"), "perm": rc["perm"]});
+            "contextWindow": card["api"]["contextWindow"], "cap": card["cap"], "thinking": thinking.unwrap_or("high"), "perm": rc["perm"], "ownerChat": opts.kind == crate::core::LiveKind::Plain});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         apply_clean_env(&mut cmd, cfg);

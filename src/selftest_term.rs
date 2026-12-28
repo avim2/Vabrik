@@ -134,7 +134,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path) {
     let e = d.ask(&["ask", "--mode", "edits", "-m", "fake-endpoint", "TOOLWRITE2 please"], &dir, "");
     t.check("terminal: --mode edits changes a file without a card", e.code == 0 && f.exists() && !e.err.contains("Not allowed"), show(&e));
     let x = d.ask(&["ask", "--mode", "everything", "Hello"], &dir, "");
-    t.check("terminal: a mode that does not exist is refused", x.code == 1 && x.err.contains("manual, edits and auto"), show(&x));
+    t.check("terminal: a mode that does not exist is refused", x.code == 1 && x.err.contains("manual, edits, auto and auto+"), show(&x));
     // ---- a terminal that is closed takes its question with it
     ev.rx.try_iter().for_each(drop);
     let g = d.start(&["ask", "-m", "sonnet", "Long\n@sleep 20000\n@say NEVER"], &dir);

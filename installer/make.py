@@ -145,6 +145,9 @@ def phone():
 # not in the small update. The run-times stay as they are with the whole setup file too, and so do the small model and a newer Pi
 HEAVY = ("models/", "runtime/python/", "runtime/node/", "runtime/git/", "voice/models/", "voice/runtime/", "rocm-10.0/bin/", "pi/node_modules/", "llama.cpp-cpu-")
 HEAVY_TOO = ("pi/package.json", "pi/package-lock.json", "app/cards/lfm3-1.7b.json", "lab/lcb/set-v1.jsonl")
+# The oldest Pi this program is tried with (the function checks run on an install that has it). The PC the files are made on brings its own Pi up to date
+# by itself, so its version is no measure: with it, an update would turn away everybody whose Pi is one version behind. Raised only when the program needs a newer one
+OLDEST_PI = [1, 11, 0]
 def update_of(stage):
     """what of the staged folder goes into the small update, and what it asks for on the PC it comes to (src\\install.rs, fits)"""
     has = sorted(os.path.relpath(os.path.join(r, f), stage).replace("\\", "/") for r, _, fs in os.walk(stage) for f in fs)
@@ -152,7 +155,7 @@ def update_of(stage):
     pi = json.load(open(os.path.join(stage, "pi", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), encoding="utf-8"))["version"]
     # voices and test problems by their size; of AMD's libraries any will do, as with the whole setup file; the small model is asked for by nothing (who took it away goes on without it)
     files = {f: 0 if f.startswith("rocm-") else os.path.getsize(os.path.join(stage, f)) for f in has if f.startswith(("voice/models/", "voice/runtime/", "rocm-10.0/bin/", "lab/lcb/set-"))}
-    return small, {"pi": [int(x) for x in re.split("[-+]", pi)[0].split(".")], "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"], "files": files}
+    return small, {"pi": min(OLDEST_PI, [int(x) for x in re.split("[-+]", pi)[0].split(".")]), "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"], "files": files}
 
 def pack(name, what, size, mark):
     """the setup program with the files behind it. `what`: arguments for tar, in the staged folder"""

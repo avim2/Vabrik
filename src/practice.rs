@@ -446,7 +446,8 @@ mod tests {
     fn it_answers_over_http_as_llama_cpp_does() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = l.local_addr().unwrap();
-        std::thread::spawn(move || l.incoming().flatten().take(2).for_each(|s| drop(serve(s, &|| vec![]))));
+        // (for as long as the test runs: another program that looks for a free port may connect too)
+        std::thread::spawn(move || l.incoming().flatten().for_each(|s| drop(serve(s, &|| vec![]))));
         let ask = |stream: bool| {
             let b = json!({"stream": stream, "messages": [user(FIRST)], "tools": [{"type": "function", "function": {"name": "write"}}]}).to_string();
             let mut s = TcpStream::connect(at).unwrap();

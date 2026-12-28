@@ -257,7 +257,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let r = be.project_add_role(&pid, &json!({"name": "x", "model": local("model-a"), "maxCopies": 0, "permission": "read"}));
     t.check("max copies 0 refused", r.as_ref().err().map(|e| e.contains("max copies")).unwrap_or(false), format!("{:?}", r));
     let roster = vec![
-        json!({"name": "reader", "model": local("model-a"), "maxCopies": 2, "permission": "read", "thinking": "low", "job": "reads files and summarises them"}),
+        json!({"name": "reader", "model": local("model-a"), "maxCopies": 2, "permission": "read", "thinking": "low", "job": "reads files and summarises them", "remembers": false}),
         json!({"name": "coder", "model": local("model-a"), "maxCopies": 1, "permission": "write", "thinking": "high", "job": "writes code in its own branch"}),
         json!({"name": "judge", "model": local("model-b"), "maxCopies": 1, "permission": "read", "thinking": "off", "job": "gives verdicts"}),
     ];
@@ -276,7 +276,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let ap = be.template_apply(&pid2, "Review team");
     t.check("template applied to another project", ap.as_ref().map(|p| p["roster"] == proj(be, &pid)["roster"]).unwrap_or(false), format!("{:?}", ap));
     let rf = std::fs::read_to_string(cfg.state_dir.join("projects").join(format!("{}.roster.md", pid))).unwrap_or_default();
-    t.check("orchestrator's roster text has each role's job line", rf.contains("- reader (Model A (test), local; read only; up to 2 at once): reads files") && rf.contains("- judge (Model B (test)"), &rf);
+    t.check("orchestrator's roster text has each role's job line", rf.contains("- reader (Model A (test), local; read only; up to 2 at once; starts fresh each time): reads files") && rf.contains("- judge (Model B (test)"), &rf);
 
     // ---- orchestrator session
     let s = be.project_session_new(&pid);
@@ -631,7 +631,7 @@ fn board_memory(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path) {
     let pid = str_of(&p, "id").to_string();
     t.check("board: a new project has an empty board, no decisions, no brief", p["board"] == json!([]) && p["decisions"] == json!([]) && p["brief"] == json!("") && p["contracts"] == json!({}), "");
     let roster = vec![
-        json!({"name": "reader", "model": local("model-a"), "maxCopies": 2, "permission": "read", "thinking": "low", "job": "reads files and summarises them"}),
+        json!({"name": "reader", "model": local("model-a"), "maxCopies": 2, "permission": "read", "thinking": "low", "job": "reads files and summarises them", "remembers": false}),
         json!({"name": "coder", "model": local("model-a"), "maxCopies": 1, "permission": "write", "thinking": "low", "job": "writes code"}),
     ];
     let _ = be.project_set_roster(&pid, &roster);

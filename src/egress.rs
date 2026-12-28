@@ -307,6 +307,71 @@ pub fn entropy(s: &str) -> f64 {
     }).sum()
 }
 
+/// words that stand before a checksum, a public key or a number of a thing, never before a secret ("integrity": "...", etag: ...)
+const SUMS: [&str; 20] = ["pubkey", "publickey", "public_key", "public-key", "integrity", "digest", "checksum", "checksums", "shasum", "sha1", "sha256", "sha384", "sha512", "md5", "h1", "etag", "node_id", "content-md5", "x-github-request-id", "x-ms-request-id"];
+/// where GitHub keeps what everybody may download: the long tail of such an address is a ticket for that one file, good for minutes
+const OPEN_HOSTS: [&str; 4] = ["https://release-assets.githubusercontent.com/", "https://objects.githubusercontent.com/", "https://objects-origin.githubusercontent.com/", "https://github-releases.githubusercontent.com/"];
+/// the share of a long word that is made of words: small letters in threes or more (a capital may lead them), capitals in fours,
+/// with a vowel among them, or digits in fours. Of random keys of 24 letters 3 in 1000 look like that, of 32 less than 1
+fn worded(t: &str) -> f64 {
+    let (b, mut i, mut n) = (t.as_bytes(), 0, 0);
+    let run = |from: usize, is: fn(&u8) -> bool| b[from..].iter().take_while(|c| is(c)).count();
+    while i < b.len() {
+        let (small, big, num) = (run(i, u8::is_ascii_lowercase), run(i, u8::is_ascii_uppercase), run(i, u8::is_ascii_digit));
+        let lead = if big == 1 { run(i + 1, u8::is_ascii_lowercase) } else { 0 };
+        let (len, least) = if lead >= 3 { (lead + 1, 4) } else if small > 0 { (small, 3) } else if big > 1 && run(i + big, u8::is_ascii_lowercase) >= 3 { (big - 1, 4) } else if big > 0 { (big, 4) } else { (num.max(1), 4) };
+        let vowel = b[i..i + len].iter().any(|c| b"aeiouy".contains(&c.to_ascii_lowercase()));
+        if len >= least && (vowel || num >= 4) {
+            n += len;
+        }
+        i += len;
+    }
+    n as f64 / b.len().max(1) as f64
+}
+/// the last stretch of a text: what stands before a word says what it is, and a file of a few MB in one line is not read again for
+/// every word in it
+fn near(t: &str) -> &str {
+    let mut i = t.len().saturating_sub(8_192);
+    while !t.is_char_boundary(i) {
+        i += 1;
+    }
+    &t[i..]
+}
+/// what follows the last letter for which `is` holds
+fn after(t: &str, is: impl Fn(char) -> bool) -> &str {
+    t.char_indices().rev().find(|(_, c)| is(*c)).map_or(t, |(i, c)| &t[i + c.len_utf8()..])
+}
+/// is this inside the address of a download from GitHub's own store?
+fn open_download(before: &str) -> bool {
+    let a = after(near(before), |c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | '`'));
+    OPEN_HOSTS.iter().any(|h| a.starts_with(h))
+}
+/// a long mixed word that is no key: a checksum, a public key, a name made of words, what a compiler makes of a name
+fn harmless(before: &str, t: &str) -> bool {
+    if ["_ZN", "_ZS", "_ZT", "_ZL", "_RNv", "_RIN", "_RNC", "sha1-", "sha256-", "sha384-", "sha512-"].iter().any(|p| t.starts_with(p)) || worded(t) >= 0.7 || open_download(before) {
+        return true;
+    }
+    let up = near(before);
+    let line = after(up, |c| c == '\n');
+    let own = |c: char| matches!(c, ' ' | '\t' | '"' | '\'' | ':' | '=' | '/');
+    let told = line.trim_end_matches(own);
+    if t.starts_with("AAAA") && ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"].iter().any(|k| told.ends_with(k)) {
+        return true;
+    }
+    // (the word has to stand right before it: `"integrity": "`, `h1:`, `ETag: W/"`)
+    let told = told.strip_suffix(": W").or(told.strip_suffix("=W")).unwrap_or(told).trim_end_matches(own);
+    let word = after(told, |c| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+    if told.len() < line.len() && SUMS.contains(&word.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    // a line of a certificate or a public key: only the block of a private one is a secret (and has its own rule)
+    up.rfind("-----BEGIN ").is_some_and(|b| {
+        let mut l = up[b..].lines();
+        let head = l.next().unwrap_or("").trim_end();
+        head.ends_with("-----") && !head.contains("PRIVATE") && ["CERTIFICATE", "PUBLIC KEY", "PGP SIGNATURE", "SSH SIGNATURE"].iter().any(|k| head.contains(k)) && l.all(|x| x.trim().bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')))
+    })
+}
+
 /// every secret-looking thing in a text (rules first, then high entropy outside them), in order
 pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
     let t = text.as_bytes();
@@ -353,7 +418,10 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
                 j += 1;
             }
             if ok && parts == 3 {
-                raw.push((i, j, "jwt", "JSON Web Token"));
+                // (GitHub gives every download a token of its own, for that file and some minutes)
+                if !open_download(&text[..i]) {
+                    raw.push((i, j, "jwt", "JSON Web Token"));
+                }
                 i = j;
                 continue;
             }
@@ -413,7 +481,7 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
             let pathish = slashes >= 2 || tok.starts_with('/') || tok.contains("//");
             let e = entropy(tok.trim_end_matches('='));
             let need = entropy_min.min(0.85 * (n as f64).log2());
-            if dg && (up as u8 + lo as u8) >= 1 && (up && lo) && !hex && !pathish && e >= need {
+            if dg && (up as u8 + lo as u8) >= 1 && (up && lo) && !hex && !pathish && e >= need && !harmless(&text[..i], tok) {
                 extra.push((i, j, "high-entropy", "high-entropy string"));
             }
         }
@@ -421,8 +489,14 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
     }
     hits.extend(extra);
     hits.sort_by_key(|h| h.0);
+    // (the lines are counted once, from hit to hit)
+    let (mut line, mut at) = (1, 0);
     hits.into_iter()
-        .map(|(s, e, rule, label)| Hit { rule, label, start: s, end: e, line: text[..s].matches('\n').count() + 1, text: text[s..e].to_string() })
+        .map(|(s, e, rule, label)| {
+            line += text[at..s].matches('\n').count();
+            at = s;
+            Hit { rule, label, start: s, end: e, line, text: text[s..e].to_string() }
+        })
         .collect()
 }
 
@@ -608,6 +682,25 @@ struct Checked {
 }
 
 /// is this a card of Vabrik's own, answered to a thread here (own_card) and not to a model's program?
+/// the chat something belongs to: its roles and helpers work for the chat that sent them out
+pub(crate) fn chat_of(kind: &LiveKind, id: Option<&str>) -> Option<String> {
+    match kind {
+        LiveKind::Sub { parent, .. } | LiveKind::Disp { parent, .. } => Some(parent.clone()),
+        _ => id.map(String::from),
+    }
+    .filter(|s| !s.is_empty())
+}
+/// what the chat is told about things that a maker's program sent by itself. A known kind of key is said once each. A long random
+/// word is mostly a checksum: one quiet line in a chat, and the list keeps the rest
+fn went_words(news: &[Value], maker: &str, listed: bool) -> Option<(&'static str, String)> {
+    let known: Vec<String> = news.iter().filter(|h| h["rule"] != json!("high-entropy")).map(|h| format!("{} ({})", str_of(h, "label"), str_of(h, "masked"))).collect();
+    let where_ = if listed { " It is listed under Records, Sent to the cloud." } else { "" };
+    if !known.is_empty() {
+        return Some(("error", format!("{} has read what looks like a secret: {}. A step of its own showed it, so it has gone out already. If it is real, change it.{}", maker, known.join(", "), where_)));
+    }
+    (!news.is_empty()).then(|| ("info", format!("{} has read a long random word, most likely a checksum. Vabrik will not mention more of these in this chat.{}", maker, if listed { " They are listed under Records, Sent to the cloud." } else { "" })))
+}
+
 pub(crate) fn waits_here(req: &str) -> bool {
     req.starts_with("sec-") || req.starts_with("own-")
 }
@@ -619,6 +712,23 @@ impl Shared {
     }
     pub(crate) fn fps_of(&self, pid: &str) -> HashSet<String> {
         self.lock().projects.recs.get(pid).and_then(|r| r["egressFp"].as_array().map(|a| a.iter().map(|x| str_of(x, "fp").to_string()).collect())).unwrap_or_default()
+    }
+    /// what the owner let go to this receiver in this chat (with its roles and helpers): the receiver has it, so the same words
+    /// are not asked about again there. Only fingerprints, and only until Vabrik is closed
+    pub(crate) fn let_go(&self, lid: u64, pid: &str, prov: &str) -> HashSet<String> {
+        let Some(k) = self.went_to(lid, pid, prov) else { return HashSet::new() };
+        self.sec_gone.lock().unwrap_or_else(|e| e.into_inner()).get(&k).cloned().unwrap_or_default()
+    }
+    /// ... one name may stand for several receivers: a paid service is told by its model, another PC by its number
+    fn went_to(&self, lid: u64, pid: &str, prov: &str) -> Option<String> {
+        let c = self.lock();
+        let l = c.lives.get(&lid)?;
+        let to = match (&l.remote, &l.card_id) {
+            (Some(pc), _) => format!("pc {}", pc),
+            _ if crate::projects::is_cli_provider(prov) => prov.to_string(),
+            (None, card) => format!("{} {}", prov, card.as_ref()?),
+        };
+        chat_of(&l.kind, l.id.as_deref()).map(|s| format!("{}|{}|{}", pid, s, to))
     }
     pub(crate) fn entropy_of(&self, pid: &str) -> f64 {
         self.lock().projects.recs.get(pid).and_then(|r| r["egressEntropy"].as_f64()).filter(|x| (3.0..=6.0).contains(x)).unwrap_or(ENTROPY_DEFAULT)
@@ -924,18 +1034,40 @@ impl Shared {
         let fps = self.fps_of(pid);
         scan_text(text, self.entropy_of(pid)).iter().any(|h| !fps.contains(str_of(&hit_json(h, ""), "fp")))
     }
-    /// the card for a send the scan stopped: Keep blocked / Allow once / False positive (this project). Blocks until the
-    /// owner answers, the child goes, or Vabrik closes ("block" for the last two).
+    /// the card for a send the scan stopped: Keep blocked / Allow in this chat / False positive (this project). Blocks until the
+    /// owner answers, the child goes, or Vabrik closes ("block" for the last two). A chat with Auto+ gets no card ("auto+"): it goes,
+    /// and the chat says so once for each key
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn secrets_card(self: &Arc<Self>, lid: u64, pid: &str, prov: &str, label: &str, role: &str, kind: &str, hits: &[Value], files: &[Value], bytes: u64, cwd: &str) -> String {
         let req = format!("sec-{}", rand_hex(6));
         let who = crate::service::maker(&self.cfg, prov, label);
-        let p = json!({"id": req, "tool": "secrets", "input": {"provider": who, "model": label, "role": role, "kind": kind, "hits": hits, "files": files, "bytes": bytes, "project": pid},
-            "cwd": cwd, "warn": [], "never": "A secrets card never becomes an approval rule."});
+        let there = {
+            let c = self.lock();
+            c.lives.get(&lid).filter(|l| self.plus_now(&c, l)).map(|l| (chat_of(&l.kind, l.id.as_deref()).unwrap_or_default(), l.id.clone()))
+        };
+        if let Some((chat, sid)) = there {
+            let news: Vec<String> = {
+                let mut t = self.sec_told.lock().unwrap_or_else(|e| e.into_inner());
+                let t = t.entry(chat).or_default();
+                hits.iter().filter(|h| h["rule"] != json!("high-entropy") && t.insert(format!("{} {}", who, str_of(h, "fp")))).map(|h| format!("{} ({})", str_of(h, "label"), str_of(h, "masked"))).collect()
+            };
+            if !news.is_empty() {
+                let listed = if pid != crate::chats::PLAIN { " It is listed under Records, Sent to the cloud." } else { "" };
+                self.emit(json!({"t": "notice", "sid": sid, "level": "warn", "text": format!("Auto+ let through to {} what looks like a secret: {}. If it is real, change it.{}", who, news.join(", "), listed)}));
+            }
+            return "auto+".into();
+        }
+        let key = self.went_to(lid, pid, prov);
+        let never = if key.is_some() { "This check always asks you. A yes counts for the same words in this chat, until Vabrik is closed." } else { "This check always asks you." };
+        let p = json!({"id": req, "tool": "secrets", "input": {"provider": who, "model": label, "role": role, "kind": kind, "hits": hits, "files": files, "bytes": bytes, "project": pid, "holds": key.is_some()},
+            "cwd": cwd, "warn": [], "never": never});
         let warn = format!("Vabrik's secrets scan stopped a send to {} ({} hit{}): you decide on the card.", who, hits.len(), if hits.len() == 1 { "" } else { "s" });
         let decision = self.own_card(lid, &p, Some(warn));
         if decision == "fp" {
             let _ = self.project_egress_fp(pid, hits);
+        }
+        if let Some(key) = key.filter(|_| decision == "allow") {
+            self.sec_gone.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().extend(hits.iter().map(|h| str_of(h, "fp").to_string()));
         }
         decision
     }
@@ -1074,7 +1206,9 @@ impl Shared {
             let n = self.egress_log(&pid, sid.as_deref(), sub.as_deref(), &role, &prov, &model, &kind, &text, bytes, vec![], vec![], "blocked", "the project is not open to this maker");
             return json!({"allow": false, "n": n, "reason": format!("This stays on this PC now: {} may not get it. Nothing was sent.", crate::projects::provider_name(&prov))});
         }
-        let fps = self.fps_of(&pid);
+        let harmless = self.fps_of(&pid);
+        let mut fps = harmless.clone();
+        fps.extend(self.let_go(lid, &pid, &prov));
         let ent = self.entropy_of(&pid);
         let mut ck = Checked { files: vec![], hits: vec![] };
         for h in scan_text(&text, ent) {
@@ -1141,7 +1275,7 @@ impl Shared {
                     if let Some(why) = f.name_rule {
                         hs.push(name_hit_json(&rel, why));
                     }
-                    hs.retain(|h| !fps.contains(str_of(h, "fp")));
+                    hs.retain(|h| !harmless.contains(str_of(h, "fp")));
                     if hs.is_empty() {
                         continue;
                     }
@@ -1184,6 +1318,7 @@ impl Shared {
         if !ck.hits.is_empty() {
             decision = match self.secrets_card(lid, &pid, &prov, &label, &role, &kind, &ck.hits, &ck.files, bytes, &cwd).as_str() {
                 "allow" => "allowed-once".into(),
+                "auto+" => "auto+".into(),
                 "fp" => "false-positive".into(),
                 _ => "blocked".into(),
             };
@@ -1220,7 +1355,8 @@ impl Shared {
             res["isError"] = json!(true);
             return res;
         }
-        let fps = self.fps_of(&pid);
+        let mut fps = self.fps_of(&pid);
+        fps.extend(self.let_go(lid, &pid, &prov));
         let ent = self.entropy_of(&pid);
         let found = scan_text(&text, ent);
         let drawn = scan_picture(shown).into_iter().filter(|h| !found.iter().any(|f| f.rule == h.rule)).collect::<Vec<_>>();
@@ -1229,6 +1365,7 @@ impl Shared {
         if !hits.is_empty() {
             decision = match self.secrets_card(lid, &pid, &prov, &label, &role, "tool-result", &hits, &[], text.len() as u64, &cwd).as_str() {
                 "allow" => "allowed-once".into(),
+                "auto+" => "auto+".into(),
                 "fp" => "false-positive".into(),
                 _ => "blocked".into(),
             };
@@ -1273,7 +1410,18 @@ impl Shared {
         let decision = if ck.hits.is_empty() { "sent" } else { "seen-after-send" };
         self.egress_log(&pid, sid, sub.as_deref(), &role, &prov, &model, str_of(ev, "kind"), &text, bytes, ck.files, ck.hits.clone(), decision, if ck.hits.is_empty() { "" } else { "sent by the CLI itself before Vabrik could check it" });
         if !ck.hits.is_empty() {
-            self.emit(json!({"t": "notice", "sid": sid, "level": "error", "text": format!("The secrets scan found {} in what the {} CLI already sent ({}). See the Egress tab.", ck.hits.iter().map(|h| str_of(h, "label").to_string()).collect::<Vec<_>>().join(", "), crate::projects::provider_name(&prov), str_of(ev, "kind"))}));
+            let key = chat_of(kind, sid).unwrap_or_default();
+            // (a random word that the maker's own step showed it is there already: no card about it later in this chat)
+            self.sec_gone.lock().unwrap_or_else(|e| e.into_inner()).entry(format!("{}|{}|{}", pid, key, prov)).or_default()
+                .extend(ck.hits.iter().filter(|h| h["rule"] == json!("high-entropy")).map(|h| str_of(h, "fp").to_string()));
+            let news: Vec<Value> = {
+                let mut t = self.sec_told.lock().unwrap_or_else(|e| e.into_inner());
+                let t = t.entry(key).or_default();
+                ck.hits.iter().filter(|h| t.insert(if h["rule"] == json!("high-entropy") { "high-entropy".into() } else { str_of(h, "fp").to_string() })).cloned().collect()
+            };
+            if let Some((level, text)) = went_words(&news, crate::projects::provider_name(&prov), pid != crate::chats::PLAIN) {
+                self.emit(json!({"t": "notice", "sid": sid, "level": level, "text": text}));
+            }
         }
     }
 }
@@ -1325,6 +1473,67 @@ mod tests {
             assert!(found(t).is_empty(), "{} {:?}", t, found(t));
         }
         // high entropy
+        let found = |t: &str| scan_text(t, ENTROPY_DEFAULT).into_iter().map(|h| h.rule).collect::<Vec<_>>();
+        // what a download from GitHub, a lock file and a build say, and a public key: long mixed words, and none of them a secret
+        for t in [
+            "Location: https://release-assets.githubusercontent.com/github-production-release-asset/43201984/7f?sp=r&sv=2018-11-09&sig=mZ4Qd7Rk2Vx9Lp3Tb8Nw5Yc1Hf6Jg0Ks%2B&jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmVsZWFzZSJ9.Zk3VxL0pR7mN2kW9yB4cF6hJ1sD5gAq8Zt3VxL0pR7m&rscd=attachment",
+            "  \"node_id\": \"RA_kwDOAhR2cs4Kx9Lm\",\n  \"node_id\": \"MDEyOlJlbGVhc2VBc3NldDQ1Njc4OTA=\",",
+            "ETag: W/\"q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA\"",
+            "x-github-request-id: C1A2:2E41F7:1C09A2B:1D3F4E5:676F1B2C",
+            "\"integrity\": \"sha512-ma47ABeUiTsmG4McKDtGCgQSiTCatM97Mlbn13K42N1kPSFE14oN3Zq8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5g==\",",
+            "golang.org/x/sys v0.21.0 h1:rF+pYz3DAGSQAxAu1CbC7catZg4ebC8UIeIhKxBZvws=",
+            "SHA256:q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gAq8Zt3VxL0pR github.com",
+            "undefined symbol: _ZNSt6vectorIN4llvm5ValueESaIS1_EE9push_backERKS1_2",
+            "x86_64-w64-mingw32-gcc-14.2.0-release-posix-seh-ucrt-rt_v12-rev2.7z  winlibs-x86_64-posix-seh-gcc-15.1.0-mingw-w64ucrt-13.0.0-r2-LLVM",
+            "GetProcAddressForCaller32W2 MicrosoftEdgeWebView2RuntimeInstallerX64 vcruntime140_1_threads_Release2026",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@pc",
+            "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\nRTESMBAGA1UEChMJQmFsdGltb3JlMRMwEQYDVQQLEwpDeWJlclRydXN0MSIwIAYD\n-----END CERTIFICATE-----",
+        ] {
+            assert!(found(t).is_empty(), "{} {:?}", t, scan_text(t, ENTROPY_DEFAULT).iter().map(|h| (h.rule, h.text.clone())).collect::<Vec<_>>());
+        }
+        // and the same words are still found where a secret would stand: beside a checksum, after a public block, in another address
+        for (t, rule) in [
+            ("key q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "high-entropy"),
+            ("integrity ok, the word is q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "high-entropy"),
+            ("-----BEGIN CERTIFICATE-----\nMIIDdzCCAl\n-----END CERTIFICATE-----\nq8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "high-entropy"),
+            ("-----BEGIN CERTIFICATE-----\nMIIDdzCCAl\nand then the word\nq8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "high-entropy"),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----", "private-key"),
+            ("https://example.com/?u=https://objects.githubusercontent.com/ q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "high-entropy"),
+            ("https://evil.example/?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmVsZWFzZSJ9.Zk3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", "jwt"),
+            ("https://objects.githubusercontent.com/x?t=ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5", "github-token"),
+            ("\"integrity\": \"ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5\"", "github-token"),
+        ] {
+            assert_eq!(found(t), [rule], "{}", t);
+        }
+        // a few MB of such words, with and without lines, are looked through in no time
+        for end in ["\n", "+"] {
+            let big = format!("q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA{}ä ", end).repeat(60_000);
+            let at = std::time::Instant::now();
+            assert_eq!(found(&big).len(), 60_000);
+            assert!(at.elapsed().as_secs() < 20, "{:?}", at.elapsed());
+        }
+        // a made-up key of letters and digits is found as often as before (one in 300 may read like words)
+        let (mut seed, mut all, mut missed) = (0x2545_F491_4F6C_DD1Du64, 0, 0);
+        for n in 0..4_000 {
+            let t: String = (0..[24, 32, 40, 64][n % 4])
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"[(seed >> 33) as usize % 62] as char
+                })
+                .collect();
+            if t.bytes().any(|b| b.is_ascii_digit()) && entropy(&t) >= ENTROPY_DEFAULT.min(0.85 * (t.len() as f64).log2()) {
+                all += 1;
+                missed += usize::from(worded(&t) >= 0.7);
+            }
+        }
+        assert!(all > 3_500 && missed * 300 <= all, "{} of {}", missed, all);
+        // what the chat hears about a send that already happened
+        let hit = |rule: &str, label: &str| json!({"rule": rule, "label": label, "masked": "ab***cd"});
+        let (lv, t) = went_words(&[hit("high-entropy", "high-entropy string"), hit("github-token", "GitHub token")], "Claude", true).unwrap();
+        assert!(lv == "error" && t.contains("GitHub token (ab***cd)") && !t.contains("high-entropy"), "{}", t);
+        assert!(went_words(&[hit("high-entropy", "x")], "Claude", false).is_some_and(|(lv, t)| lv == "info" && !t.contains("Records")) && went_words(&[], "Claude", true).is_none());
         let he = scan_text("blob: q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", ENTROPY_DEFAULT);
         assert_eq!(he.first().map(|x| x.rule), Some("high-entropy"));
         assert_eq!(secret_name(r"C:\p\.env"), Some(".env file"));

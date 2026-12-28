@@ -175,7 +175,7 @@ const server = createServer((req, res) => {
     if (req.url === "/approve") {
       // Vabrik's Allow/Deny card, as for any role
       const input = b.input || {};
-      const payload = { id: "gate-" + randomBytes(5).toString("hex"), tool: b.tool, input, cwd: CWD, warn: [] };
+      const payload = { id: "gate-" + randomBytes(5).toString("hex"), tool: b.tool, input, cwd: CWD, warn: (Array.isArray(b.warn) ? b.warn : []).map(String) };
       const choice = await ask("select", "H1APPROVE:" + JSON.stringify(payload), { options: ["Allow", "Deny"] });
       return send({ allow: choice === "Allow" });
     }
@@ -283,7 +283,7 @@ async function runTurn({ text, scan, may: files, before }) {
   if (!hookIsOurs()) { unlockFolder(); return done("Vabrik's gate hook is missing or changed in " + path.join(CWD, ".agents", "hooks.json") + ": the turn was not run."); }
   const gate = { denyAll: false, cwd: CWD, readRoots: conf.readRoots || [CWD], readFiles: [...(briefFile ? [briefFile] : []), ...may], writeRoot: conf.writeRoot || null, perm: conf.perm || "read",
     mainFolder: conf.mainFolder || null, log: conf.gateLog, port, token: TOKEN, stateDir: STATE, resultsDir: conf.resultsDir, hookTimeoutS: conf.hookTimeoutS || 1200, owner: process.pid,
-    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit };
+    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true };
   try { writeFileSync(conf.gateConf, JSON.stringify(gate)); } catch (e) { unlockFolder(); return done("Vabrik could not write the gate's settings: " + e); }
   const args = ["--model", conf.model, "--print-timeout", (conf.printTimeoutS || 1800) + "s", "--output-format", "json", ...(conf.addDirs || []).flatMap((d) => ["--add-dir", d]), ...(conversation ? ["--resume", conversation] : []), "-p", prompt];
   const [cmd, argv] = binCommand(args);

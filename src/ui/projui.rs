@@ -279,7 +279,19 @@ impl App {
                         *p = old.clone();
                     }
                 }
+                // the role whose page is open got its next task: they are one conversation (keeps.rs), so the page goes along
+                fn carriers(l: &[Value], cur: &str) -> Vec<String> {
+                    let subs = l.iter().flat_map(|p| p["subs"].as_array().into_iter().flatten());
+                    subs.filter(|s| s["earlier"].as_array().is_some_and(|e| e.iter().any(|x| x == cur))).map(|s| str_of(s, "id").to_string()).collect()
+                }
+                let next = self.cur_sub().filter(|cur| self.pj.projects.iter().any(|p| p["subs"].as_array().is_some_and(|a| a.iter().any(|s| s["id"] == json!(cur))))).and_then(|cur| {
+                    let had = carriers(&self.pj.projects, &cur);
+                    carriers(&list, &cur).pop().filter(|n| !had.contains(n))
+                });
                 self.pj.projects = list;
+                if let Some(n) = next {
+                    self.select(&n);
+                }
                 // the open project's git header follows what its roles change (at most every 3 s)
                 if let Some(pid) = self.cur_proj() {
                     if self.now() - self.pj.git_at.get(&pid).copied().unwrap_or(0.0) > 3.0 {
@@ -313,6 +325,10 @@ impl App {
             }
             "services" => {
                 self.svc_load();
+                true
+            }
+            "plans" => {
+                self.plans_read();
                 true
             }
             "catalogue" => {
@@ -1280,6 +1296,13 @@ impl App {
                     let mut n = r["maxCopies"].as_u64().unwrap_or(1) as u32;
                     if ui.add(egui::DragValue::new(&mut n).range(1..=16).suffix(" at once")).on_hover_text("How many of this role may run at the same time: drag, or click and type").changed() {
                         r["maxCopies"] = json!(n);
+                        changed = true;
+                    }
+                    let keeps = crate::keeps::remembers(r);
+                    let b = toggle(ui, keeps, "remembers").on_hover_text("On: its next task goes on where its last one ended, in the same chat. Off: it starts fresh each time, as someone who judges the work of others should.");
+                    probe(&format!("role:{}:remembers", i), &b);
+                    if b.clicked() {
+                        r["remembers"] = json!(!keeps);
                         changed = true;
                     }
                     if icon_button(ui, true, ic::DELETE, false, "Remove this role").clicked() {

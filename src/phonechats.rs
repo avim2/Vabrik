@@ -240,7 +240,7 @@ impl Shared {
             Err(e) => self.phone_log(who.fp, "chat_set", false, format!("could not change chat {}: {}", sid, e)),
         }
         let v = r?;
-        Ok(json!({"sid": sid, "model": v["model"], "thinking": v["thinking"], "levels": v["levels"], "auto": v["auto"], "free": v["free"], "noAuto": v["noAuto"]}))
+        Ok(json!({"sid": sid, "model": v["model"], "thinking": v["thinking"], "levels": v["levels"], "auto": v["auto"], "free": v["free"], "plus": v["plus"], "noAuto": v["noAuto"], "noPlus": v["noPlus"]}))
     }
 
     // ---------------------------------------------------------------- pages

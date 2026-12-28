@@ -376,7 +376,10 @@ impl PhoneApp {
         }
         if self.open.contains(key) {
             let l: Vec<&str> = out.lines().take(80).collect();
-            rich::code_block(ui, "What came back", &l.join("\n"));
+            let l = l.join("\n");
+            let file = if d.failed || d.tool != "read" { "" } else { crate::ink::of_file(&d.on) };
+            let of = if d.failed { "" } else if file.is_empty() { crate::ink::of_result(&l) } else { file };
+            rich::code_as(ui, "What came back", of, &l);
         }
     }
     /// under the last answer

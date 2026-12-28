@@ -74,6 +74,97 @@ fn call_with(be: &Backend, ev: &mut Ev, ctx: ToolCtx, p: Value, on: impl Fn(&Val
     }
     (h.join().unwrap_or(json!({})), seen)
 }
+/// a role keeps its conversation (keeps.rs): in a chat of its own, so that nothing from above is in it
+fn keeps(t: &mut T, be: &Backend, ev: &mut Ev, pid: &str, fb: &Path) {
+    let before = proj(be, pid)["roster"].clone();
+    let role = |n: &str, cloud: bool| json!({"name": n, "model": if cloud { json!({"provider": "claude", "id": "claude-sonnet-5-5"}) } else { json!({"provider": "local", "id": "model-x"}) }, "maxCopies": 1, "permission": "read", "job": "tells stories"});
+    let mut off = role("forgetful", true);
+    off["remembers"] = json!(false);
+    let (mut plain, mut said) = (role("Storyteller", true), role("judge", true));
+    plain["remembers"] = json!(true);
+    said["remembers"] = json!(false);
+    let r = be.project_set_roster(pid, &[plain, said, off, role("local", false)]);
+    let kept: Vec<Value> = r.as_ref().map(|p| p["roster"].as_array().into_iter().flatten().map(|x| x["remembers"].clone()).collect()).unwrap_or_default();
+    let words = std::fs::read_to_string(be.cfg.state_dir.join("projects").join(format!("{}.roster.md", pid))).unwrap_or_default();
+    t.check(
+        "roles: the setting is kept only where it differs from what the name says, and the architect reads who remembers",
+        kept == [Value::Null, Value::Null, json!(false), Value::Null] && words.lines().any(|l| l.contains("- Storyteller") && l.contains("; remembers)")) && words.lines().filter(|l| l.contains("; starts fresh each time)")).count() == 2 && words.contains("the owner's own words"),
+        format!("{:?} {:?} {}", r.as_ref().err(), kept, words.lines().filter(|l| l.starts_with("- ")).collect::<Vec<_>>().join(" / ")),
+    );
+    let Ok(s) = be.project_session_new(pid) else {
+        t.check("(setup) a chat for the roles that remember", false, "");
+        return;
+    };
+    let sid = str_of(&s, "id").to_string();
+    let lead = || ToolCtx::lead(be, pid, &sid);
+    let mut go = |role: &str, task: &str, fresh: bool| {
+        let (r, _) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": role, "task": task, "fresh": fresh}), |_| Ans::Allow);
+        (str_of(&r, "text").to_string(), last_sub(be, pid, role))
+    };
+    let asked = |needle: &str| lines_of(Path::new(&format!("{}.prompts", fb.join("fake-claude.jsonl").display()))).into_iter().rev().map(|l| str_of(&l, "prompt").to_string()).find(|p| p.contains(needle)).unwrap_or_default();
+    let (_, a) = go("Storyteller", "@say the lighthouse story\nFirst round.", false);
+    let (_, no) = go("Storyteller", "@refuse\nThe declined round.", false);
+    let (tb, b) = go("Storyteller", "@say the penguin story\nThe owner said: more birds. Second round.", false);
+    let p = asked("Second round.");
+    t.check(
+        "roles: the next task has the role's own earlier task and answer in front of it, quoted, and does only the new one",
+        p.contains("> @say the lighthouse story") && p.contains("Your answer:\n> ") && p.find("First round.") < p.find("Second round.") && tb.contains("the penguin story") && !tb.contains("the lighthouse story") && a["earlier"] == json!([]) && b["earlier"] == json!([a["id"]]),
+        format!("{} | {} | {}", b["earlier"], tb.chars().take(200).collect::<String>(), p.chars().take(300).collect::<String>()),
+    );
+    t.check("roles: what a role declined is never carried on", no["status"] == json!("refused") && !p.contains("The declined round."), str_of(&no, "status"));
+    let (_, c) = go("Storyteller", "@say a fresh one\nThird round.", true);
+    t.check("roles: with fresh: true the role starts with an empty head", c["earlier"] == json!([]) && !asked("Third round.").contains("First round."), c["earlier"].to_string());
+    let (_, d) = go("Storyteller", "@say the last story\nFourth round.", false);
+    let p = asked("Fourth round.");
+    t.check("roles: the task after that goes on with the conversation, without the one apart", d["earlier"] == json!([a["id"], b["id"]]) && p.contains("Second round.") && !p.contains("Third round."), d["earlier"].to_string());
+    for n in ["judge", "forgetful"] {
+        let _ = go(n, &format!("@say one\nOne for {}.", n), false);
+        let (_, x) = go(n, &format!("@say two\nTwo for {}.", n), false);
+        t.check(&format!("roles: {} starts with an empty head each time", n), x["earlier"] == json!([]) && !asked(&format!("Two for {}.", n)).contains("One for"), x["earlier"].to_string());
+    }
+    // its page is one conversation, and it is one row
+    let open = be.sub_open(str_of(&d, "id")).unwrap_or(json!({}));
+    let said: Vec<String> = open["history"].as_array().into_iter().flatten().filter(|m| m["role"] == json!("user")).map(|m| str_of(m, "text").to_string()).collect();
+    t.check(
+        "roles: the page of the newest task shows the whole conversation, each brief once and without what stood in front of it",
+        said.len() == 3 && said[0].contains("First round.") && said[1].contains("Second round.") && said[2].contains("Fourth round.") && said.iter().all(|x| !x.contains("(Vabrik:")),
+        format!("{:?}", said.iter().map(|x| x.chars().take(60).collect::<String>()).collect::<Vec<_>>()),
+    );
+    let rows: Vec<String> = be.list_sessions().iter().find(|r| r["id"] == json!(sid)).and_then(|r| r["subs"].as_array().cloned()).unwrap_or_default().iter().filter(|r| r["role"] == json!("Storyteller")).map(|r| str_of(r, "id").to_string()).collect();
+    t.check("roles: its tasks are one row in the list; what was apart or declined has its own", rows.len() == 3 && rows.contains(&str_of(&d, "id").to_string()) && !rows.contains(&str_of(&a, "id").to_string()) && !rows.contains(&str_of(&b, "id").to_string()), format!("{:?}", rows));
+    // a model on this PC takes it with the message; another model for the role keeps the conversation
+    let _ = go("local", "Tell me about boats.", false);
+    let (_, l2) = go("local", "And about harbours.", false);
+    let open = be.sub_open(str_of(&l2, "id")).unwrap_or(json!({}));
+    let said: Vec<String> = open["history"].as_array().into_iter().flatten().filter(|m| m["role"] == json!("user")).map(|m| str_of(m, "text").to_string()).collect();
+    t.check("roles: a model on this PC remembers too, and its page shows the briefs alone", l2["status"] == json!("done") && l2["earlier"].as_array().is_some_and(|e| e.len() == 1) && said.len() == 2 && said[1].contains("And about harbours.") && !said[1].contains("boats"), format!("{} {} {:?}", l2["status"], l2["error"], said.iter().map(|x| x.chars().take(80).collect::<String>()).collect::<Vec<_>>()));
+    let _ = be.project_set_roster(pid, &[role("Storyteller", true), role("local", true)]);
+    let (_, l3) = go("local", "@say ahoy\nNow about sailors.", false);
+    let p = asked("Now about sailors.");
+    t.check("roles: with another model the role still has its conversation", l3["earlier"].as_array().is_some_and(|e| e.len() == 2) && p.contains("> Tell me about boats.") && p.contains("> And about harbours."), p.chars().take(200).collect::<String>());
+    // another chat of the project begins anew
+    if let Ok(o) = be.project_session_new(pid) {
+        let (_, _) = call_with(be, ev, ToolCtx::lead(be, pid, str_of(&o, "id")), json!({"tool": "delegate", "role": "Storyteller", "task": "@say hi\nIn another chat."}), |_| Ans::Allow);
+        t.check("roles: another chat of the project starts anew", last_sub(be, pid, "Storyteller")["earlier"] == json!([]) && !asked("In another chat.").contains("First round."), "");
+    }
+    let r = be.project_set_roster(pid, before.as_array().map(|a| a.as_slice()).unwrap_or(&[]));
+    t.check("(setup) the roles are as they were", r.is_ok(), format!("{:?}", r.err()));
+}
+
+/// the same without cards: what the chat was told about secrets meanwhile (level, words)
+fn notices_of(be: &Backend, ev: &mut Ev, ctx: ToolCtx, p: Value) -> Vec<(String, String)> {
+    let be2 = be.clone();
+    let h = std::thread::spawn(move || be2.run_tool_as(&ctx, &p));
+    let (end, mut out, mut over) = (now_ms() + 120000, vec![], 0);
+    while over < 3 && now_ms() < end {
+        over += usize::from(h.is_finished());
+        if let Some(v) = ev.wait(300, |v| v["t"] == json!("notice") && str_of(v, "text").contains("Claude has read")) {
+            out.push((str_of(&v, "level").to_string(), str_of(&v, "text").to_string()));
+        }
+    }
+    let _ = h.join();
+    out
+}
 fn secrets(cards: &[Value]) -> Vec<Value> {
     cards.iter().filter(|c| c["secrets"] == json!(true)).cloned().collect()
 }
@@ -246,6 +337,36 @@ fn part1(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, fb: &Path, state: &m
         secrets(&cards).len() == 1 && prompts_have(fb, &tok2) && c2["status"] == json!("done") && e["decision"] == json!("allowed-once"),
         format!("{} cards; {} {}", secrets(&cards).len(), str_of(&c2, "status"), e["decision"]),
     );
+    // ... and in this chat the same words are not asked about again; another key is, and another chat asks
+    let (_, cards) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": format!("@say sent again\nstill key {}", tok2)}), |_| Ans::Deny);
+    let c2b = last_sub(be, &pid, "coder");
+    t.check(
+        "egress: a yes holds for the same words in the same chat (no second card, also where a role carries them along), and the send is still listed",
+        secrets(&cards).is_empty() && c2b["status"] == json!("done") && prompts_have(fb, "sent again") && egress(be, &pid).iter().any(|e| e["sub"] == c2b["id"] && e["kind"] == json!("prompt")),
+        format!("{} cards; {} {}", secrets(&cards).len(), str_of(&c2b, "status"), c2b["error"]),
+    );
+    let (_, cards) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": format!("@say a new one\nkey AKIA{}", "P4LRT8WZBQ7XK2M9")}), |_| Ans::Deny);
+    t.check("egress: another key in that chat stops again", secrets(&cards).len() == 1 && secrets(&cards)[0]["input"]["holds"] == json!(true) && !prompts_have(fb, "a new one"), format!("{} cards", secrets(&cards).len()));
+    if let Ok(other) = be.project_session_new(&pid) {
+        let ctx = ToolCtx::lead(be, &pid, str_of(&other, "id"));
+        let (_, cards) = call_with(be, ev, ctx, json!({"tool": "delegate", "role": "coder", "task": format!("@say elsewhere\nkey {}", tok2)}), |_| Ans::Deny);
+        t.check("egress: the yes of one chat does not count in another", secrets(&cards).len() == 1 && !prompts_have(fb, "elsewhere"), format!("{} cards", secrets(&cards).len()));
+    }
+    // what a role's own step showed Claude is told once in a chat, a long random word quietly
+    let (f1, f2, f3) = (fb.join("sums.txt"), fb.join("sums2.txt"), fb.join("key.txt"));
+    let _ = std::fs::write(&f1, "the word Zk3VxL0pR7mN2kW9yB4cF6hJ1sD5gAq8\n");
+    let _ = std::fs::write(&f2, "another Tb8Nw5Yc1Hf6Jg0KsmZ4Qd7Rk2Vx9Lp3\n");
+    let _ = std::fs::write(&f3, "the token ghp#R4eA2sG0fD6jH1yV5cN3bZ8wT4rL9mP2kX7Q\n".replace('#', "_"));
+    let read = |f: &Path| json!({"tool": "delegate", "role": "coder", "task": format!("@read {}", f.display())});
+    let told: Vec<Vec<(String, String)>> = [&f1, &f2, &f3, &f3].iter().map(|f| notices_of(be, ev, lead(), read(f))).collect();
+    let seen = egress(be, &pid).iter().filter(|e| e["decision"] == json!("seen-after-send")).count();
+    t.check(
+        "egress: what a step of Claude's own showed it is told once in a chat (a long random word quietly, a known kind of key in red), and every one is listed",
+        told[0].len() == 1 && told[0][0].0 == "info" && told[1].is_empty() && told[2].len() == 1 && told[2][0].0 == "error" && told[2][0].1.contains("GitHub token") && told[3].is_empty() && seen == 4,
+        format!("{:?}; {} listed", told, seen),
+    );
+    let (_, cards) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@say about it\nit was Zk3VxL0pR7mN2kW9yB4cF6hJ1sD5gAq8"}), |_| Ans::Deny);
+    t.check("egress: a random word Claude has seen by itself brings no card afterwards", secrets(&cards).is_empty() && prompts_have(fb, "about it"), format!("{} cards", secrets(&cards).len()));
     // False positive (this project)
     let (_, cards) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": format!("@say fp\nsample {}", tok3)}), |_| Ans::Always);
     let fps = proj(be, &pid)["egressFp"].as_array().cloned().unwrap_or_default();
@@ -341,6 +462,7 @@ fn part1(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, fb: &Path, state: &m
     let _ = be.project_provider_switch(&pid, "claude", false);
     let (_, _) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@say back on"}), |_| Ans::Allow);
     t.check("egress: switched back on, Claude roles work again", last_sub(be, &pid, "coder")["status"] == json!("done") && prompts_have(fb, "back on"), "");
+    keeps(t, be, ev, &pid, fb);
 
     // ================================================================ D. a run the app is closed on (crash stand-in)
     let flag = fb.join("crash-continue.flag");
@@ -348,7 +470,7 @@ fn part1(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, fb: &Path, state: &m
     let be3 = be.clone();
     let ctx = lead();
     let task = format!("@write half.txt half written by the first run\n@hold {}\n@say finished", flag.display());
-    let h = std::thread::spawn(move || be3.run_tool_as(&ctx, &json!({"tool": "delegate", "role": "coder", "task": task})));
+    let h = std::thread::spawn(move || be3.run_tool_as(&ctx, &json!({"tool": "delegate", "role": "coder", "task": task, "fresh": true})));
     let wrote = wait_for(40000, || {
         let s = last_sub(be, &pid, "coder");
         s["worktree"].is_object() && Path::new(str_of(&s["worktree"], "path")).join("half.txt").is_file() && s["status"] == json!("working")

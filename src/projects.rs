@@ -583,7 +583,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
             lab(notes_arch(rec))
         ),
         _ => format!(
-            "## Your team (Vabrik roster)\nYou are the orchestrator of the project \"{}\" in {}.\nYou can hand work to these roles with the tools delegate(role, task, files?), fan_out(role, tasks[]) and ask(role, question). Each role sees only the brief you give it, never this conversation, and answers with a plain-text report.\n",
+            "## Your team (Vabrik roster)\nYou are the orchestrator of the project \"{}\" in {}.\nYou can hand work to these roles with the tools delegate(role, task, files?), fan_out(role, tasks[]) and ask(role, question). Each role sees the brief you give it, never this conversation, and answers with a plain-text report.\n",
             str_of(rec, "name"),
             str_of(rec, "folder")
         ),
@@ -604,12 +604,13 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
             _ => "read only",
         };
         s.push_str(&format!(
-            "- {} ({}, {}; {}; up to {} at once): {}\n",
+            "- {} ({}, {}; {}; up to {} at once; {}): {}\n",
             str_of(r, "name"),
             label,
             if p == "local" { "local" } else { provider_name(&p) },
             perm,
             r["maxCopies"].as_u64().unwrap_or(1),
+            if crate::keeps::remembers(r) { "remembers" } else { "starts fresh each time" },
             str_of(r, "job")
         ));
         match crate::board::contract_for(rec, str_of(r, "name")) {
@@ -622,6 +623,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
             None => s.push_str("  Contract: none yet\n"),
         }
     }
+    s.push_str("A role that remembers has its own earlier tasks and answers of this chat in front of it (nothing else of this chat): build on them in the brief instead of telling them again, and use the same role again for what belongs together. When the owner says something about a role's work, hand the role the owner's own words, not only your summary. fresh: true gives a task to a role with an empty head: for work that has nothing to do with the earlier tasks, or for a second opinion.\n");
     if me == "dispatcher" {
         s.push_str("Task board: the architect's tasks are on Vabrik's board (board_list, board_get). Pass board_id on every delegate / fan_out / ask for a task that is on the board; Vabrik stores each report there in full and gives you a summary. You can set a task's status (not done) with board_update; only the architect signs work off.\n");
     } else {
@@ -700,8 +702,10 @@ pub fn decorate_rows(c: &Core, rows: &mut [Value]) {
             row["projectName"] = rec["name"].clone();
         }
         let mut subs: Vec<Value> = vec![];
-        for s in rec["subs"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if str_of(s, "parent") != sid {
+        let all = rec["subs"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        let carried = crate::keeps::carried(all);
+        for s in all {
+            if str_of(s, "parent") != sid || crate::keeps::folded(&carried, s) {
                 continue;
             }
             let mut st = str_of(s, "status").to_string();
@@ -733,7 +737,7 @@ pub fn decorate_rows(c: &Core, rows: &mut [Value]) {
                 "kind": s["kind"], "task": one_line(str_of(s, "task"), 80), "worktree": !s["worktree"].is_null(), "applied": !s["applied"].is_null(),
                 "notes": s["notesApplied"] == json!(true), "unverified": crate::notes::unverified(s), "override": !s["override"].is_null(), "reviewed": !s["review"].is_null(),
                 "via": s["via"], "rejected": crate::notes::rejected(s), "verdict": s["verdict"], "cloud": crate::projects::is_cloud_provider(str_of(&s["model"], "provider")),
-                "approvals": approvals, "board": s["board"], "started": s["started"], "created": s["created"]}));
+                "approvals": approvals, "board": s["board"], "started": s["started"], "created": s["created"], "earlier": s["earlier"].as_array().map_or(0, |a| a.len())}));
         }
         // an "always verify" architect (its answers carry a banner) and the tool calls of single unverified sources
         let own = &c.index["chats"][&sid]["model"];
@@ -786,6 +790,8 @@ pub(crate) struct SubSpec {
     pub base: Option<String>,
     /// a subagent of a chat without a project works in that chat's folder, and there is no copy for it (subagents.rs)
     pub folder: Option<PathBuf>,
+    /// the caller wants this one done with an empty head, whatever the role remembers (keeps.rs)
+    pub fresh: bool,
 }
 
 impl Shared {
@@ -1078,8 +1084,8 @@ impl Shared {
         }
         let th = str_of(r, "thinking");
         let th = fit_level(Some(&card), th);
-        Ok(json!({"name": name, "model": mref_for(&card), "maxCopies": max, "permission": perm, "thinking": th,
-            "job": one_line(str_of(r, "job"), 300)}))
+        Ok(crate::keeps::with(r, json!({"name": name, "model": mref_for(&card), "maxCopies": max, "permission": perm, "thinking": th,
+            "job": one_line(str_of(r, "job"), 300)})))
     }
 
     // ---- projects
@@ -1216,7 +1222,7 @@ impl Shared {
         }
         let clean: Vec<Value> = roster
             .iter()
-            .map(|r| json!({"name": r["name"], "model": r["model"], "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]}))
+            .map(|r| crate::keeps::with(r, json!({"name": r["name"], "model": r["model"], "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]})))
             .collect();
         let list = {
             let mut c = self.lock();
@@ -1238,6 +1244,8 @@ impl Shared {
         // (a paid model's name has signs in it that no folder may have)
         let id = str_of(card, "id");
         let id = if str_of(card, "provider") == crate::service::PROVIDER { crate::service::folder(id) } else { id.to_string() };
+        // (a chat with a cap of its own: the same model with less room, in a folder of its own)
+        let id = card["cap"].as_u64().map_or(id.clone(), |n| format!("{}.{}", id, n));
         let d = self.cfg.state_dir.join("agents").join(id);
         self.write_agent_config_to(card, &d);
         d
@@ -1690,7 +1698,7 @@ impl Shared {
                 let tdone = if done.is_empty() { self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default() } else { done.clone() };
                 let spec = SubSpec { pid: pid.into(), parent: parent.into(), role: role.clone(), task: t.clone(), files: files.clone(), kind: tool.into(), call: str_of(p, "call").to_string(),
                     via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None,
-                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None };
+                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true) };
                 std::thread::spawn(move || me.run_sub(spec))
             })
             .collect();
@@ -1829,7 +1837,7 @@ impl Shared {
             "kind": sp.kind, "taskId": task_id(&sp.task), "permission": perm, "status": "queued", "created": now_ms(), "started": null, "ended": null,
             "report": "", "sid": null, "file": null, "worktree": null, "applied": null, "error": null, "changed": [],
             "call": sp.call, "notesApplied": !note.is_empty(), "verify": verify, "review": null, "override": null, "reviewAttempts": [],
-            "via": sp.via, "step": sp.step, "board": sp.board, "contract": null, "tokens": null,
+            "via": sp.via, "step": sp.step, "board": sp.board, "contract": null, "tokens": null, "fresh": sp.fresh, "earlier": [],
             "node": if sp.role["model"]["provider"] == json!("node") { self.node_card(&card_id).map(|c| json!({"id": c["node"], "name": c["nodeName"]})).unwrap_or(Value::Null) } else { Value::Null }});
         let _ = self.with_proj(&sp.pid, |r| {
             let a = r["subs"].as_array_mut().unwrap();
@@ -2200,6 +2208,16 @@ impl Shared {
         let own_note = crate::notes::note_of(&self.model_notes(), &crate::notes::mkey(&sp.role["model"])).0;
         // policy "sub-agents may see the owner's note about their own model": off = the note is withheld (today)
         let see_note = crate::policies::file_value(&self.cfg, &sp.pid, "subOwnNote") == json!(true);
+        // a role that remembers: what it did before in this chat stands in front of the brief (keeps.rs)
+        let past = {
+            let on = !sp.fresh && matches!(sp.kind.as_str(), "delegate" | "fan_out" | "ask") && crate::keeps::remembers(&sp.role) && !review_brief(&sp.kind, perm, &sp.task);
+            let subs: Vec<Value> = self.lock().projects.recs.get(&sp.pid).filter(|_| on).and_then(|r| r["subs"].as_array()).map(|a| crate::keeps::earlier(a, &sp.parent, &role_name).into_iter().cloned().collect()).unwrap_or_default();
+            let away = node || is_cloud_provider(str_of(card, "provider"));
+            let e: Vec<&Value> = subs.iter().filter(|s| !away || crate::keeps::may_leave(&self.cfg.local_only_roots, s)).collect();
+            (crate::keeps::so_far(&e, card["api"]["contextWindow"].as_u64().unwrap_or(32_768)), e.iter().rev().take(60).rev().map(|s| s["id"].clone()).collect::<Vec<_>>())
+        };
+        self.sub_update(&sp.pid, id, |s| s["earlier"] = json!(past.1));
+        let past = if see_note { past.0 } else { crate::notes::redact_note(&past.0, &own_note) };
         let mut task = if see_note { sp.task.clone() } else { crate::notes::redact_note(&sp.task, &own_note) };
         if see_note && !own_note.trim().is_empty() {
             task.push_str(&format!("\n\n(The owner's note about your model, shown to you by the owner's policy: {})", own_note.trim()));
@@ -2218,7 +2236,15 @@ impl Shared {
         if !block.is_empty() {
             message = message.replacen("\nWhen done, reply with your report.", &format!("{}\nWhen done, reply with your report.", block), 1);
         }
-        if let Err(e) = self.request(lid, "prompt", json!({"message": message}), 15000) {
+        let mut send = json!({"message": message});
+        if !past.is_empty() {
+            // (a maker's adapter takes it apart from the message, as with a chat that changes its model; Pi knows only the message)
+            match is_cli_provider(str_of(card, "provider")) {
+                true => send["before"] = json!(past),
+                false => send["message"] = json!(format!("{}\n\n---\n\n{}", past, message)),
+            }
+        }
+        if let Err(e) = self.request(lid, "prompt", send, 15000) {
             close(self);
             return Err(format!("The sub-agent did not take the brief: {}", e));
         }
@@ -2327,9 +2353,18 @@ impl Shared {
         Err("unknown sub-agent".into())
     }
 
-    /// a sub-agent's transcript: from its live child while it runs, else from its session file
+    /// what stands in a sub-agent's own session file
+    fn sub_said(&self, s: &Value) -> Vec<Value> {
+        let Some(f) = s["file"].as_str() else { return vec![] };
+        let p = Path::new(f);
+        let ok = inside(p, &self.cfg.sessions_dir.join("subs")) && std::fs::symlink_metadata(p).map(|m| m.is_file() && m.len() < 20_000_000).unwrap_or(false);
+        if ok { crate::chats::file_msgs(p) } else { vec![] }
+    }
+    /// a sub-agent's transcript: from its live child while it runs, else from its session file. The last tasks that a role
+    /// remembers stand before it: they are one conversation
     pub fn sub_open(self: &Arc<Self>, sub: &str) -> Result<Value, String> {
         let (_, s) = self.find_sub(sub)?;
+        let before: Vec<Value> = s["earlier"].as_array().into_iter().flatten().rev().take(12).filter_map(Value::as_str).filter_map(|i| self.find_sub(i).ok()).collect::<Vec<_>>().into_iter().rev().flat_map(|(_, x)| self.sub_said(&x)).collect();
         let lid = self.lock().projects.sub_lids.get(sub).copied();
         if let Some(lid) = lid {
             if let Ok(m) = self.request(lid, "get_messages", json!({}), 15000) {
@@ -2338,27 +2373,14 @@ impl Shared {
                     let approvals: Vec<Value> = l
                         .pending
                         .iter()
-                        .map(|(r, p)| json!({"reqId": r, "toolId": p["id"], "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "node": p["node"]}))
+                        .map(|(r, p)| crate::core::card_event(&Value::Null, r, p))
                         .collect();
                     return Ok(json!({"id": l.id, "sub": s, "streaming": l.streaming, "approvals": approvals,
-                        "history": crate::core::to_history(&self.cfg, m["data"]["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]))}));
+                        "history": crate::core::to_history(&self.cfg, &before.into_iter().chain(m["data"]["messages"].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>())}));
                 }
             }
         }
-        let mut msgs = vec![];
-        if let Some(f) = s["file"].as_str() {
-            let p = Path::new(f);
-            let ok = inside(p, &self.cfg.sessions_dir.join("subs")) && std::fs::symlink_metadata(p).map(|m| m.is_file() && m.len() < 20_000_000).unwrap_or(false);
-            if ok {
-                let text = std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                for ln in text.split('\n') {
-                    let Ok(o) = serde_json::from_str::<Value>(ln) else { continue };
-                    if o["type"] == json!("message") && o["message"].is_object() {
-                        msgs.push(o["message"].clone());
-                    }
-                }
-            }
-        }
+        let msgs: Vec<Value> = before.into_iter().chain(self.sub_said(&s)).collect();
         Ok(json!({"id": s["sid"], "sub": s, "streaming": false, "approvals": [], "history": crate::core::to_history(&self.cfg, &msgs)}))
     }
 

@@ -37,7 +37,7 @@ const MAX_ITEMS: usize = 100;
 const KEYS: [&str; 10] = ["format", "version", "about", "saved", "look", "updates", "voice", "templates", "playbooks", "models"];
 /// not in here: which engine, because that is the graphics card's business
 const UPDATES: [&str; 11] = ["check", "autoEngine", "autoCli", "autoMine", "autoNew", "anyLicence", "pictures", "when", "awayMinutes", "monthlyGb", "maxFileGb"];
-const ROLE: [&str; 6] = ["name", "model", "maxCopies", "permission", "thinking", "job"];
+const ROLE: [&str; 7] = ["name", "model", "maxCopies", "permission", "thinking", "job", "remembers"];
 const PLAYBOOK: [&str; 11] = ["name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "queueMode", "notesRefs", "flow", "notes"];
 /// how the voice sounds and reads. Not in here: whether it is on, hands-free, the microphone, kept audio, the graphics card
 const VOICE_NUM: [(&str, f64, f64); 5] = [("speed", 0.8, 1.3), ("pitch", -3.0, 3.0), ("metal", 0.0, 1.5), ("human", 0.0, 1.0), ("clarity", 0.0, 1.0)];
@@ -231,7 +231,7 @@ fn roster_in(v: &Value, what: &str, left: &mut Left) -> Checked<Vec<Value>> {
             left.add(format!("{}: \"{}\" comes without the right to run commands. Give it on the project's Team tab.", what, name));
         }
         left.others(r, &ROLE, &format!("{}, role \"{}\": ", what, name));
-        out.push(json!({"name": name, "model": model_in(&r["model"])?, "maxCopies": copies, "permission": perm, "thinking": level(r)?, "job": one_line(&text(r, "job", 300)?, 300)}));
+        out.push(crate::keeps::with(r, json!({"name": name, "model": model_in(&r["model"])?, "maxCopies": copies, "permission": perm, "thinking": level(r)?, "job": one_line(&text(r, "job", 300)?, 300)})));
     }
     Ok(out)
 }
@@ -534,8 +534,8 @@ impl Out {
                 continue;
             };
             let job = self.text(&one_line(str_of(r, "job"), 300), 300, &format!("{}: what \"{}\" does", what, name));
-            out.push(json!({"name": name, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": if PERMS.contains(&str_of(r, "permission")) { str_of(r, "permission") } else { "read" },
-                "thinking": level(r).unwrap_or(""), "job": job}));
+            out.push(crate::keeps::with(r, json!({"name": name, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": if PERMS.contains(&str_of(r, "permission")) { str_of(r, "permission") } else { "read" },
+                "thinking": level(r).unwrap_or(""), "job": job})));
         }
         out
     }

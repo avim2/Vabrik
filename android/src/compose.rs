@@ -29,7 +29,8 @@ const PICTURE: &str = "What should be in the picture?";
 const FREE: &[(&str, &str, &str)] = &[
     ("manual", "Manual", "Every change and every command asks you first."),
     ("edits", "Edits", "Changes in its folder go ahead. Commands ask."),
-    ("auto", "Auto", "Commands in its folder go ahead too. Git, the internet, deleting and other folders still ask."),
+    ("auto", "Auto", "Works on its own in its folder: commands, git, downloads. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+    ("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
 ];
 
 impl PhoneApp {
@@ -683,16 +684,30 @@ impl PhoneApp {
     /// how much what is typed on this page may do without asking: its own, else what holds for every chat
     fn free_now(&self) -> &'static (&'static str, &'static str, &'static str) {
         let own = self.pick().map(|p| p.free).filter(|f| !f.is_empty());
-        let f = own.unwrap_or_else(|| self.catalog.as_ref().map(|c| s(c, "free").to_string()).unwrap_or_default());
+        let f = own.unwrap_or_else(|| self.catalog.as_ref().map(crate::talk::free_word).unwrap_or_default());
         FREE.iter().find(|x| x.0 == f).unwrap_or(&FREE[0])
     }
     fn free_sheet(&mut self, ui: &mut Ui) {
         let now = self.free_now().0;
-        let no = if let Screen::Session(_) = self.screen { self.tx.as_ref().and_then(|t| t.no_auto.clone()) } else { None };
+        let (no, no_plus) = if let Screen::Session(_) = self.screen { self.tx.as_ref().map(|t| (t.no_auto.clone(), t.no_plus.clone())).unwrap_or_default() } else { (None, None) };
         heading(ui, "Permissions");
-        for (f, name, say) in FREE {
-            let off = no.as_deref().filter(|_| *f == "auto");
-            if one_of(ui, *f == now, off.is_none(), name, off.unwrap_or(say)) {
+        let at = ui.input(|i| i.time);
+        // (a Vabrik from before has no Auto+)
+        for (f, name, say) in FREE.iter().filter(|x| x.0 != "auto+" || self.can("free+")).collect::<Vec<_>>() {
+            let off = match *f {
+                "auto" => no.as_deref(),
+                "auto+" => no_plus.as_deref(),
+                _ => None,
+            };
+            // (what never asks is tapped twice)
+            let twice = *f == "auto+" && *f != now;
+            let armed = twice && self.set_sure.as_ref().is_some_and(|(k, t)| k == "auto+" && at - t < 8.0);
+            if one_of(ui, *f == now, off.is_none(), if armed { "Tap again for Auto+" } else { name }, off.unwrap_or(say)) {
+                if twice && !armed {
+                    self.set_sure = Some(("auto+".into(), at));
+                    continue;
+                }
+                self.set_sure = None;
                 if let Some(p) = self.pick() {
                     self.choose(Pick { free: f.to_string(), ..p }, None);
                 }

@@ -279,7 +279,7 @@ impl App {
                     let d = str_of(e, "decision");
                     let col = match d {
                         "blocked" | "provider-off" | "seen-after-send" => BAD(),
-                        "allowed-once" | "false-positive" | "withheld" | "may-send" => WARN(),
+                        "allowed-once" | "auto+" | "false-positive" | "withheld" | "may-send" => WARN(),
                         _ => OK(),
                     };
                     let nf = e["files"].as_array().map(|a| a.len()).unwrap_or(0);

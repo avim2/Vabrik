@@ -140,6 +140,7 @@ impl App {
         section(ui, "Use a subscription you have", "Optional: models on this PC need none of it. Claude, Gemini and Codex answer through their makers' own programs, on your own sign-in with the maker. Vabrik never sees a password and uses no API keys.");
         ui.add_space(TIGHT);
         let cat = self.pj.catalogue.clone();
+        self.plans_due();
         let mut go: Option<&str> = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -183,6 +184,9 @@ impl App {
                 probe(&format!("sub:{}", prov), &r.response);
                 if out {
                     sign_line(ui, prov);
+                } else if st == "signed-in" {
+                    self.plan_lines(ui, prov);
+                    ui.add_space(TIGHT);
                 }
             }
         });

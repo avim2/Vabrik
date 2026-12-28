@@ -27,6 +27,8 @@ pub enum Fly {
 #[derive(Default)]
 pub struct PickUi {
     pub open: Option<Fly>,
+    /// Auto+ was pressed once in the open panel
+    sure: bool,
     /// a new chat starts in this project; None: just a chat (in the folder of the folder box, if there is one)
     pub place: Option<String>,
     /// the same as the owner left it: a project's own New chat changes `place` for one chat only
@@ -38,6 +40,9 @@ pub struct PickUi {
     loaded: bool,
     /// chats.rs, chat_catalogue: every model a chat can have, in the order of the menu, and the last choice
     pub cat: Value,
+    /// how full each subscription is (planui.rs), and when it was last asked for
+    pub plans: Value,
+    pub(super) plans_at: Option<f64>,
     cat_busy: bool,
     cat_due: bool,
     /// what the owner chose for the chat that is not there yet
@@ -60,6 +65,7 @@ pub struct Next {
     pub helper: Option<Value>,
 }
 pub enum PickOp {
+    Plans,
     Cat,
     View { sid: String },
     Set { sid: String },
@@ -74,9 +80,10 @@ pub struct Chosen {
     pub label: String,
     pub levels: Vec<String>,
     pub effort: String,
-    /// how much it may do without asking, and why it cannot have Auto ("": it can)
+    /// how much it may do without asking, and why it cannot have Auto or Auto+ ("": it can)
     pub free: Freedom,
     pub no_auto: String,
+    pub no_plus: String,
 }
 
 /// a level's name as the owner reads it (the programs call them xhigh and so on)
@@ -204,13 +211,15 @@ pub fn row(ui: &mut Ui, r: Row, keep: f32) -> egui::Response {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, r.enabled, r.on, if r.note.is_empty() { r.name.to_string() } else { format!("{}, {}", r.name, r.note) }));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
-/// a line of a panel that is a switch: the whole line can be pressed
-/// the three, with their names and what they mean (freedom.rs)
-pub(super) const FREE: [(Freedom, &str, &str); 3] = [
+/// the four, with their names and what they mean (freedom.rs)
+pub(super) const FREE: [(Freedom, &str, &str); 4] = [
     (Freedom::Manual, "Manual", "Every change and every command asks you first."),
     (Freedom::Edits, "Edits", "Changes in its folder go ahead. Commands ask."),
-    (Freedom::Auto, "Auto", "Commands in its folder go ahead too. Git, the internet, deleting and other folders still ask."),
+    (Freedom::Auto, "Auto", "Works on its own in its folder: commands, git, downloads. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+    (Freedom::Plus, "Auto+", "Never asks. It may delete, install, send and publish on its own."),
 ];
+/// Auto+ is pressed twice: after the first press its line says this
+const SURE: (&str, &str) = ("Press again for Auto+", "Never asks. It may delete, install, send and publish on its own. The secrets check then only tells you afterwards.");
 /// one of a few choices, with a line or two below its name
 fn free_row(ui: &mut Ui, name: &str, under: &str, on: bool) -> egui::Response {
     let w = ui.available_width();
@@ -228,6 +237,7 @@ fn free_row(ui: &mut Ui, name: &str, under: &str, on: bool) -> egui::Response {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, live, on, format!("{}: {}", name, under)));
     if live { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
+/// a line of a panel that is a switch: the whole line can be pressed
 fn switch_row(ui: &mut Ui, on: bool, name: &str, under: &str) -> egui::Response {
     let resp = row(ui, Row { name, under, ..Default::default() }, 44.0);
     let t = ease(ui.ctx(), resp.id.with("sw"), on);
@@ -284,8 +294,9 @@ impl App {
             (PickOp::View { sid } | PickOp::Set { sid }, Ok(v)) => {
                 self.pick.views.insert(sid, v);
             }
+            (PickOp::Plans, Ok(v)) => self.pick.plans = v,
             (PickOp::View { .. } | PickOp::May, Ok(_)) => {}
-            (PickOp::View { .. }, Err(_)) => {}
+            (PickOp::View { .. } | PickOp::Plans, Err(_)) => {}
             // it may not answer there: the panel says why and what is possible
             (PickOp::Set { sid }, Err(e)) => {
                 self.view_load(&sid);
@@ -328,7 +339,7 @@ impl App {
     /// the model that answers the next message, with its effort: the open chat's, else the one chosen for the new chat, a
     /// project's architect, or the last choice
     pub(super) fn chosen(&self) -> Chosen {
-        let (model, levels, effort, free, no_auto);
+        let (model, levels, effort, free, no_auto, no_plus);
         if let Some(sid) = self.cur_session() {
             let row = self.cur_row().unwrap_or(&Value::Null);
             let v = self.pick.views.get(&sid).unwrap_or(row);
@@ -337,6 +348,7 @@ impl App {
             effort = str_of(v, "thinking").to_string();
             free = Freedom::of(v);
             no_auto = str_of(v, "noAuto").to_string();
+            no_plus = str_of(v, "noPlus").to_string();
         } else {
             let next = self.next();
             let p = self.aim().and_then(|p| self.proj(&p));
@@ -356,11 +368,12 @@ impl App {
             effort = fit(row, next.and_then(|n| n.thinking.as_deref()).unwrap_or(&t));
             free = next.and_then(|n| n.free);
             no_auto = String::new();
+            no_plus = String::new();
             model = m;
         }
         let (provider, id) = (str_of(&model, "provider").to_string(), str_of(&model, "id").to_string());
         let label = model["label"].as_str().or_else(|| self.cat_row(&model).and_then(|r| r["label"].as_str())).unwrap_or(&id).to_string();
-        Chosen { provider, id, label, levels, effort, free: free.unwrap_or(self.free_all), no_auto }
+        Chosen { provider, id, label, levels, effort, free: free.unwrap_or(self.free_all), no_auto, no_plus }
     }
     /// the next message goes to a model that makes pictures (pictures.rs)
     pub(super) fn draws(&self) -> bool {
@@ -657,13 +670,24 @@ impl App {
     fn free_panel(&mut self, ctx: &egui::Context, anchor: Rect, ch: &Chosen) {
         let open = self.pick.open == Some(Fly::Free);
         let (mut set, mut every) = (None, false);
+        let mut sure = self.pick.sure && open;
         let shut = flyout(ctx, Id::new("fly-free"), open, anchor, 392.0, |ui| {
             for (f, name, under) in FREE {
-                let off = f == Freedom::Auto && !ch.no_auto.is_empty();
-                let r = ui.add_enabled_ui(!off, |ui| free_row(ui, name, if off { &ch.no_auto } else { under }, ch.free == f)).inner;
+                let no = match f {
+                    Freedom::Auto => ch.no_auto.as_str(),
+                    Freedom::Plus => ch.no_plus.as_str(),
+                    _ => "",
+                };
+                let first = f == Freedom::Plus && ch.free != f;
+                let (name, under) = if !no.is_empty() { (name, no) } else if first && sure { SURE } else { (name, under) };
+                let r = ui.add_enabled_ui(no.is_empty(), |ui| free_row(ui, name, under, ch.free == f)).inner;
                 probe(&format!("free:{}", f.word()), &r);
-                if r.clicked() && !off {
-                    set = Some(f);
+                if r.clicked() && no.is_empty() {
+                    if first && !sure {
+                        sure = true;
+                    } else {
+                        set = Some(f);
+                    }
                 }
             }
             // the same answer for every chat (freedom.rs, freedom_everywhere)
@@ -678,6 +702,7 @@ impl App {
                 ui.add_space(TIGHT);
             }
         });
+        self.pick.sure = sure && set.is_none();
         if every {
             self.set_free_all(ch.free);
         }
@@ -802,6 +827,7 @@ impl App {
         }
     }
     fn model_rows(&mut self, ui: &mut Ui, ch: &Chosen, first: bool) {
+        self.plans_due();
         if str_of(&self.model, "phase") == "crashed" {
             self.crash_box(ui);
         }
@@ -845,7 +871,12 @@ impl App {
                 }
                 continue;
             }
-            label(ui, name);
+            ui.add_space(TIGHT);
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new(name).font(din(12.5)).color(MUTED()));
+                self.plan_note(ui, prov);
+            });
             // a PC whose graphics card is shared with other work: room for these models, or none (mode.rs)
             if prov == "local" && self.be.mode_has() {
                 let going = self.model["switching"].as_bool();

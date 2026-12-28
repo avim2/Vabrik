@@ -28,6 +28,7 @@ pub mod livetest;
 pub mod markdown;
 mod pbui;
 mod pickui;
+mod planui;
 mod picui;
 pub mod tlview;
 mod deskui;
@@ -83,6 +84,7 @@ pub enum Op {
     Room { sid: String },
     Compacted { sid: String },
     RoomSet,
+    RoomCap { sid: String },
     /// the / commands of this place; one of them ran (slashui.rs)
     Slashes,
     /// asked on the side: the answer comes as an event
@@ -463,6 +465,7 @@ fn run_inner(cfg: Config, shot: Option<ShotCfg>, test: Option<uitest::UiTest>, l
 
 fn free_of(settings: &Value) -> Freedom {
     match str_of(settings, "approvalMode") {
+        "auto+" => Freedom::Plus,
         "auto" => Freedom::Auto,
         "auto-edits" => Freedom::Edits,
         _ => Freedom::Manual,
@@ -831,6 +834,7 @@ impl App {
                 }
             }
             Op::Slash { text, sid } => self.on_slash(text, sid, r),
+            Op::RoomCap { sid } => self.on_room_cap(&sid, r),
             Op::RoomSet => {
                 self.room.due = true;
                 if let Err(e) = r {

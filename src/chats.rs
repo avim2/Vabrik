@@ -467,7 +467,9 @@ impl Shared {
             let has = r["levels"].as_array().is_some_and(|a| a.iter().any(|x| *x == json!(t)));
             json!({"provider": r["provider"], "id": r["id"], "thinking": if has { json!(t) } else { r["def"].clone() }})
         });
-        json!({"list": list, "last": last, "free": self.freedom_all().word()})
+        let mut v = json!({"list": list, "last": last});
+        self.freedom_all().put(&mut v);
+        v
     }
 
     // ---------------------------------------------------------------- which model answers
@@ -563,14 +565,16 @@ impl Shared {
     /// how a chat's child starts: with the chat's own model; a project's with the architect's tools whichever model it is
     pub(crate) fn chat_opts(&self, id: &str, cwd: &str, file: Option<&str>) -> Result<SpawnOpts, String> {
         let p = self.chat_pick(id);
+        // the owner's cap for this chat (context.rs)
+        let cap = self.lock().index["chats"][id]["cap"].as_u64();
         let opts = match &p.pid {
             Some(pid) => {
                 let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
                 let card = if p.own { self.may_answer(Some(pid), Path::new(cwd), &p.model)? } else { p.card.ok_or_else(|| format!("The architect's model card \"{}\" is missing or invalid.", str_of(&p.model, "id")))? };
-                self.orch_opts(&rec, &card)?
+                self.orch_opts(&rec, &crate::context::capped(&card, cap))?
             }
             None if p.own => {
-                let card = self.may_answer(None, Path::new(cwd), &p.model)?;
+                let card = crate::context::capped(&self.may_answer(None, Path::new(cwd), &p.model)?, cap);
                 let prov = str_of(&card, "provider").to_string();
                 if prov == crate::service::PROVIDER {
                     self.plain_record();
@@ -596,7 +600,10 @@ impl Shared {
                     SpawnOpts { agent_dir: Some(self.agent_dir_for(&card)), card: Some(card), ..Default::default() }
                 }
             }
-            None => SpawnOpts::default(),
+            None => match p.card.as_ref().map(|c| crate::context::capped(c, cap)).filter(|c| c["cap"].is_u64()) {
+                Some(card) => SpawnOpts { agent_dir: Some(self.agent_dir_for(&card)), card: Some(card), ..Default::default() },
+                None => SpawnOpts::default(),
+            },
         };
         if let Some(f) = file.filter(|_| !opts.card.as_ref().is_some_and(|k| is_cli_provider(str_of(k, "provider")))) {
             let loaded = self.lock().model.card.clone();
@@ -692,10 +699,14 @@ impl Shared {
     /// (freedom.rs) counts at once, also for what waits for a yes now
     pub fn chat_set(self: &Arc<Self>, id: &str, model: Option<&Value>, thinking: Option<&str>, free: Option<Freedom>) -> Result<Value, String> {
         let row = self.chat_row(id).filter(|r| r["research"] != json!(true)).ok_or("That chat is not there any more.")?;
-        if free == Some(Freedom::Auto) {
-            if let Some(why) = no_auto(&self.cfg, Path::new(str_of(&row, "cwd"))) {
-                return Err(why.into());
-            }
+        let dir = Path::new(str_of(&row, "cwd"));
+        let shut = crate::freedom::locked(&self.lock().projects, str_of(&row, "project"));
+        if let Some(why) = match free {
+            Some(Freedom::Auto) => no_auto(&self.cfg, dir),
+            Some(Freedom::Plus) => crate::freedom::no_plus(&self.cfg, dir, shut),
+            _ => None,
+        } {
+            return Err(why.into());
         }
         let p = self.chat_pick(id);
         let model = model.filter(|m| m.is_object());
@@ -755,9 +766,11 @@ impl Shared {
         let r = &c.index["chats"][id];
         let waiting = waiting_view(&self.cfg, r);
         let queue = crate::queue::view(&self.cfg, &c, id);
-        // (Auto is not there in every folder: what holds then is the step below it)
-        let held = no_auto(&self.cfg, Path::new(row["cwd"].as_str().or(l.map(|l| l.cwd.as_str())).unwrap_or("")));
-        let free = self.freedom_of(&c, l.map(|l| &l.kind), id).min(if held.is_some() { Freedom::Edits } else { Freedom::Auto });
+        // (Auto and Auto+ are not there in every folder: what holds then is the step below)
+        let dir = PathBuf::from(row["cwd"].as_str().or(l.map(|l| l.cwd.as_str())).unwrap_or(""));
+        let shut = crate::freedom::locked(&c.projects, str_of(&row, "project"));
+        let (held, held_plus) = (no_auto(&self.cfg, &dir), crate::freedom::no_plus(&self.cfg, &dir, shut));
+        let free = crate::freedom::holds(&self.cfg, &dir, shut, self.freedom_of(&c, l.map(|l| &l.kind), id));
         let level = theirs.map(|l| l.thinking_level.clone()).or(p.level).or_else(|| l.map(|l| l.thinking_level.clone())).unwrap_or_else(|| default_level(p.card.as_ref()));
         let levels = theirs.map(|l| l.levels.clone()).unwrap_or_else(|| levels_of(p.card.as_ref()));
         let title = c.index["titles"][id].clone();
@@ -768,7 +781,7 @@ impl Shared {
         if model.is_object() && model["label"].is_null() {
             model["label"] = json!(self.chat_label(str_of(&model, "provider"), str_of(&model, "id")));
         }
-        let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held,
+        let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held, "noPlus": held_plus, "cap": chat["cap"],
             "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "subagents": helpers});
         free.put(&mut v);
         Ok(v)

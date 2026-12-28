@@ -198,6 +198,10 @@ impl App {
                 let (s2, r2) = (sid.to_string(), req_id.clone());
                 self.op(Op::Approval { req: req_id }, move |be| be.session_approval(&s2, &r2, allow));
             }
+            convo::Action::Freer => {
+                let s2 = sid.to_string();
+                self.op(Op::Alert, move |be| be.freedom_from_card(&s2));
+            }
             convo::Action::Show { id } => self.op(Op::Alert, move |be| be.attach_reveal(&id)),
             convo::Action::Look { file } => self.large = Some(file),
             convo::Action::Made { id, show } => {

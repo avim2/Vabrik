@@ -347,6 +347,14 @@ impl App {
             "btw" => self.side_ask(rest),
             "compact" if self.busy_here() => self.slash_say("It is at work. Compact this chat when the answer is there.".into()),
             "compact" => self.room_compact(rest),
+            "context" if !rest.is_empty() => match self.cur_session() {
+                Some(sid) => {
+                    let w = rest.to_string();
+                    self.room.due = true;
+                    self.op(Op::Slash { text: format!("/context {}", rest), sid: Some(sid.clone()) }, move |be| be.context_words(&sid, &w));
+                }
+                None => self.slash_say("Send a first message, then set how much this chat may hold.".into()),
+            },
             "context" => self.room_toggle(Some(true)),
             "new" => self.start_page(),
             "model" if rest.is_empty() => self.pick.open = Some(Fly::Model),

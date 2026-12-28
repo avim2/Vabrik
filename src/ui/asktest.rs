@@ -121,15 +121,38 @@ impl App {
                 wait!(!crate::context::Room::load(&state).auto, "UI: context: making room by itself can be switched off");
                 self.ut_check("UI: context: making room by itself can be switched off", true, String::new());
                 let _ = self.be.context_set(true, 80);
-                self.ut_click("room:close", PointerButton::Primary);
+                self.ut_click("room:cap:32000", PointerButton::Primary);
                 next
             }
             9 => {
+                let capped = |a: &App| a.room.view.as_ref().is_some_and(|v| v.as_ref().is_ok_and(|v| v["cap"] == json!(32_000) && v["window"] == json!(32_000)));
+                wait!(capped(self) && ut_still("room:cap:own"), "UI: context: one press caps this chat");
+                self.ut_check("UI: context: one press caps this chat", self.be.chat_view(&sid).is_ok_and(|v| v["cap"] == json!(32_000)), String::new());
+                self.ut_shoot("context-cap.png");
+                self.ut_click("room:cap:own", PointerButton::Primary);
+                next
+            }
+            10 => {
+                wait!(ut_still("room:cap:own"), "UI: context: more than the model holds is refused, with the reason beside it");
+                self.ut_text("9m");
+                self.ut_key(Key::Enter, Modifiers::NONE);
+                next
+            }
+            11 => {
+                let words = cleantest::words(ctx).join(" ");
+                wait!(words.contains("can hold 131,072 tokens at most"), "UI: context: more than the model holds is refused, with the reason beside it");
+                self.ut_check("UI: context: more than the model holds is refused, with the reason beside it", self.be.chat_view(&sid).is_ok_and(|v| v["cap"] == json!(32_000)), words.chars().take(300).collect());
+                whole(self, "UI: context: the panel is whole with a cap in it");
+                let _ = self.be.context_cap(&sid, None);
+                self.ut_click("room:close", PointerButton::Primary);
+                next
+            }
+            12 => {
                 wait!(!self.room.open && ut_still("room:meter"), "UI: context: the panel closes, and the meter in the bar opens it");
                 self.ut_click("room:meter", PointerButton::Primary);
                 next
             }
-            10 => {
+            13 => {
                 wait!(self.room.open && ut_still("room:close"), "UI: context: the panel closes, and the meter in the bar opens it");
                 self.ut_check("UI: context: the panel closes, and the meter in the bar opens it", true, String::new());
                 self.room_toggle(Some(false));
@@ -139,13 +162,13 @@ impl App {
                 next
             }
             // ---- a card holds the turn; the owner asks meanwhile
-            11 => {
+            14 => {
                 wait!(!req.is_empty() && ut_still(&format!("allow:{}", req)) && self.conv().is_some_and(|c| c.working), "UI: (setup) beside the work: a card holds the turn");
                 write(self, "SIDEASK how far are you?");
                 self.ut_key(Key::Enter, Modifiers::NONE);
                 next
             }
-            12 => {
+            15 => {
                 let l = self.asides();
                 wait!(l.first().is_some_and(|x| !x.1.is_empty()) && self.conv().is_some_and(|c| c.queue["list"].as_array().is_none_or(Vec::is_empty)), "UI: beside the work: a question is answered while the model works");
                 let ok = l.len() == 1 && l[0].1 == "Half of it is done." && l[0].2.is_empty() && self.conv().is_some_and(|c| c.working) && !req.is_empty();
@@ -154,7 +177,7 @@ impl App {
                 self.ut_key(Key::Enter, Modifiers::NONE);
                 next
             }
-            13 => {
+            16 => {
                 let l = self.asides();
                 wait!(l.len() == 2 && !l[1].1.is_empty(), "UI: beside the work: a message that can wait");
                 let there = self.conv().is_some_and(|c| c.queue["list"].as_array().is_some_and(|l| l.len() == 1));
@@ -164,13 +187,13 @@ impl App {
                 self.ut_click("queue:away:0", PointerButton::Primary);
                 next
             }
-            14 => {
+            17 => {
                 wait!(self.conv().is_some_and(|c| c.queue["list"].as_array().is_none_or(Vec::is_empty)), "UI: beside the work: the message goes away again");
                 write(self, "/btw SIDEASK and now?");
                 self.ut_key(Key::Enter, Modifiers::NONE);
                 next
             }
-            15 => {
+            18 => {
                 let l = self.asides();
                 wait!(l.len() == 3 && !l[2].1.is_empty() && ut_still(&format!("deny:{}", req)), "UI: beside the work: /btw asks on the side");
                 self.ut_check("UI: beside the work: /btw asks on the side", l[2].0 == "SIDEASK and now?", format!("{:?}", l));
@@ -178,7 +201,7 @@ impl App {
                 self.ut_click(&format!("deny:{}", req), PointerButton::Primary);
                 next
             }
-            16 => {
+            19 => {
                 wait!(self.conv().is_some_and(|c| !c.working) && req.is_empty(), "UI: beside the work: the work ends");
                 let h = self.be.chat_history(&sid).unwrap_or_default();
                 let n = h["history"].as_array().into_iter().flatten().filter(|m| m["role"] == json!("aside")).count();
@@ -189,7 +212,7 @@ impl App {
                 next
             }
             // ---- bigger and smaller
-            17 => {
+            20 => {
                 wait!(self.wheel.size == 125 && frames > 20, "UI: zoom: Ctrl and + make everything bigger");
                 self.ut_check("UI: zoom: Ctrl and + make everything bigger", ctx.zoom_factor() > 1.05, format!("{}", ctx.zoom_factor()));
                 self.ut_check("UI: zoom: how big it is now is said, and not as a warning", self.toast_good.starts_with("Size 1") && self.toast.as_ref().is_some_and(|t| t.0 == self.toast_good), format!("{:?} {:?}", self.toast, self.toast_good));
@@ -198,7 +221,7 @@ impl App {
                 self.ut_key(Key::Num0, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
                 next
             }
-            18 => {
+            21 => {
                 wait!(self.wheel.size == 100 && ctx.zoom_factor() < 1.01, "UI: zoom: Ctrl and 0 go back");
                 self.ut_check("UI: zoom: Ctrl and 0 go back", true, String::new());
                 // ---- max mode, in the test's own place
@@ -212,7 +235,7 @@ impl App {
                 self.ut_key(Key::Enter, Modifiers::NONE);
                 next
             }
-            19 => {
+            22 => {
                 wait!(self.max.view.is_some() && ut_still("max:go") && probe_rect("max:s:folder:Music Player.lnk").is_some(), "UI: max mode: its page says what would stay off");
                 self.ut_check("UI: max mode: its page says what would stay off, and what is open", says("Letters") && probe_rect("max:flame").is_none(), format!("{:?}", cleantest::words(ctx)));
                 whole(self, "UI: max mode: the page is whole");
@@ -221,7 +244,7 @@ impl App {
                 self.ut_click("max:go", PointerButton::Primary);
                 next
             }
-            20 => {
+            23 => {
                 wait!(self.max.count.is_some() && ut_still("max:no") && probe_rect("max:flame").is_some(), "UI: max mode: it counts down, and the flame is lit");
                 let r = crate::maxmode::Place::new(&self.be.cfg).record();
                 let kept = r.as_ref().is_some_and(|r| r.was.iter().any(|w| format!("{:?}", w).contains("Chat of Friends")) && !r.was.iter().any(|w| format!("{:?}", w).contains("Music Player")));
@@ -231,7 +254,7 @@ impl App {
                 self.ut_click("max:no", PointerButton::Primary);
                 next
             }
-            21 => {
+            24 => {
                 wait!(!self.max.on && self.max.count.is_none() && probe_rect("max:flame").is_none() && crate::maxmode::Place::new(&self.be.cfg).record().is_none(), "UI: max mode: \"Not now\" puts everything back");
                 let log = std::fs::read_to_string(state.join("max-test.log")).unwrap_or_default();
                 self.ut_check("UI: max mode: \"Not now\" puts everything back, and nothing restarted", !log.contains("restart"), log);
@@ -265,7 +288,7 @@ impl App {
                 next
             }
             // ---- the graphics card is full: the drawing library ends the window, and the next one goes on
-            24 => {
+            27 => {
                 // (the made-up judges go once their picture is taken)
                 if let Some(r) = self.sessions.iter().position(|r| r["id"] == json!(sid)).filter(|_| frames == 5) {
                     self.sessions[r]["subs"] = json!([]);
@@ -279,7 +302,7 @@ impl App {
                 ctx.debug_painter().add(egui::Shape::mesh(m));
                 next
             }
-            25 => {
+            28 => {
                 wait!(says("the window was opened again") && ut_still("msgbox"), "UI: a full graphics card: the window opens again");
                 self.ut_check("UI: a full graphics card: the window opens again with the chat and the words that stood in the box", self.msg == "words that must not be lost" && !sid.is_empty(), format!("{:?} {:?}", self.msg, sid));
                 self.ut_shoot("again.png");
@@ -287,7 +310,7 @@ impl App {
                 next
             }
             // ---- a short note is in sight on every page, also where no chat is open
-            26 => {
+            29 => {
                 if frames == 1 {
                     self.start_page();
                     self.toast = Some(("A note on any page.".into(), self.now() + 30.0));
@@ -298,7 +321,7 @@ impl App {
                 next
             }
             // ---- a window whose size changes gives back what it had on the graphics card (again.rs, lean)
-            27 => {
+            30 => {
                 if frames == 5 {
                     let n = crate::util::card_memory_own().unwrap_or(0);
                     self.ut.as_mut().unwrap().tls.insert("card".into(), n.to_string());
@@ -313,7 +336,7 @@ impl App {
                 }
                 next
             }
-            28 => {
+            31 => {
                 if frames < 40 {
                     ctx.request_repaint();
                     return None;

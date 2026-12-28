@@ -110,6 +110,7 @@ export default function (pi: any) {
     ...(disp ? { step: Type.Number({ description: "the number of the plan step this work is for" }) } : {}),
     board_id: Type.Optional(Type.String({ description: "the board task this work is for (t-...); without it Vabrik adds a task" })),
   });
+  const fresh = () => ({ fresh: Type.Optional(Type.Boolean({ description: "true: the role does this one without its earlier tasks in mind (a role that remembers has them)" })) });
   const done = () => (disp ? {} : { done: Type.Optional(Type.String({ description: "this task's definition of done (goes into the brief and onto the board)" })) });
   const reg = (t: any) => {
     if (!want.has(t.name)) return;
@@ -119,9 +120,9 @@ export default function (pi: any) {
   reg({
     name: "delegate",
     label: "Delegate",
-    description: "Hand one task to a role from the project's roster. The role works from your brief only and returns a plain-text report.",
+    description: "Hand one task to a role from the project's roster. The role works from your brief (one that remembers has its earlier tasks of this chat in front of it) and returns a plain-text report.",
     promptSnippet: "Hand one task to a roster role and get its report",
-    promptGuidelines: ["Use delegate when a roster role fits the task; write a complete brief, because the role sees nothing else.",
+    promptGuidelines: ["Use delegate when a roster role fits the task; write a complete brief, because the role sees nothing else of this chat.",
       "If delegate, fan_out or ask reports that a role DECLINED a task, stop and tell the owner; never give that task to another role."],
     parameters: Type.Object({
       role: Type.String({ description: "role name from the roster" }),
@@ -129,6 +130,7 @@ export default function (pi: any) {
       files: Type.Optional(Type.Array(Type.String(), { description: "files the role should look at" })),
       ...step(),
       ...done(),
+      ...fresh(),
     }),
   });
 
@@ -142,6 +144,7 @@ export default function (pi: any) {
       tasks: Type.Array(Type.String(), { description: "one complete brief per copy" }),
       ...step(),
       ...done(),
+      ...fresh(),
     }),
   });
 
@@ -154,6 +157,7 @@ export default function (pi: any) {
       role: Type.String({ description: "role name from the roster" }),
       question: Type.String({ description: "the question, with the context the role needs" }),
       ...step(),
+      ...fresh(),
     }),
   });
 

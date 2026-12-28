@@ -27,9 +27,17 @@ http.createServer((q, s) => {
       if (!b.prompt || b.width % 16 || b.height % 16) return send(400, { error: { message: "bad request" } });
       jobs.set(id, { b, at: Date.now(), slow: /SLOW/.test(b.prompt) }); return send(202, { id, kind: "img_gen", status: "queued", poll_url: "/sdcpp/v1/jobs/" + id });
     }
+    // making larger: the picture comes as bytes, the factor stands in the script
+    if (q.method === "POST" && q.url === "/sdcpp/v1/dgl/jobs") {
+      const b = JSON.parse(Buffer.concat(l).toString("utf8")), id = "job_" + ++n, pic = Buffer.from(b.inputs.picture.value, "base64");
+      const f = +b.source.match(/shape\[1\] \* (\d)/)[1], w = pic.readUInt32BE(16), h = pic.readUInt32BE(20);
+      if (log) appendFileSync(log, JSON.stringify({ upscale: f, w, h }) + "\n");
+      jobs.set(id, { at: Date.now(), dgl: png(w * f, h * f, 1) }); return send(202, { id, status: "queued" });
+    }
     const j = m && jobs.get(m[1]); if (!j) return send(404, "");
     if (m[2]) { j.cut = true; if (log) appendFileSync(log, JSON.stringify({ cancel: m[1] }) + "\n"); return send(200, { cancel_requested: true }); }
     if (j.cut) return send(200, { status: "cancelled", result: null, error: { code: "cancelled" } });
+    if (j.dgl) return send(200, { status: "completed", result: { type: "dict", media: [{ name: "png", mime_type: "image/png", b64_json: j.dgl.toString("base64") }] } });
     const total = j.b.sample_params.sample_steps, done = Math.floor((Date.now() - j.at) / (j.slow ? 400 : 8));
     if (done < total) return send(200, { status: "generating", progress: { stage: "sampling", completed: done, total, unit: "steps" }, result: null });
     if (/FAILS/.test(j.b.prompt)) return send(200, { status: "failed", result: null, error: { code: "generation_failed", message: "generate_image returned empty results" } });

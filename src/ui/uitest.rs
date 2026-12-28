@@ -884,6 +884,7 @@ impl App {
                 let steps: Vec<(&str, &str)> = vec![
                     ("role:0:name", "reader"),
                     ("role:0:job", "reads files and summarises them"),
+                    ("role:0:remembers", ""),
                     ("addrole", ""),
                     ("role:1:perm:write", ""),
                     ("role:1:name", "coder"),
@@ -921,7 +922,7 @@ impl App {
             58 => {
                 let pid = self.ut.as_ref().unwrap().s2.clone();
                 let ro = self.pj_ut_projects().iter().find(|p| p["id"] == json!(pid)).map(|p| p["roster"].clone()).unwrap_or(json!([]));
-                let ok = ro.as_array().map(|a| a.len() == 2 && a[0]["name"] == json!("reader") && a[1]["name"] == json!("coder") && a[1]["permission"] == json!("write") && a[0]["job"] == json!("reads files and summarises them")).unwrap_or(false);
+                let ok = ro.as_array().map(|a| a.len() == 2 && a[0]["name"] == json!("reader") && a[1]["name"] == json!("coder") && a[1]["permission"] == json!("write") && a[0]["remembers"] == json!(false) && a[1]["remembers"].is_null() && a[0]["job"] == json!("reads files and summarises them")).unwrap_or(false);
                 if !ok && el > 8.0 {
                     let d = format!("roster {} draft {:?} note {:?}", ro, self.pj.drafts.get(&pid), self.pj.note.get(&pid));
                     self.ut_check("UI: + Role rows (name, permission, job) saved as the roster", false, d);
@@ -1949,6 +1950,8 @@ impl App {
                 // no default worktree rule here, so the coder's first write shows the three-button card
                 let _ = self.be.project_rule_remove(&cpid, "r-default-worktree");
                 self.ut_check("UI: (setup) git folder and roster for the rules / checks / queue stages", r.is_ok(), format!("{:?}", r.err()));
+                // (as if the owner had said yes to some in this chat already: the card offers to ask less)
+                self.be.by_hand.lock().unwrap().insert(asid.clone(), 9);
                 let ctx = crate::arch::ToolCtx::lead(&self.be, &cpid, &asid);
                 let be = self.be.clone();
                 std::thread::spawn(move || be.run_tool_as(&ctx, &json!({"tool": "delegate", "role": "coder", "task": "@write ui-always.txt from the ui"})));
@@ -1983,6 +1986,7 @@ impl App {
                     return;
                 }
                 self.ut_check("UI: the card offers Deny / Allow once / Always allow for this project (with the rule it would make)", true, String::new());
+                self.ut_check("UI: after some cards allowed by hand the card offers to ask less in this chat", probe_rect(&format!("freer:{}", req)).is_some(), String::new());
                 self.ut_shoot("rules-card.png");
                 self.ut.as_mut().unwrap().req = req;
                 next!();
@@ -2012,6 +2016,8 @@ impl App {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
                 let logged = self.be.project_get(&cpid).map(|p| p["ruleLog"].as_array().map(|a| !a.is_empty()).unwrap_or(false)).unwrap_or(false);
                 wait!(logged, 40.0, "UI: the second write was allowed by the rule (logged)", END_STAGE);
+                let (first, last) = (self.ut.as_ref().unwrap().fx[1].clone(), self.be.project_get(&cpid).ok().and_then(|p| p["subs"].as_array().and_then(|a| a.last().cloned())).unwrap_or_default());
+                self.ut_check("UI: the open page of a role goes along to its next task (one conversation)", last["earlier"].as_array().is_some_and(|e| e.contains(&json!(first))) && self.cur_sub().as_deref() == last["id"].as_str(), format!("open {:?}, newest {} carries {}", self.cur_sub(), last["id"], last["earlier"]));
                 wait!(self.ut_click(&format!("proj:{}", cpid), PointerButton::Primary), 5.0, "UI: cloud project row (rules)", END_STAGE);
                 self.scroll_probe = Some("projtop".into());
                 next!();

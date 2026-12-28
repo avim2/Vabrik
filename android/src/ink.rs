@@ -13,6 +13,8 @@ pub enum Ink {
     Number,
     /// a comment
     Note,
+    /// where it was found: a file and a line
+    Place,
 }
 
 /// a longer text stays plain: it is laid out again for every picture
@@ -94,10 +96,77 @@ fn marked_up(name: &str) -> bool {
     ["html", "htm", "xml", "svg", "vue", "xaml", "xhtml", "plist"].contains(&name.trim().to_ascii_lowercase().as_str())
 }
 
+/// what a search found, as grep and its kind write it: each line has its file and its number in front, or the file stands on a line of
+/// its own above its lines. The place is quiet, and the rest has the colours of that file. Any other line stays plain
+pub const FOUND: &str = "found";
+/// a tool's answer that is no file of a known kind: data, or perhaps what a search found
+pub fn of_result(t: &str) -> &'static str {
+    let s = t.trim_start();
+    let inner = s.trim_start_matches(['{', '[']).trim_start();
+    if s.starts_with(['{', '[']) && inner.starts_with('"') { "json" } else { FOUND }
+}
+/// the file at the start of a line, and where what follows it begins: "src/a.rs:12:let x", "a.rs-12-let x", "C:\\a.rs:let x"
+fn place(l: &str) -> Option<(&str, usize)> {
+    fn known(p: &str) -> Option<&str> {
+        let odd = p.is_empty() || p.starts_with(' ') || p.contains(['"', '<', '>', '|', '*', '?', '(', ')', '{', '}', ';', ',', '=', '\t']);
+        Some(of_file(p)).filter(|e| !odd && !e.is_empty())
+    }
+    let drive = l.len() > 2 && l.as_bytes()[0].is_ascii_alphabetic() && l.as_bytes()[1] == b':' && matches!(l.as_bytes()[2], b'/' | b'\\');
+    let from = if drive { 2 } else { 0 };
+    if let Some(i) = l[from..].find(':').map(|i| i + from) {
+        if let Some(e) = known(&l[..i]) {
+            return Some((e, i + 1 + number(&l[i + 1..], b':').unwrap_or(0)));
+        }
+    }
+    // (a line beside the one that was found: the number between two hyphens)
+    l.match_indices('-').find_map(|(i, _)| Some((known(&l[..i])?, i + 1 + number(&l[i + 1..], b'-')?)))
+}
+/// how long a number with this sign behind it is, at the start of a text
+fn number(t: &str, sign: u8) -> Option<usize> {
+    let n = t.bytes().take_while(u8::is_ascii_digit).count();
+    (n > 0 && t.as_bytes().get(n) == Some(&sign)).then_some(n + 1)
+}
+fn found(t: &str) -> Vec<(Range<usize>, Ink)> {
+    let mut out = vec![];
+    let mut at = 0;
+    let mut of = "";
+    let mut lines = t.split_inclusive('\n').peekable();
+    let numbered = |l: &str| number(l, b':').or_else(|| number(l, b'-'));
+    while let Some(whole) = lines.next() {
+        let l = whole.trim_end_matches(['\n', '\r']);
+        let from = if let Some((e, i)) = place(l) {
+            // (a column too: that is a compiler speaking, and not the file)
+            Some(if number(&l[i..], b':').is_some() { (i, "") } else { (i, e) })
+        } else if !of_file(l).is_empty() && lines.peek().is_some_and(|n| numbered(n).is_some()) {
+            of = of_file(l);
+            Some((l.len(), ""))
+        } else if !of.is_empty() {
+            let n = numbered(l);
+            if n.is_none() && l != "--" {
+                of = "";
+            }
+            n.map(|i| (i, of))
+        } else {
+            None
+        };
+        if let Some((i, e)) = from {
+            out.push((at..at + i, Ink::Place));
+            if !e.is_empty() {
+                out.extend(inks(e, &l[i..]).into_iter().map(|(r, k)| (r.start + at + i..r.end + at + i, k)));
+            }
+        }
+        at += whole.len();
+    }
+    out
+}
+
 /// the coloured parts of `code`, in order; what lies between them is plain. `name`: what stands behind the three marks before it
 pub fn inks(name: &str, code: &str) -> Vec<(Range<usize>, Ink)> {
     if code.len() > MOST {
         return vec![];
+    }
+    if name == FOUND {
+        return found(code);
     }
     if marked_up(name) {
         return tags(code);
@@ -288,8 +357,31 @@ mod tests {
 
     /// the coloured parts as "W:let T:"a" N:5 C:// x"
     fn seen(name: &str, code: &str) -> String {
-        let l = inks(name, code).into_iter().map(|(r, k)| format!("{}:{}", match k { Ink::Word => "W", Ink::Text => "T", Ink::Number => "N", Ink::Note => "C" }, &code[r]));
+        let l = inks(name, code).into_iter().map(|(r, k)| format!("{}:{}", match k { Ink::Word => "W", Ink::Text => "T", Ink::Number => "N", Ink::Note => "C", Ink::Place => "P" }, &code[r]));
         l.collect::<Vec<_>>().join(" ")
+    }
+    /// (under what a search had brought)
+    #[test]
+    fn what_a_search_found_has_its_colours() {
+        for (t, want) in [
+            ("src/a.rs:12:    let x = 5; // y\nsrc/a.rs-13-    }\nweb/b.py:7:def f():", "P:src/a.rs:12: W:let N:5 C:// y P:src/a.rs-13- P:web/b.py:7: W:def"),
+            ("D:\\Vabrik\\a.mjs:3:const a = `x`", "P:D:\\Vabrik\\a.mjs:3: W:const T:`x`"),
+            ("my-app/x.rs:return 1", "P:my-app/x.rs: W:return N:1"),
+            ("my-app/x-2-y.rs-10-return 1", "P:my-app/x-2-y.rs-10- W:return N:1"),
+            // the file on a line of its own, a gap between two finds, and the next file
+            ("src/a.rs\n12:let a = 1;\n--\n40-use b;\n\nb.ts\n3:const c = 2", "P:src/a.rs P:12: W:let N:1 P:40- W:use P:b.ts P:3: W:const N:2"),
+            // no search: a list of files, a compiler, a time, plain words
+            ("main.rs\nlib.rs\n", ""),
+            ("src/a.rs:12:5: error: let 5", "P:src/a.rs:12:"),
+            ("12:30 let us go\nerror: 5 files", ""),
+            ("see (a.rs:12:let)", ""),
+        ] {
+            assert_eq!(seen(FOUND, t), want, "{}", t);
+        }
+        assert_eq!([of_result("  {\n \"a\": 1"), of_result("[{\"a\": 1}]"), of_result("[info] x"), of_result("{ x }"), of_result("a.rs:1:x")], ["json", "json", FOUND, FOUND, FOUND]);
+        // every sign of the text is in a piece, once and in order
+        let t = "\u{e4}/\u{f6}.rs:1:let \u{fc} = \"\u{2014}\";\r\n\r\nx";
+        assert_eq!(pieces(FOUND, t).into_iter().map(|(r, _)| &t[r]).collect::<String>(), t);
     }
     #[test]
     fn code_has_its_colours() {

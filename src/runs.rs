@@ -443,6 +443,7 @@ impl Shared {
             sess_dir: None,
             base: base.clone(),
             folder: None,
+            fresh: s["fresh"] == json!(true),
         };
         // the old record: never resumable again, its branch can never be applied
         let at = now_ms();

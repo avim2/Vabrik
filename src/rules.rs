@@ -185,10 +185,29 @@ pub fn command_never(cmd: &str, ctx: &ApprovalCtx) -> Option<String> {
     None
 }
 
+/// programs that fetch something from an address
+pub(crate) const FETCH: [&str; 6] = ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"];
+/// a program that reaches others, deletes or ends something (Auto, for code that starts programs of its own)
+pub(crate) fn outward(p: &str) -> bool {
+    matches!(p, "git" | "gh" | "taskkill" | "adb" | "shutdown" | "reg") || NET_TOOLS[..19].contains(&p) || DEL_TOOLS.contains(&p)
+}
+pub(crate) fn deletes(p: &str) -> bool {
+    DEL_TOOLS.contains(&p)
+}
+/// the card carries a warning
+pub(crate) fn warned(p: &Value) -> Option<String> {
+    p["warn"].as_array().filter(|a| !a.is_empty()).map(|a| format!("the card carries a warning ({})", a.iter().map(js_string).collect::<Vec<_>>().join("; ")))
+}
+/// the command runs outside the role's folder
+pub(crate) fn elsewhere(ctx: &ApprovalCtx, p: &Value) -> Option<String> {
+    let cwd = str_of(p, "cwd");
+    (!cwd.is_empty() && !within(Path::new(cwd), ctx.own_dir()) && !cwd_is_overlay(cwd)).then(|| format!("the command runs outside the role's folder ({})", cwd))
+}
+
 /// why a card can never be allowed automatically (None: a rule may cover it)
 pub fn never_reason(ctx: &ApprovalCtx, p: &Value) -> Option<String> {
-    if p["warn"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-        return Some(format!("the card carries a warning ({})", p["warn"].as_array().map(|a| a.iter().map(js_string).collect::<Vec<_>>().join("; ")).unwrap_or_default()));
+    if let Some(w) = warned(p) {
+        return Some(w);
     }
     let tool = str_of(p, "tool");
     match tool {
@@ -208,11 +227,7 @@ pub fn never_reason(ctx: &ApprovalCtx, p: &Value) -> Option<String> {
         }
         "bash" | "powershell" => {
             let cmd = card_cmd(p).unwrap_or_default();
-            let cwd = str_of(p, "cwd");
-            if !cwd.is_empty() && !within(Path::new(cwd), ctx.own_dir()) && !cwd_is_overlay(cwd) {
-                return Some(format!("the command runs outside the role's folder ({})", cwd));
-            }
-            command_never(&cmd, ctx)
+            elsewhere(ctx, p).or_else(|| command_never(&cmd, ctx))
         }
         // (a card for each question, or none: that is a policy, not a rule)
         "research" => Some("Under Policies you can let questions to the web go without a card".into()),

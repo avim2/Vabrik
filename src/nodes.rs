@@ -1612,7 +1612,8 @@ impl Shared {
                             if matches!(typ.as_str(), "prompt" | "steer" | "follow_up") {
                                 let text = str_of(&v, "message").to_string();
                                 let sid = me.lock().lives.get(&lid).and_then(|l| l.id.clone());
-                                let fps = me.fps_of(&pid);
+                                let mut fps = me.fps_of(&pid);
+                                fps.extend(me.let_go(lid, &pid, "node"));
                                 let mut hs: Vec<Value> = crate::egress::scan_text(&text, me.entropy_of(&pid)).iter().map(|h| crate::egress::hit_json(h, "prompt")).filter(|h| !fps.contains(str_of(h, "fp"))).collect();
                                 let mut seen = std::collections::HashSet::new();
                                 hs.retain(|h| seen.insert(str_of(h, "fp").to_string()));
@@ -1620,6 +1621,7 @@ impl Shared {
                                 if !hs.is_empty() {
                                     decision = match me.secrets_card(lid, &pid, "node", &model2, &lane2, &typ, &hs, &[], text.len() as u64, &cwd2).as_str() {
                                         "allow" => "allowed-once".into(),
+                                        "auto+" => "auto+".into(),
                                         "fp" => "false-positive".into(),
                                         _ => "blocked".into(),
                                     };

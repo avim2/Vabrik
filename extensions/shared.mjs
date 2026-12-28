@@ -80,7 +80,8 @@ export function makeRules(conf, cwd, state) {
     const abs = isFile ? real(path.resolve(cwd, typeof raw === "string" && raw ? plain(raw) : ".")) : "";
     const deny = (d) => ({ deny: d, abs });
     if ((name === "bash" && holdoutHit(command)) || (isFile && holdoutHit(abs))) return deny("Blocked by Vabrik: that folder is Vabrik's own state, off limits to models.");
-    if (name === "bash" && gitBlocked(command) && !commitOk(command)) {
+    // (a chat of its own with the owner has no Git page: there git is a card like any command, and so is a file elsewhere)
+    if (name === "bash" && !conf.ownerChat && gitBlocked(command) && !commitOk(command)) {
       return deny("Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.");
     }
     if (isFile && dotGit(abs)) return deny("Blocked by Vabrik: the .git folder is off limits to models.");
@@ -89,7 +90,7 @@ export function makeRules(conf, cwd, state) {
     if (conf.mainFolder && isFile && inside(conf.mainFolder, abs)) {
       return deny("Blocked by Vabrik: " + conf.mainFolder + " is the owner's folder. You work in your own copy of the project at " + cwd + ".");
     }
-    if (EDITS.has(name) && !inside(cwd, abs)) return deny("Blocked by Vabrik: writes stay inside the working folder " + cwd + ".");
+    if (EDITS.has(name) && !conf.ownerChat && !inside(cwd, abs)) return deny("Blocked by Vabrik: writes stay inside the working folder " + cwd + ".");
     if (READS.has(name) && inside(cwd, abs)) return { allow: true, abs };
     if (EDITS.has(name) && mode() === "auto-edits" && abs !== real(cwd)) return { allow: true, abs };
     const warn = [];
@@ -103,9 +104,9 @@ export const DENIED = "The user denied this action. Do not retry the same call; 
 
 // ---------------------------------------------------------------- Vabrik's own tools (each role gets its subset: arch.rs role_tools)
 export const SCHEMAS = {
-  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string" },
-  fan_out: { role: "string", tasks: "array", step: "number", board_id: "string", done: "string" },
-  ask: { role: "string", question: "string", step: "number", board_id: "string" },
+  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean" },
+  fan_out: { role: "string", tasks: "array", step: "number", board_id: "string", done: "string", fresh: "boolean" },
+  ask: { role: "string", question: "string", step: "number", board_id: "string", fresh: "boolean" },
   dispatch: { plan: "string", tasks: "array" },
   answer: { escalation: "string", answer: "string", tasks: "array" },
   escalate: { kind: "string", text: "string" },

@@ -222,11 +222,11 @@ impl App {
             7 => {
                 use crate::freedom::Freedom;
                 let sid = self.cur_session().unwrap_or_default();
-                let what = "UI: the permissions of this chat are its own: three to choose from, and one press for every chat";
+                let what = "UI: the permissions of this chat are its own: four to choose from, and one press for every chat";
                 // (first Edits is pressed, then what it was before)
                 let now = self.chosen().free;
                 if self.ut.as_ref().unwrap().tls.get("free").is_none() {
-                    wait!(ut_still("free:edits") && ["free:manual", "free:auto"].iter().all(|k| probe_rect(k).is_some()), 5.0, what);
+                    wait!(ut_still("free:edits") && ["free:manual", "free:auto", "free:auto+"].iter().all(|k| probe_rect(k).is_some()), 5.0, what);
                     if self.ut.as_ref().unwrap().tls.get("freeshot").is_none() {
                         self.ut.as_mut().unwrap().tls.insert("freeshot".into(), "1".into());
                         self.ut_shoot("permissions.png");

@@ -61,7 +61,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - A phone can do what the window can with chats, a team, finished work, the board, plans and research, each through the window's own function and its checks, and it has the settings: colours, models and model mode, updates, voice, research, what models may do, and a project's own. Sign-ins, keys, pairing, boundaries and every file that no chat handed over stay on the PC
 - Every device wears one palette; it is chosen on any of them
 - A file that a model made for the owner is a card under its answer: opened on the PC, and saved, opened or shared on the phone (an app file: shown in its folder, to install it from there). The same for the files of a message
-- How much a chat asks is chosen beside its model, on the PC and on the phone: Manual asks for everything and is where every chat starts, Edits lets it change files in its folder, Auto lets it run commands there too. Git, the internet, deleting, other folders and changes to Windows still ask, and the card says why. No Auto in a folder that is local only (SECURITY.md, rule 5)
+- How much a chat asks is chosen beside its model, on the PC and on the phone. Manual asks for everything and is where every chat starts. Edits lets it change files in its folder. Auto does the everyday work there, git, packages and downloads included, and asks before it sends or publishes something, deletes work, touches other folders or changes Windows; the card says why. Auto+ never asks and takes two presses (SECURITY.md, rule 5)
 - A message can be sent while a model works. It stands above the box and goes when the model is done, the first one first. It can go at once, come back into the box, or be taken away, on the PC and on the phone. Stop leaves it there. A message is never accepted and then out of sight
 - The phone app and Vabrik fit each other. When the app is older, its first page says so and the PC hands it the right one; when Vabrik is older, the app says that. My PCs shows which version a phone has
 - Every chat can show a page (a report, a chart, a small tool), with or without a project; a card in the chat opens it, on the PC and on the phone
@@ -73,7 +73,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - One general chain; a new kind of task becomes a mode of it. many special chains cannot be kept working
 - Updates of engines, command line tools and models are found, tested against what is in use, and can be undone. asked for by the owner
 - Any open model can be added by its link, as a file, or from the models folder (`updates/own.py`, `src/ui/ownui.rs`): Vabrik says how each of its files would run, tunes it and checks its answers. Models that make pictures are among them (next line); one that makes videos, sound or 3D shapes is named for what it is and not fetched, because no engine here runs it
-- Models that make pictures (`updates/pictures.py`, `src/pictures.rs`, `extensions/pictures-rpc.mjs`): Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion, on an engine of their own. One is chosen like any other model, in chats without a project; the words are the message, the picture stands in the chat on the PC and the phone, "the same, but tall" changes the last one. What it needs beside its file is fetched with it, and a trial picture is made before it is in the list
+- Models that make pictures (`updates/pictures.py`, `src/pictures.rs`, `extensions/pictures-rpc.mjs`): Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion, on an engine of their own. One is chosen like any other model, in chats without a project; the words are the message, the picture stands in the chat on the PC and the phone, "the same, but tall" changes the last one; "make it 4k", or "in 4k" at the end of the words, makes it larger with SeedVR2 on the same server, where its two files are in `models\picture-parts\seedvr2` (the updater does not fetch them yet). What it needs beside its file is fetched with it, and a trial picture is made before it is in the list
 - Chats from other programs come along (`src/bring.rs`, `extensions/bring.mjs`, `src/ui/bringui.rs`): what Claude Code, Codex, OpenCode and Pi keep on this PC is found by a press, stands by folder, ticked already, and is copied; any model goes on with it. A chat of a project's folder stands in that project, those older than a month go into the archive, and one that went on over there since can be brought again
 - Research runs on a tiny local model of its own, apart from the coding models
 - Local models look things up in the offline library first; a question to the web goes through a separate research chat, off until the owner switches it on
@@ -84,10 +84,15 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - PCs go by their system name until the owner names them. asked for by the owner
 - What was going to be said about a card is not said once the card is answered
 - The context meter opens a panel that shows how it is used, with a level at which room is made
+- One chat can be held to fewer tokens than its model can take: in the context panel, on the phone, or with `/context 300k`. Never more than the model holds: for a local one that is what its setup on this PC allows (`context_cap`)
+- How full the owner's subscriptions are, and when they start again, stands in the model menu, on the setup page, on the phone and behind /usage. A chat says it once at 75% and once at 90% (`src/plans.rs`). The makers' own programs tell it; no model is asked
+- What a search found has the colours of the files it was found in, on the PC and on the phone
 - Commands with /
 - A model at work can be asked something, and answers without stopping
 - Download progress is in sight on a running step
 - Ctrl and the wheel, Ctrl and + or - change the size; the wheel held down scrolls. asked for by the owner
+- A role keeps one conversation in each of the architect's chats: its next task has its earlier ones, and what it answered, in front of it (`src/keeps.rs`). Whoever judges the work of others starts fresh: a role whose name says so, every review, the hidden checks. A switch at each role changes it, and the architect can ask for an empty head (`fresh`)
+- After five cards allowed by hand in a chat, a card offers to ask less there (Auto); it never does so by itself
 - Several helpers of one role stand under one row
 - Choosing a natural voice says what it takes from the models; it is suggested only for cards with room for both
 - Max mode: a restart with almost nothing beside Vabrik, and one press back; a flame shows that it is on

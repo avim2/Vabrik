@@ -424,6 +424,10 @@ fn grid(ui: &mut Ui, rows: &[Vec<String>], col: Color32, all: &str) {
 }
 /// code with its name and a way to take it along
 pub fn code_block(ui: &mut Ui, name: &str, t: &str) {
+    code_as(ui, name, name, t)
+}
+/// the same with a heading of its own, and `of`: the language it is in (ink.rs)
+pub fn code_as(ui: &mut Ui, name: &str, of: &str, t: &str) {
     code_frame().show(ui, |ui| {
         let w = ui.available_width();
         ui.set_width(w);
@@ -439,7 +443,7 @@ pub fn code_block(ui: &mut Ui, name: &str, t: &str) {
         if c.clicked() {
             copy(ui.ctx(), t);
         }
-        ui.add(egui::Label::new(coloured(name, t, 13.0)).wrap());
+        ui.add(egui::Label::new(coloured(of, t, 13.0)).wrap());
     });
 }
 /// a piece of code in the colours of the look (ink.rs)
@@ -451,6 +455,7 @@ pub fn coloured(name: &str, t: &str, size: f32) -> egui::text::LayoutJob {
             Some(Ink::Text) => (mono(size), CODE_TEXT()),
             Some(Ink::Number) => (mono(size), CODE_NUM()),
             Some(Ink::Note) => (mono_note(size), MUTED()),
+            Some(Ink::Place) => (mono(size), MUTED()),
             None => (mono(size), PRE_TEXT()),
         };
         job.append(&t[r], 0.0, egui::TextFormat { line_height: Some(size * LEAD), ..fmt(font, c, Color32::TRANSPARENT) });

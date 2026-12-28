@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub(crate) const SET_OPS: [&str; 3] = ["set_page", "set_do", "look_set"];
 
 // ---------------------------------------------------------------- the kinds of lines
-fn head(t: &str) -> Value {
+pub(crate) fn head(t: &str) -> Value {
     json!({"k": "head", "t": t})
 }
 pub(crate) fn note(t: impl Into<String>) -> Value {
@@ -31,7 +31,8 @@ pub(crate) fn sw(key: &str, t: &str, say: impl Into<String>, on: bool) -> Value 
 }
 /// `opts`: (value, name, what it means)
 pub(crate) fn pick(key: &str, t: &str, say: impl Into<String>, value: Value, opts: Vec<(Value, String, String)>) -> Value {
-    let o: Vec<Value> = opts.into_iter().map(|(v, t, s)| json!({"v": v, "t": t, "say": s})).collect();
+    // (what never asks is tapped twice on a phone)
+    let o: Vec<Value> = opts.into_iter().map(|(v, t, s)| json!({"v": v, "t": t, "say": s, "sure": v == json!("auto+")})).collect();
     json!({"k": "pick", "key": key, "t": t, "say": say.into(), "value": value, "options": o})
 }
 pub(crate) fn opt(v: &str, t: &str, say: &str) -> (Value, String, String) {
@@ -108,6 +109,8 @@ impl Shared {
                 Ok(json!({"title": "Scores", "items": l}))
             }
             "max" => Ok(self.set_max()),
+            "usage" => Ok(self.set_usage("")),
+            n if n.starts_with("usage:") => Ok(self.set_usage(&n[6..])),
             n if n.starts_with("room:") => self.set_room(&n[5..]),
             n if n.starts_with("note:") => self.set_note(&n[5..]),
             #[cfg(feature = "voice")]
@@ -165,6 +168,7 @@ impl Shared {
         let loaded = m["cardId"].as_str().filter(|_| self.lock().running()).map(|id| self.card_name(id)).unwrap_or_else(|| if m["modeOn"] == json!(false) && self.mode_has() { "model mode off".into() } else { "none loaded".into() });
         let n = self.updates_job();
         let mut l = vec![head("Models"), go("models", "On this PC", loaded), go("updates", "Updates and new models", if n.is_object() { str_of(&n, "what").to_string() } else { String::new() }), go("notes", "Your notes on models", ""), go("scores", "Scores", ""), go("defaults", "What models may do", "")];
+        l.push(go("usage", "How full your subscriptions are", ""));
         l.push(head("Vabrik"));
         #[cfg(feature = "voice")]
         l.push(go("voice", "Voice at the PC", if crate::voice::Settings::load(&self.cfg.state_dir).enabled { "on" } else { "off" }));
@@ -176,7 +180,8 @@ impl Shared {
         l.push(pick("free", "Permissions", "A chat keeps its own choice if it asks for more than this.", json!(self.freedom_all().word()), vec![
             opt("manual", "Manual", "Every change and every command asks first."),
             opt("edits", "Edits", "Changes to files in its folder go ahead. Commands ask."),
-            opt("auto", "Auto", "Commands in its folder go ahead too. Git, the internet, deleting and other folders still ask."),
+            opt("auto", "Auto", "Works on its own in its folder: commands, git, downloads. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+            opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
         ]));
         l.push(sw("guard", "Stop it when it goes in circles", "A local model that does the same thing over and over is stopped.", self.guard_enabled()));
         json!({"title": "Settings", "items": l})
@@ -693,7 +698,7 @@ impl Shared {
         let ok = |r: Result<Value, String>| r.map(|_| Value::Null);
         match (page, key) {
             ("", "free") => {
-                self.freedom_everywhere(v.as_str().and_then(crate::freedom::Freedom::from_word).ok_or("Manual, Edits or Auto?")?);
+                self.freedom_everywhere(v.as_str().and_then(crate::freedom::Freedom::from_word).ok_or("Manual, Edits, Auto or Auto+?")?);
                 Ok(Value::Null)
             }
             ("", "guard") => {
@@ -846,6 +851,7 @@ impl Shared {
                 l.push(words("job", "Its job", "", str_of(r, "job"), 300, 3));
                 l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "It looks and answers"), opt("write", "Read and write", "In a copy of its own; you see the changes"), opt("run", "Read, write and run commands", "Each command asks you first")]));
                 l.push(pick("maxCopies", "At once", "How many of it may work at the same time.", r["maxCopies"].clone(), (1..=8u64).map(|n| (json!(n), n.to_string(), String::new())).collect()));
+                l.push(sw("remembers", "Remembers its tasks", "Its next task goes on where its last one ended, in the same chat. Someone who judges the work of others should start fresh.", crate::keeps::remembers(r)));
                 let c = crate::board::contract_for(rec, str_of(r, "name")).cloned().unwrap_or_else(|| crate::board::default_contract(r));
                 l.push(words("done", "It is done when", "", str_of(&c, "done"), 600, 3));
                 l.push(words("parts", "Its report has", "One part a line.", &list(&c["parts"]).iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"), 600, 4));
@@ -1108,6 +1114,7 @@ impl Shared {
                     "job" => l[i]["job"] = json!(text()?),
                     "permission" => l[i]["permission"] = v.clone(),
                     "maxCopies" => l[i]["maxCopies"] = v.clone(),
+                    "remembers" => l[i]["remembers"] = json!(on(v)?),
                     "remove" => {
                         l.remove(i);
                     }

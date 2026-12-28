@@ -97,10 +97,12 @@ for f, t in {"desk/vabrik.exe": "x", "bin/vabrik.exe": "x", "desk/extensions/a.m
              make.ORT + "lib/onnxruntime.dll": "x", "voice/licences/a.txt": "x", "rocm-10.0/bin/hipblas.dll": "x", "rocm-10.0/bin/rocblas/library/k.dat": "x", "rocm-10.0/licences/README.txt": "x", "runtime/python/python.exe": "x",
              "runtime/node/node.exe": "x", "runtime/git/cmd/git.exe": "x", "runtime/vc/msvcp140.dll": "x", "phone/vabrik-phone.apk": "x", "LICENCES.txt": "x"}.items():
     os.makedirs(os.path.dirname(os.path.join(R, f)), exist_ok=True); open(os.path.join(R, f), "w").write(t)
-small, needs = make.update_of(R); shutil.rmtree(R)
+small, needs = make.update_of(R)
+open(os.path.join(R, "pi/node_modules/@earendil-works/pi-coding-agent/package.json"), "w").write('{"version": "99.0.0"}'); newer = make.update_of(R)[1]["pi"]; shutil.rmtree(R)
+ok("a newer Pi on the PC the files are made on is not asked of the others", newer == make.OLDEST_PI, newer)
 ok("the small update holds the program's own files", small == sorted(["LICENCES.txt", "app/extensions/approve.ts", "bin/vabrik.exe", "desk/extensions/a.mjs", "desk/vabrik.exe", "lab/qlab.py", "llmroot.py", "phone/vabrik-phone.apk", "pi/extensions/loopguard-core.ts",
    "rocm-10.0/licences/README.txt", "runtime/vc/msvcp140.dll", "voice/licences/a.txt"]), small)
-ok("and asks for what it leaves out: voices by size, libraries by name, the run-times, and Pi in this version or a newer one", needs == {"pi": [1, 10, 3], "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"],
+ok("and asks for what it leaves out: voices by size, libraries by name, the run-times, and Pi in a version it is tried with", needs == {"pi": [1, 10, 3], "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"],
    "files": {"lab/lcb/set-v1.jsonl": 8, "voice/models/model.onnx": 4, make.ORT + "lib/onnxruntime.dll": 1, "rocm-10.0/bin/hipblas.dll": 0, "rocm-10.0/bin/rocblas/library/k.dat": 0}}, needs)
 s0 = open(os.path.join(HERE, "make.py"), encoding="utf-8").read()          # (the test problems are written by stage() itself)
 left = {t[1] + "/" for t in make.TAKE if (t[1] + "/").startswith(make.HEAVY)} | {t[1] for t in make.TAKE if t[1].startswith(make.HEAVY) or t[1] in make.HEAVY_TOO}

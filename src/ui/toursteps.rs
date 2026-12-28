@@ -70,7 +70,7 @@ pub const CHAPTERS: &[Chapter] = &[
         act(Go::Fly(Fly::Model), "pick:local/practice", "Pick one", "Models on this PC and models of a company stand in one list. Pick the practice model.", |a| a.pick.next.model.as_ref().is_some_and(|m| m["id"] == json!(practice::CARD))),
         look(Go::Fly(Fly::Model), "think:*", "Effort", "How long it thinks before it answers. More takes longer and is often better."),
         act(Go::Start, "free", "Permissions", "This says what it may do without asking you. Press it.", |a| a.pick.open == Some(Fly::Free)),
-        look(Go::Fly(Fly::Free), "fly", "Three modes", "Manual asks before every change. Edits writes files by itself, Auto also runs commands."),
+        look(Go::Fly(Fly::Free), "fly", "Four modes", "Manual asks for everything. Edits writes files, Auto works alone in its folder. Auto+ never asks."),
         ready(act(Go::Start, "send", "Send", "A message is ready in the box. Press the arrow.", |a| a.tour.chat.is_some()), |a| {
             a.msg = practice::FIRST.into();
             a.tour.chat = None;
@@ -78,7 +78,7 @@ pub const CHAPTERS: &[Chapter] = &[
         act(Go::Chat, "allow:", "It asks first", "It wants to write a file. Read what it is, then press Allow.", |a| a.tour_file("garden.txt")),
         act(Go::Chat, "work", "What it did", "All its steps are folded into this line. Press it to open them.", |a| a.tour_open_steps()),
         act(Go::Chat, "room:meter", "Its memory", "How full the memory of this chat is. Press it.", |a| a.room.open),
-        look(Go::Stay, "room:panel", "What fills it", "Everything the model has in mind, by size. It sums up by itself before it is full, and you set when."),
+        look(Go::Stay, "room:panel", "What fills it", "All the model has in mind, by size. It sums up by itself before it is full. You set when, and how much at most."),
         ready(act(Go::Chat, "plus", "Files and more", "Files, plans, research and talking are behind the plus. Press it.", |a| a.pick.open == Some(Fly::Add)), |a| a.room.open = false),
         look(Go::Fly(Fly::Add), "fly", "Behind the plus", "You can also drop files anywhere on the window. Each model gets them in a form it can read."),
         ready(look(Go::Chat, "slashes", "Commands", "A / in the box lists every command. Keep typing to find one, by its name or by what it does."), |a| {
@@ -112,6 +112,7 @@ pub const CHAPTERS: &[Chapter] = &[
         act(Go::Proj(Tab::Team), "addrole", "One more", "Add a third role.", |a| a.tour_roles().len() >= 3),
         act(Go::Proj(Tab::Team), "role:2:name+role:2:job", "Your second one", "Name it and say what it does. A critic, a poet, a safety officer: anything.", |a| a.tour_named(2)),
         look(Go::Proj(Tab::Team), "role:2:name+role:2:perm:run", "What it may do", "Read, write, or run commands. Beside it: its model, its effort, and how many may work at once."),
+        look(Go::Proj(Tab::Team), "role:2:remembers", "What it remembers", "Its next task goes on where the last one ended. Switch it off for a role that judges the others."),
         act(Go::Proj(Tab::Team), "saveroster", "Save", "Press Save roles.", |a| a.tour_saved()),
     ] },
     Chapter { id: "rules", name: "House rules", about: "Notes, rules, policies and what leaves the PC", project: true, steps: &[
@@ -172,6 +173,12 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Fly(Fly::Model), "helpers", "Subagents", "New: this chat's model can hand pieces of its work to any other model. Choose which one here, or write /subagents."),
 ]), ("2026-12-27 c", &[
     look(Go::Updates, "renew", "New versions", "New: Vabrik renews itself when you open it. Here you see what is new, and can switch it off."),
+]), ("2026-12-28", &[
+    look(Go::Fly(Fly::Free), "free", "Fewer questions", "New: Auto does the everyday work in its folder by itself. It asks before it sends, publishes or deletes work."),
+    look(Go::Fly(Fly::Free), "free", "Never ask", "New: Auto+ never asks, so it can do anything on this PC. It takes two presses."),
+    look(Go::Start, "newproject", "Roles remember", "New: a role of a project keeps its conversation. Judges start fresh. There is a switch at each role."),
+    look(Go::Fly(Fly::Model), "fly", "Your subscriptions", "New: how full each one is stands beside its name. A chat tells you when one is nearly used up."),
+    look(Go::Start, "msgbox", "A chat's memory", "New: hold one chat to fewer tokens. Write /context 300k, or press the meter in the chat."),
 ])];
 
 /// a card holds two short sentences, not more

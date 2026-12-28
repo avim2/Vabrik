@@ -1,6 +1,6 @@
 [package]
 name = "vabrik-cli"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 # the program for a terminal: bin\vabrik.exe beside desk\vabrik.exe. It holds nothing of Vabrik itself and asks the running one

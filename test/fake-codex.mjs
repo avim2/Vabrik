@@ -149,6 +149,7 @@ function answer(m, p) {
   switch (m) {
     case "initialize": return { userAgent: "fake", codexHome: home, platformFamily: "windows", platformOs: "windows" };
     case "account/read": return { requiresOpenaiAuth: true, account: mark("api-key") ? { type: "apiKey" } : mark("signed-in") ? { type: "chatgpt", email: null, planType: "plus" } : null };
+    case "account/rateLimits/read": return { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 34, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400 } } };
     case "experimentalFeature/list": {
       const on = { shell_tool: true, unified_exec: true, view_image: true, multi_agent: true, plugins: true, hooks: true, code_mode_host: true, fast_mode: true };
       for (const [k, v] of Object.entries(conf)) if (k.startsWith("features.") && k.slice(9) in on) on[k.slice(9)] = v === "true";

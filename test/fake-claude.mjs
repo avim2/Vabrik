@@ -38,7 +38,7 @@ const cfgDir = process.env.CLAUDE_CONFIG_DIR || "";
 if (process.env.FAKE_CLAUDE_LOG) {
   try {
     appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, cwd: process.cwd(), configDir: cfgDir,
-      apiKey: Object.keys(process.env).some((k) => /^ANTHROPIC_|^CLAUDE_CODE_OAUTH/i.test(k)), noMds: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1", at: Date.now() }) + "\n");
+      apiKey: Object.keys(process.env).some((k) => /^ANTHROPIC_|^CLAUDE_CODE_OAUTH/i.test(k)), noMds: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1", room: [process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE].join(" "), at: Date.now() }) + "\n");
   } catch {}
 }
 
@@ -140,7 +140,25 @@ async function od(tool, args) {
 }
 const sub = (s) => s.replace(/\$SUB/g, lastSub);
 
+// a look at the plan alone (src\plans.rs): questions about the program, and no message to a model
+function look() {
+  let rest = "";
+  process.stdin.on("data", (d) => {
+    rest += d;
+    for (let i; (i = rest.indexOf("\n")) >= 0; rest = rest.slice(i + 1)) {
+      const m = JSON.parse(rest.slice(0, i)), re = (response) => out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+      if (m.type !== "control_request") { console.error("fake claude: a message without a model"); process.exit(2); }
+      if (m.request.subtype === "initialize") re({ commands: [], models: [] });
+      if (m.request.subtype === "get_usage") {
+        const f = path.join(cfgDir || ".", "fake-plan.json"), quiet = process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
+        re({ session: { total_cost_usd: 0 }, subscription_type: "max", rate_limits_available: signedIn, rate_limits: quiet || !existsSync(f) ? null : JSON.parse(readFileSync(f, "utf8")), behaviors: null });
+      }
+    }
+  });
+  process.stdin.on("end", () => process.exit(0));
+}
 async function main() {
+  if (flag("--input-format") === "stream-json" && !flag("--model")) return look();
   let prompt = await readStdin(), blocks = [];
   // --input-format stream-json: one JSON line for each message, its content in blocks (text, pictures, PDFs)
   if (flag("--input-format") === "stream-json") {
@@ -278,9 +296,12 @@ async function main() {
   out({ type: "assistant", message: { id: mid, type: "message", role: "assistant", model, content, stop_reason: "end_turn", usage: { input_tokens: 120, output_tokens: 30 } }, session_id: session, parent_tool_use_id: null });
   tot.input += 120; tot.output += 30;
   const cost = Math.round((tot.input * 3 + tot.cacheRead * 0.3 + tot.output * 15) / 1000) / 1000;
+  // (how full the plan is, as the real CLI says it with an answer)
+  const plan = path.join(cfgDir || ".", "fake-event.json");
+  if (existsSync(plan)) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(readFileSync(plan, "utf8")), uuid: randomUUID(), session_id: session });
   out({ type: "result", subtype: "success", is_error: false, result: full, session_id: session, num_turns: 1, duration_ms: 1234, total_cost_usd: cost,
     usage: { input_tokens: tot.input, cache_read_input_tokens: tot.cacheRead, cache_creation_input_tokens: 0, output_tokens: tot.output },
-    modelUsage: { [model]: { inputTokens: tot.input, outputTokens: tot.output, cacheReadInputTokens: tot.cacheRead, cacheCreationInputTokens: 0, costUSD: cost } } });
+    modelUsage: { [model]: { inputTokens: tot.input, outputTokens: tot.output, cacheReadInputTokens: tot.cacheRead, cacheCreationInputTokens: 0, costUSD: cost, contextWindow: 1000000, maxOutputTokens: 64000 } } });
 }
 main().catch((e) => {
   out({ type: "result", subtype: "error_during_execution", is_error: true, result: "fake claude crashed: " + e, session_id: session });

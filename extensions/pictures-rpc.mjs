@@ -6,7 +6,10 @@
 // Nothing else can happen here: there is no file tool, no command and no web in this file.
 //
 // A picture model does not know the chat. What it can understand of one is read here: "another one", "wide", "the same, but at
-// night", "3 pictures of ...", "1536x1024", "seed 7".
+// night", "3 pictures of ...", "1536x1024", "seed 7", "upscale it", "a harbour in 4k".
+//
+// Larger than the picture model paints: the same server then runs SeedVR2 over the picture (UPSCALE, a script of fixed text; the
+// picture goes in as bytes and comes back as bytes). Its two files lie under models\picture-parts\seedvr2.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import http from "node:http";
@@ -20,12 +23,28 @@ const NUM = { one: 1, a: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
 const shapeOf = (w) => ({ wide: "wide", wider: "wide", landscape: "wide", tall: "tall", taller: "tall", portrait: "tall", square: "square" })[w.toLowerCase()];
 const side = (n, max) => Math.round(Math.min(max, Math.max(256, n)) / STEP) * STEP;
 
-/// what a message asks for: { prompt, w, h, n, seed } or { say } when there is nothing to make. `last`: the picture before it
+// "4k", "higher resolution", "hi-res": as a whole message about the picture before, or set off at the end of a new one
+const BIG = "(?:4k|uhd|(?:a )?(?:higher|high|hi)[- ]?res(?:olution)?)";
+const UPSCALE_IT = new RegExp("^(?:(?:can|could) you )?(?:please )?(?:(?:upscale|enlarge)(?: (?:it|that|this|the (?:last )?(?:picture|image|one)))?(?: (?:to |in )?(?:4k|uhd|([234]) ?x))?" +
+  "|(?:(?:make|give|do|show|get|i want|i'd like)(?: me)? )?(?:(?:it|that|this|the same|same|the (?:last )?(?:picture|image|one)) )?(?:but )?(?:(?:in|as|at|to) )?(?:" + BIG + "|(?:a )?larger|upscaled)(?: (?:version|one|output|picture|image))?)$", "i");
+const BIG_END = new RegExp("(?:[,;] *(?:(?:in|at) )?| (?:in|at) )" + BIG + "(?: please)?[.!? ]*$", "i");
+const BIG_START = new RegExp("^((?:(?:please )?(?:make|draw|paint|create|generate|show)(?: me)? )?(?:an? |the )?)(?:4k|uhd|(?:higher|high|hi)[- ]?res(?:olution)?) (?=(?:picture|image|photo)\\b)", "i");
+/// how many times larger a w x h picture is made: enough for 4K on its long side, at most about 17 million points (4096 x 4096)
+export function factorFor(w, h, asked) {
+  return Math.min(asked || Math.ceil(3840 / Math.max(w, h)), Math.floor(Math.sqrt(17e6 / (w * h))));
+}
+
+/// what a message asks for: { prompt, w, h, n, seed, big }, { upscale, factor } for the picture before, or { say } when there is nothing to make. `last`: the picture before it
 export function plan(text, last, conf = {}) {
   const shapes = { ...SHAPES, ...conf.shapes }, max = conf.maxSide || 2048;
   let t = String(text || "").replace(/\s+/g, " ").trim(), size = null, n = 1, seed = null;
   const bare = t.replace(/^(please|now|ok|okay|and)[ ,]+/i, "").replace(/[ ,]*(please)?[.! ]*$/i, "");
-  const from = (o) => ({ prompt: last.prompt, w: last.w, h: last.h, n: 1, seed: null, ...o });
+  const from = (o) => ({ prompt: last.prompt, w: last.w, h: last.h, n: 1, seed: null, ...(last.big ? { big: true } : {}), ...o });
+  const up = bare.replace(/[?.! ]+$/, "").replace(/[ ,]*please$/i, "").match(UPSCALE_IT);
+  if (up) {
+    if (!last?.files?.length) return { say: "There is no picture in this chat yet. Write what you want to see, with \"in 4k\" at the end for a large one." };
+    return { upscale: true, factor: +up[1] || null };
+  }
   // about the picture before this one
   let m = bare.match(/^(?:(?:make|try|show|give|do)(?: me)? )?(?:it |that |this )?(?:again|(?:(one|two|three|four|\d) )?(?:another|more|others?)(?: ones?| pictures?| tries| try)?|(?:an)?other one|a new try|retry|repeat)$/i);
   if (m) {
@@ -42,16 +61,20 @@ export function plan(text, last, conf = {}) {
   // "make it snowy", "but at night", "now with a dog": the picture before it, changed ("now a red car" is a new one)
   m = t.match(/^(?:(?:please |now |and |then )*make (?:it|this|that|the picture)(?: look)?|but|(?:and |now )*(?:and|now)(?= (?:with|in|at|as|on|from|under) ))[ ,:]+(.+?)(?:,? please)?[.! ]*$/i);
   if (m && last && m[1].length > 1) return from({ prompt: last.prompt.replace(/[ ,.;]+$/, "") + ", " + m[1], seed: last.seed });
-  // a new one: what is said about its form comes off, the rest goes to the model word for word
+  // a new one: what is said about its form and size comes off, the rest goes to the model word for word
+  let big = false;
+  const large = () => { t = t.replace(BIG_END, () => { big = true; return ""; }).replace(BIG_START, (_, a) => { big = true; return a; }); };
+  large();
   t = t.replace(/[ ,;(]*\bseed[ :=]*(\d{1,9})\b\)?/i, (_, s) => { seed = +s; return ""; });
   t = t.replace(/[ ,;(]*\b(\d{3,4}) ?[x\u00d7] ?(\d{3,4})\b(?: ?(?:px|pixels?))?\)?/i, (_, w, h) => { size = [side(+w, max), side(+h, max)]; return ""; });
   t = t.replace(/^(?:make |draw |paint |create |generate |show )?(?:me )?(two|three|four|five|six|[2-9]) (?:different )?(?:pictures?|images?|photos?|versions?|drawings?|variants?|tries) (?:of |with |showing )?/i, (_, k) => { n = Math.min(MOST, NUM[k.toLowerCase()] || +k); return ""; });
   t = t.replace(/^(?:please )?(?:make|draw|paint|create|generate|show)(?: me)? (?:an? |the )?(?:(wide|tall|square|landscape|portrait) )?(?:picture|image)(?: of| showing| with)? /i, (_, s) => { if (s) size ||= shapes[shapeOf(s)]; return ""; });
   t = t.replace(/[,;.] *(?:in )?(wide|landscape|tall|portrait|square)(?: format| picture| image)?[.! ]*$/i, (_, s) => { size ||= shapes[shapeOf(s)]; return ""; });
+  large(); // "a cat in 4k, wide"
   t = t.trim().replace(/^[,;: ]+/, "");
-  if (!t) return last ? from({ w: size?.[0] || last.w, h: size?.[1] || last.h, n, seed }) : { say: "Write what you want to see." };
+  if (!t) return last ? from({ w: size?.[0] || last.w, h: size?.[1] || last.h, n, seed, ...(big ? { big } : {}) }) : { say: "Write what you want to see." };
   const [w, h] = size || shapes.square;
-  return { prompt: t, w, h, n, seed };
+  return { prompt: t, w, h, n, seed, ...(big ? { big } : {}) };
 }
 /// a file name from the first words of what was asked for
 export function nameOf(prompt) {
@@ -59,6 +82,43 @@ export function nameOf(prompt) {
   return !w || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(w) ? "picture" : w;
 }
 const took = (ms) => (ms < 1500 ? "1 second" : ms < 90000 ? Math.round(ms / 1000) + " seconds" : Math.round(ms / 6000) / 10 + " minutes");
+
+// SeedVR2 3B, one step, the VAE in tiles (from stable-diffusion.cpp's dgl-templates/seedvr2). Its paths are read from the
+// server's folder, the main one.
+const UPSCALE = (factor) => `
+fn upscale_window(frames, dit, vae, embedding, rng) {
+    shape = tensor::shape(frames)
+    width = shape[1] * ${factor}
+    height = shape[2] * ${factor}
+    count = shape[3]
+    aligned_width = math::ceil_div(width, 16) * 16
+    aligned_height = math::ceil_div(height, 16) * 16
+    planar = tensor::permute(tensor::cast(frames, "f32"), axes = [1, 2, 3, 0])
+    scaled = tensor::clamp(tensor::interpolate(tensor::div(planar, 255.0), [width, height], mode = "bicubic"), min = 0, max = 1)
+    padded = tensor::pad(scaled, [0, aligned_width - width, 0, aligned_height - height])
+    pixels = tensor::reshape(padded, [aligned_width, aligned_height, count, 3, 1])
+    tiles = tiling(tile_size_w = 768, tile_size_h = 768, target_overlap = 0.25)
+    condition_latent = vae_to_dit_latents(vae, vae_encode(vae, pixels, rng = rng, posterior = "mode", tiling = tiles))
+    encoded_shape = tensor::shape(condition_latent)
+    mask = tensor::full([encoded_shape[0], encoded_shape[1], encoded_shape[2], 1, encoded_shape[4]], 1)
+    condition = { crossattn = embedding, concat = tensor::concat([condition_latent, mask], axis = 3) }
+    noise = tensor::randn_like(condition_latent, rng = rng)
+    latent = sample(noise, tensor::vector([1.0, 0.0]), predict = predictor(dit, condition), method = "euler", rng = rng)
+    decoded = vae_decode(vae, dit_to_vae_latents(vae, latent), dtype = "f32", tiling = tiles)
+    cropped = tensor::crop(decoded, axes = [0, 1, 2], start = [0, 0, 0], size = [width, height, count])
+    flat = tensor::reshape(cropped, [width, height, count, 3])
+    return tensor::cast(tensor::mul(tensor::permute(flat, axes = [3, 0, 1, 2]), 255.0), "u8")
+}
+
+fn main(picture) {
+    dit = load_dit("models/picture-parts/seedvr2/seedvr2_3b_int8_convrot.safetensors")
+    vae = load_vae("models/picture-parts/seedvr2/seedvr2_ema_vae_fp16.safetensors")
+    rng = make_rng("cuda", seed = 42)
+    frames = tensor::unsqueeze(image::decode(picture, channels = 3), axis = 3)
+    output = upscale_window(frames, dit, vae, seedvr2::positive_embedding(dit), rng)
+    return {png = image::encode(output[:, :, :, 0], format = "png")}
+}
+`;
 
 function main() {
   const conf = JSON.parse(process.env.OD_PICTURES_CONF || "{}");
@@ -109,9 +169,9 @@ function main() {
   });
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
   let job = null, aborted = false;
-  async function paint(p, seed, told) {
-    const guidance = { txt_cfg: conf.cfg ?? 1, ...(conf.distilled != null ? { distilled_guidance: conf.distilled } : {}) };
-    const j = await call("POST", "/sdcpp/v1/img_gen", { prompt: p.prompt, negative_prompt: conf.negative || "", width: p.w, height: p.h, seed, batch_count: 1, output_format: "png", embed_image_metadata: false, sample_params: { sample_steps: conf.steps || 8, guidance, ...(conf.sampler ? { sample_method: conf.sampler } : {}) } });
+  /// sends a job and waits for it: the PNG that `pick` finds in its result, or null when it was stopped
+  async function follow(at, body, pick, told) {
+    const j = await call("POST", at, body);
     job = j.id;
     if (aborted) await call("POST", "/sdcpp/v1/jobs/" + job + "/cancel").catch(() => {});
     try {
@@ -119,7 +179,7 @@ function main() {
         await wait(conf.poll || 300);
         let s; try { s = await call("GET", "/sdcpp/v1/jobs/" + job); bad = 0; } catch (e) { if (++bad > 5) throw e; continue; }
         if (s.status === "completed") {
-          const b = Buffer.from(String(s.result?.images?.[0]?.b64_json || ""), "base64");
+          const b = Buffer.from(String(pick(s.result) || ""), "base64");
           if (b.length < 100 || b.readUInt32BE(0) !== 0x89504e47) throw new Error("the picture server sent no picture");
           return b;
         }
@@ -129,12 +189,44 @@ function main() {
       }
     } finally { job = null; }
   }
+  function paint(p, seed, told) {
+    const guidance = { txt_cfg: conf.cfg ?? 1, ...(conf.distilled != null ? { distilled_guidance: conf.distilled } : {}) };
+    return follow("/sdcpp/v1/img_gen", { prompt: p.prompt, negative_prompt: conf.negative || "", width: p.w, height: p.h, seed, batch_count: 1, output_format: "png", embed_image_metadata: false, sample_params: { sample_steps: conf.steps || 8, guidance, ...(conf.sampler ? { sample_method: conf.sampler } : {}) } }, (r) => r?.images?.[0]?.b64_json, told);
+  }
+  const enlarge = (png, factor, told) => follow("/sdcpp/v1/dgl/jobs", { source: UPSCALE(factor), inputs: { picture: { type: "bytes", value: png.toString("base64") } } }, (r) => r?.media?.[0]?.b64_json, told);
+  /// the pictures of `files` (under the chat's folder) made larger, one tool step: { made, bad }
+  async function larger(files, prompt, w, h, factor) {
+    const size = w * factor + " x " + h * factor, id = "big_" + randomBytes(6).toString("hex"), args = { words: prompt, size, ...(files.length > 1 ? { pictures: files.length } : {}) };
+    out({ type: "message_start", message: { role: "assistant", content: [], timestamp: Date.now() } });
+    const tc = { type: "toolCall", id, name: "paint", arguments: args };
+    out({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: tc } });
+    const a = assistant([tc], "toolUse"); keep(a); out({ type: "message_end", message: a });
+    out({ type: "tool_execution_start", toolCallId: id, toolName: "paint", args });
+    const made = []; let bad = "", was = "";
+    for (let i = 0; i < files.length && !aborted; i++) {
+      const tell = () => {
+        const w = (files.length > 1 ? "picture " + (i + 1) + " of " + files.length + ", " : "") + "making it larger, about a minute";
+        if (w !== was) out({ type: "tool_execution_update", toolCallId: id, toolName: "paint", args, partialResult: { content: [{ type: "text", text: (was = w) }] } });
+      };
+      try {
+        tell();
+        // only a picture of this chat's own folder "pictures" is read
+        const from = path.join(conf.cwd, "pictures", path.win32.basename(files[i]));
+        const b = await enlarge(readFileSync(from), factor, tell);
+        if (!b) break;
+        const f = place(prompt, " " + size); writeFileSync(f.full, b, { flag: "wx" }); made.push(f.rel);
+      } catch (e) { bad = String(e?.message || e); break; }
+    }
+    const r = { role: "toolResult", toolCallId: id, toolName: "paint", content: [{ type: "text", text: made.length ? made.join("\n") : aborted ? "Stopped." : bad || "No picture." }], isError: !made.length, timestamp: Date.now() };
+    keep(r); out({ type: "tool_execution_end", toolCallId: id, toolName: "paint", result: { content: r.content }, isError: r.isError });
+    return { made, bad, size };
+  }
   /// a free place under the chat's folder. The folder has to be the one it looks like: a link that leads elsewhere is not followed
-  function place(prompt) {
+  function place(prompt, more = "") {
     const dir = path.join(conf.cwd, "pictures"); mkdirSync(dir, { recursive: true });
     if (path.relative(realpathSync(conf.cwd), realpathSync(dir)).toLowerCase() !== "pictures") throw new Error("the folder \"pictures\" in this chat's folder leads somewhere else");
     const base = nameOf(prompt);
-    for (let i = 1; ; i++) { const n = base + (i > 1 ? " " + i : "") + ".png"; if (!existsSync(path.join(dir, n))) return { rel: "pictures\\" + n, full: path.join(dir, n) }; }
+    for (let i = 1; ; i++) { const n = base + more + (i > 1 ? " " + i : "") + ".png"; if (!existsSync(path.join(dir, n))) return { rel: "pictures\\" + n, full: path.join(dir, n) }; }
   }
 
   // -------------------------------------------------------------- one message
@@ -150,6 +242,14 @@ function main() {
     out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
     const p = plan(text, last, conf);
     if (p.say) return say(p.say);
+    if (p.upscale) {
+      const factor = factorFor(last.w, last.h, p.factor);
+      if (factor < 2) return say("The last picture, " + last.w + " x " + last.h + ", is already as large as this PC makes them.");
+      const t1 = Date.now(), r = await larger(last.files, last.prompt, last.w, last.h, factor);
+      if (r.made.length) say("Made larger, " + r.size + ", in " + took(Date.now() - t1) + ": " + r.made.map((f) => "`" + f + "`").join(", ") + (r.bad ? "\n\nThe next one failed: " + r.bad : ""), "stop", { picture: last });
+      else if (!aborted) say("", "error", { errorMessage: "Not made larger: " + (r.bad || "the picture server sent none") });
+      return;
+    }
     const id = "pic_" + randomBytes(6).toString("hex"), args = { words: p.prompt, size: p.w + " x " + p.h, ...(p.n > 1 ? { pictures: p.n } : {}) };
     out({ type: "message_start", message: { role: "assistant", content: [], timestamp: Date.now() } });
     const tc = { type: "toolCall", id, name: "paint", arguments: args };
@@ -174,9 +274,15 @@ function main() {
     const r = { role: "toolResult", toolCallId: id, toolName: "paint", content: [{ type: "text", text: done.length ? done.map((d) => d.file + ", seed " + d.seed).join("\n") : aborted ? "Stopped." : bad || "No picture." }], isError: !done.length, timestamp: Date.now() };
     keep(r); out({ type: "tool_execution_end", toolCallId: id, toolName: "paint", result: { content: r.content }, isError: r.isError });
     if (done.length) {
-      last = { prompt: p.prompt, w: p.w, h: p.h, seed: done.at(-1).seed };
-      const names = done.map((d) => "`" + d.file + "`");
-      say((done.length > 1 ? done.length + " pictures" : "Your picture") + ", " + p.w + " x " + p.h + ", made in " + took(ms) + ": " + names.join(", ") + (bad ? "\n\nThe next one failed: " + bad : ""), "stop", { picture: { ...last, files: done.map((d) => d.file) } });
+      last = { prompt: p.prompt, w: p.w, h: p.h, seed: done.at(-1).seed, files: done.map((d) => d.file), ...(p.big ? { big: true } : {}) };
+      let names = done.map((d) => "`" + d.file + "`"), size = p.w + " x " + p.h, more = bad ? "\n\nThe next one failed: " + bad : "";
+      const factor = p.big && !aborted ? factorFor(p.w, p.h) : 1;
+      if (factor > 1) {
+        const r = await larger(last.files, p.prompt, p.w, p.h, factor);
+        if (r.made.length) { names = r.made.map((f) => "`" + f + "`"); size = r.size; more += "\n\nThe " + p.w + " x " + p.h + " original is beside it."; }
+        if (r.bad) more += "\n\nNot made larger: " + r.bad;
+      }
+      say((done.length > 1 ? done.length + " pictures" : "Your picture") + ", " + size + ", made in " + took(Date.now() - t0) + ": " + names.join(", ") + more, "stop", { picture: last });
     } else if (!aborted) say("", "error", { errorMessage: "No picture: " + (bad || "the picture server sent none") });
   }
 

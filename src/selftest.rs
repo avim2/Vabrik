@@ -745,7 +745,7 @@ fn e2e(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path, pids: &mut
 
     // settings
     let sv = be.set_settings(Some("allow-all"), Some(false));
-    t.check("no allow-all mode: unknown value becomes ask", sv["approvalMode"] == json!("ask") && sv["guardEnabled"] == json!(false), sv.to_string());
+    t.check("a mode nobody knows becomes ask", sv["approvalMode"] == json!("ask") && sv["guardEnabled"] == json!(false), sv.to_string());
     let g = read_json(&cfg.state_dir.join("guard.json")).unwrap_or(json!({}));
     t.check("settings keep the card budget in guard.json", g["limits"]["budgetChars"] == json!(40000), g.to_string());
     be.set_settings(Some("ask"), Some(true));

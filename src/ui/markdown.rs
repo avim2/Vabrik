@@ -82,6 +82,7 @@ pub fn code_job(lang: &str, code: &str, size: f32, words: &[Vec<char>]) -> Layou
             Some(Ink::Text) => (mono(size), CODE_TEXT()),
             Some(Ink::Number) => (mono(size), CODE_NUM()),
             Some(Ink::Note) => (mono_note(size), MUTED()),
+            Some(Ink::Place) => (mono(size), MUTED()),
             None => (mono(size), PRE_TEXT()),
         };
         let f = TextFormat { font_id, color, line_height: line, ..Default::default() };

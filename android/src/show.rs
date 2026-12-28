@@ -440,14 +440,36 @@ const SCENES: &[Scene] = &[
     ("context", |a| {
         a.go(Screen::Set("room:s-1".into(), "".into()));
         a.answer_as("setp:room:s-1|", json!({"title": "Context", "items": [
-            {"k": "card", "items": [{"k": "line", "t": "In use", "end": "38%", "say": "76,300 of 200,000 tokens"}, {"k": "line", "t": "What it read", "end": "21%", "say": ""},
+            {"k": "card", "items": [{"k": "line", "t": "In use", "end": "38%", "say": "114,300 of 300,000 tokens"}, {"k": "line", "t": "What it read", "end": "21%", "say": ""},
                 {"k": "line", "t": "Instructions and tools", "end": "9%", "say": ""}, {"k": "line", "t": "Your messages", "end": "2%", "say": ""}, {"k": "line", "t": "Free", "end": "62%", "say": ""}]},
             {"k": "switch", "key": "auto", "t": "Make room by itself", "say": "Older messages are summed up before the context is full. For all chats.", "on": true},
             {"k": "pick", "key": "at", "t": "When", "say": "", "value": 80, "options": [{"v": 70, "t": "at 70%", "say": ""}, {"v": 80, "t": "at 80%", "say": ""}]},
             {"k": "do", "key": "now", "t": "Compact now"},
+            {"k": "pick", "key": "cap", "t": "This chat holds at most", "say": "For any other number write /context 150k in the chat.", "value": 300_000, "options": [{"v": 0, "t": "All 1M", "say": ""}, {"v": 500_000, "t": "500k", "say": ""}, {"v": 300_000, "t": "300k", "say": ""}, {"v": 200_000, "t": "200k", "say": ""}]},
             {"k": "switch", "key": "aside", "t": "Answer my messages at once", "say": "While a model works, the same one gives a short answer beside its work. For all chats.", "on": true}]}));
     }),
+    ("usage", |a| {
+        a.go(Screen::Set("usage:s-1".into(), "".into()));
+        a.answer_as("setp:usage:s-1|", json!({"title": "Usage", "items": [
+            {"k": "note", "t": "This chat so far: 6 model turns, 412,000 tokens read, 380,000 of them remembered from before, 9,100 written."},
+            {"k": "head", "t": "Claude"},
+            {"k": "card", "items": [{"k": "line", "t": "This week", "end": "61% used", "say": "Starts again Thursday 10:00"}, {"k": "line", "t": "5 hours", "end": "12% used", "say": "Starts again at 14:30"}]},
+            {"k": "head", "t": "Gemini"},
+            {"k": "card", "items": [{"k": "line", "t": "This week, Gemini", "end": "8% used", "say": "Starts again Monday 09:15"}]}]}));
+    }),
+    // what a search found has the colours of the files it was found in
+    ("chat-found", |a| {
+        a.go(Screen::Session("s-9".into()));
+        a.answer_as("transcript:s-9", json!({"sid": "s-9", "title": "Where the photos are read", "seq": 4, "total": 4, "streaming": false, "model": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "thinking": "xhigh", "levels": ["low", "xhigh"], "auto": false, "free": "auto", "history": [
+            {"role": "user", "text": "Where are the photos read?"},
+            {"role": "assistant", "by": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "blocks": [{"type": "toolCall", "id": "g1", "name": "grep", "args": {"pattern": "readPhotos"}}]},
+            {"role": "toolResult", "id": "g1", "name": "grep", "text": "src/photos.ts:12:export async function readPhotos(dir: string) {\nsrc/photos.ts:18:  // newest first\nsrc/page.ts:4:import { readPhotos } from \"./photos\";\nsrc/page.ts:31:  const all = await readPhotos(\"photos\");\nstyle.css:7:.photo { border-radius: 12px; }"},
+            {"role": "assistant", "by": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "blocks": [{"type": "text", "text": "In `src/photos.ts`, line 12. The page calls it in line 31."}]}]}));
+        a.open.extend(["s-9/1".to_string(), "s-9/1/0".to_string()]);
+        a.to_end = true;
+    }),
     ("max", |a| {
+        a.open.clear();
         a.max = true;
         a.go(Screen::Set("max".into(), "".into()));
         a.answer_as("setp:max|", json!({"title": "Max mode", "items": [
@@ -528,7 +550,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["ask", "subagents", "save", "free", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
+        let can = ["ask", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));

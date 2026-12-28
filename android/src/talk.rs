@@ -4,6 +4,11 @@ use crate::flow::Flow;
 use crate::steps::{self, Did};
 use serde_json::{json, Value};
 
+/// how much a chat may do without asking, as this app calls it. (The PC says it in two words: a phone from before reads Auto+ as Auto)
+pub fn free_word(v: &Value) -> String {
+    if v["plus"] == json!(true) { "auto+".into() } else { v["free"].as_str().unwrap_or("").to_string() }
+}
+
 /// a file of a message
 #[derive(Clone, Debug, PartialEq)]
 pub struct Att {
@@ -65,9 +70,10 @@ pub struct Talk {
     pub model: Option<Model>,
     pub thinking: String,
     pub levels: Vec<String>,
-    /// how much it may do without asking (compose.rs FREE), and why it cannot have Auto
+    /// how much it may do without asking (compose.rs FREE), and why it cannot have Auto or Auto+
     pub free: String,
     pub no_auto: Option<String>,
+    pub no_plus: Option<String>,
     pub project: Option<String>,
     pub project_name: String,
     pub waiting: Option<Waiting>,
@@ -183,9 +189,10 @@ impl Talk {
         if let Some(l) = v["levels"].as_array() {
             self.levels = l.iter().filter_map(|x| x.as_str().map(String::from)).collect();
         }
-        if let Some(x) = v["free"].as_str() {
-            self.free = x.into();
+        if v["free"].is_string() {
+            self.free = free_word(v);
             self.no_auto = v["noAuto"].as_str().map(String::from);
+            self.no_plus = v["noPlus"].as_str().map(String::from);
         } else if let Some(x) = v["auto"].as_bool() {
             // (a Vabrik from before)
             self.free = if x { "edits" } else { "manual" }.into();

@@ -1021,6 +1021,29 @@ fn commands(t: &mut T, a: &Backend, s: &PhoneSession, hidden: &str) {
         v.as_ref().is_ok_and(|v| v["title"] == json!("Context") && v.to_string().contains("In use")) && at.is_ok() && odd.is_err() && off.is_ok() && r.at == 60 && !r.auto && theirs.iter().all(|r| r.is_err()),
         format!("{:?} {:?} {:?} {:?} {} {} {:?}", v, at.err(), odd.is_err(), off.err(), r.at, r.auto, theirs.iter().map(|r| r.is_err()).collect::<Vec<_>>()),
     );
+    // the most a chat may hold, and how full the subscriptions are
+    let window = || a.context_view(&sid).unwrap_or_default()["window"].clone();
+    let whole = window();
+    let (cap, much, typed) = (set("cap", json!(200_000)), set("cap", json!(9_000_000)), cmd("/context 150k"));
+    let held = window();
+    let off = set("cap", json!(0));
+    t.check(
+        "phone context: one chat can be held to less there and with /context, never to more than its model takes",
+        whole == json!(1_000_000) && cap.is_ok() && much.is_err() && typed.is_ok() && held == json!(150_000) && off.is_ok() && window() == whole,
+        format!("{} {:?} {:?} {:?} {} {:?}", whole, cap.err(), much, typed, held, off.err()),
+    );
+    let _ = crate::store::write_json(&a.cfg.claude_config.join("fake-plan.json"), &json!({"limits": [{"kind": "weekly_all", "group": "weekly", "percent": 61, "resets_at": "2030-01-01T10:00:00Z", "scope": null}]}));
+    a.plans_look(0);
+    let go = cmd("/usage").unwrap_or_default();
+    let u = s.call("set_page", json!({"page": format!("usage:{}", sid)}), 20000).unwrap_or_default().to_string();
+    let root = s.call("set_page", json!({"page": "usage"}), 20000).unwrap_or_default().to_string();
+    let other = s.call("set_page", json!({"page": format!("usage:{}", hidden)}), 20000).unwrap_or_default().to_string();
+    let _ = std::fs::remove_file(a.cfg.claude_config.join("fake-plan.json"));
+    t.check(
+        "phone usage: the subscriptions have a page, with the chat's own part when it is asked there, and nothing of a chat this device cannot see",
+        go["page"] == json!(format!("usage:{}", sid)) && u.contains("This chat so far") && u.contains("61% used") && root.contains("61% used") && !root.contains("This chat so far") && !other.contains("This chat so far"),
+        format!("{} | {} | {}", go, u, other),
+    );
     // beside the work
     let _ = a.aside_set(true);
     let _ = s.call("send", json!({"sid": sid, "text": "Long one\n@sleep 5000\n@say WORK"}), 20000);

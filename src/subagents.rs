@@ -137,7 +137,7 @@ impl Shared {
             .iter()
             .map(|t| {
                 let spec = SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
-                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone() };
+                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone(), fresh: true };
                 let me = self.clone();
                 std::thread::spawn(move || me.run_sub(spec))
             })

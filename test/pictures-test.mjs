@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, mkdirSync, symlinkSync } from "node:fs";
 import os from "node:os"; import path from "node:path"; import readline from "node:readline"; import { fileURLToPath } from "node:url";
-import { plan, nameOf } from "../extensions/pictures-rpc.mjs";
+import { plan, nameOf, factorFor } from "../extensions/pictures-rpc.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url)), T = mkdtempSync(path.join(os.tmpdir(), "od-pictures-")); let bad = 0, n = 0;
 const ok = (w, c, x) => { n++; if (!c) { bad++; console.log("FAIL " + w, JSON.stringify(x)?.slice(0, 600)); } else console.log("ok   " + w); };
 const is = (w, a, b) => ok(w, JSON.stringify(a) === JSON.stringify(b), { got: a, want: b });
@@ -21,6 +21,15 @@ for (const t of ["now a red car", "butterflies on a flower", "make italian pasta
 is("the same with a change keeps the seed", p("the same, but at night", L), ["a red fox in snow, at night", 1024, 1024, 1, 7]); is("same with", p("same with a blue scarf", L), ["a red fox in snow, with a blue scarf", 1024, 1024, 1, 7]);
 is("again without a picture", p("again"), "say"); is("nothing", p("  "), "say"); is("new words are a new picture", p("a blue whale", L), ["a blue whale", 1024, 1024, 1, null]);
 is("a name", nameOf("A red fox, asleep in fresh snow: morning light, photo"), "a red fox asleep in fresh snow"); is("no way out of the folder", nameOf("..\\..\\x/../y"), "x y"); is("no name of a device", nameOf("CON"), "picture"); is("only signs", nameOf("???"), "picture"); is("another alphabet", nameOf("красная лиса"), "красная лиса");
+// larger
+const U = { ...L, files: ["pictures\\a red fox in snow.png"] };
+for (const t of ["upscale", "upscale it", "Upscale the last picture to 4k", "enlarge it", "make it 4k", "Can you make it 4k?", "in 4k please", "4k", "higher resolution", "make it higher resolution", "a higher resolution version please", "the same but in 4k", "i want it in hi-res", "make it larger"]) is("the picture before, larger: " + t, plan(t, U), { upscale: true, factor: null });
+is("a factor", plan("upscale it 2x", U), { upscale: true, factor: 2 }); is("nothing to make larger", p("make it 4k"), "say");
+const b = (t, l) => { const r = plan(t, l); return [r.prompt, r.w, r.h, !!r.big]; };
+is("a new one in 4k", b("a harbour at dawn in 4k", U), ["a harbour at dawn", 1024, 1024, true]); is("4k and wide", b("a cat, wide, 4k"), ["a cat", 1344, 768, true]); is("wide after 4k", b("a cat in 4k, wide"), ["a cat", 1344, 768, true]);
+is("a 4k picture of", b("make me a 4k picture of a boat"), ["a boat", 1024, 1024, true]); is("high resolution at the end", b("a map, high resolution"), ["a map", 1024, 1024, true]);
+for (const t of ["a 4k monitor on a desk", "a tv that says 4k", "upscale restaurant interior", "a larger dog"]) is("words about something else: " + t, b(t), [t, 1024, 1024, false]);
+is("another one stays large", plan("again", { ...U, big: true }).big, true); is("how much larger", [factorFor(1024, 1024), factorFor(1344, 768), factorFor(768, 1344), factorFor(2048, 2048), factorFor(1024, 1024, 4), factorFor(2048, 2048, 4)], [4, 3, 3, 2, 4, 2]);
 // the adapter
 const keyFile = path.join(T, "key"), log = path.join(T, "log"), cwd = path.join(T, "chat"); writeFileSync(keyFile, "k-" + "1".repeat(20)); mkdirSync(cwd);
 const srv = spawn(process.execPath, [path.join(HERE, "fake-pictures.mjs"), "--listen-port", "0", "--api-key-file", keyFile], { env: { ...process.env, FAKE_PICTURES_LOG: log } });
@@ -48,6 +57,11 @@ try {
   ok("Stop ends the work at the server and what waited", e.aborted === true && reqs().at(-1).cancel && !readdirSync(path.join(cwd, "pictures")).some((x) => /river|later/.test(x)), [e, reqs().at(-1)]);
   await a.send("abort"); r = await a.ask("a green hill"); ok("after Stop it works again", existsSync(path.join(cwd, "pictures", "a green hill.png")), text(r.ev)); a.c.stdin.end();
   const b = child({ sessionFile: s0.sessionFile }); r = (await b.send("get_messages")).data.messages; ok("an opened chat has all it had", r.filter((m) => m.role === "user").length === 7 && r.every((m) => !JSON.stringify(m).includes("iVBOR")), r.length); await b.ask("again"); ok("and knows its last picture", reqs().at(-1).prompt === "a green hill", reqs().at(-1)); b.c.stdin.end();
+  // larger
+  const big = child({ cwd }); await big.ask("a small boat, wide"); r = await big.ask("make it 4k"); const bf = path.join(cwd, "pictures", "a small boat 4032 x 2304.png");
+  ok("the picture before is made larger", existsSync(bf) && readFileSync(bf).readUInt32BE(16) === 4032 && text(r.ev).startsWith("Made larger, 4032 x 2304") && reqs().at(-1).upscale === 3, [text(r.ev), reqs().at(-1)]);
+  await big.ask("again"); ok("and the next one is the small one again", reqs().at(-1).prompt === "a small boat", reqs().at(-1));
+  r = await big.ask("a pier in 4k"); ok("asked for in 4k: painted, then made larger", existsSync(path.join(cwd, "pictures", "a pier.png")) && existsSync(path.join(cwd, "pictures", "a pier 4096 x 4096.png")) && text(r.ev).includes("4096 x 4096") && text(r.ev).includes("original is beside it"), text(r.ev)); big.c.stdin.end();
   // the folder is what it looks like
   const c2 = path.join(T, "linked"), far = path.join(T, "far"); mkdirSync(c2); mkdirSync(far); symlinkSync(far, path.join(c2, "pictures"), "junction"); const d = child({ cwd: c2 }); r = await d.ask("a boat"); ok("a folder that leads elsewhere is not written to", !readdirSync(far).length && r.ev.some((x) => /leads somewhere else/.test(x.message?.errorMessage || "")), readdirSync(far)); d.c.stdin.end();
   writeFileSync(keyFile, "other"); const w = child({ sessionFile: undefined }); r = await w.ask("a boat at sea"); ok("without the right key there is nothing", r.ev.some((x) => /Invalid API Key/.test(x.message?.errorMessage || "")), r.ev.at(-2)); w.c.stdin.end();

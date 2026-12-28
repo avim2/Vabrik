@@ -18,6 +18,10 @@ pub struct RoomUi {
     asked: bool,
     /// what the owner wants to stay in it
     words: String,
+    /// a cap of their own, as they write it
+    cap: String,
+    /// why the last one was not taken
+    cap_why: String,
 }
 
 impl App {
@@ -54,6 +58,7 @@ impl App {
             self.room.sid = sid.clone();
             self.room.view = None;
             self.room.due = true;
+            self.room.cap_why.clear();
         }
         if self.room.due && !self.room.asked {
             (self.room.due, self.room.asked) = (false, true);
@@ -222,6 +227,7 @@ impl App {
         }
         ui.add_space(GAP);
         self.room_now(ui);
+        self.room_cap(ui, v);
         ui.add_space(PAD);
         eyebrow(ui, "While it works");
         let on = v["aside"] == json!(true);
@@ -233,6 +239,67 @@ impl App {
         muted(ui, if on { "What you write while it works gets a short answer beside the work. Each one reads part of the chat again, so it uses a few thousand tokens." } else { "What you write waits until the work is done. /btw still asks at once." }, 12.0);
         if let Some((auto, at)) = set {
             self.op(Op::RoomSet, move |be| be.context_set(auto, at));
+        }
+    }
+    /// the most this chat may hold
+    fn room_cap(&mut self, ui: &mut egui::Ui, v: &Value) {
+        if v["canCap"] != json!(true) {
+            return;
+        }
+        let (full, cap) = (v["full"].as_u64().unwrap_or(0), v["cap"].as_u64());
+        ui.add_space(PAD);
+        eyebrow(ui, "This chat holds at most");
+        let mut l: Vec<u64> = v["steps"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        l.push(full);
+        let mut set: Option<Option<u64>> = None;
+        ui.horizontal_wrapped(|ui| {
+            (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (TIGHT, GAP);
+            for n in l {
+                let on = cap.unwrap_or(full) == n;
+                let t = if n == full { format!("All {}", crate::context::short_of(n)) } else { crate::context::short_of(n) };
+                let b = egui::Button::new(RichText::new(t).font(din(12.5)).color(if on { INK() } else { TEXT() })).min_size(vec2(0.0, 26.0));
+                let r = ui.add(if on { b.fill(PAPER()).stroke(Stroke::NONE) } else { b });
+                probe(&format!("room:cap:{}", if n == full { 0 } else { n }), &r);
+                if r.clicked() {
+                    set = Some((n != full).then_some(n));
+                }
+            }
+        });
+        let e = ui.add(egui::TextEdit::singleline(&mut self.room.cap).hint_text("Another number, like 150k").desired_width(200.0).font(sans(13.0)));
+        probe("room:cap:own", &e);
+        if e.changed() {
+            self.room.cap_why.clear();
+        }
+        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.room.cap.trim().is_empty() {
+            match crate::context::tokens_of(&self.room.cap) {
+                Some(n) => {
+                    set = Some(Some(n));
+                    self.room.cap.clear();
+                }
+                None => self.room.cap_why = "Write a number of tokens, like 150k.".into(),
+            }
+        }
+        if !self.room.cap_why.is_empty() {
+            ui.label(RichText::new(&self.room.cap_why).font(sans(12.0)).color(WARN()));
+        }
+        let own = cap.filter(|n| !v["steps"].as_array().is_some_and(|a| a.contains(&json!(n))));
+        muted(ui, match (own, str_of(v, "maker")) {
+            (Some(n), _) => format!("Now {} tokens. Older messages are summed up before that.", group(n)),
+            (None, "local") => "Its setup on this PC allows no more. Less is quicker. Only for this chat.".to_string(),
+            _ => "Less uses less of what you pay for: all of it is read with every message. Only for this chat.".to_string(),
+        }, 12.0);
+        if let (Some(n), Some(sid)) = (set, self.cur_session()) {
+            self.room.cap_why.clear();
+            self.op(Op::RoomCap { sid: sid.clone() }, move |be| be.context_cap(&sid, n));
+        }
+    }
+    /// a cap was set, or was more than the model holds: the panel says so where it was written
+    pub(super) fn on_room_cap(&mut self, sid: &str, r: Result<Value, String>) {
+        self.room.due = true;
+        if let Err(e) = r {
+            if self.room.sid == sid {
+                self.room.cap_why = e;
+            }
         }
     }
     /// "Compact now", with what must stay in it
@@ -255,7 +322,7 @@ impl App {
         });
     }
 }
-fn full_colour(share: f32) -> Color32 {
+pub(super) fn full_colour(share: f32) -> Color32 {
     if share > 0.9 {
         BAD()
     } else if share > 0.7 {

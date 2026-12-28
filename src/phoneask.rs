@@ -5,7 +5,7 @@
 // mode) says so instead of doing half of it.
 use crate::core::Shared;
 use crate::phonefiles::Who;
-use crate::phoneset::{act, card, gb_of, line, note, on, pick, sw, warn};
+use crate::phoneset::{head, act, card, gb_of, line, note, on, pick, sw, warn};
 use crate::projects::one_line;
 use crate::util::*;
 use serde_json::{json, Value};
@@ -32,9 +32,16 @@ impl Shared {
     pub(crate) fn phone_command(self: &Arc<Self>, who: &Who, sid: Option<&str>, pid: Option<&str>, text: &str) -> Result<Value, String> {
         // (nor do the words of such a folder's command files go to the phone, when one is typed without having been offered)
         let of_folder = || crate::commands::read(text).is_some_and(|(n, _)| self.commands(sid, pid)["list"].as_array().is_some_and(|l| l.iter().any(|c| c["from"] == json!("project") && c["name"] == json!(n))));
-        let r = if self.folder_stays(sid, pid) && of_folder() { Err("This command is part of a folder that stays on the PC. Use it there.".into()) } else { self.command(sid, pid, text) };
+        let r = if self.folder_stays(sid, pid) && of_folder() { Err("This command is part of a folder that stays on the PC. Use it there.".into()) } else if let (Some(id), true) = (sid, crate::commands::read(text).is_some_and(|(n, _)| matches!(n.as_str(), "usage" | "cost"))) {
+            Ok(json!({"page": format!("usage:{}", id)}))
+        } else {
+            self.command(sid, pid, text)
+        };
         self.phone_log(who.fp, "command", r.is_ok(), format!("{}{}", one_line(text, 80), r.as_ref().err().map(|e| format!(": {}", one_line(e, 120))).unwrap_or_default()));
         let v = r?;
+        if v["page"].is_string() {
+            return Ok(v);
+        }
         if v["plain"] == json!(true) {
             return Ok(json!({"send": text}));
         }
@@ -58,6 +65,10 @@ impl Shared {
                     });
                     Ok(json!({"toast": "Summing up older messages"}))
                 }
+                "context" if !rest.trim().is_empty() => match sid {
+                    Some(id) => self.context_words(id, &rest).map(|v| json!({"toast": v["say"]})),
+                    None => Err("Send a first message, then set how much this chat may hold.".into()),
+                },
                 "max" => Ok(json!({"page": "max"})),
                 "settings" => Ok(json!({"page": ""})),
                 "voice" | "models" | "updates" => Ok(json!({"page": name})),
@@ -105,11 +116,46 @@ impl Shared {
                 out.push(pick("at", "When", "", json!(r.at), o));
             }
             out.push(act("now", "Compact now"));
+            if v["canCap"] == json!(true) {
+                let full = v["full"].as_u64().unwrap_or(window);
+                let mut o: Vec<(Value, String, String)> = vec![(json!(0), format!("All {}", crate::context::short_of(full)), String::new())];
+                let mut l: Vec<u64> = v["steps"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                l.extend(v["cap"].as_u64().filter(|n| !l.contains(n)));
+                l.sort_unstable();
+                o.extend(l.into_iter().rev().map(|n| (json!(n), crate::context::short_of(n), String::new())));
+                out.push(pick("cap", "This chat holds at most", "For any other number write /context 150k in the chat.", json!(v["cap"].as_u64().unwrap_or(0)), o));
+            }
         } else {
             out.push(note(format!("{} makes room by itself and takes no order about it.", crate::projects::provider_name(str_of(&v, "maker")))));
         }
         out.push(sw("aside", "Answer my messages at once", "While a model works, the same one gives a short answer beside its work. For all chats.", v["aside"] == json!(true)));
         Ok(json!({"title": "Context", "items": out}))
+    }
+    /// how full the owner's subscriptions are, and what one chat used
+    pub(crate) fn set_usage(self: &Arc<Self>, sid: &str) -> Value {
+        let mut l = vec![];
+        if !sid.is_empty() && self.phone_sid_visible(sid) {
+            if let Ok(t) = self.chat_usage(sid) {
+                l.push(note(t));
+            }
+        }
+        let v = self.plans_now();
+        for p in v["list"].as_array().into_iter().flatten() {
+            l.push(head(str_of(p, "name")));
+            let rows: Vec<Value> = p["rows"].as_array().into_iter().flatten().map(|r| {
+                line(str_of(r, "t"), format!("{} used", crate::plans::percent(r["used"].as_f64().unwrap_or(0.0))), r["when"].as_str().map(|w| format!("Starts again {}", w)).unwrap_or_default())
+            }).collect();
+            if !rows.is_empty() {
+                l.push(card(rows));
+            }
+            if let Some(w) = p["why"].as_str() {
+                l.push(note(format!("The last look brought nothing: {}.", w)));
+            }
+        }
+        if v["list"].as_array().is_none_or(|a| a.is_empty()) {
+            l.push(note("Vabrik is not signed in to Claude, Gemini or Codex on this PC."));
+        }
+        json!({"title": "Usage", "items": l})
     }
     pub(crate) fn set_room_do(self: &Arc<Self>, who: &Who, sid: &str, key: &str, v: &Value) -> Result<Value, String> {
         let r = crate::context::Room::load(&self.cfg.state_dir);
@@ -117,6 +163,7 @@ impl Shared {
             "auto" => self.context_set(on(v)?, r.at).map(|_| Value::Null),
             "at" => self.context_set(r.auto, v.as_u64().filter(|n| crate::context::LEVELS.contains(&(*n as u32))).ok_or("That is not one of the steps.")? as u32).map(|_| Value::Null),
             "aside" => self.aside_set(on(v)?).map(|_| Value::Null),
+            "cap" => self.context_cap(sid, v.as_u64().filter(|n| *n > 0)).map(|_| Value::Null),
             "now" => self.phone_command(who, Some(sid), None, "/compact").map(|v| json!({"say": v["toast"]})),
             _ => Err("That is not on this page any more.".into()),
         }

@@ -28,7 +28,9 @@ import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, RE
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
 const STATE = conf.stateDir || CWD;
-const CTX_WINDOW = 200000;
+/// how much this model holds, as its program says with every answer; until then what Vabrik was told. The owner's cap for this chat is less
+let real = 0;
+const ctxWindow = () => Math.min(conf.cap || Infinity, real || conf.contextWindow || 200000);
 
 // ---------------------------------------------------------------- output (Pi RPC framing: one JSON object per line)
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
@@ -46,6 +48,7 @@ function loadOrCreate() {
       let o; try { o = JSON.parse(ln); } catch { continue; }
       if (o.type === "session") { sid = o.id; claudeSession = o.claudeSession; }
       else if (o.type === "message" && o.message) messages.push(o.message);
+      else if (o.type === "turn_usage" && o.model === conf.model && o.window > 0) real = o.window;
       else if (o.type === "claude_started") { started = true; claudeSession = o.claudeSession || claudeSession; }
     }
   }
@@ -88,6 +91,8 @@ function turnArgs() {
     if (web) d = d.filter((x) => x !== "WebFetch" && x !== "WebSearch");
     else for (const x of ["WebFetch", "WebSearch"]) if (!d.includes(x)) d.unshift(x);
     if (policy()?.gitCommit && conf.mainFolder) d = d.filter((x) => x !== "Bash(git commit:*)");
+    // (a chat of its own with the owner: git comes to the owner's card, shared.mjs)
+    if (conf.ownerChat) d = d.filter((x) => !/^Bash\((git |gh:)/.test(x));
     a[di + 1] = d.join(",");
   }
   return a;
@@ -297,7 +302,12 @@ function cliEnv(instr) {
   if (!instr) env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1"; else delete env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
   delete env.OD_CLAUDE_CONF;
   let room = {}; try { room = JSON.parse(readFileSync(path.join(STATE, "context.json"), "utf8")); } catch {}
-  if (room.auto === false) env.DISABLE_AUTO_COMPACT = "1";
+  // (a cap for this chat holds in any case. The program takes no window under 100,000: below that the level goes down)
+  if (conf.cap) {
+    const at = Number.isInteger(room.at) && room.at >= 30 && room.at <= 95 ? room.at : 0, win = Math.max(100000, conf.cap);
+    env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(win);
+    if (at || win !== conf.cap) env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(Math.max(1, Math.round((at || 90) * conf.cap / win)));
+  } else if (room.auto === false) env.DISABLE_AUTO_COMPACT = "1";
   else if (Number.isInteger(room.at) && room.at >= 30 && room.at <= 95) env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(room.at);
   return env;
 }
@@ -455,12 +465,13 @@ function textOf(c) {
 function turnUsage(e) {
   const u = e.usage || {};
   const input = u.input_tokens || 0, output = u.output_tokens || 0, cacheRead = u.cache_read_input_tokens || 0, cacheWrite = u.cache_creation_input_tokens || 0;
-  const models = {};
+  const models = {}, own = Object.entries(e.modelUsage || {}).filter(([k, v]) => k.startsWith(conf.model) && v?.contextWindow > 0).map(([, v]) => v.contextWindow);
+  if (own.length) real = Math.max(...own);
   for (const [k, v] of Object.entries(e.modelUsage || {})) {
     models[k] = { input: v.inputTokens || 0, output: v.outputTokens || 0, cacheRead: v.cacheReadInputTokens || 0, cacheWrite: v.cacheCreationInputTokens || 0, costUsd: v.costUSD || 0 };
   }
   const r = { type: "od_usage", provider: "claude", model: conf.model, usage: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
-    costUsd: typeof e.total_cost_usd === "number" ? e.total_cost_usd : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0 };
+    costUsd: typeof e.total_cost_usd === "number" ? e.total_cost_usd : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0, ...(real ? { window: real } : {}) };
   out(r);
   try { appendFileSync(file, JSON.stringify({ type: "turn_usage", timestamp: new Date().toISOString(), ...r }) + "\n"); } catch {}
 }
@@ -549,6 +560,10 @@ function onEvent(st, e, p) {
       if (e.subtype === "status" && e.status === "compacting") out({ type: "compaction_start", reason: "threshold" });
       if (e.subtype === "compact_boundary") madeRoom(e);
       return;
+    // how full the owner's subscription is (src\plans.rs)
+    case "rate_limit_event":
+      if (e.rate_limit_info) out({ type: "od_plan", provider: "claude", info: e.rate_limit_info });
+      return;
     default:
       return;
   }
@@ -565,7 +580,7 @@ function onRequest(r) {
   switch (r.type) {
     case "get_state":
       return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: thinking, isStreaming: busy,
-        model: { id: conf.model, provider: "claude", contextWindow: CTX_WINDOW } });
+        model: { id: conf.model, provider: "claude", contextWindow: ctxWindow() } });
     case "prompt": {
       if (busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
@@ -575,7 +590,7 @@ function onRequest(r) {
     case "get_messages":
       return reply(id, "get_messages", { messages });
     case "get_session_stats":
-      return reply(id, "get_session_stats", { contextUsage: { tokens: lastTokens, contextWindow: CTX_WINDOW } });
+      return reply(id, "get_session_stats", { contextUsage: { tokens: lastTokens, contextWindow: ctxWindow() } });
     case "set_thinking_level":
       thinking = String(r.level ?? thinking);
       return reply(id, "set_thinking_level", {});

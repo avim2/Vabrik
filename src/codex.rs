@@ -99,7 +99,7 @@ pub fn parse_status(code: Option<i32>, out: &str) -> SignIn {
 }
 
 /// the CLI, or a test's fake script under node
-fn cli_command(cfg: &Config) -> Command {
+pub(crate) fn cli_command(cfg: &Config) -> Command {
     let b = &cfg.codex_bin;
     let ext = b.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut c = if ext == "mjs" || ext == "js" {
@@ -197,7 +197,7 @@ impl Shared {
         let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": cfg.codex_bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.codex_home.to_string_lossy(),
             "args": codex_args(), "featuresOff": FEATURES_OFF, "roots": rs, "levels": LEVELS, "bash": if bash.is_file() { json!(bash.to_string_lossy()) } else { Value::Null }, "cwd": cwd,
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"],
-            "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer(&|_| true), "mainFolder": rc["mainFolder"], "stateDir": cfg.state_dir.to_string_lossy(), "model": card["api"]["modelId"], "label": card["label"],
+            "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer(&|_| true), "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(), "model": card["api"]["modelId"], "label": card["label"],
             "contextWindow": card["api"]["contextWindow"], "thinking": thinking.unwrap_or("medium"), "perm": rc["perm"]});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

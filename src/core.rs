@@ -60,6 +60,11 @@ pub struct Shared {
     pub codex: Mutex<Value>,
     /// open secrets cards (egress.rs): request id -> the waiting check
     pub sec_waits: Mutex<HashMap<String, Sender<String>>>,
+    /// per chat and maker, by fingerprint: what the owner let go there, and what the chat was told about (egress.rs)
+    pub sec_gone: Mutex<HashMap<String, HashSet<String>>>,
+    pub sec_told: Mutex<HashMap<String, HashSet<String>>>,
+    /// per chat: how many cards the owner said yes to by hand (freedom.rs offers Auto after some)
+    pub by_hand: Mutex<HashMap<String, usize>>,
     /// what the egress log last said per folder (instruction files, withheld files): logged again only when it changes
     pub egress_seen: Mutex<HashMap<String, String>>,
     /// long runs (runs.rs): power state, keep-awake, away tracking
@@ -91,6 +96,8 @@ pub struct Shared {
     pub(crate) txseq: AtomicU64,
     /// when the owner last changed the level at which a chat is summed up (context.rs)
     pub(crate) room_at: AtomicU64,
+    /// chats whose cap was changed, and when: a child from before that has the old size (context.rs)
+    pub(crate) cap_at: Mutex<HashMap<String, u64>>,
     /// the local models' names by card id and by the name their server knows them by (chats.rs)
     pub(crate) card_names: Mutex<HashMap<String, String>>,
 }
@@ -401,6 +408,9 @@ impl Shared {
             gemini_canary: Mutex::new(None),
             codex: Mutex::new(json!({"state": "checking", "text": "Codex: checking the sign-in..."})),
             sec_waits: Mutex::new(HashMap::new()),
+            sec_gone: Mutex::new(HashMap::new()),
+            sec_told: Mutex::new(HashMap::new()),
+            by_hand: Mutex::new(HashMap::new()),
             egress_seen: Mutex::new(HashMap::new()),
             runs: Default::default(),
             tl: Default::default(),
@@ -418,6 +428,7 @@ impl Shared {
             bring: Default::default(),
             txseq: AtomicU64::new(now_ms()),
             room_at: AtomicU64::new(0),
+            cap_at: Mutex::new(HashMap::new()),
             card_names: Default::default(),
         });
         // the sign-in checks run once in the background (they send no prompt); the model list shows the results
@@ -481,10 +492,11 @@ impl Shared {
     }
 
     // ---------------------------------------------------------------- settings
-    /// how much every chat may do that has no answer of its own (freedom.rs): ask, auto-edits, auto. Anything unreadable = ask
+    /// how much every chat may do that has no answer of its own (freedom.rs): ask, auto-edits, auto, auto+. Anything unreadable = ask
     pub fn approval_mode(&self) -> String {
         let m = read_json(&self.cfg.state_dir.join("approval.json")).unwrap_or(Value::Null);
         match (m["edits"] == json!("auto-edits"), m["commands"] == json!(true)) {
+            (true, true) if m["all"] == json!(true) => "auto+".into(),
             (true, true) => "auto".into(),
             (true, _) => "auto-edits".into(),
             _ => "ask".into(),
@@ -497,12 +509,12 @@ impl Shared {
     pub fn settings_view(&self) -> Value {
         json!({"approvalMode": self.approval_mode(), "guardEnabled": self.guard_enabled()})
     }
-    /// no "allow all" mode exists (Auto asks for what freedom.rs and rules.rs list): a word nobody knows is ask
+    /// a word nobody knows is ask. Auto+, which never asks, is a field of its own: a Vabrik from before reads it as Auto
     pub fn set_settings(&self, approval_mode: Option<&str>, guard_enabled: Option<bool>) -> Value {
         if let Some(m) = approval_mode.filter(|s| !s.is_empty()) {
-            let mode = if matches!(m, "auto-edits" | "auto") { "auto-edits" } else { "ask" };
+            let mode = if matches!(m, "auto-edits" | "auto" | "auto+") { "auto-edits" } else { "ask" };
             // "mode" is what the children read, and stays "ask": every write comes here, and Vabrik answers it (on_pi)
-            let _ = write_json(&self.cfg.state_dir.join("approval.json"), &json!({"mode": "ask", "edits": mode, "commands": m == "auto"}));
+            let _ = write_json(&self.cfg.state_dir.join("approval.json"), &json!({"mode": "ask", "edits": mode, "commands": matches!(m, "auto" | "auto+"), "all": m == "auto+"}));
         }
         if let Some(g) = guard_enabled {
             let p = self.cfg.state_dir.join("guard.json");
@@ -1220,12 +1232,14 @@ impl Shared {
             let mut c = self.lock();
             let now = now_ms();
             let room_at = self.room_at.load(Ordering::SeqCst);
+            let caps = self.cap_at.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let old = |l: &Live| l.born <= room_at || l.id.as_ref().and_then(|i| caps.get(i)).is_some_and(|t| l.born <= *t);
             let idle: Vec<u64> = c
                 .lives
                 .values()
                 .filter(|l| l.id.is_some() && !l.streaming && l.pending.is_empty() && l.odtool.is_empty() && !l.kind.is_worker())
                 // (one that started before the owner changed the level of its context has the old one: context.rs)
-                .filter(|l| now.saturating_sub(l.last_active) > self.cfg.idle_ms || (l.born <= room_at && now.saturating_sub(l.last_active) > 1500))
+                .filter(|l| now.saturating_sub(l.last_active) > self.cfg.idle_ms || (old(l) && now.saturating_sub(l.last_active) > 1500))
                 // (a chat without a word in it is nowhere but in its child: closed, it could not be opened again)
                 .filter(|l| l.file.as_ref().is_none_or(|f| Path::new(f).exists()))
                 .map(|l| l.lid)
@@ -1640,7 +1654,8 @@ impl Shared {
         let mut egress: Option<(LiveKind, Option<String>, Option<String>)> = None;
         let mut sendcheck: Option<(String, Value)> = None;
         let mut disp_end: Option<bool> = None;
-        let mut usage_rec: Option<(LiveKind, Value)> = None;
+        let mut usage_rec: Option<(LiveKind, Value, Option<String>)> = None;
+        let mut plan: Option<(Value, Option<String>)> = None;
         let mut _lease = None;
         let mut auto_yes: Option<(crate::rules::ApprovalCtx, Value, Value, Option<String>)> = None;
         // the run timeline (timeline.rs): who this child is, and what to append once the lock is released
@@ -1677,9 +1692,11 @@ impl Shared {
                     if !l.card_id.as_deref().is_some_and(|c| c.starts_with("service:")) {
                         add_usage(&mut l.usage, &ev);
                         out.push(json!({"t": "usage", "sid": sid, "turn": ev, "total": l.usage}));
-                        usage_rec = Some((l.kind.clone(), l.usage.clone()));
+                        usage_rec = Some((l.kind.clone(), l.usage.clone(), l.id.clone()));
                     }
                 }
+                // how full the owner's subscription is, as Claude's program said with an answer (plans.rs)
+                "od_plan" => plan = Some((ev["info"].clone(), l.id.clone().filter(|_| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })))),
                 "response" => {
                     if let Some(tx) = l.reqs.remove(str_of(&ev, "id")) {
                         let mut ev = ev.clone();
@@ -1744,7 +1761,7 @@ impl Shared {
                     let m = &ev["message"];
                     match m["role"].as_str() {
                         Some("user") => {
-                            let mut e = json!({"t": "user", "sid": sid, "text": text_of(&m["content"]), "at": m["timestamp"]});
+                            let mut e = json!({"t": "user", "sid": sid, "text": crate::keeps::shown(&text_of(&m["content"])), "at": m["timestamp"]});
                             crate::attach::dress(&self.cfg, &mut e);
                             out.push(e);
                         }
@@ -1907,6 +1924,9 @@ impl Shared {
                                     if let Err(Some(w)) = go {
                                         p["why"] = json!(w);
                                     }
+                                    if l.remote.is_none() && self.many_by_hand(&l.kind, l.id.as_deref()) && crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, crate::freedom::Freedom::Auto).is_ok() {
+                                        p["freer"] = json!(true);
+                                    }
                                     if let Some((pid, st)) = &tl_ag {
                                         let mut st = st.clone();
                                         st["sid"] = sid.clone();
@@ -2011,8 +2031,18 @@ impl Shared {
         if let Some((kind, card, sid)) = egress {
             self.record_egress(&kind, card.as_deref(), sid.as_deref(), &ev);
         }
-        if let Some((kind, total)) = usage_rec {
+        if let Some((rows, id)) = plan.map(|(v, id)| (crate::plans::claude_event(&v), id)).filter(|r| !r.0.is_empty()) {
+            self.plans_put("claude", rows, false);
+            // (it may come after the count of this answer)
+            if let Some(id) = id {
+                self.plans_warn("claude", &id);
+            }
+        }
+        if let Some((kind, total, id)) = usage_rec {
             self.record_usage(&kind, &ev, &total);
+            // (said in the owner's own chats, not in a role's work)
+            let (me, maker, id) = (self.clone(), str_of(&ev, "provider").to_string(), id.filter(|_| matches!(kind, LiveKind::Plain | LiveKind::Orch { .. })));
+            std::thread::spawn(move || me.plans_after(&maker, id));
         }
         if let Some((req, p)) = sendcheck {
             let me = self.clone();
@@ -2081,9 +2111,12 @@ impl Shared {
                     let cu = &r["data"]["contextUsage"];
                     if cu.is_object() && !cu["tokens"].is_null() {
                         let (sid, win) = {
-                            let c = me.lock();
-                            match c.lives.get(&lid) {
-                                Some(l) => (json!(l.id), l.ctx_window),
+                            let mut c = me.lock();
+                            match c.lives.get_mut(&lid) {
+                                Some(l) => {
+                                    l.ctx_window = cu["contextWindow"].as_u64().filter(|w| *w > 0).unwrap_or(l.ctx_window);
+                                    (json!(l.id), l.ctx_window)
+                                }
                                 None => return,
                             }
                         };
@@ -2258,8 +2291,7 @@ impl Shared {
         let approvals: Vec<Value> = l
             .pending
             .iter()
-            .map(|(r, p)| json!({"reqId": r, "toolId": p["id"], "tool": p["tool"], "input": p["input"], "cwd": p["cwd"],
-                "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "node": p["node"]}))
+            .map(|(r, p)| card_event(&Value::Null, r, p))
             .collect();
         let (rid, cwd, streaming, level) = (l.id.clone(), l.cwd.clone(), l.streaming, l.thinking_level.clone());
         drop(c);
@@ -2453,7 +2485,12 @@ impl Shared {
         if crate::egress::waits_here(req_id) {
             return self.sec_answer(id, req_id, if allow { "allow" } else { "block" }, hint);
         }
-        self.approval_finish(id, req_id, allow, hint, false)
+        let hand = allow && hint.is_none();
+        let done = self.approval_finish(id, req_id, allow, hint, false)?;
+        if hand {
+            self.said_yes(id);
+        }
+        Ok(done)
     }
     /// hold a card for an answer that takes a moment (Always first makes its rule): every other answer is refused until
     /// approval_finish or approval_release. The card stays on the list meanwhile, so a stop still reaches it.
@@ -2667,7 +2704,7 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
     for m in msgs {
         match m["role"].as_str() {
             Some("user") => {
-                let mut e = json!({"role": "user", "text": text_of(&m["content"]), "at": m["timestamp"]});
+                let mut e = json!({"role": "user", "text": crate::keeps::shown(&text_of(&m["content"])), "at": m["timestamp"]});
                 crate::attach::dress(cfg, &mut e);
                 out.push(e);
             }
@@ -2702,9 +2739,9 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
 }
 
 /// a card that waits, as the window hears of it
-fn card_event(sid: &Value, req: &str, p: &Value) -> Value {
+pub(crate) fn card_event(sid: &Value, req: &str, p: &Value) -> Value {
     json!({"t": "approval", "sid": sid, "reqId": req, "toolId": p["id"], "tool": p["tool"], "input": p["input"],
-        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "node": p["node"]})
+        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "freer": p["freer"], "node": p["node"]})
 }
 
 /// GET a loopback URL; Some(status) or None on error/timeout (http only)

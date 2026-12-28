@@ -54,6 +54,8 @@ pub struct Approval {
     pub never: Option<String>,
     /// the chat has Auto, and this asks all the same (freedom.rs)
     pub why: Option<String>,
+    /// the owner said yes to many like this one by hand, and with Auto this chat would not ask for them (freedom.rs)
+    pub freer: bool,
     /// the paired PC the role runs on (nodes.rs); the card is answered here, on the PC that owns the project
     pub node: Option<String>,
 }
@@ -120,6 +122,8 @@ pub enum Action {
     Approve { req_id: String, allow: bool },
     /// "Always allow for this project": a project rule from this card, then Allow
     Always { req_id: String },
+    /// "Ask less in this chat": the chat goes to Auto, and what waits and is fine there goes ahead
+    Freer,
     /// a file that went along with a message: show it in Explorer
     Show { id: String },
     /// a picture that went along with a message, large
@@ -1393,7 +1397,8 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
                 }
                 if let Some(r) = &t.result {
                     muted(ui, if t.is_error { "The error" } else { "The result" }, 12.0);
-                    let file = if t.is_error || t.name != "read" { "" } else { vabrik_phone::ink::of_file(first_str(&t.args, &["path", "file_path"]).unwrap_or("")) };
+                    let file = if t.name != "read" { "" } else { vabrik_phone::ink::of_file(first_str(&t.args, &["path", "file_path"]).unwrap_or("")) };
+                    let file = if t.is_error { "" } else if file.is_empty() { vabrik_phone::ink::of_result(r) } else { file };
                     code_block_in(ui, file, r, 300.0, &words);
                 }
             };
@@ -1520,7 +1525,7 @@ fn render_secrets(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 if db.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
                 }
-                let ab = primary(ui, !busy, "Allow once");
+                let ab = if inp["holds"] == json!(true) { primary(ui, !busy, "Allow in this chat").on_hover_text("Sends it now. The same words are not asked about again in this chat until Vabrik is closed.") } else { primary(ui, !busy, "Allow once") };
                 super::uitest::probe(&format!("allow:{}", a.req_id), &ab);
                 if ab.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
@@ -1532,7 +1537,7 @@ fn render_secrets(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                     rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                 }
             });
-            ui.label(RichText::new("A secrets card never becomes an approval rule.").font(sans(11.5)).color(MUTED()));
+            ui.label(RichText::new("This check always asks you, in every mode.").font(sans(11.5)).color(MUTED()));
         });
 }
 
@@ -1549,6 +1554,7 @@ impl Approval {
             always: ev["always"]["label"].as_str().map(String::from),
             never: ev["never"].as_str().map(String::from),
             why: ev["why"].as_str().map(String::from),
+            freer: ev["freer"] == json!(true),
             node: ev["node"].as_str().filter(|s| !s.is_empty()).map(String::from),
         }
     }
@@ -1653,6 +1659,16 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
                 }
             });
+            if a.freer {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Many of these?").font(sans(12.5)).color(MUTED()));
+                    let b = button(ui, !busy, "Ask less in this chat").on_hover_text("Sets this chat to Auto: it works on its own in its folder, with git and downloads. It asks before it sends something, deletes work or touches other folders. You can change it beside the message box.");
+                    super::uitest::probe(&format!("freer:{}", a.req_id), &b);
+                    if b.clicked() {
+                        rc.actions.push(Action::Freer);
+                    }
+                });
+            }
             if let Some(w) = &a.why {
                 let r = ui.add(egui::Label::new(RichText::new(format!("Auto asks here: {}.", w.trim_end_matches('.'))).font(sans(11.5)).color(MUTED())).wrap());
                 super::uitest::probe(&format!("why:{}", a.req_id), &r);

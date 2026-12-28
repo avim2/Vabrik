@@ -41,7 +41,12 @@ if (argv[0] === "login" && argv[1] === "--status") {
   process.exit(signedIn ? 0 : 1);
 }
 if (argv[0] === "models") { console.log("gemini-4-neon-high\ngemini-4-neon-low"); process.exit(0); }
-if (argv[0] === "usage") { console.log(JSON.stringify({ status: "SUCCESS", response: "fake usage" })); process.exit(0); }
+if (argv[0] === "usage") { 
+  const b = (window, left, time) => ({ id: window, name: "Limit Remaining", window, remaining_fraction: left, ...(time ? { reset_time: time } : {}) });
+  console.log(JSON.stringify({ status: "SUCCESS", response: "fake usage", command: { name: "usage", data: { groups: [
+    { name: "Gemini Models", buckets: [b("weekly", 0.75, new Date(Date.now() + 2 * 86400000).toISOString()), b("5h", 1)] }, { name: "Other models", buckets: [b("weekly", 1)] }] } } }));
+  process.exit(0);
+}
 if (argv[0] === "--help" || argv[0] === "help") { console.log("fake agy (Vabrik tests)"); process.exit(0); }
 // `agy mcp add <name> <url>`: the real CLI writes its GLOBAL configuration; the fake writes <FAKE_AGY_HOME>\config\mcp_config.json
 const globalMcp = home ? path.join(home, "config", "mcp_config.json") : "";

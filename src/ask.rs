@@ -233,7 +233,7 @@ impl Shared {
         let model = req["model"].as_str().map(|w| model_named(&list, w)).transpose()?;
         let effort = req["effort"].as_str();
         let free = match req["mode"].as_str() {
-            Some(w) => Some(Freedom::from_word(w).ok_or("The modes are manual, edits and auto.")?),
+            Some(w) => Some(Freedom::from_word(w).ok_or("The modes are manual, edits, auto and auto+.")?),
             None => None,
         };
         let folder = req["folder"].as_str().filter(|f| !f.is_empty()).map(PathBuf::from);
@@ -298,8 +298,8 @@ impl Shared {
         let ticket = rand_hex(16);
         self.asks.open.lock().unwrap_or_else(|e| e.into_inner()).push((ticket.clone(), sid.clone(), tx));
         // (listened to before the question goes out: the answer may be quicker than this thread)
-        let begun = say(&mut f, json!({"t": "chat", "sid": sid, "ticket": ticket, "model": v["model"]["label"], "folder": v["cwd"], "mode": v["free"],
-            "held": v["noAuto"].as_str().filter(|_| req["mode"] == json!("auto"))}));
+        let begun = say(&mut f, json!({"t": "chat", "sid": sid, "ticket": ticket, "model": v["model"]["label"], "folder": v["cwd"], "mode": Freedom::of(&v).unwrap_or_default().word(),
+            "held": match req["mode"].as_str() { Some("auto") => v["noAuto"].as_str(), Some("auto+") => v["noPlus"].as_str(), _ => None }}));
         let r = match begun {
             true => self.chat_send(&sid, &text, &files).map(|_| ()),
             false => Err("the terminal is gone".into()),

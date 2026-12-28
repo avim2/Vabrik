@@ -22,36 +22,51 @@
    and its pages open with scripts off. No file means no confidential folders; a file that cannot be read means every
    project is local-only. **Never delete, move or reset that file without putting it back.** The program does not name the folders.
 2. **Before anything goes to a cloud model** it is scanned for secrets and recorded. A hit stops the send and asks the owner.
+   Every known kind of key is always a hit. A long random-looking word is one too, unless it is plainly something else (`harmless` in `src/egress.rs`):
+   a checksum or a number of a thing where the word before it says so, a public key or certificate, a name made of words, the ticket in an address
+   of GitHub's download store. "Allow in this chat" holds for the same words, the same maker and the same chat until Vabrik is closed; "Not a secret, in this
+   project" holds longer and can be undone. What a maker's own program sent by itself is told once in a chat, and all of it is in the list.
+   A role that remembers (`src/keeps.rs`) is told its earlier tasks through the same check. What a model declined is never among them, and to a model that is
+   not on this PC no task goes along in which a folder came up that stays here.
    **Every chat has its own model** (`src/chats.rs`), with or without a project. Which maker a chat may use is decided when the model is
    chosen, when a message is sent and once more just before it leaves: the project's boundary, a folder that must stay on this PC, a
    plain chat in the folder of a project that is closed to that maker. When a chat changes to another maker's model, that maker gets the
    chat so far as text; so a chat in which a confidential folder came up can never change to a cloud model. What chats without a
    project send is recorded in a record of their own (`p000000000000`), which is no project and is never shown as one.
+   **How full a subscription is** (`src/plans.rs`) the maker's own program says, on its own sign-in; Vabrik never calls a maker's account itself. No
+   message, file or tool goes with the question, no model is asked, and only percentages and times are kept.
 3. **A task that a model declined stops there.** Only the owner may give it to another model, by hand, with the refusal in
    view. No automatic second try elsewhere, no fallback.
 4. **`git push` is the owner's button**, in the window or on their phone, or their switch: a project can open pull requests by itself (off until the owner turns it on).
-   No model tool pushes. Before a push every line is looked through for secrets that the commits add which the host does not have yet, also those a
-   later commit took out again, their messages, and names of files that hold keys (`src/pushlook.rs`). Something found, or more than can be looked
-   through in 20 seconds: nothing is sent, and the owner reads which file and what kind of thing, never the value. "Push anyway" is a second press,
-   counts only for the commits that the question was about, and is recorded as such. A project whose folder must stay on this PC asks so before every
+   No tool of Vabrik's pushes, and in a project no model gets git's own commands that change something. **A chat without a project has no Git page**, so
+   there a model may ask to use git and gh with a card like any other command (since 28 Dec 2026, `ownerChat`), and in Auto+ it does so without one. Before a
+   push of the button every line is looked through for secrets that the commits add which the host does not have yet, also those a later commit took out
+   again, their messages, and names of files that hold keys (`src/pushlook.rs`). Something found, or more than can be looked through in 20 seconds: nothing
+   is sent, and the owner reads which file and what kind of thing, never the value. "Push anyway" is a second press, counts only for the commits that the
+   question was about, and is recorded as such. A project whose folder must stay on this PC asks so before every
    push, with the place it would go to; a pull request of it is refused, and a phone cannot open it at all. A pull request holds only one finished piece of work, on a branch of its own made from what the host has. Automatic
    ones need a sign-off and passing tests, stop at anything that looks like a secret or changes what the host runs by itself,
    and never exist for a confidential or local-only project. Nothing is merged, closed or force-pushed by the app. In a git project a model that writes works on its own branch in its own copy of the folder;
    in a folder without git, one writer at a time.
 5. **Never allowed automatically**, whatever rule the owner made: git and gh commands, network tools and addresses, deleting outside
    the role's own copy, any path outside its folder, the `.git` and `.agents` folders, and any card that carries a warning.
-   **Permissions** (`src/freedom.rs`) are the owner's choice for each chat, or for every chat that has none of its own. Manual, where
-   everything starts: every change and every command asks. Edits: changes to files inside the chat's folder go ahead. Auto: commands in
-   that folder go ahead too. Nothing of the list above goes ahead in any of them, and no file of Vabrik itself. Auto also asks before
-   a command ends a program, changes Windows, installs, fetches or publishes something, starts another model, hides what it does, or names
-   a place that cannot be told from its text; the card says which. What is installed may be used by its full place (Program Files, the
-   Android SDK, Java; `bare`), except where the command could put something there. A line that only adds the owner's own tool folders to
-   PATH (`OWN_TOOLS`: Rust, Go, .NET, npm, Bun, Deno, programs of this account only) is read as nothing (`path_set`); any other change of PATH asks. A command may end what
-   it started itself (`kill $!`, `own_child`), and nothing else. What a chat sends out follows the chat. A choice for every chat takes
-   back whatever a chat had of its own that goes further (`freedom_everywhere`). There is no Auto in a folder that is local only, on another computer,
-   or that holds Windows, the owner's own folders or Vabrik (`no_auto`).
-   Auto reads the command, not what the command runs: a model that may write a program and start it can do whatever that program does.
-   It is trust in the model that answers, not a wall around it. The owner is told so, and it is never what a chat starts with.
+   **Permissions** (`src/freedom.rs`) are the owner's choice for each chat, or for every chat that has none of its own. The list above is about rules and
+   holds for Manual and Edits; what Auto and Auto+ let go is the owner's decision of 28 Dec 2026. Manual, where
+   everything starts: every change and every command asks. Edits: changes to files inside the chat's folder go ahead.
+   **Auto** does the everyday work of its folder by itself (`src/freecmd.rs`): commands, git that stays here (status, add, commit, branch, fetch, pull),
+   packages of the project, downloads from a public address, deleting what git or a build can bring back and what the chat made in the folder for temporary
+   files, and ending programs that were started from its own folder. It asks before a command publishes or sends something (push, a pull request, `curl -d`,
+   a package), deletes work, reads or changes something outside its folder, installs for the whole PC, changes Windows, ends another program, starts another
+   model, hides what it does, or names a place or an address that cannot be told from its text; the card says which. A word that the command itself gives a
+   plain value is read as that value (`literal`), and what stands in quotes for another language is read too (`carried`). A choice for every chat takes back
+   whatever a chat had of its own that goes further (`freedom_everywhere`). There is no Auto in a folder that is on another computer, or that holds Windows,
+   the owner's own folders or Vabrik (`no_auto`). In a project that stays on this PC, Auto asks before anything that goes to the internet. Auto reads the
+   command, not what the command runs: a model that may write a program and start it can do whatever that program does. It is trust in the model that
+   answers, not a wall around it. The owner is told so, and it is never what a chat starts with.
+   **Auto+ never asks** (the owner's decision, 28 Dec 2026). It takes two presses, on this PC or a paired phone, is never what a chat
+   starts with, and no model, card or rule can switch it on. It may delete, install, send and publish anywhere on the PC. What still holds: Vabrik's own
+   files and settings ask (`guarded_card`), what an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
+   folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
 6. **Sign-ins:** the owner types passwords and codes, in the maker's own program. We never read, show, log or copy them.
    "Sign in" in the window opens that program in a window of its own (`claude-signin.cmd`, `codex-signin.cmd`, `agy login`) and
    nothing else. Only the owner's press in the window does it: no model, no phone and no other PC can (`signin.rs`).
@@ -61,7 +76,7 @@
 7. **Models, their picture parts and engines:** automatic downloads come only from the publishers on the owner's list, engines only from ggml-org's
    releases, and a file whose checksum is wrong is not run. One engine is an exception: the one that makes pictures comes from the releases of its makers (leejet/stable-diffusion.cpp).
    It is one build, named with its checksum in `updates/pictures.py`, fetched only when the owner adds a model that makes pictures, and never renewed by itself (test: "an engine whose checksum is wrong is not unpacked").
-   Its server listens on this PC only (127.0.0.1), wants a key that is new for each start, fetches nothing itself, and gets words, a size and a number: such a model has no tools, no files and no project (`src/pictures.rs`,
+   Its server listens on this PC only (127.0.0.1), wants a key that is new for each start, fetches nothing itself, and gets words, a size and a number, and, to make a picture larger, that picture from the chat's folder "pictures" with a script of fixed text (`pictures-rpc.mjs`): such a model has no tools, no files and no project (`src/pictures.rs`,
    self-test part PICTURES). The parts a picture model needs come from the pages named in `updates/pictures.py`, with the checksums that Hugging Face lists. A new model under its maker's own licence is only listed, unless
    the owner switched that on. Builds with their safety training removed are never found, suggested or fetched by itself; somebody who adds one themself, by its link or as a file, can (`updates/own.py`): that is their choice. What a model may do in a chat does not depend on which model it is. Nothing is looked for, fetched or
    tested by itself before a setup was finished on this PC (one with models of its own counts as set up), and nothing is looked for or
@@ -390,8 +405,11 @@ brings work of others (AMD's libraries and the small model with its engine among
 
 - A project's test command is code a model may have written. It runs as the owner, with network access, in local-only projects too.
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.
+- A random secret without a known form is missed where a word before it says checksum ("sha256: ...", "etag"), and about one in 300 of 24 letters reads like words.
 - Codex's own tools are switched off through its settings and that is checked before every run; the program itself is trusted
   to keep to them. If it uses one anyway, the turn is stopped, after the fact.
+- A push that a model makes in a chat without a project, by the owner's card or in Auto+, is a plain `git push`: Vabrik does not look through it for secrets first.
+- In Auto+ nothing is held back: what the check for secrets sees is told after it was sent.
 - A pushed branch makes the host run the repository's own checks on it, so code a model wrote runs on the host's machines.
 - Gemini's program cannot be told to skip `AGENTS.md` and `GEMINI.md`: they are recorded and scanned, not held back.
 - Work sent to another of the owner's PCs carries the git history, and the history is not scanned.

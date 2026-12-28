@@ -3,7 +3,7 @@
 // Only the total is a number of the model's maker. The parts are counted here in letters and scaled to that total; what is left over
 // is what the owner never sees in the chat: the instructions and the descriptions of the tools.
 use crate::core::Shared;
-use crate::util::{now_ms, read_json, str_of, text_of, write_json, Config};
+use crate::util::{group, now_ms, read_json, str_of, text_of, write_json, Config};
 use vabrik_phone::steps;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -44,15 +44,59 @@ pub fn pi_settings(cfg: &Config, card: &Value, dir: &Path) {
     let window = card["api"]["contextWindow"].as_u64().unwrap_or(131_072);
     let p = dir.join("settings.json");
     let was = read_json(&p).filter(Value::is_object).unwrap_or(json!({}));
-    if !r.chosen && (window > 65_536 || was["compaction"].is_object()) {
+    // (the owner's cap for one chat holds, whatever is set for all)
+    let capped = card["cap"].is_u64();
+    if !r.chosen && !capped && (window > 65_536 || was["compaction"].is_object()) {
         return;
     }
     let (free, keep) = numbers(window, r.at);
     let mut s = was.clone();
-    s["compaction"] = json!({"enabled": r.auto, "reserveTokens": free, "keepRecentTokens": keep});
+    s["compaction"] = json!({"enabled": r.auto || capped, "reserveTokens": free, "keepRecentTokens": keep});
     if s != was {
         let _ = write_json(&p, &s);
     }
+}
+
+// ---------------------------------------------------------------- the owner's cap for one chat
+/// less than this is filled by the instructions and tools alone
+pub fn least(maker: &str) -> u64 {
+    if maker == "claude" { 40_000 } else { 16_000 }
+}
+/// the card as this chat has it: with less room, if the owner capped it below what the model holds
+pub fn capped(card: &Value, cap: Option<u64>) -> Value {
+    let mut c = card.clone();
+    let full = c["api"]["contextWindow"].as_u64().unwrap_or(131_072);
+    if let Some(n) = cap.filter(|n| *n > 0 && *n < full && c["api"].is_object()) {
+        c["api"]["contextWindow"] = json!(n);
+        c["cap"] = json!(n);
+        if c["api"]["maxTokens"].as_u64().is_some_and(|m| m > n / 3) {
+            c["api"]["maxTokens"] = json!(n / 3);
+        }
+    }
+    c
+}
+/// the caps a panel offers for a model that holds `full`: up to four, none of them close to all of it
+pub fn steps(maker: &str, full: u64) -> Vec<u64> {
+    let l: Vec<u64> = [16_000, 32_000, 64_000, 100_000, 200_000, 300_000, 500_000].into_iter().filter(|n| *n >= least(maker) && *n * 10 <= full * 9).collect();
+    l[l.len().saturating_sub(4)..].to_vec()
+}
+/// a number of tokens as people write it: 300k, 1.5m, 300,000, 300 000
+pub fn tokens_of(w: &str) -> Option<u64> {
+    let t: String = w.to_lowercase().replace("tokens", "").chars().filter(|c| !c.is_whitespace()).collect();
+    let (n, by) = match t.strip_suffix(['k', 'm']) {
+        Some(n) => (n, if t.ends_with('k') { 1e3 } else { 1e6 }),
+        None => (t.as_str(), 1.0),
+    };
+    // (a point or a comma before three digits parts thousands, unless k or m follows)
+    let n = if by == 1.0 { n.replace([',', '.'], "") } else { n.replace(',', ".") };
+    let v: f64 = n.parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)?;
+    // (a bare small number means thousands: nobody caps a chat at 300 tokens)
+    let v = if by == 1.0 && v < 2_000.0 { v * 1e3 } else { v * by };
+    (v <= 1e8).then_some(v.round() as u64)
+}
+/// 300k, 1M
+pub fn short_of(n: u64) -> String {
+    if n >= 1_000_000 && n % 100_000 == 0 { format!("{}M", n as f64 / 1e6) } else if n % 1_000 == 0 { format!("{}k", n / 1_000) } else { crate::util::group(n) }
 }
 
 // ---------------------------------------------------------------- counting
@@ -235,14 +279,18 @@ impl Shared {
         let row = self.chat_row(id).ok_or("This chat has nothing in it yet.")?;
         let live = {
             let c = self.lock();
-            c.by_sid.get(id).and_then(|l| c.lives.get(l)).map(|l| (l.ctx_window, l.streaming, l.card_id.clone(), l.label.clone()))
+            c.by_sid.get(id).and_then(|l| c.lives.get(l)).map(|l| (l.ctx_window, l.streaming, l.card_id.clone(), l.label.clone(), l.kind.is_worker()))
         };
-        // (a chat nobody is in just now: the model that would answer)
-        let next = if live.is_none() { self.chat_pick(id).card.unwrap_or(Value::Null) } else { Value::Null };
+        let cap = self.lock().index["chats"][id]["cap"].as_u64();
+        // the model that would answer, with all the room it has
+        let whole = self.chat_pick(id).card.unwrap_or(Value::Null);
+        let next = if live.is_none() { capped(&whole, cap) } else { Value::Null };
         let card = live.as_ref().and_then(|l| l.2.clone()).or_else(|| next["id"].as_str().map(String::from));
         let maker = crate::chats::provider(card.as_deref()).to_string();
         let mut v = count(&crate::chats::lines(Path::new(str_of(&row, "file"))), !crate::projects::is_cli_provider(&maker));
         let window = live.as_ref().map(|l| l.0).filter(|w| *w > 0).or_else(|| next["api"]["contextWindow"].as_u64()).unwrap_or(131_072);
+        // (one at work was started before the cap)
+        let window = cap.map_or(window, |n| window.min(n));
         let r = Room::load(&self.cfg.state_dir);
         v["window"] = json!(window);
         v["model"] = json!(live.as_ref().map(|l| l.3.clone()).unwrap_or_else(|| str_of(&next, "label").to_string()));
@@ -252,6 +300,12 @@ impl Shared {
         v["chosen"] = json!(r.chosen);
         // the programs of Codex and Gemini do it by themselves and take no orders about it
         v["can"] = json!(matches!(maker.as_str(), "local" | "claude" | crate::service::PROVIDER));
+        // the owner's cap for this chat, below what its model holds
+        let full = whole["api"]["contextWindow"].as_u64().unwrap_or(window).max(window);
+        v["full"] = json!(full);
+        v["cap"] = json!(cap.filter(|n| *n < full));
+        v["steps"] = json!(steps(&maker, full));
+        v["canCap"] = json!(v["can"] == json!(true) && row["research"] != json!(true) && !live.as_ref().is_some_and(|l| l.4));
         v["aside"] = json!(crate::aside::wanted(&self.cfg));
         v["busy"] = json!(live.is_some_and(|l| l.1));
         Ok(v)
@@ -275,6 +329,63 @@ impl Shared {
         self.close_idle();
         self.emit(json!({"t": "context_set", "auto": auto, "at": at}));
         Ok(json!({"auto": auto, "at": at}))
+    }
+    /// the most this chat may hold, in tokens; None: all that its model can. Never more than that: a local model's limit is what its setup
+    /// on this PC allows, a company's is the company's
+    pub fn context_cap(self: &Arc<Self>, id: &str, cap: Option<u64>) -> Result<Value, String> {
+        let v = self.context_view(id)?;
+        let (maker, name, full) = (str_of(&v, "maker"), str_of(&v, "model"), v["full"].as_u64().unwrap_or(0));
+        if v["can"] != json!(true) {
+            return Err(format!("{}'s program decides by itself how much it holds.", crate::projects::provider_name(maker)));
+        }
+        if v["canCap"] != json!(true) {
+            return Err("Only a chat of your own can have a cap.".into());
+        }
+        if let Some(n) = cap {
+            if n > full {
+                return Err(format!("{} can hold {} tokens at most{}.", name, group(full), if maker == "local" { ", as it is set up on this PC" } else { "" }));
+            }
+            if n < least(maker) {
+                return Err(format!("That is too little to work with. The least is {} tokens.", group(least(maker))));
+            }
+        }
+        let cap = cap.filter(|n| *n < full);
+        self.chat_put(id, |r| match cap {
+            Some(n) => r["cap"] = json!(n),
+            None => drop(r.as_object_mut().and_then(|o| o.remove("cap"))),
+        });
+        // its child starts anew with it at the next message; one at work when it is done. (One that answered this very moment
+        // still writes: close_idle leaves it alone for a second and a half)
+        self.cap_at.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), now_ms());
+        let till = now_ms() + 2500;
+        loop {
+            self.close_idle();
+            let waits = {
+                let c = self.lock();
+                c.by_sid.get(id).and_then(|l| c.lives.get(l)).is_some_and(|l| !l.streaming && l.pending.is_empty())
+            };
+            if !waits || now_ms() > till {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if v["known"] == json!(true) {
+            self.emit(json!({"t": "ctx", "sid": id, "tokens": v["total"], "window": cap.unwrap_or(full)}));
+        }
+        self.context_view(id)
+    }
+    /// `/context 300k`, `/context off`
+    pub fn context_words(self: &Arc<Self>, id: &str, words: &str) -> Result<Value, String> {
+        let cap = match words.trim().to_lowercase().as_str() {
+            "off" | "none" | "no" | "max" | "full" | "all" => None,
+            w => Some(tokens_of(w).ok_or("Write a number of tokens, like /context 300k, or /context off.")?),
+        };
+        let v = self.context_cap(id, cap)?;
+        let n = |k: &str| group(v[k].as_u64().unwrap_or(0));
+        Ok(json!({"say": match v["cap"].as_u64() {
+            Some(n) => format!("This chat holds {} tokens at most now. Older messages are summed up before that.", group(n)),
+            None => format!("No cap: this chat may hold all {} tokens of its model.", n("full")),
+        }}))
     }
     /// sum up the older messages of a chat now. `keep`: what the owner wants to stay in it, in their words
     pub fn session_compact(self: &Arc<Self>, id: &str, keep: &str) -> Result<Value, String> {
@@ -312,6 +423,33 @@ mod tests {
     }
     fn part(v: &Value, key: &str) -> u64 {
         v["parts"].as_array().unwrap().iter().filter(|p| p["key"] == json!(key)).map(|p| p["tokens"].as_u64().unwrap()).sum()
+    }
+    /// the owner's cap for one chat: how it is written, what it leaves, and that it is never more than the model holds
+    #[test]
+    fn a_cap_for_one_chat() {
+        for (w, n) in [("300k", 300_000), ("1.5m", 1_500_000), ("1,5M", 1_500_000), ("300,000", 300_000), ("300 000 tokens", 300_000), ("64000", 64_000), ("200", 200_000), ("128K", 128_000)] {
+            assert_eq!(tokens_of(w), Some(n), "{}", w);
+        }
+        assert!(["", "lots", "-5", "0", "1e99", "k", "300q"].iter().all(|w| tokens_of(w).is_none()));
+        assert_eq!([short_of(300_000), short_of(1_000_000), short_of(131_072), short_of(1_500_000)], ["300k", "1M", "131,072", "1.5M"]);
+        assert_eq!(steps("claude", 1_000_000), [100_000, 200_000, 300_000, 500_000]);
+        assert_eq!((steps("claude", 200_000), steps("local", 131_072), steps("local", 16_384)), (vec![64_000, 100_000], vec![16_000, 32_000, 64_000, 100_000], vec![]));
+        let card = json!({"id": "a", "api": {"contextWindow": 131_072, "maxTokens": 32_768}});
+        let c = capped(&card, Some(48_000));
+        assert_eq!((&c["api"]["contextWindow"], &c["api"]["maxTokens"], &c["cap"]), (&json!(48_000), &json!(16_000), &json!(48_000)));
+        // (all it holds, or more: as it was)
+        assert!(capped(&card, Some(131_072)) == card && capped(&card, Some(900_000)) == card && capped(&card, None) == card);
+        // a cap holds although the owner switched the summing up off for all chats
+        let d = std::env::temp_dir().join("od-context-cap");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::create_dir_all(d.join("a"));
+        let _ = std::fs::write(Room::file(&d), json!({"auto": false, "at": 80}).to_string());
+        let cfg = Config { state_dir: d.clone(), ..Default::default() };
+        let on = |k: &Value| {
+            pi_settings(&cfg, k, &d.join("a"));
+            read_json(&d.join("a").join("settings.json")).unwrap_or_default()["compaction"]["enabled"].clone()
+        };
+        assert_eq!((on(&card), on(&c)), (json!(false), json!(true)));
     }
     #[test]
     fn numbers_fit_every_window() {

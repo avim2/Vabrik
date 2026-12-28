@@ -513,22 +513,34 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     );
     // Auto: commands in the folder too; what is never automatic still asks, and the card says why
     let runs = asks("@bash echo hi", auto);
-    let (gits, dels, away) = (asks("@bash git status", auto), asks("@bash del a.txt", auto), asks("@bash type C:\\Windows\\win.ini", auto));
-    let last = asks("@bash taskkill /im no-such-program.exe", auto);
-    let why = why.take();
+    let (gits, dels, away) = (asks("@bash git status", auto), asks("@bash del *.*", auto), asks("@bash type C:\\Windows\\win.ini", auto));
+    let last = asks("@bash taskkill /im no-such-program*", auto);
+    let said = why.borrow().clone();
     t.check(
-        "chats: Auto lets a command in the chat's folder go; git, deleting, another folder and ending programs still ask, and the card says why",
-        !runs && gits && dels && away && last && why.contains("ends or starts programs"),
-        format!("echo asked {} git {} del {} away {} kill {} why {:?}", runs, gits, dels, away, last, why),
+        "chats: Auto lets a command in the chat's folder go, git's that stay here too; deleting, another folder and ending programs ask, and the card says why",
+        !runs && !gits && dels && away && last && said.contains("ends a program"),
+        format!("echo asked {} git {} del {} away {} kill {} why {:?}", runs, gits, dels, away, last, said),
     );
-    // the same for every maker: a command in the folder runs without a card, git asks; pushing is refused without a question, as ever
-    let refused = |e: Result<Vec<Value>, String>| e.is_ok_and(|l| l.iter().all(|v| v["t"] != json!("approval") && (v["t"] != json!("tool_end") || v["isError"] == json!(true))));
-    let push = refused(turn(be, ev, &q, "@bash git push"));
-    t.check("chats: Auto never lets a model push: it is refused, not asked", push, String::new());
+    // the same for every maker: a command in the folder runs without a card, and what publishes asks (a chat without a project has no Git
+    // page, so there git is a command like any other)
+    let push = asks("@bash git push", auto);
+    t.check("chats: in Auto a push asks", push, String::new());
+    // Auto+: nothing asks, wherever it is; a folder whose work stays on this PC has none
+    let plus = crate::freedom::Freedom::Plus;
+    let _ = std::fs::write(ws.join("plus.txt"), "x");
+    let free = [asks("@bash del plus-gone.txt", plus), asks("@write ../plus.txt over there", plus), asks("@bash git push", plus)];
+    let v = be.chat_view(&q).unwrap_or_default();
+    let shut = be.chat_set(&f2, None, None, Some(plus));
+    let held = be.chat_view(&f2).unwrap_or_default();
+    t.check(
+        "chats: Auto+ asks for nothing, also outside the chat's folder; a folder whose work stays on this PC has none, and says so",
+        free == [false; 3] && std::fs::read_to_string(ws.join("plus.txt")).is_ok_and(|t| t.contains("over there")) && v["plus"] == json!(true) && shut.as_ref().is_err_and(|e| e.contains("stays on this PC")) && held["noPlus"].is_string() && held["free"] == json!("manual"),
+        format!("{:?} {} {} {:?} {}", free, v["free"], v["plus"], shut.err(), held["free"]),
+    );
     for (name, model, run, git) in [
-        ("Gemini", gemini(), "@bash echo hi-from-auto", "@bash git status"),
-        ("Codex", codex(), "@call bash {\"command\": \"echo hi-from-auto\"}", "@call bash {\"command\": \"git status\"}"),
-        ("a model on this PC", local(), "TOOLBASH please", "TOOLGITSTATUS please"),
+        ("Gemini", gemini(), "@bash echo hi-from-auto", "@bash git push"),
+        ("Codex", codex(), "@call bash {\"command\": \"echo hi-from-auto\"}", "@call bash {\"command\": \"git push\"}"),
+        ("a model on this PC", local(), "TOOLBASH please", "TOOLGITPUSH please"),
     ] {
         let s = be.chat_new(None, None, Some(&model), None, Some(auto)).unwrap_or_default();
         let a = turn(be, ev, &s, run);
@@ -538,7 +550,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
         let _ = be.session_approval(&s, str_of(&card, "reqId"), false);
         ev.wait(20000, |v| v["sid"] == json!(s) && v["t"] == json!("working") && v["on"] == json!(false));
         t.check(
-            &format!("chats: {}: Auto lets a command in the folder run without a card, and git asks with the reason", name),
+            &format!("chats: {}: Auto lets a command in the folder run without a card, and a push asks with the reason", name),
             cards(&a) == 0 && ran && card["t"] == json!("approval") && str_of(&card, "why").contains("git"),
             format!("cards {} ran {} {} {:?}", cards(&a), ran, card, a.err()),
         );
@@ -557,6 +569,25 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
         "chats: a card that waits goes ahead when its chat is set to Auto; a folder whose work stays on this PC has no Auto, and says so",
         c.is_some() && v.is_ok_and(|v| v["free"] == json!("auto")) && on && went && shut.as_ref().is_err_and(|e| e.contains("stays on this PC")) && held["noAuto"].is_string() && held["free"] == json!("manual"),
         format!("card {} on {} went {} {:?} {}", c.is_some(), on, went, shut.err(), held["free"]),
+    );
+    // after some cards allowed by hand, a card that Auto would not have shown offers it, and the press there sets it
+    let _ = be.chat_set(&q, None, None, Some(crate::freedom::Freedom::Manual));
+    let mut offers = vec![];
+    for n in 0..6 {
+        let _ = be.chat_send(&q, &format!("@bash echo by hand {}", n), &[]);
+        let Some(c) = ev.wait(20000, |v| v["t"] == json!("approval") && v["sid"] == json!(q)) else { break };
+        offers.push(c["freer"] == json!(true));
+        if n < 5 {
+            let _ = be.session_approval(&q, str_of(&c, "reqId"), true);
+            let _ = ev.wait(20000, |v| v["sid"] == json!(q) && v["t"] == json!("working") && v["on"] == json!(false));
+        }
+    }
+    let set = be.freedom_from_card(&q);
+    let on = ev.wait(20000, |v| v["sid"] == json!(q) && v["t"] == json!("working") && v["on"] == json!(false)).is_some();
+    t.check(
+        "chats: after five cards allowed by hand the next one offers to ask less; the press sets the chat to Auto and the card goes ahead",
+        offers == [false, false, false, false, false, true] && set.as_ref().is_ok_and(|v| v["free"] == json!("auto")) && on && be.freedom_all() == crate::freedom::Freedom::Manual,
+        format!("{:?} {:?} {}", offers, set.err(), on),
     );
     let _ = be.chat_set(&q, None, None, Some(edits));
     let lf = be.chat_new(None, None, Some(&local()), None, Some(crate::freedom::Freedom::Edits)).unwrap_or_default();

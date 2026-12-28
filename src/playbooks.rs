@@ -144,8 +144,8 @@ pub fn normalize(v: &Value) -> Result<(Value, Vec<String>), String> {
             }
         };
         let perm = if PERMS.contains(&str_of(r, "permission")) { str_of(r, "permission") } else { "read" };
-        roster.push(json!({"name": rn, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": perm,
-            "thinking": one_line(str_of(r, "thinking"), 20), "job": one_line(str_of(r, "job"), 300)}));
+        roster.push(crate::keeps::with(r, json!({"name": rn, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": perm,
+            "thinking": one_line(str_of(r, "thinking"), 20), "job": one_line(str_of(r, "job"), 300)})));
     }
     let mut contracts = Map::new();
     if let Some(o) = v["contracts"].as_object() {
@@ -329,7 +329,7 @@ pub fn from_project(rec: &Value, name: &str, description: &str, notes: &std::col
         arch["thinking"] = rec["thinking"].clone();
     }
     let roster: Vec<Value> = rec["roster"].as_array().cloned().unwrap_or_default().iter()
-        .map(|r| json!({"name": r["name"], "model": {"provider": r["model"]["provider"], "id": r["model"]["id"]}, "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]}))
+        .map(|r| crate::keeps::with(r, json!({"name": r["name"], "model": {"provider": r["model"]["provider"], "id": r["model"]["id"]}, "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]})))
         .collect();
     let mut contracts = Map::new();
     if let Some(o) = rec["contracts"].as_object() {
