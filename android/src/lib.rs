@@ -7,6 +7,7 @@
 mod app;
 #[cfg(any(target_os = "android", test))]
 mod cutoff;
+mod doing;
 #[cfg(target_os = "android")]
 mod droid;
 mod flick;

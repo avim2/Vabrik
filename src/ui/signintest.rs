@@ -23,7 +23,7 @@ impl App {
     }
     pub(super) fn ut_sign(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
-        const END: u32 = SIGN_STAGE + 14;
+        const END: u32 = SIGN_STAGE + 18;
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {
@@ -72,6 +72,10 @@ impl App {
             }
             // the Team tab has the same button
             2 => {
+                // (this part run alone: there is no project whose team could be looked at)
+                if self.pj.projects.is_empty() {
+                    return next;
+                }
                 if frames == 1 {
                     let proj = self.ut.as_ref().unwrap().tls.get("demo-proj").cloned().or_else(|| self.pj.projects.first().map(|p| str_of(p, "id").to_string())).unwrap_or_default();
                     self.pick.open = None;
@@ -99,13 +103,13 @@ impl App {
                 if frames < 60 {
                     return None;
                 }
-                wait!(ut_still("sub:gemini") && ["claude:enter", "gemini:enter", "gemini:again", "sub:codex"].iter().all(|k| probe_rect(k).is_some()), "UI: the setup page has \"Use a subscription you have\"");
+                wait!(ut_still("sub:gemini") && ["claude:enter", "gemini:enter", "gemini:again", "sub:codex", "sub:devin", "svc:deepseek:add"].iter().all(|k| probe_rect(k).is_some()), "UI: the setup page has \"Use an account you have\"");
                 let page = ctx.content_rect();
                 let shown = self.look.look.light == light && PALETTES[self.look.look.palette].id == pal && (page.width() - w).abs() < 2.0;
                 let narrow = ["claude:enter", "gemini:enter"].iter().all(|k| probe_rect(k).is_some_and(|r| page.contains_rect(r) && r.width() < 220.0));
                 let (cut, said) = (cleantest::faults(ctx), cleantest::words(ctx));
-                self.ut_check(&format!("UI: \"Use a subscription you have\" names Claude, Gemini and Codex ({})", word), ["Claude", "Gemini", "Codex"].iter().all(|m| said.iter().any(|t| t == m)), format!("{:?}", said));
-                self.ut_check(&format!("UI: \"Use a subscription you have\" is whole, its buttons as wide as their words ({})", word), shown && narrow && cut.is_empty(), format!("{:?} {:?}", page, cut));
+                self.ut_check(&format!("UI: \"Use an account you have\" names Claude, Gemini, Codex, Devin and DeepSeek ({})", word), ["Claude", "Gemini", "Codex", "Devin", "DeepSeek"].iter().all(|m| said.iter().any(|t| t == m)), format!("{:?}", said));
+                self.ut_check(&format!("UI: \"Use an account you have\" is whole, its buttons as wide as their words ({})", word), shown && narrow && cut.is_empty(), format!("{:?} {:?}", page, cut));
                 self.ut_shoot(&format!("sign-setup-{}.png", word));
                 self.ut.as_mut().unwrap().look = n + 1;
                 Some(stage)
@@ -182,6 +186,49 @@ impl App {
                 wait!(!self.pj.setup.open && self.cur.is_none() && self.chosen().id.contains("opus"), "UI: \"Start a chat\" opens the message box with Claude chosen");
                 self.ut_check("UI: \"Start a chat\" opens the message box with Claude chosen", probe_rect("msgbox").is_some(), self.chosen().label);
                 let _ = std::fs::remove_file(self.be.cfg.claude_config.join("fake-signed-in"));
+                next
+            }
+            // Devin: signed in, its row says which of its models stand in the menus, and more of them are chosen there
+            14 => {
+                if frames == 1 {
+                    // (the looks before ended in the smallest window; the list and its search box are asked for together)
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
+                    let h = &self.be.cfg.devin_home;
+                    let _ = std::fs::create_dir_all(h).and_then(|_| std::fs::write(h.join("fake-signed-in"), "ui test"));
+                    self.be.devin_check();
+                    self.setup_open();
+                }
+                wait!(self.sign_state("devin") == "signed-in" && ut_still("devin:choose"), "UI: Devin signed in: the setup page offers its models");
+                self.ut_check("UI: Devin signed in: the row says which of its models stand in the menus", cleantest::words(ctx).iter().any(|w| w.starts_with("In your menus: SWE-2.1")), format!("{:?}", cleantest::words(ctx)));
+                self.ut_click("devin:choose", PointerButton::Primary);
+                next
+            }
+            15 => {
+                wait!(ut_still("devinmodel:kimi-k3") && probe_rect("devin:find").is_some(), "UI: Devin: every model of the account can be ticked there");
+                let cut = cleantest::faults(ctx);
+                self.ut_check("UI: Devin: the list of its models is whole, each with what it costs the plan", cut.is_empty() && cleantest::words(ctx).iter().any(|w| w.contains("High cost")), format!("{:?}", cut));
+                self.ut_shoot("sign-devin.png");
+                self.ut_click("devinmodel:kimi-k3", PointerButton::Primary);
+                next
+            }
+            16 => {
+                let has = |a: &Self| a.be.catalogue().iter().any(|m| m["provider"] == json!("devin") && m["id"] == json!("kimi-k3"));
+                wait!(has(self), "UI: Devin: a ticked model comes into the menus");
+                self.ut_check("UI: Devin: a ticked model comes into the menus", self.pj.devin.msg.is_none(), format!("{:?}", self.pj.devin.msg));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(640.0, 420.0)));
+                next
+            }
+            17 => {
+                if frames < 60 {
+                    return None;
+                }
+                let (page, cut) = (ctx.content_rect(), cleantest::faults(ctx));
+                self.ut_check("UI: Devin: the same list is whole in the smallest window", (page.width() - 640.0).abs() < 2.0 && cut.is_empty(), format!("{:?} {:?}", page, cut));
+                self.ut_shoot("sign-devin-640.png");
+                let _ = self.be.devin_tick("kimi-k3", false);
+                let _ = std::fs::remove_file(self.be.cfg.devin_home.join("fake-signed-in"));
+                self.pj.devin = Default::default();
+                self.be.devin_check();
                 Some(END)
             }
             _ => {

@@ -71,7 +71,7 @@ impl Shared {
                 },
                 "max" => Ok(json!({"page": "max"})),
                 "settings" => Ok(json!({"page": ""})),
-                "voice" | "models" | "updates" => Ok(json!({"page": name})),
+                "voice" | "models" | "updates" | "news" => Ok(json!({"page": name})),
                 "phone" => Ok(json!({"page": "pcs"})),
                 n if OPENS.contains(&n) => Ok(json!({"show": n, "rest": rest})),
                 n => match (n, pid.map(String::from).or_else(|| sid.and_then(|s| self.phone_sid_place(s).0))) {
@@ -152,8 +152,13 @@ impl Shared {
                 l.push(note(format!("The last look brought nothing: {}.", w)));
             }
         }
-        if v["list"].as_array().is_none_or(|a| a.is_empty()) {
-            l.push(note("Vabrik is not signed in to Claude, Gemini or Codex on this PC."));
+        let devin = self.devin_status()["state"] == json!("signed-in");
+        if devin {
+            l.push(head("Devin"));
+            l.push(note(format!("{}.", crate::devin::NO_COUNT)));
+        }
+        if !devin && v["list"].as_array().is_none_or(|a| a.is_empty()) {
+            l.push(note("Vabrik is not signed in to Claude, Gemini, Codex or Devin on this PC."));
         }
         json!({"title": "Usage", "items": l})
     }

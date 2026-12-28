@@ -75,7 +75,7 @@ fn newest() -> &'static str {
     NEWS.last().map(|n| n.0).unwrap_or("")
 }
 /// a box in the middle; true: closed with Esc or a press beside it
-fn dialog(ctx: &egui::Context, id: &str, w: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+pub(super) fn dialog(ctx: &egui::Context, id: &str, w: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
     let r = egui::Modal::new(Id::new(id)).backdrop_color(dim(110)).frame(super::dialog_frame()).show(ctx, |ui| {
         ui.set_width(w.min(ctx.content_rect().width() - 60.0));
         add(ui);

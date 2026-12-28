@@ -35,10 +35,17 @@
    project send is recorded in a record of their own (`p000000000000`), which is no project and is never shown as one.
    **How full a subscription is** (`src/plans.rs`) the maker's own program says, on its own sign-in; Vabrik never calls a maker's account itself. No
    message, file or tool goes with the question, no model is asked, and only percentages and times are kept.
-3. **A task that a model declined stops there.** Only the owner may give it to another model, by hand, with the refusal in
-   view. No automatic second try elsewhere, no fallback.
+3. **A task that a model declined stops there, unless the owner made a list for it** (`src/passon.rs`, the owner's decision of 28 Dec 2026). The list is
+   off until they switch it on, for everything or for one project, on the PC or on their phone: up to three models, in their order. Vabrik
+   proposes none for it. Then what one declines goes to the next, in the task's own words, each model once, and the chat and the record say who
+   declined and who took it over. Each model is asked as if the owner had chosen it: the data boundary, the secrets check and the cards hold for it.
+   No model can switch it on, change it, or hand a declined task on by itself, and a maker's own fallback stays off. Never where work stays
+   on this PC (`pass_list`): not in a private folder, nor in a chat that names one, and a checker with hidden checks is replaced by nobody. Without the
+   list, or when all of it declined, only the owner gives the task to another model, by hand, with the refusal in view. Tests: "Declined: ..." in part `SUBS`.
 4. **`git push` is the owner's button**, in the window or on their phone, or their switch: a project can open pull requests by itself (off until the owner turns it on).
-   No tool of Vabrik's pushes, and in a project no model gets git's own commands that change something. **A chat without a project has no Git page**, so
+   No tool of Vabrik's pushes, and in a project no model gets git's own commands that change something, with one exception: while the owner has the chat
+   on Auto+, its model and its team may use git like any other command (the owner, 28 Dec 2026: `git_too` in `src/freedom.rs`). It is asked at each command, so it
+   ends with Auto+, and files in `.git` stay closed to the file tools. There is no Auto+ in a project that stays on this PC. **A chat without a project has no Git page**, so
    there a model may ask to use git and gh with a card like any other command (since 28 Dec 2026, `ownerChat`), and in Auto+ it does so without one. Before a
    push of the button every line is looked through for secrets that the commits add which the host does not have yet, also those a later commit took out
    again, their messages, and names of files that hold keys (`src/pushlook.rs`). Something found, or more than can be looked through in 20 seconds: nothing
@@ -58,21 +65,26 @@
    files, and ending programs that were started from its own folder. It asks before a command publishes or sends something (push, a pull request, `curl -d`,
    a package), deletes work, reads or changes something outside its folder, installs for the whole PC, changes Windows, ends another program, starts another
    model, hides what it does, or names a place or an address that cannot be told from its text; the card says which. A word that the command itself gives a
-   plain value is read as that value (`literal`), and what stands in quotes for another language is read too (`carried`). A choice for every chat takes back
+   plain value is read as that value (`literal`), and what stands in quotes for another language is read too (`carried`). A place is also read the way it
+   is where a variable in it is nothing or a shell takes a \ away (`$x/c/Users`, `readings`), bash's own variables count only as they are written, in
+   capitals, and a program's name with a variable inside it or letters written as numbers for a shell to put in always ask. Words
+   that only start the command behind them (`nice`, `setsid`, `busybox`) are read past. A choice for every chat takes back
    whatever a chat had of its own that goes further (`freedom_everywhere`). There is no Auto in a folder that is on another computer, or that holds Windows,
    the owner's own folders or Vabrik (`no_auto`). In a project that stays on this PC, Auto asks before anything that goes to the internet. Auto reads the
    command, not what the command runs: a model that may write a program and start it can do whatever that program does. It is trust in the model that
    answers, not a wall around it. The owner is told so, and it is never what a chat starts with.
    **Auto+ never asks** (the owner's decision, 28 Dec 2026). It takes two presses, on this PC or a paired phone, is never what a chat
-   starts with, and no model, card or rule can switch it on. It may delete, install, send and publish anywhere on the PC. What still holds: Vabrik's own
-   files and settings ask (`guarded_card`), what an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
+   starts with, and no model, card or rule can switch it on. It may delete, install, send and publish anywhere on the PC. What still holds: **what would
+   change Vabrik itself has a card in every mode** (`own_change`, `src/own.rs`), which says in plain words that Vabrik may become unstable and that the next update
+   undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed on the Updates page, and an
+   update keeps copies of the changed files. What an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
    folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
 6. **Sign-ins:** the owner types passwords and codes, in the maker's own program. We never read, show, log or copy them.
-   "Sign in" in the window opens that program in a window of its own (`claude-signin.cmd`, `codex-signin.cmd`, `agy login`) and
+   "Sign in" in the window opens that program in a window of its own (`claude-signin.cmd`, `codex-signin.cmd`, `agy login`, `devin auth login`) and
    nothing else. Only the owner's press in the window does it: no model, no phone and no other PC can (`signin.rs`).
    Where the maker's program is missing, the same press gets it first, never without a press: Claude Code and Codex through the
    updater, with its checks; Google's through Windows' installer (`winget`, one fixed line, in a window of its own) or Google's
-   own page. Vabrik accepts no terms for the owner; the installer asks, and the owner answers there.
+   own page; Cognition's (Devin) from its own page. Vabrik accepts no terms for the owner; the installer asks, and the owner answers there.
 7. **Models, their picture parts and engines:** automatic downloads come only from the publishers on the owner's list, engines only from ggml-org's
    releases, and a file whose checksum is wrong is not run. One engine is an exception: the one that makes pictures comes from the releases of its makers (leejet/stable-diffusion.cpp).
    It is one build, named with its checksum in `updates/pictures.py`, fetched only when the owner adds a model that makes pictures, and never renewed by itself (test: "an engine whose checksum is wrong is not unpacked").
@@ -95,7 +107,7 @@
    updates, what models may do, the models of this PC and model mode, the notes on models, and of a project its name, roles, brief, memory, rules, policies, test command,
    repository, plans, playbooks and pages; and it can read what each helper was asked and reported, the scores, and the names of the other PCs. The PC describes those pages itself (`src/phoneset.rs`) and takes only what stands on them: a switch, a choice, words, a button.
    **What stays at the PC**: signing in, keys and codes, pairing and the network, folders and files by their place, showing a project on other
-   devices, where its work may run, runnable files, a send that the secrets check stopped, and giving a declined task to another role. A model can be added from a device by its web address only: files of this PC and their places are neither asked for nor shown there. A project whose
+   devices, where its work may run, runnable files, a send that the secrets check stopped, and giving a declined task to another role by hand (the list for declined tasks is among the settings, rule 3). A model can be added from a device by its web address only: files of this PC and their places are neither asked for nor shown there. A project whose
    material stays on this PC has no settings on a device, hidden or shown. The commands
    that such a folder keeps (`.claude\commands`) are neither offered nor told to a device (`src/phoneask.rs`). Model mode (`src/mode.rs`) says what it would stop before it stops
    anything (a device hears how many, not their names), asks again when that has changed, and never ends a running test session.
@@ -186,7 +198,9 @@
 14. **Voice stays on this PC.** Speech is recognized and spoken here, sounds are named here (`src/voice/sounds.rs`), and no service is called.
     **From the phone too** (since 26 Dec 2026, `src/phonevoice.rs`): what the owner says into it comes over its encrypted link, becomes words here and goes back as
     words; an answer goes there as sound. The recording is held in memory only and never written. Spoken words are a message, as if typed: **they answer no
-    card**, and neither does the voice at the PC (self-test, "phone voice"). The phone's microphone is on from one tap to the next, not in the background, five minutes at most. Only the natural voice
+    card unless the owner switched that on** (`src/voice/cards.rs`, off at first, their decision of 28 Dec 2026). Then a plain yes or no does, for one card that
+    was there before they spoke; "always", words that a recogniser writes down for noise, two cards at once, a card about a secret and one that would
+    change Vabrik itself need a press as before (self-test, "phone voice" and "a spoken yes"). The phone's microphone is on from one tap to the next, not in the background, five minutes at most. Only the natural voice
     (`src/voice/natural.rs`) starts a program of its own and connects to it, on 127.0.0.1. A voice is never made from a recording of a
     real person: the ready-made voices are their makers' own, and a new one starts from a written description. **Nobody is recognized by a voice:** a
     stretch in which someone speaks or sings is not learned and gets no fingerprint (`src/prints.rs`).
@@ -366,15 +380,24 @@ the model, it would have before.
 A question from a terminal (`src/ask.rs`, `src/onpath.rs`, `cli/`) comes through a named pipe that only this Windows account can open, never over the network.
 It is a chat like one in the window, with the same rules: a folder that stays on this PC, the secrets check, the cards, the asking first. With nobody at the
 terminal a card is a no; a yes to what looks secret is given only in the window. A program that Vabrik itself started for a model gets no answer there, and
-neither does anything it starts, so no model can ask another one past the owner. Keys, sign-ins, settings and the end of a Vabrik with a window are not to be
-had through it. Tests: part `TERM` of `--selftest`.
+neither does anything it starts, so no model can ask another one past the owner. Keys, sign-ins and the end of a Vabrik with a window are not to be
+had through it.
+Vabrik on a terminal's screen (`src/termdesk.rs`, `cli/src/tui`) uses the same pipe and the same refusals. It may ask for what a paired phone may, through the
+phone's own functions and their checks, without a phone's voice, notices and files, and it needs the ticket of a screen that is open at that moment. Because it
+is this PC and no other device, it also shows projects that are hidden on other devices and folders that stay on this PC, and it names files by their place;
+that holds for the thread that serves the terminal and ends with its request, so a phone sees no more than before. A letter answers a card or a question only when it has
+been in sight for a moment and the letter does not come out of the middle of a word, one card for one press; "always" tells its rule and asks once more. What a
+card does not have room for is said on it. A change to Vabrik itself and Auto+, for one chat or for all, take the
+whole word "yes". What looks secret can be let go once, as on a phone, never always. `vabrik yes` shows the card and asks a person at a terminal, and does not work for these two.
+Nothing a model, a file or a page wrote reaches the terminal as a command to it (its colours, title, clipboard): control characters are taken out.
+Tests: part `TERM` of `--selftest`, and `cli/src/tui/tests.rs`.
 What does not hold: any other program that runs as this Windows account can ask too, as it could already read the chats and start the models by itself.
 
 20. **Subagents of a chat** (`src/subagents.rs`) work on the model the owner chose for them, never on one a model asks for. That model has to
     be allowed where the chat works (`may_answer`, `may_hear`): it is asked when it is chosen and again at every call, so a folder or a project
     that was closed since gets no company's model. They know their brief only, have the chat's freedom and no more, only read unless the call
     says that they may change files, and every change goes through the owner's card as the chat's own do. They have no subagents. A task that
-    one declined is not handed out again, to nobody. What goes to a company is looked at and written down as for a role of a team.
+    one declined is handed on only by the owner's own list (rule 3). What goes to a company is looked at and written down as for a role of a team.
     Tests: part `SUBS` of `--selftest`.
 21. **Vabrik's own new versions** (`src/renew.rs`) come from its releases on GitHub and from nowhere else, and only when the list of the release carries the
     signature of a key that is not on GitHub. The program knows the public halves of two such keys (`installer/release-key-1.txt`, `-2.txt`): the everyday
@@ -406,8 +429,17 @@ brings work of others (AMD's libraries and the small model with its engine among
 - A project's test command is code a model may have written. It runs as the owner, with network access, in local-only projects too.
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.
 - A random secret without a known form is missed where a word before it says checksum ("sha256: ...", "etag"), and about one in 300 of 24 letters reads like words.
-- Codex's own tools are switched off through its settings and that is checked before every run; the program itself is trusted
+- Codex's own tools are switched off through its settings and that is checked before every run (one of them, `config_tools`, is off as Codex
+  comes and no setting it takes on its command line, so that one is only checked: were it on, nothing would be sent); the program itself is trusted
   to keep to them. If it uses one anyway, the turn is stopped, after the fact.
+- Devin's own tools (files, commands, the web, the screen) are shut three times over, in a settings folder made for each run and deleted after it (one that a sudden end left, at a start of Devin a day later): by deny
+  rules, by a guard that Devin asks before every tool call and that lets only Vabrik's tools and Devin's own to-do list through (`devin-hook.mjs`), and by the adapter, which stops
+  the turn when another tool starts or when the guard left no mark (`devin-rpc.mjs`; self-test part DEVIN). Nothing is sent when the program does not
+  name that settings folder as its own. The program itself is trusted to keep to its rules; a tool of its own that starts all the same is stopped after the fact.
+  It never runs in the project's folder: there it would run the hooks and take the settings that the project brings along (`.devin`), without a question (tried with
+  3000.18.13). It runs in an empty folder of Vabrik's (`state\devin\room`) and is not started when something lies in it; the project's `AGENTS.md` is handed over
+  by Vabrik, only where the owner lets such files in.
+  What Devin's program reports about its own use to its maker is not known to be switched off: no switch for it was found (28 Dec 2026).
 - A push that a model makes in a chat without a project, by the owner's card or in Auto+, is a plain `git push`: Vabrik does not look through it for secrets first.
 - In Auto+ nothing is held back: what the check for secrets sees is told after it was sent.
 - A pushed branch makes the host run the repository's own checks on it, so code a model wrote runs on the host's machines.

@@ -350,7 +350,7 @@ pub fn keep(app: &Droid, from: &std::path::Path, name: &str) -> Result<String, S
             e.void(cv, "android/content/ContentValues.put(Ljava/lang/String;Ljava/lang/Integer;)V", &[l(e.string("is_pending")), l(n)])
         };
         let cv = e.new("android/content/ContentValues.<init>()V", &[])?;
-        for (k, v) in [("_display_name", name.to_string()), ("mime_type", mime(e, name)?), ("relative_path", "Download/Vabrik".into())] {
+        for (k, v) in [("_display_name", name.to_string()), ("mime_type", mime(e, name)?), ("relative_path", crate::platform::saved_in())] {
             e.void(cv, "android/content/ContentValues.put(Ljava/lang/String;Ljava/lang/String;)V", &[l(e.string(k)), l(e.string(&v))])?;
         }
         // (no other app sees it before it is whole)
@@ -406,7 +406,7 @@ pub fn hand_on(app: &Droid, at: &str, name: &str, share: bool) -> Result<(), Str
         if !share && crate::platform::is_app(name) {
             why = "This phone did not open its Files app. The file is in Downloads, in the folder Vabrik.";
             let go = |it: jobject| e.void(act, "android/app/Activity.startActivity(Landroid/content/Intent;)V", &[l(it)]);
-            let dir = e.s_obj("android/net/Uri.parse(Ljava/lang/String;)Landroid/net/Uri;", &[l(e.string("content://com.android.externalstorage.documents/document/primary%3ADownload%2FOpen%20Desk"))])?;
+            let dir = e.s_obj("android/net/Uri.parse(Ljava/lang/String;)Landroid/net/Uri;", &[l(e.string(&crate::platform::saved_there()))])?;
             let it = intent(e, "android.intent.action.VIEW")?;
             e.obj(it, "android/content/Intent.setDataAndType(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[l(dir), l(e.string("vnd.android.document/directory"))])?;
             // (a phone whose Files app does not know folders by name: all of Downloads)

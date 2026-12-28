@@ -136,7 +136,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, forced_root: &Path, ho
     let args = a["argv"].to_string();
     t.check(
         "Codex: every run has CODEX_HOME = state\\codex (Vabrik's), no key in the environment, its shell and other tools of its own off, read-only, the folder not trusted",
-        runs_log(log).iter().all(|r| r["home"] == json!(home.to_string_lossy()) && r["apiKey"] == json!(false)) && crate::codex::FEATURES_OFF.iter().all(|f| has(&a["argv"], &format!("features.{}=false", f)))
+        runs_log(log).iter().all(|r| r["home"] == json!(home.to_string_lossy()) && r["apiKey"] == json!(false)) && crate::codex::FEATURES_OFF.iter().all(|f| has(&a["argv"], &format!("features.{}=false", f)) != crate::codex::ONLY_ASKED.contains(f))
             && has(&a["argv"], "sandbox_mode=\"read-only\"") && has(&a["argv"], "approval_policy=\"untrusted\"") && args.contains("trust_level") && !args.contains("danger"),
         args,
     );
@@ -199,6 +199,12 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, forced_root: &Path, ho
     );
     let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "runner", "task": format!("{}\n{}", call("bash", json!({"command": "echo $((40+2))"})), call("bash", json!({"command": "git push origin main"})))}));
     t.check("Codex sub-agent (run): its command runs after the card, git push is refused", str_of(&r, "text").contains("[bash] Exit code 0") && str_of(&r, "text").contains("[bash error] Blocked by Vabrik: git commits, pushes"), str_of(&r, "text"));
+    // ... unless the chat that sent it out is on Auto+
+    let set = |f| be.chat_set(&sid, None, None, Some(f)).is_ok();
+    let on = set(crate::freedom::Freedom::Plus);
+    let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "runner", "task": call("bash", json!({"command": "git tag by-codex"}))}));
+    let off = set(crate::freedom::Freedom::Manual);
+    t.check("Codex sub-agent (run): in the team of a chat on Auto+ git's own commands go", on && off && str_of(&r, "text").contains("[bash] Exit code 0") && repo.join(".git").join("refs").join("tags").join("by-codex").is_file(), str_of(&r, "text"));
     let r = tool_allowing(be, ev, lead(), json!({"tool": "ask", "role": "reader", "question": call("write", json!({"path": "x.txt", "content": "x"}))}));
     t.check("Codex sub-agent (read): it has no write tool", str_of(&r, "text").contains("Unknown tool"), str_of(&r, "text"));
     let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@error cyberPolicy this looks like something we stop"}));

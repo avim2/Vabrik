@@ -695,11 +695,11 @@ pub fn beside(att: &Value, tool: bool) -> String {
     }
     o
 }
-/// Vabrik writes a picture that one of its tools made nowhere but into a local model's own chat file. Claude Code and Codex keep it in their own
+/// Vabrik writes a picture that one of its tools made nowhere but into a local model's own chat file. Claude Code, Codex and Devin keep it in their own
 /// records of the conversation, in the folders Vabrik gave them. When the owner deletes a chat that used such a tool, these records
 /// go with it: nothing can go on from them any more. `transcript`: the chat's own file
 pub fn forget(cfg: &Config, transcript: &str) {
-    let l: Vec<Value> = transcript.lines().filter(|l| ["\"toolName\"", "\"claudeSession\"", "\"codex_thread\""].iter().any(|k| l.contains(k))).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let l: Vec<Value> = transcript.lines().filter(|l| ["\"toolName\"", "\"claudeSession\"", "\"codex_thread\"", "\"devin_thread\""].iter().any(|k| l.contains(k))).filter_map(|l| serde_json::from_str(l).ok()).collect();
     if !l.iter().any(|v| v["message"]["role"] == json!("toolResult") && crate::toolbox::way::ours(str_of(&v["message"], "toolName"))) {
         return;
     }
@@ -710,6 +710,10 @@ pub fn forget(cfg: &Config, transcript: &str) {
             let _ = std::fs::remove_dir_all(d.join(&id));
             let _ = std::fs::remove_file(d.join(format!("{}.jsonl", id)));
         }
+    }
+    // (its own program takes a conversation out of its store)
+    for v in l.iter().filter(|v| v["type"] == json!("devin_thread")) {
+        crate::devin::forget(cfg, str_of(v, "thread"));
     }
     // (sessions\year\month\day\rollout-<time>-<number>.jsonl)
     let of = ids("thread");

@@ -141,13 +141,16 @@ impl Shared {
     /// a project that may show its pages, pictures, file names and changes on another device
     pub(crate) fn phone_open(&self, pid: &str) -> Result<Value, String> {
         let rec = self.lock().projects.recs.get(pid).cloned().ok_or("That project is not there any more.")?;
-        if self.forced_local(Path::new(str_of(&rec, "folder"))) {
+        if !crate::termdesk::here() && self.forced_local(Path::new(str_of(&rec, "folder"))) {
             return Err(format!("The folder of \"{}\" stays on the PC, so this can only be seen there.", str_of(&rec, "name")));
         }
         Ok(rec)
     }
     /// a chat in a folder that must stay on this PC (shown on the device because the owner said so)
     pub(crate) fn phone_sid_locked(&self, sid: &str) -> bool {
+        if crate::termdesk::here() {
+            return false;
+        }
         let (pid, cwd) = self.phone_sid_place(sid);
         pid.is_some_and(|p| self.phone_open(&p).is_err()) || self.forced_local(Path::new(&cwd))
     }

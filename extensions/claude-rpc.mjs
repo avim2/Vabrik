@@ -23,7 +23,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, DENIED } from "./shared.mjs";
+import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, DENIED, gitAsk } from "./shared.mjs";
 
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -79,8 +79,8 @@ function ask(method, title, extra) {
 
 // ---------------------------------------------------------------- Vabrik's rules before any card (shared.mjs)
 const { policy, webAllowed, judge } = makeRules(conf, CWD, STATE);
-/// the CLI's flags for this turn: the policy decides web access and git commit
-function turnArgs() {
+/// the CLI's flags for this turn: the policy decides web access and git commit. `git`: this chat is on Auto+, so git's own commands go too
+function turnArgs(git) {
   const a = [...(conf.args || [])];
   const web = webAllowed();
   const ti = a.indexOf("--tools");
@@ -92,7 +92,7 @@ function turnArgs() {
     else for (const x of ["WebFetch", "WebSearch"]) if (!d.includes(x)) d.unshift(x);
     if (policy()?.gitCommit && conf.mainFolder) d = d.filter((x) => x !== "Bash(git commit:*)");
     // (a chat of its own with the owner: git comes to the owner's card, shared.mjs)
-    if (conf.ownerChat) d = d.filter((x) => !/^Bash\((git |gh:)/.test(x));
+    if (conf.ownerChat || git) d = d.filter((x) => !/^Bash\((git |gh:)/.test(x));
     a[di + 1] = d.join(",");
   }
   return a;
@@ -100,13 +100,15 @@ function turnArgs() {
 // Claude's tool names -> the names Vabrik's cards use
 const NAMES = { Read: "read", Glob: "find", Grep: "grep", LS: "ls", Write: "write", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Bash: "bash" };
 
+const mayGit = async (command) => (await ask("select", "H1APPROVE:" + JSON.stringify(gitAsk(command, CWD)), { options: ["Allow", "Deny"] })) === "Allow";
 async function permission(toolName, input, toolUseId) {
   const deny = (message) => ({ behavior: "deny", message });
   const name = NAMES[toolName];
   if (!name) return deny("Blocked by Vabrik: " + toolName + " is not one of this role's tools.");
   const raw = input?.file_path ?? input?.notebook_path ?? input?.path;
   const isFile = READS.has(name) || EDITS.has(name);
-  const j = judge(name, raw, input?.command, denyReads);
+  let j = judge(name, raw, input?.command, denyReads);
+  if (j.git && (await mayGit(input?.command))) j = judge(name, raw, input?.command, denyReads, true);
   if (j.deny) return deny(j.deny);
   if (j.allow) return { behavior: "allow", updatedInput: input };
   const shown = { ...(input ?? {}) };
@@ -223,7 +225,9 @@ async function runTurn({ text, files, scan, before }) {
   denyReads = Array.isArray(ck.denyReads) ? ck.denyReads : [];
   const resume = started || messages.some((m) => m.role === "assistant" && m.claudeOk);
   const level = ["low", "medium", "high", "xhigh", "max"].includes(thinking) ? thinking : "high";
-  const ta = turnArgs();
+  // (Claude Code turns git away by itself, so it is asked before each turn; a chat set to Auto+ in the middle of one has git with the next)
+  const runs = (conf.args || []).some((x) => /(^|,)Bash(,|$)/.test(String(x)));
+  const ta = turnArgs(runs && !conf.ownerChat && (await mayGit("git commit")));
   if (denyReads.length) {
     const di = ta.indexOf("--disallowedTools");
     if (di >= 0) ta[di + 1] = [...ta[di + 1].split(",").filter(Boolean), ...denyReads.map(relDeny)].join(",");

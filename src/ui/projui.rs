@@ -90,6 +90,8 @@ pub struct ProjUi {
     pub brief_draft: HashMap<String, String>,
     /// role contracts being edited: (project, role) -> (done, parts separated by |)
     pub contract_drafts: HashMap<(String, String), (String, String)>,
+    /// the one of them that is being saved: the others stay
+    pub contract_sent: Option<((String, String), (String, String))>,
     /// the test command and its time limit being edited, per project
     pub tests_draft: HashMap<String, (String, String)>,
     /// the hidden-checks command being edited, per project
@@ -115,6 +117,8 @@ pub struct ProjUi {
     pub own: super::ownui::OwnUi,
     /// "Add a service" (serviceui.rs)
     pub svc: super::serviceui::ServiceUi,
+    /// which of Devin's models stand in the menus (devinui.rs)
+    pub devin: super::devinui::DevinUi,
     /// "Bring chats over" (bringui.rs)
     pub bring: super::bringui::BringUi,
     /// the Research page (researchui.rs)
@@ -127,7 +131,8 @@ pub struct ProjUi {
 
 pub enum POp {
     Created,
-    Saved { pid: String },
+    /// something of a project was saved. `roles`: the roles, when it was them
+    Saved { pid: String, roles: Option<Vec<Value>> },
     Git { pid: String, n: u64 },
     GitAct { pid: String },
     SubOpen { sub: String },
@@ -364,7 +369,7 @@ impl App {
             }
             "refusal" => {
                 let r = &ev["refusal"];
-                self.toast = Some((format!("Stop: the role \"{}\" ({}) declined a task. Vabrik will not re-send it to another role or model.", str_of(r, "role"), str_of(r, "modelLabel")), self.now() + 8.0));
+                self.toast = Some((format!("Stop: the role \"{}\" ({}) declined a task, and nobody takes it over. You decide what happens next.", str_of(r, "role"), str_of(r, "modelLabel")), self.now() + 8.0));
                 true
             }
             _ => self.on_ext_event(ev),
@@ -395,12 +400,16 @@ impl App {
                     Err(e) => d.msg = Some(e),
                 }
             }
-            POp::Saved { pid } => {
+            POp::Saved { pid, roles } => {
                 self.pj.busy.remove(&pid);
                 match r {
                     Ok(v) => {
-                        self.pj.dirty.remove(&pid);
-                        self.pj.drafts.remove(&pid);
+                        // (only roles that were saved are done with: what is being written on them stays when anything else is saved, and
+                        // when more was written meanwhile)
+                        if roles.is_some_and(|r| self.pj.drafts.get(&pid).is_none_or(|d| *d == r)) {
+                            self.pj.dirty.remove(&pid);
+                            self.pj.drafts.remove(&pid);
+                        }
                         if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid)) {
                             if v["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64() {
                                 *p = v;
@@ -883,7 +892,7 @@ impl App {
                     }
                 });
             }
-            muted(ui, "Folders under a local-only root (state\\boundary.json) stay local-only. Claude, Gemini and Codex run through their own CLIs' sign-ins.", 11.5);
+            muted(ui, "Folders under a local-only root (state\\boundary.json) stay local-only. Claude, Gemini, Codex and Devin run through their own CLIs' sign-ins.", 11.5);
             if let Some(m) = &d.msg {
                 notice(ui, "error", None, m, &[]);
             }
@@ -1192,7 +1201,7 @@ impl App {
                 let patch = json!({"architect": {"provider": pv, "id": id}, "thinking": th});
                 let p2 = pid.clone();
                 self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_update(&p2, &patch));
+                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &patch));
             }
         }));
         setting(ui, "Dispatcher", "Optional: runs the plan so the architect does not have to.", "With a dispatcher, the architect hands it the plan; it runs delegate, fan_out and ask and must escalate at plan changes, rejected reviews, a third failed try, a refusal and before anything counts as done. With none, the architect orchestrates itself.", |ui| ui.horizontal(|ui| {
@@ -1228,7 +1237,7 @@ impl App {
                 let patch = json!({"dispatcher": disp});
                 let p2 = pid.clone();
                 self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_update(&p2, &patch));
+                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &patch));
             }
         }));
     }
@@ -1335,7 +1344,7 @@ impl App {
                     let r2 = roster.clone();
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_set_roster(&p2, &r2));
+                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: Some(roster.clone()) }), move |be| be.project_set_roster(&p2, &r2));
                 }
                 if button(ui, true, "Undo changes").clicked() {
                     self.pj.drafts.remove(&pid);
@@ -1379,7 +1388,7 @@ impl App {
                             let p2 = pid.clone();
                             self.pj.drafts.remove(&pid);
                             self.pj.dirty.remove(&pid);
-                            self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.template_apply(&p2, &n));
+                            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.template_apply(&p2, &n));
                             ui.close();
                         }
                     }
@@ -1434,7 +1443,7 @@ impl App {
             let t: u64 = tmo.trim().parse().unwrap_or(0);
             let (p2, c2) = (pid.clone(), cmd.clone());
             self.pj.tests_draft.remove(&pid);
-            self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_tests_set(&p2, &c2, t));
+            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_tests_set(&p2, &c2, t));
         }
         if saved_cmd.is_empty() {
             muted(ui, "None set: work can be signed off without a test run.", 12.0);
@@ -1461,7 +1470,7 @@ impl App {
                 probe("tests:seen", &b);
                 if b.clicked() {
                     let p2 = pid.clone();
-                    self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_waivers_seen(&p2));
+                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_waivers_seen(&p2));
                 }
             });
         }
@@ -1522,6 +1531,7 @@ impl App {
         // Claude and Codex: their CLIs' own sign-ins (Vabrik never signs in, never uses an API key; signin.rs)
         self.signin_row(ui, cat, "claude", "Opens Anthropic's sign-in in your browser. Use your subscription there.", |be| be.claude_check());
         self.signin_row(ui, cat, "codex", "Opens OpenAI's sign-in in your browser. Choose your ChatGPT plan there.", |be| be.codex_check());
+        self.signin_row(ui, cat, "devin", "Opens Cognition's sign-in in your browser, with the plan you have there.", |be| be.devin_check());
         // Gemini: the Antigravity CLI's own sign-in, and the gate canary that must pass before any Gemini role starts
         if let Some(c) = cat.iter().find(|m| m["provider"] == json!("gemini")) {
             let st = str_of(c, "signin").to_string();
@@ -1863,7 +1873,7 @@ impl App {
         let refused = p["refused"].as_array().cloned().unwrap_or_default();
         let mut reassign = None;
         if refused.is_empty() {
-            muted(ui, "No refusals. When a role declines a task, the task is blocked from every other role and model and shows here.", 12.0);
+            muted(ui, "None. What a role declines shows here.", 12.0);
         }
         for r in &refused {
             Frame::new().fill(alpha(BAD(), 0.13)).corner_radius(BOX).inner_margin(pad(WIDE, GAP)).show(ui, |ui| {
@@ -1873,6 +1883,9 @@ impl App {
                     badge(ui, str_of(&r["model"], "provider"));
                     ui.label(RichText::new(str_of(r, "modelLabel")).font(sans(12.0)).color(MUTED()));
                     ui.label(RichText::new(str_of(r, "taskId")).font(mono(11.5)).color(MUTED()));
+                    if r["passed"].is_object() {
+                        ui.label(RichText::new(format!("{} took it over", str_of(&r["passed"], "modelLabel"))).font(sans(12.0)).color(TEXT()));
+                    }
                     let n = r["blockedResends"].as_u64().unwrap_or(0);
                     if n > 0 {
                         ui.label(RichText::new(format!("re-sends blocked: {}", n)).font(sans(11.5)).color(WARN()));
@@ -1981,7 +1994,7 @@ impl App {
             notice(ui, "error", None, str_of(&s, "error"), &[]);
         }
         if s["status"] == json!("refused") {
-            notice(ui, "error", Some("Declined."), "This task is blocked: Vabrik will not hand it to another role or model. You decide what happens next.", &[]);
+            notice(ui, "error", Some("Declined."), if s["passed"].is_object() { "Another model of your list took it over." } else { "This task stops here. You decide what happens next." }, &[]);
             let rf = self.proj(&pid).and_then(|p| p["refused"].as_array().and_then(|a| a.iter().rev().find(|x| x["sub"] == json!(sub)).cloned()));
             if let Some(rf) = rf {
                 let b = primary(ui, true, "Reassign...");
@@ -2163,7 +2176,7 @@ fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
 }
 
 /// every model Vabrik knows, with its badge; models that are not usable yet are shown greyed out
-fn model_combo(ui: &mut egui::Ui, id: &str, key: &mut String, cat: &[Value], wide: bool) {
+pub(super) fn model_combo(ui: &mut egui::Ui, id: &str, key: &mut String, cat: &[Value], wide: bool) {
     let label = cat.iter().find(|m| mkey(m) == *key).map(|m| str_of(m, "label").to_string()).unwrap_or_else(|| "pick a model".into());
     let r = combo(id).selected_text(label).width(if wide { 220.0 } else { 140.0 }).show_ui(ui, |ui| {
         for m in cat {

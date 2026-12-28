@@ -110,6 +110,10 @@ pub(crate) fn lines(p: &Path) -> Vec<Value> {
 pub fn file_msgs(p: &Path) -> Vec<Value> {
     lines(p).into_iter().filter(|o| o["type"] == json!("message") && o["message"].is_object()).map(|mut o| o["message"].take()).collect()
 }
+/// what each whole turn took, as an adapter wrote it down
+pub fn turn_usages(p: &Path) -> Vec<Value> {
+    lines(p).into_iter().filter(|o| o["type"] == json!("turn_usage") && o["usage"].is_object()).collect()
+}
 /// the end of a chat: its last words on one line, and which model spoke last ("provider/model")
 pub fn last_said(p: &Path, size: u64) -> (String, String) {
     let (mut last, mut by) = (String::new(), String::new());
@@ -336,6 +340,7 @@ impl Shared {
             "claude" => crate::claude::label_of(id).map(String::from),
             "gemini" => crate::gemini::label_of(id).map(String::from),
             "codex" => crate::codex::label_of(id).map(String::from),
+            "devin" => crate::devin::label_of(id),
             _ => {
                 let known = self.card_names.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if known.is_empty() { self.card_names_load() } else { known }.get(id).cloned()
@@ -392,7 +397,7 @@ impl Shared {
             let mut label = short(str_of(&m, "label")).to_string();
             let mut beside = Value::Null;
             let (rank, group, now) = match p.as_str() {
-                "claude" | "gemini" | "codex" | crate::service::PROVIDER => {
+                "claude" | "gemini" | "codex" | "devin" | crate::service::PROVIDER => {
                     (ready, note) = match str_of(&m, "signin") {
                         "not-signed-in" if p == crate::service::PROVIDER => (false, "its key is gone".into()),
                         "not-signed-in" => (false, "signed out".into()),
@@ -400,10 +405,14 @@ impl Shared {
                         "error" => (false, "sign-in unclear".into()),
                         _ => (true, String::new()),
                     };
+                    // (Devin names what each of its models costs the plan)
+                    if say.is_empty() {
+                        say = str_of(&m, "cost").to_string();
+                    }
                     if m["canary"]["state"] == json!("failed") {
                         (ready, note) = (false, "gate check failed".into());
                     }
-                    (["claude", "gemini", "codex", crate::service::PROVIDER].iter().position(|x| *x == p).unwrap_or(0), str_of(&m, "providerName").to_string(), false)
+                    (["claude", "gemini", "codex", "devin", crate::service::PROVIDER].iter().position(|x| *x == p).unwrap_or(0), str_of(&m, "providerName").to_string(), false)
                 }
                 "local" => {
                     let Some(card) = cards.iter().find(|c| c["id"] == json!(id)) else { continue };
@@ -432,13 +441,13 @@ impl Shared {
                     } else {
                         note = loads[&id].as_f64().filter(|s| *s >= 1.0).map(|s| format!("loads in ~{} s", s.round())).unwrap_or_else(|| "loads first".into());
                     }
-                    (3, here.clone(), now)
+                    (5, here.clone(), now)
                 }
                 _ => {
                     let pc = str_of(&m, "nodeName").to_string();
                     label = label.strip_prefix(&crate::nodes::on_pc(&pc, "")).unwrap_or(&label).to_string();
                     // (its tools would have to run there: today another PC takes a role in a project's team, not a chat)
-                    (4, format!("On {}", pc), { ready = false; note = if m["enabled"] == json!(true) { "team roles only".into() } else { "offline".into() }; false })
+                    (6, format!("On {}", pc), { ready = false; note = if m["enabled"] == json!(true) { "team roles only".into() } else { "offline".into() }; false })
                 }
             };
             let mut r = json!({"provider": p, "id": id, "label": label, "group": group, "levels": m["levels"], "def": m["effortDefault"], "ready": ready, "note": note, "now": now});
@@ -456,7 +465,7 @@ impl Shared {
             }
             rows.push((rank, r));
         }
-        rows.sort_by_key(|r| (r.0, if r.0 == 4 { str_of(&r.1, "group").to_string() } else { String::new() }, r.1["packed"] == json!(true)));
+        rows.sort_by_key(|r| (r.0, if r.0 == 6 { str_of(&r.1, "group").to_string() } else { String::new() }, r.1["packed"] == json!(true)));
         let list: Vec<Value> = rows.into_iter().map(|r| r.1).collect();
         let is = |m: &Value| list.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"]);
         let last = is(&last).map(|r| (r, str_of(&last, "thinking").to_string())).or_else(|| {
@@ -589,7 +598,7 @@ impl Shared {
                             crate::gemini::role_conf("run", &plain_rules(), None)
                         }
                         _ => {
-                            if prov == "claude" { self.claude_ready()? } else { self.codex_ready()? }
+                            self.cli_ready(&prov)?;
                             crate::claude::role_conf("run", &[], &plain_rules(), None, None, None)
                         }
                     };
@@ -627,7 +636,7 @@ impl Shared {
         let cat = self.chat_catalogue();
         let list = cat["list"].as_array().cloned().unwrap_or_default();
         let ready = |m: &Value| list.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"] && r["ready"] == json!(true));
-        let mut why = "There is no model yet. Load one on the Models page, or sign in to Claude, Gemini or Codex.".to_string();
+        let mut why = "There is no model yet. Load one on the Models page, or sign in to Claude, Gemini, Codex or Devin.".to_string();
         let first = ready(&cat["last"]).into_iter().map(|r| (r, str_of(&cat["last"], "thinking")));
         for (r, t) in first.chain(list.iter().filter(|r| r["now"] == json!(true) && r["draws"] != json!(true)).chain(ready_ones(&list)).map(|r| (r, str_of(r, "def")))) {
             match self.may_answer(None, cwd, r) {
@@ -802,6 +811,7 @@ impl Shared {
         let mut h = to_history(&self.cfg, &file_msgs(Path::new(str_of(&row, "file"))));
         self.finish(&mut h, row["project"].as_str(), None);
         self.made_dress(&mut h, Path::new(str_of(&row, "cwd")), row["project"].as_str());
+        self.passes_into(id, &mut h);
         self.asides_into(id, &mut h);
         Ok(json!({"history": h, "seq": seq, "streaming": false}))
     }
@@ -838,6 +848,7 @@ impl Shared {
         self.finish(&mut h, pid.as_deref(), me.as_ref());
         self.made_dress(&mut h, Path::new(&cwd), pid.as_deref());
         if let Some(id) = &id {
+            self.passes_into(id, &mut h);
             self.asides_into(id, &mut h);
         }
         json!({"history": h, "seq": od["seq"], "streaming": od["streaming"]})
@@ -875,6 +886,8 @@ impl Shared {
             // (a role of a team says itself why it takes no message)
             return self.session_prompt_with(id, text, files);
         };
+        // (a new message begins anew with who may take it over: passon.rs)
+        self.pass_done(&mut self.lock(), id);
         let research = row["research"] == json!(true);
         if !research {
             let p = self.chat_pick(id);

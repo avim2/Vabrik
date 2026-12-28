@@ -70,10 +70,14 @@ fn about(m: &Value) -> String {
     t.join(", ")
 }
 
+/// the one service that stands with the accounts, by its name in the list (service.rs, KNOWN)
+const DEEPSEEK: &str = "deepseek";
+
 impl App {
     /// what there is and what it cost, read again when something changed
     pub(super) fn svc_load(&mut self) {
         self.pj.svc.view = Some(self.be.services_view());
+        self.pj.svc.known_list = service::known(&self.be.cfg);
     }
     pub(super) fn svc_open(&mut self, id: &str) {
         self.updates_open();
@@ -201,45 +205,15 @@ impl App {
         if self.pj.svc.view.is_none() {
             self.svc_load();
         }
-        section(ui, "Use a paid service", "Optional: with a key of your own for DeepSeek, OpenRouter or another one. You pay them for what you use, and nothing more is sent once your limit for the month is reached.");
+        section(ui, "Use a paid service", "Optional: with a key of your own for OpenRouter or any other one. You pay them for what you use, and nothing more is sent once your limit for the month is reached.");
         ui.add_space(TIGHT);
-        let l = self.pj.svc.view.clone().unwrap_or_default();
-        let (mut change, mut chat) = (None, None);
+        // (DeepSeek stands with the accounts above)
+        let l: Vec<Value> = self.pj.svc.view.iter().flatten().filter(|s| s["known"] != json!(DEEPSEEK)).cloned().collect();
         if !l.is_empty() {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for s in &l {
-                    let id = str_of(s, "id");
-                    let (usd, limit) = (s["usd"].as_f64().unwrap_or(0.0), s["limit"].as_f64().unwrap_or(0.0));
-                    let r = ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let b = button(ui, true, "Change");
-                            probe(&format!("svc:{}:change", id), &b);
-                            if b.clicked() {
-                                change = Some(id.to_string());
-                            }
-                            let b = button(ui, s["key"] == json!(true) && usd < limit, "Start a chat");
-                            probe(&format!("svc:{}:chat", id), &b);
-                            if b.clicked() {
-                                chat = list(&s["models"]).first().map(|m| format!("{}/{}", id, str_of(m, "id")));
-                            }
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.label(RichText::new(str_of(s, "name")).font(bold(13.0)).color(TEXT()));
-                                let (t, col) = if s["key"] != json!(true) {
-                                    ("its key is gone".to_string(), BAD())
-                                } else if usd >= limit {
-                                    (format!("limit reached: {} this month", dollars(limit)), BAD())
-                                } else {
-                                    (format!("{} of {} this month", dollars(usd), dollars(limit)), if usd >= limit * 0.8 { BAD() } else { MUTED() })
-                                };
-                                ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(col)).truncate());
-                            });
-                        });
-                    });
-                    probe(&format!("svc:{}", id), &r.response);
-                    for m in list(&s["models"]) {
-                        muted(ui, format!("{}: {}", str_of(m, "label"), about(m)), 12.5);
-                    }
+                    self.svc_row(ui, s);
                 }
             });
             ui.add_space(TIGHT);
@@ -247,17 +221,84 @@ impl App {
         let b = button(ui, true, if l.is_empty() { "Add a service" } else { "Add another service" });
         probe("svcadd", &b);
         if b.clicked() {
-            change = Some(String::new());
+            self.svc_open("");
         }
         ui.add_space(WIDE);
-        if let Some(id) = change {
-            self.svc_open(&id);
+    }
+    /// a service that was added: what it cost this month, and its models
+    fn svc_row(&mut self, ui: &mut egui::Ui, s: &Value) {
+        let mut chat = None;
+        let id = str_of(s, "id");
+        let (usd, limit) = (s["usd"].as_f64().unwrap_or(0.0), s["limit"].as_f64().unwrap_or(0.0));
+        let r = ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = button(ui, true, "Change");
+                probe(&format!("svc:{}:change", id), &b);
+                if b.clicked() {
+                    self.svc_open(id);
+                }
+                let b = button(ui, s["key"] == json!(true) && usd < limit, "Start a chat");
+                probe(&format!("svc:{}:chat", id), &b);
+                if b.clicked() {
+                    chat = list(&s["models"]).first().map(|m| format!("{}/{}", id, str_of(m, "id")));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(str_of(s, "name")).font(bold(13.0)).color(TEXT()));
+                    let (t, col) = if s["key"] != json!(true) {
+                        ("its key is gone".to_string(), BAD())
+                    } else if usd >= limit {
+                        (format!("limit reached: {} this month", dollars(limit)), BAD())
+                    } else {
+                        (format!("{} of {} this month", dollars(usd), dollars(limit)), if usd >= limit * 0.8 { BAD() } else { MUTED() })
+                    };
+                    ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(col)).truncate());
+                });
+            });
+        });
+        probe(&format!("svc:{}", id), &r.response);
+        for m in list(&s["models"]) {
+            muted(ui, format!("{}: {}", str_of(m, "label"), about(m)), 12.5);
         }
         if let Some(m) = chat {
             self.pj.setup.open = false;
             self.start_page();
             self.choose(service::PROVIDER, &m);
         }
+    }
+    /// is DeepSeek among the services here, or could it be?
+    pub(super) fn deepseek_due(&mut self) -> bool {
+        if self.pj.svc.view.is_none() {
+            self.svc_load();
+        }
+        self.pj.svc.known_list.iter().any(|k| k["id"] == json!(DEEPSEEK)) && !self.pj.svc.view.iter().flatten().any(|s| s["known"] == json!(DEEPSEEK))
+    }
+    pub(super) fn deepseek_add(&mut self) {
+        self.svc_open("");
+        self.svc_choose(DEEPSEEK);
+    }
+    /// DeepSeek stands with the accounts, though it takes a key and no plan (the owner, 28 Dec 2026)
+    pub(super) fn deepseek_row(&mut self, ui: &mut egui::Ui) {
+        let due = self.deepseek_due();
+        for s in self.pj.svc.view.clone().unwrap_or_default().iter().filter(|s| s["known"] == json!(DEEPSEEK)) {
+            self.svc_row(ui, s);
+        }
+        if !due {
+            return;
+        }
+        let r = ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = button(ui, true, "Add your key");
+                probe("svc:deepseek:add", &b);
+                if b.clicked() {
+                    self.deepseek_add();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new("DeepSeek").font(bold(13.0)).color(TEXT()));
+                    ui.add(egui::Label::new(RichText::new("needs a key, you pay for what you use").font(sans(13.0)).color(MUTED())).truncate());
+                });
+            });
+        });
+        probe("svc:deepseek", &r.response);
     }
 
     pub(super) fn svc_page(&mut self, ui: &mut egui::Ui) {

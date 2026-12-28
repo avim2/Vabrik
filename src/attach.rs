@@ -91,6 +91,7 @@ pub fn can(card: Option<&Value>, opens: bool) -> Can {
     match str_of(k, "provider") {
         "claude" => Can { edge: Some(2576), pictures: if big { 600 } else { 100 }, pdf: Some(if big { 600 } else { 100 }), weight: Some(90_000_000), company: true, ..base },
         "codex" => Can { edge: Some(2048), pictures: usize::MAX, company: true, ..base },
+        "devin" => Can { edge: Some(2000), pictures: usize::MAX, company: true, ..base },
         "gemini" => Can { looks: Some(2048), company: true, ..base },
         _ if sees(k) => Can { edge: Some(2000), pictures: usize::MAX, ..base },
         _ => base,

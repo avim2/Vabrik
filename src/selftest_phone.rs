@@ -1433,6 +1433,9 @@ fn hold(t: &mut T, a: &Backend, llm: &Path, fb: &Path, addr: &str, pids: &mut Ve
         }
         t.check("hold: the relay is set", a.relay_set(&line).is_ok(), "");
     }
+    // (Vabrik on a terminal's screen as well: QD_STATE names this folder)
+    let _ = a.ask_listen();
+    let state = fb.join("a").join("state");
     let end = now_ms() + 40 * 60_000;
     let mut code = String::new();
     let mut seen = String::new();
@@ -1445,7 +1448,7 @@ fn hold(t: &mut T, a: &Backend, llm: &Path, fb: &Path, addr: &str, pids: &mut Ve
             let _ = a.session_prompt(sid, "TOOLWRITE3 one more");
         }
         let v = a.nodes_view();
-        let now = format!("direct {}\nrelay {} ({})\ncode {}\nphones {}\n", addr, raddr, v["relay"]["state"], code, a.phone_peers().len());
+        let now = format!("direct {}\nrelay {} ({})\ncode {}\nphones {}\nstate {}\n", addr, raddr, v["relay"]["state"], code, a.phone_peers().len(), state.display());
         if now != seen {
             let _ = std::fs::write(dir.join("hold.txt"), &now);
             seen = now;

@@ -58,6 +58,8 @@ pub struct Shared {
     pub gemini_canary: Mutex<Option<Result<String, String>>>,
     /// the Codex CLI's sign-in state (codex.rs)
     pub codex: Mutex<Value>,
+    /// the Devin CLI's sign-in state (devin.rs)
+    pub devin: Mutex<Value>,
     /// open secrets cards (egress.rs): request id -> the waiting check
     pub sec_waits: Mutex<HashMap<String, Sender<String>>>,
     /// per chat and maker, by fingerprint: what the owner let go there, and what the chat was told about (egress.rs)
@@ -77,6 +79,7 @@ pub struct Shared {
     pub phones: crate::phone::PhoneHub,
     /// questions asked in a terminal (ask.rs)
     pub asks: crate::ask::AskBox,
+    pub(crate) screens: crate::termdesk::Screens,
     /// the model that plays the tutorial's team
     pub practice: crate::practice::Practice,
     /// the way out to paid services
@@ -224,6 +227,9 @@ pub struct Live {
     pub label: String,
     pub turn_at: u64,
     pub last_text: String,
+    /// why its last answer ended ("stop", "refusal", ...), and the owner's words and files of this turn (passon.rs)
+    pub stop: String,
+    pub ask: Option<(String, Vec<String>)>,
     /// told once when a turn settles (sub-agent runner)
     pub settled: Vec<Sender<bool>>,
     /// the orchestrator's hold on its model card during a turn
@@ -407,6 +413,7 @@ impl Shared {
             gemini: Mutex::new(json!({"state": "checking", "text": "Gemini: checking the sign-in..."})),
             gemini_canary: Mutex::new(None),
             codex: Mutex::new(json!({"state": "checking", "text": "Codex: checking the sign-in..."})),
+            devin: Mutex::new(json!({"state": "checking", "text": "Devin: checking the sign-in..."})),
             sec_waits: Mutex::new(HashMap::new()),
             sec_gone: Mutex::new(HashMap::new()),
             sec_told: Mutex::new(HashMap::new()),
@@ -417,6 +424,7 @@ impl Shared {
             nodes: Default::default(),
             phones: Default::default(),
             asks: Default::default(),
+            screens: Default::default(),
             practice: Default::default(),
             service: Default::default(),
             #[cfg(feature = "voice")]
@@ -436,7 +444,7 @@ impl Shared {
             let me = sh.clone();
             std::thread::spawn(move || {
                 // (Vabrik may close while they run: nothing new is started after that)
-                for check in [Shared::claude_check, Shared::gemini_check, Shared::codex_check] {
+                for check in [Shared::claude_check, Shared::gemini_check, Shared::codex_check, Shared::devin_check] {
                     if me.quitting.load(Ordering::SeqCst) {
                         return;
                     }
@@ -447,6 +455,7 @@ impl Shared {
             *sh.claude.lock().unwrap() = json!({"state": "unchecked", "text": "Claude: sign-in not checked yet (press Check again)"});
             *sh.gemini.lock().unwrap() = json!({"state": "unchecked", "text": "Gemini: sign-in not checked yet (press Check again)"});
             *sh.codex.lock().unwrap() = json!({"state": "unchecked", "text": "Codex: sign-in not checked yet (press Check again)"});
+            *sh.devin.lock().unwrap() = json!({"state": "unchecked", "text": "Devin: sign-in not checked yet (press Check again)"});
         }
         (sh, rx)
     }
@@ -1280,6 +1289,9 @@ impl Shared {
         } else if let Some(k) = card.as_ref().filter(|k| str_of(k, "provider") == "codex") {
             // Codex: the Codex CLI adapter (codex.rs, extensions\codex-rpc.mjs)
             self.codex_command(k, cwd, file, thinking, opts)?
+        } else if let Some(k) = card.as_ref().filter(|k| str_of(k, "provider") == "devin") {
+            // Devin: the Devin CLI adapter (devin.rs, extensions\devin-rpc.mjs)
+            self.devin_command(k, cwd, file, thinking, opts)?
         } else if let Some(k) = card.as_ref().filter(|k| crate::pictures::draws(k)) {
             // a model that makes pictures (pictures.rs, extensions\pictures-rpc.mjs)
             if opts.kind != LiveKind::Plain {
@@ -1456,6 +1468,8 @@ impl Shared {
             label: card.as_ref().map(card_name).unwrap_or_default(),
             turn_at: 0,
             last_text: String::new(),
+            stop: String::new(),
+            ask: None,
             settled: vec![],
             lease: None,
             odtool: vec![],
@@ -1546,6 +1560,8 @@ impl Shared {
             label: card_name(card),
             turn_at: 0,
             last_text: String::new(),
+            stop: String::new(),
+            ask: None,
             settled: vec![],
             lease: None,
             odtool: vec![],
@@ -1720,6 +1736,7 @@ impl Shared {
                     l.error = None;
                     l.turn_at = now_ms();
                     l.last_text.clear();
+                    l.stop.clear();
                     unmark = l.id.clone();
                     l.last_active = now_ms();
                     push = true;
@@ -1816,6 +1833,7 @@ impl Shared {
                                 made = Some((s.to_string(), t, l.cwd.clone(), l.kind.record().map(String::from), l.asked_at));
                             }
                         }
+                        l.stop = str_of(m, "stopReason").to_string();
                         if m["stopReason"] == json!("error") {
                             l.error = Some(m["errorMessage"].as_str().filter(|s| !s.is_empty()).unwrap_or("error").to_string());
                             push = true;
@@ -1875,6 +1893,8 @@ impl Shared {
                     if method == "select" && title.map(|t| t.starts_with("H1APPROVE:")).unwrap_or(false) {
                         let p = serde_json::from_str::<Value>(&title.unwrap()[10..]).ok().filter(|v| !v.is_null()).unwrap_or(json!({"tool": "?", "input": {}}));
                         let req = str_of(&ev, "id").to_string();
+                        // (what this card would change of Vabrik itself: such a one is always the owner's, and says so)
+                        let own = if l.remote.is_none() { crate::freedom::own_change(&self.cfg, &c.projects, &l.kind, &l.cwd, &p) } else { None };
                         // Vabrik's own orchestration tools touch nothing themselves (each sub-agent asks for its own
                         // writes and commands), so the orchestrator's call to them is answered here without a card
                         // (nor does a look-up on this PC, or a question to the web when the owner said no card is needed:
@@ -1887,7 +1907,13 @@ impl Shared {
                         let look = look || (l.remote.is_none() && crate::toolbox::way::ours(str_of(&p, "tool")));
                         // (nor does opening a file the owner sent along in this very chat)
                         let look = look || (l.remote.is_none() && crate::attach::mine(&self.cfg, &l.attached, str_of(&p, "tool"), &p["input"], &l.cwd));
-                        if look || (is_orch && crate::projects::OD_TOOLS.contains(&str_of(&p, "tool"))) || (is_sub && str_of(&p, "tool") == "run_tests") {
+                        if p["git"] == json!(true) {
+                            // (no card: may git change something here, before the command itself asks? freedom.rs)
+                            let yes = l.remote.is_none() && crate::freedom::git_too(&self.cfg, &c.projects, &l.kind, free);
+                            if let Some(w) = l.stdin.as_mut() {
+                                write_line(w, &json!({"type": "extension_ui_response", "id": req, "value": if yes { "Allow" } else { "Deny" }}));
+                            }
+                        } else if look || (is_orch && crate::projects::OD_TOOLS.contains(&str_of(&p, "tool"))) || (is_sub && str_of(&p, "tool") == "run_tests") {
                             let r = json!({"type": "extension_ui_response", "id": req, "value": "Allow"});
                             if let Some(w) = l.stdin.as_mut() {
                                 write_line(w, &r);
@@ -1896,7 +1922,14 @@ impl Shared {
                             // the project's approval rules (rules.rs): a match is answered here and logged; otherwise the
                             // card carries what "Always allow for this project" would make, or why it is never automatic
                             let mut p = p;
-                            if let Some((mut ctx, rule)) = crate::rules::on_card(&c.projects, &l.kind, &mut p) {
+                            let ruled = if let Some(k) = own {
+                                p["own"] = crate::own::words(k);
+                                p["never"] = json!("It changes Vabrik itself.");
+                                None
+                            } else {
+                                crate::rules::on_card(&c.projects, &l.kind, &mut p)
+                            };
+                            if let Some((mut ctx, rule)) = ruled {
                                 if is_arch {
                                     // (the chat may have another model than the project's architect)
                                     ctx.model = crate::chats::by_card(l.card_id.as_deref(), &l.label);
@@ -1932,6 +1965,7 @@ impl Shared {
                                         st["sid"] = sid.clone();
                                         tl_card = Some((pid.clone(), json!({"req": req, "stub": st, "p": p})));
                                     }
+                                    p["at"] = json!(now_ms());
                                     l.pending.push((req.clone(), p.clone()));
                                     sessions_now = true;
                                     out.push(card_event(&sid, &req, &p));
@@ -2005,8 +2039,12 @@ impl Shared {
                     self.save_index(c);
                 }
             }
+            // (... or it is one that another model declined: the chat has it already, so a line says who took it over)
+            if let (Some(s), Some(e)) = (sid.as_str(), out.iter_mut().find(|e| e["t"] == json!("user"))) {
+                crate::passon::arrived(c, s, e);
+            }
             // a message that waited for its model stands in the chat now
-            if let Some(w) = sid.as_str().filter(|_| out.iter().any(|e| e["t"] == json!("user"))).map(String::from).and_then(|s| crate::chats::waiting_arrived(c, &s)) {
+            if let Some(w) = sid.as_str().filter(|_| typ == "message_start" && ev["message"]["role"] == json!("user")).map(String::from).and_then(|s| crate::chats::waiting_arrived(c, &s)) {
                 out.insert(0, w);
                 self.save_index(c);
             }
@@ -2074,22 +2112,9 @@ impl Shared {
                 self.save_index(&c);
             }
         }
-        if let Some(aborted) = over {
-            let mut c = self.lock();
-            let who = c.lives.get(&lid).filter(|l| !l.kind.is_worker()).and_then(|l| Some((l.id.clone()?, l.error.is_none())));
-            // (with a next message in the queue the chat is not at its end: nothing to tell the owner yet)
-            let queued = who.as_ref().is_some_and(|(id, _)| c.index["chats"][id]["queue"].is_array());
-            let go = who.as_ref().is_some_and(|(id, well)| crate::queue::goes_on(&mut c, id, *well && !aborted));
-            if go {
-            } else if let Some(e) = crate::atwork::turn_over(&mut c, lid, aborted) {
-                self.save_index(&c);
-                out.push(e);
-            }
-            drop(c);
-            if let Some((id, _)) = who.filter(|_| queued) {
-                let me = self.clone();
-                std::thread::spawn(move || me.queue_after(&id, go));
-            }
+        // (declined, and somebody else takes it over: that turn has no end yet. passon.rs)
+        if let Some(aborted) = over.filter(|aborted| *aborted || !self.pass_on(lid)) {
+            out.extend(self.turn_ended(lid, aborted));
         }
         for o in out {
             self.emit(o);
@@ -2335,6 +2360,32 @@ impl Shared {
         }
         r
     }
+    /// a chat's turn is at its end: the next message of its queue goes, or the owner has something to see
+    pub(crate) fn turn_ended(self: &Arc<Self>, lid: u64, aborted: bool) -> Option<Value> {
+        let mut c = self.lock();
+        let who = c.lives.get(&lid).filter(|l| !l.kind.is_worker()).and_then(|l| Some((l.id.clone()?, l.error.is_none())));
+        // (with a next message in the queue the chat is not at its end: nothing to tell the owner yet)
+        let queued = who.as_ref().is_some_and(|(id, _)| c.index["chats"][id]["queue"].is_array());
+        let go = who.as_ref().is_some_and(|(id, well)| crate::queue::goes_on(&mut c, id, *well && !aborted));
+        let e = if go { None } else { crate::atwork::turn_over(&mut c, lid, aborted) };
+        if e.is_some() {
+            self.save_index(&c);
+        }
+        if aborted {
+            if let Some(l) = c.lives.get_mut(&lid) {
+                l.ask = None;
+            }
+            if let Some((id, _)) = &who {
+                self.pass_done(&mut c, id);
+            }
+        }
+        drop(c);
+        if let Some((id, _)) = who.filter(|_| queued) {
+            let me = self.clone();
+            std::thread::spawn(move || me.queue_after(&id, go));
+        }
+        e
+    }
     fn prompt_now(self: &Arc<Self>, id: &str, lid: u64, text: &str, files: &[String]) -> Result<Value, String> {
         let (kind, streaming0, cwd, far) = {
             let c = self.lock();
@@ -2367,6 +2418,9 @@ impl Shared {
             let l = c.lives.get_mut(&lid).ok_or("pi exited")?;
             l.last_active = now_ms();
             l.attached.extend(files.iter().cloned());
+            // (what is said while it works belongs to the same question)
+            let ask = l.ask.take().filter(|_| l.streaming).map(|(t, f)| (format!("{}\n\n{}", t, text), [f, files.to_vec()].concat()));
+            l.ask = Some(ask.unwrap_or_else(|| (text.to_string(), files.to_vec())));
             l.streaming
         };
         if streaming {
@@ -2522,7 +2576,10 @@ impl Shared {
             if !held && l.pending[i].1["held"] == json!(true) {
                 return Err(HELD.into());
             }
-            l.pending.remove(i);
+            let (_, p) = l.pending.remove(i);
+            if allow {
+                crate::own::note(&self.cfg, &p);
+            }
             sid = l.id.clone();
             self.send(&mut c, lid, &json!({"type": "extension_ui_response", "id": req_id, "value": if allow { "Allow" } else { "Deny" }}));
         }
@@ -2741,7 +2798,7 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
 /// a card that waits, as the window hears of it
 pub(crate) fn card_event(sid: &Value, req: &str, p: &Value) -> Value {
     json!({"t": "approval", "sid": sid, "reqId": req, "toolId": p["id"], "tool": p["tool"], "input": p["input"],
-        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "freer": p["freer"], "node": p["node"]})
+        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "freer": p["freer"], "own": p["own"], "node": p["node"]})
 }
 
 /// GET a loopback URL; Some(status) or None on error/timeout (http only)

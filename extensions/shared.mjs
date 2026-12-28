@@ -13,7 +13,7 @@ const GH = /(^|[\s;&|()"'`\/\\=])gh(\.exe)?(?=["'`\s]|$)/i;
 const VERBS = /(^|[\s"'`])(commit|push|pull|fetch|clone|remote|ls-remote|submodule|merge|rebase|reset|revert|cherry-pick|am|apply|tag|branch|checkout|switch|restore|worktree|stash|gc|prune|filter-branch|filter-repo|update-ref|symbolic-ref|config|credential|send-email|request-pull|daemon|http-backend|bundle|lfs|notes|replace)(?=["'`\s;&|]|$)/i;
 export const gitBlocked = (c) => GH.test(String(c ?? "")) || (GIT.test(String(c ?? "")) && VERBS.test(String(c ?? "")));
 const SECRET = [
-  /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.codex\//, /\/\.config\/gh\//,
+  /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.codex\//, /\/\.devin\//, /\/\.config\/gh\//,
   /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
   /(^|\/)[^/]*(api[-_]?key|token|password|credential)[^/]*\.(txt|json|xml|env|ini)$/,
 ];
@@ -24,7 +24,7 @@ export const isSecret = (abs) => SECRET.some((r) => r.test(abs.replace(/\\/g, "/
 export function secretPlace(rel) {
   const l = String(rel).toLowerCase().split(/[\\/]+/).filter((s) => s && s !== "."), name = l.pop();
   if (!name) return false;
-  if (l.some((d) => [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", "secret", "secrets", "keys"].includes(d)) || l.some((d, i) => d === ".config" && l[i + 1] === "gh")) return true;
+  if (l.some((d) => [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", ".devin", "secret", "secrets", "keys"].includes(d)) || l.some((d, i) => d === ".config" && l[i + 1] === "gh")) return true;
   if (/(token|password|credential)/.test(name) && /\.(txt|json|xml|env|ini)$/.test(name)) return true;
   if (name.endsWith(".pub")) return false;
   return name === ".env" || (name.startsWith(".env.") && ![".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"].includes(name))
@@ -53,6 +53,10 @@ export const job = (r) => {
   return { text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
 };
 
+export const GIT_NO = "Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.";
+/// may git change something here now? Vabrik answers by the chat's mode (freedom.rs, git_too); the command itself is asked about after that
+export const gitAsk = (command, cwd) => ({ id: "git", tool: "bash", input: { command: String(command ?? "") }, cwd, warn: [], git: true });
+
 export function makeRules(conf, cwd, state) {
   // the project's policies (Vabrik rewrites the file when the owner changes one; read again at every turn and tool call)
   const policy = () => { try { return JSON.parse(readFileSync(conf.policyFile, "utf8")); } catch { return {}; } };
@@ -75,15 +79,15 @@ export function makeRules(conf, cwd, state) {
   const mode = () => { try { return JSON.parse(readFileSync(path.join(state, "approval.json"), "utf8")).mode === "auto-edits" ? "auto-edits" : "ask"; } catch { return "ask"; } };
   /// one tool call, judged: { deny: reason }, { allow: true } or { ask: true, warn } (Vabrik's card decides). `name` is
   /// Vabrik's name of the tool, `raw` the path as the model wrote it, `denyReads` the files the secrets scan flagged
-  function judge(name, raw, command, denyReads = []) {
+  /// { deny, git: true }: only because git's commands are the owner's buttons in a project. In a chat on Auto+ Vabrik lets them (gitAsk), and
+  /// then the call is judged again with `gitOk`
+  function judge(name, raw, command, denyReads = [], gitOk = false) {
     const isFile = READS.has(name) || EDITS.has(name);
     const abs = isFile ? real(path.resolve(cwd, typeof raw === "string" && raw ? plain(raw) : ".")) : "";
     const deny = (d) => ({ deny: d, abs });
     if ((name === "bash" && holdoutHit(command)) || (isFile && holdoutHit(abs))) return deny("Blocked by Vabrik: that folder is Vabrik's own state, off limits to models.");
     // (a chat of its own with the owner has no Git page: there git is a card like any command, and so is a file elsewhere)
-    if (name === "bash" && !conf.ownerChat && gitBlocked(command) && !commitOk(command)) {
-      return deny("Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.");
-    }
+    if (name === "bash" && !gitOk && !conf.ownerChat && gitBlocked(command) && !commitOk(command)) return { ...deny(GIT_NO), git: true };
     if (isFile && dotGit(abs)) return deny("Blocked by Vabrik: the .git folder is off limits to models.");
     if (isFile && isSecret(abs)) return deny("Blocked: that path is a credentials location and is off limits. Do not try another way to read or change it.");
     if (isFile && denyReads.some((r) => real(path.resolve(cwd, r)).toLowerCase() === abs.toLowerCase())) return deny("Blocked by Vabrik: its secrets scan flagged that file, so it is not sent to the cloud. Do not try another way to read it; tell the owner if you need it.");

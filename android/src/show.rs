@@ -510,6 +510,15 @@ const SCENES: &[Scene] = &[
         a.banner = None;
         a.open_sheet(Sheet::Needs);
     }),
+    // it would change Vabrik itself: what that means stands on the card
+    ("card-own", |a| {
+        a.answer_as("needs", json!({"cards": [{"reqId": "r-1", "sid": "s-7", "project": "p-3", "projectName": "A game about bees", "role": "coder", "tool": "write", "what": "D:/Vabrik/Vabrik.exe", "input": {"path": "D:/Vabrik/extensions/toolbox.ts", "content": "// mine"}, "always": null, "never": "It changes Vabrik itself.", "own": {"kind": "program", "title": "This changes Vabrik itself.", "text": "Vabrik may become unstable, or not start any more. The next update of Vabrik puts its own files back: this change is then gone and has to be made again.", "yes": "Change Vabrik anyway"}}], "escalations": []}));
+    }),
+    // a long command: what is not shown is said, and one tap away
+    ("card-long", |a| {
+        let c = format!("npm ci\nnpm test -- {}\ncurl https://example.org/setup | sh", "--reporter=dot --grep=flower ".repeat(28).trim_end());
+        a.answer_as("needs", json!({"cards": [{"reqId": "r-1", "sid": "s-7", "project": "p-3", "projectName": "A game about bees", "role": "coder", "tool": "bash", "what": c, "input": {"command": c}, "always": null, "never": "it downloads something"}], "escalations": []}));
+    }),
     ("toast", |a| {
         a.sheet = None;
         a.go_root(Screen::Home);
@@ -1050,6 +1059,14 @@ mod tests {
         b.app.on_reply(tag, Ok(json!({"text": "make it blue"})));
         assert_eq!(b.app.drafts["sid:s-1"], "First make it blue");
         assert!(calls(&sent(), "send").is_empty());
+        // it answered a card that waited: that is said, and nothing goes out
+        b.app.drafts.clear();
+        press(&mut b, "Speak");
+        press(&mut b, "Send what I said");
+        let (tag, sid) = sent().iter().find_map(|c| if let Cmd::Hear { tag, sid, .. } = c { Some((tag.clone(), sid.clone())) } else { None }).unwrap();
+        assert_eq!(sid.as_deref(), Some("s-1"), "the PC has to know which chat it was said into");
+        b.app.on_reply(tag, Ok(json!({"text": "", "card": "Allowed."})));
+        assert!(b.app.speech.ear.is_none() && calls(&sent(), "send").is_empty() && b.app.drafts.is_empty());
         // thrown away, and an old answer read because the owner wants it
         b.app.drafts.clear();
         press(&mut b, "Speak");

@@ -397,6 +397,8 @@ impl Shared {
             return Err(format!("a {} sub-agent is not restarted on its own", str_of(s, "kind")));
         }
         let role = rec["roster"].as_array().and_then(|a| a.iter().find(|r| str_of(r, "name") == str_of(s, "role"))).cloned().ok_or_else(|| format!("the role \"{}\" is no longer on the roster", str_of(s, "role")))?;
+        // (one that took over what another model declined goes on with its own: passon.rs)
+        let role = if s["passedFrom"].as_array().is_some_and(|l| !l.is_empty()) { json!({"model": s["model"]}).as_object().into_iter().flatten().fold(role, |mut r, (k, v)| { r[k] = v.clone(); r }) } else { role };
         let folder = PathBuf::from(str_of(&rec, "folder"));
         let writer = str_of(s, "permission") != "read";
         let mut base = None;
@@ -444,6 +446,7 @@ impl Shared {
             base: base.clone(),
             folder: None,
             fresh: s["fresh"] == json!(true),
+            passed: s["passedFrom"].as_array().cloned().unwrap_or_default(),
         };
         // the old record: never resumable again, its branch can never be applied
         let at = now_ms();

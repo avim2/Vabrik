@@ -207,7 +207,7 @@ impl Inst {
                     self.head(ui, "Update Vabrik", "The program is renewed. Chats, models and settings stay as they are.");
                     section(ui, "Folder", "Where Vabrik is on this PC. This small file only renews one that is there.");
                 } else {
-                    self.head(ui, "Install Vabrik", "Local models, Claude, Gemini and Codex working on your projects together.");
+                    self.head(ui, "Install Vabrik", "Local models, Claude, Gemini, Codex and Devin working on your projects together.");
                     section(ui, "Folder", "Program, models and projects' records all live here. Models are large: pick the drive with the most room.");
                 }
                 self.folder(ui, small);

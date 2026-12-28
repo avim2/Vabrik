@@ -21,8 +21,8 @@ use std::time::Duration;
 pub const OD_TOOLS: [&str; 21] = [
     "delegate", "fan_out", "ask", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint",
 ];
-pub const PROVIDERS: [&str; 5] = ["local", "claude", "gemini", "codex", "service"];
-pub const CLOUD_PROVIDERS: [&str; 4] = ["claude", "gemini", "codex", "service"];
+pub const PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
+pub const CLOUD_PROVIDERS: [&str; 5] = ["claude", "gemini", "codex", "devin", "service"];
 pub const PERMS: [&str; 3] = ["read", "write", "run"];
 const MAX_SUBS: usize = 300;
 const MAX_FILES: usize = 5000;
@@ -44,6 +44,7 @@ pub fn cloud_label(provider: &str, model: &str) -> String {
         "claude" => crate::claude::label_of(model).unwrap_or(model).to_string(),
         "gemini" => crate::gemini::label_of(model).unwrap_or(model).to_string(),
         "codex" => crate::codex::label_of(model).unwrap_or(model).to_string(),
+        "devin" => crate::devin::label_of(model).unwrap_or(model.to_string()),
         _ => model.to_string(),
     }
 }
@@ -53,6 +54,7 @@ pub fn provider_name(p: &str) -> &'static str {
         "claude" => "Claude",
         "gemini" => "Gemini",
         "codex" => "Codex",
+        "devin" => "Devin",
         crate::service::PROVIDER => "A paid service",
         "host" => "the repository's host",
         "node" => "another PC",
@@ -66,6 +68,7 @@ pub fn provider_company(p: &str) -> &'static str {
         "claude" => "Anthropic",
         "gemini" => "Google",
         "codex" => "OpenAI",
+        "devin" => "Cognition",
         crate::service::PROVIDER => "the paid service",
         _ => "the provider",
     }
@@ -111,7 +114,7 @@ pub(crate) fn lead_rules(role: &str) -> String {
     if role == "dispatcher" {
         "You are this project's DISPATCHER in Vabrik. Run the architect's plan with the roster's roles through your Vabrik tools (delegate, fan_out, ask; each call names its plan step), escalate(kind, text) for anything you cannot decide, and reply with your report when the plan is done. You cannot sign off: only the architect declares work done. If a role declines a task, stop and report it; never give that task to another role.".into()
     } else {
-        "You are this project's ARCHITECT in Vabrik. Plan the work and hand it out with your Vabrik tools (dispatch to the dispatcher when the project has one, else delegate / fan_out / ask), keep the task board current, check reports and diffs, run_tests on work before you sign_off, and only then sign_off. Commits and pushes are the owner's buttons. If a role declines a task, stop and tell the owner; never give that task to another role or model.".into()
+        "You are this project's ARCHITECT in Vabrik. Plan the work and hand it out with your Vabrik tools (dispatch to the dispatcher when the project has one, else delegate / fan_out / ask), keep the task board current, check reports and diffs, run_tests on work before you sign_off, and only then sign_off. Commits and pushes are the owner's buttons; only while the owner has this chat on Auto+ do git's own commands go through, and then use them when the owner asked for it. If a role declines a task, stop and tell the owner; never give that task to another role or model.".into()
     }
 }
 impl Projects {
@@ -539,6 +542,15 @@ pub(crate) fn one_line(s: &str, max: usize) -> String {
     t.chars().take(max).collect()
 }
 
+/// ... and what does not fit is said: nobody allows a command whose end is missing without a word
+pub(crate) fn one_line_said(s: &str, max: usize) -> String {
+    let t = one_line(s, usize::MAX);
+    match t.chars().count() {
+        n if n > max => format!("{}... ({} more letters)", t.chars().take(max).collect::<String>(), n - max),
+        _ => t,
+    }
+}
+
 use crate::notes::arch_of as notes_arch;
 
 /// a card's model reference as records keep it: {"provider": "local", "id": <card id>} or {"provider": "claude", "id": <model>}
@@ -633,7 +645,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     if me != "dispatcher" {
         s.push_str("Pages: when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
     }
-    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch: to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: no tool of yours can commit, push or run git network commands.\n");
+    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch: to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
     s
 }
 
@@ -792,6 +804,8 @@ pub(crate) struct SubSpec {
     pub folder: Option<PathBuf>,
     /// the caller wants this one done with an empty head, whatever the role remembers (keeps.rs)
     pub fresh: bool,
+    /// the models that declined this task before: {model, modelLabel, sub} (passon.rs)
+    pub passed: Vec<Value>,
 }
 
 impl Shared {
@@ -832,6 +846,8 @@ impl Shared {
             out.push(json!({"provider": "codex", "id": id, "label": label, "enabled": true, "badge": "cloud", "providerName": "Codex",
                 "signin": xs["state"], "signinText": xs["text"], "levels": crate::codex::LEVELS, "effortDefault": "medium"}));
         }
+        // Devin through the Devin CLI's own sign-in: the models it names for this account (devin.rs)
+        out.extend(crate::devin::rows(&self.devin_status()));
         // the models of paid services the owner added with a key (service.rs)
         out.extend(crate::service::rows(&self.cfg));
         // the local models the owner's paired PCs advertised (nodes.rs): "<PC> · <card>"
@@ -1005,6 +1021,9 @@ impl Shared {
                     let _ = what;
                     return crate::gemini::card(&id).ok_or_else(|| format!("Unknown Gemini model \"{}\".", id));
                 }
+                if p == "devin" {
+                    return crate::devin::card(&id).ok_or_else(|| format!("Devin does not name the model \"{}\" for this account. Press Check again beside Devin on the Setup page.", id));
+                }
                 crate::codex::card(&id).ok_or_else(|| format!("Unknown Codex model \"{}\".", id))
             }
             // a model on one of the owner's paired PCs (nodes.rs): a roster role only, never on a private folder, and only
@@ -1026,6 +1045,15 @@ impl Shared {
         }
     }
 
+    /// before a child of a maker's own program starts: signed in, or the owner sees why not
+    pub(crate) fn cli_ready(&self, prov: &str) -> Result<(), String> {
+        match prov {
+            "claude" => self.claude_ready(),
+            "gemini" => self.gemini_ready(),
+            "devin" => self.devin_ready(),
+            _ => self.codex_ready(),
+        }
+    }
     /// the card behind a role's model reference (a local card file, or a Claude model)
     pub(crate) fn card_for(&self, m: &Value) -> Option<Value> {
         let (p, id) = mref_of(m);
@@ -1034,6 +1062,7 @@ impl Shared {
             "claude" => crate::claude::card(&id),
             "gemini" => crate::gemini::card(&id),
             "codex" => crate::codex::card(&id),
+            "devin" => crate::devin::card(&id),
             crate::service::PROVIDER => crate::service::card(&self.cfg, &id),
             "node" => self.node_card(&id),
             _ => None,
@@ -1287,11 +1316,10 @@ impl Shared {
             return Ok(SpawnOpts { card: Some(card.clone()), claude: Some(rc), kind, ..Default::default() });
         }
         let prov = str_of(card, "provider");
-        if prov == "claude" || prov == "codex" {
-            let codex = prov == "codex";
-            if codex { self.codex_ready()? } else { self.claude_ready()? }
+        if matches!(prov, "claude" | "codex" | "devin") {
+            self.cli_ready(prov)?;
             let perm = if role == "dispatcher" { "dispatcher" } else { "architect" };
-            let mut rc = crate::claude::role_conf(perm, tools, &with(if codex { lead_rules(role) } else { String::new() }), Some(roster), Some(notes), None);
+            let mut rc = crate::claude::role_conf(perm, tools, &with(if prov == "claude" { String::new() } else { lead_rules(role) }), Some(roster), Some(notes), None);
             rc["memoryFile"] = json!(memory.to_string_lossy());
             rc["boardFile"] = json!(board.to_string_lossy());
             return Ok(SpawnOpts { card: Some(card.clone()), claude: Some(rc), kind, ..Default::default() });
@@ -1626,9 +1654,11 @@ impl Shared {
         if tasks.len() > 32 {
             return json!({"text": "fan_out takes at most 32 tasks.", "isError": true, "taskIds": []});
         }
-        // a task a model declined is never handed to another role or model
+        // a task a model declined is not handed to another role or model by a model: only the owner's own list does that (passon.rs)
         for t in &tasks {
-            let hit = rec["refused"].as_array().and_then(|a| a.iter().find(|x| same_task(str_of(x, "task"), t)).cloned());
+            let same = |x: &Value| same_task(str_of(x, "task"), t);
+            let hit = rec["refused"].as_array().and_then(|a| a.iter().find(|x| same(x) && !x["passed"].is_object()).cloned());
+            let hit = hit.filter(|_| !self.pass_open(pid, Path::new(str_of(&rec, "folder")), &rec["refused"], same));
             if let Some(x) = hit {
                 let text = format!(
                     "STOP. Blocked: this task ({}) was declined by the role \"{}\" ({}). Vabrik does not re-send a declined task to another role or model; the owner has been shown the refusal and decides what happens next. Tell the owner and stop.",
@@ -1698,7 +1728,7 @@ impl Shared {
                 let tdone = if done.is_empty() { self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default() } else { done.clone() };
                 let spec = SubSpec { pid: pid.into(), parent: parent.into(), role: role.clone(), task: t.clone(), files: files.clone(), kind: tool.into(), call: str_of(p, "call").to_string(),
                     via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None,
-                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true) };
+                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), passed: vec![] };
                 std::thread::spawn(move || me.run_sub(spec))
             })
             .collect();
@@ -1718,6 +1748,9 @@ impl Shared {
         let mut incomplete: Vec<String> = vec![];
         for (i, o) in outs.iter().enumerate() {
             let head = format!("[{}{} on {}] ", str_of(&role, "name"), if outs.len() > 1 { format!(" #{}", i + 1) } else { String::new() }, str_of(o, "modelLabel"));
+            for x in o["passedFrom"].as_array().into_iter().flatten() {
+                text.push_str(&format!("({} declined this task; the owner's own list passed it on to {}.)\n", str_of(x, "modelLabel"), str_of(o, "modelLabel")));
+            }
             let tid = str_of(o, "board").to_string();
             match str_of(o, "status") {
                 "done" => {
@@ -1825,7 +1858,18 @@ impl Shared {
         }
     }
 
-    pub(crate) fn run_sub(self: &Arc<Self>, sp: SubSpec) -> Value {
+    /// one task, done by its role. Declined, and the owner has a list for that: by the next model, as long as there is one (passon.rs)
+    pub(crate) fn run_sub(self: &Arc<Self>, mut sp: SubSpec) -> Value {
+        loop {
+            let (fin, next) = self.run_sub_once(&sp);
+            let Some(role) = next else { return fin };
+            sp.passed.push(json!({"model": sp.role["model"], "modelLabel": fin["modelLabel"], "sub": fin["id"]}));
+            // (it starts with an empty head, and what it does is no part of what the role remembers: keeps.rs)
+            (sp.role, sp.fresh) = (role, true);
+        }
+    }
+    /// what became of it, and the role that takes it over
+    fn run_sub_once(self: &Arc<Self>, sp: &SubSpec) -> (Value, Option<Value>) {
         let id = format!("sub-{}", rand_hex(5));
         let (_, card_id) = mref_of(&sp.role["model"]);
         let label = self.labels().get(&crate::notes::mkey(&sp.role["model"])).cloned().unwrap_or(card_id.clone());
@@ -1837,7 +1881,7 @@ impl Shared {
             "kind": sp.kind, "taskId": task_id(&sp.task), "permission": perm, "status": "queued", "created": now_ms(), "started": null, "ended": null,
             "report": "", "sid": null, "file": null, "worktree": null, "applied": null, "error": null, "changed": [],
             "call": sp.call, "notesApplied": !note.is_empty(), "verify": verify, "review": null, "override": null, "reviewAttempts": [],
-            "via": sp.via, "step": sp.step, "board": sp.board, "contract": null, "tokens": null, "fresh": sp.fresh, "earlier": [],
+            "via": sp.via, "step": sp.step, "board": sp.board, "contract": null, "tokens": null, "fresh": sp.fresh, "earlier": [], "passedFrom": sp.passed,
             "node": if sp.role["model"]["provider"] == json!("node") { self.node_card(&card_id).map(|c| json!({"id": c["node"], "name": c["nodeName"]})).unwrap_or(Value::Null) } else { Value::Null }});
         let _ = self.with_proj(&sp.pid, |r| {
             let a = r["subs"].as_array_mut().unwrap();
@@ -1859,7 +1903,7 @@ impl Shared {
             e
         });
         self.push_sessions();
-        let out = self.run_sub_inner(&sp, &id, &label, &perm);
+        let out = self.run_sub_inner(sp, &id, &label, &perm);
         // the app is closing: the sub-agent is interrupted, not failed or stopped; its half-written work stays uncommitted
         // in its worktree and runs.rs starts it again on reopen (its board task comes back blocked until then)
         if self.quitting.load(std::sync::atomic::Ordering::SeqCst) && !matches!(out.as_deref(), Ok("done") | Ok("refused")) {
@@ -1874,7 +1918,7 @@ impl Shared {
             });
             self.lock().projects.sub_lids.remove(&id);
             self.tl(&sp.pid, crate::timeline::mark(&tl_stub, "end", "interrupted", json!({"status": "interrupted"})));
-            return fin;
+            return (fin, None);
         }
         let (status, error) = match &out {
             Ok(st) => (st.clone(), None),
@@ -1883,6 +1927,8 @@ impl Shared {
         let cancelled = self.lock().projects.cancel.remove(&id);
         let status = if cancelled && status != "done" && status != "refused" { "stopped".to_string() } else { status };
         let mut fin = json!({});
+        let next = if status == "refused" && !cancelled { self.pass_next(sp) } else { None };
+        let to = next.as_ref().map(|r| json!({"model": r["model"], "modelLabel": self.pass_name(&r["model"])})).unwrap_or(Value::Null);
         let refused_rec = std::cell::RefCell::new(None);
         self.sub_update(&sp.pid, &id, |s| {
             s["status"] = json!(status);
@@ -1893,8 +1939,9 @@ impl Shared {
                 s["error"] = json!("Stopped by you.");
             }
             if status == "refused" {
+                s["passed"] = to.clone();
                 *refused_rec.borrow_mut() = Some(json!({"taskId": s["taskId"], "task": s["task"], "role": s["role"], "model": s["model"], "modelLabel": s["modelLabel"],
-                    "reason": one_line(str_of(s, "report"), 400), "sub": s["id"], "parent": s["parent"], "at": now_ms()}));
+                    "reason": one_line(str_of(s, "report"), 400), "passed": to, "sub": s["id"], "parent": s["parent"], "at": now_ms()}));
             }
             fin = s.clone();
         });
@@ -1903,10 +1950,15 @@ impl Shared {
                 r["refused"].as_array_mut().unwrap().push(x.clone());
                 Ok(())
             });
+            if to.is_object() {
+                self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("{} declined a task of \"{}\". {} takes it over, as you set it. Task: {}",
+                    str_of(&x, "modelLabel"), str_of(&x, "role"), str_of(&to, "modelLabel"), one_line(str_of(&x, "task"), 200))}));
+            } else {
             self.emit(json!({"t": "notice", "sid": sp.parent, "level": "error",
                 "text": format!("Stop: the role \"{}\" ({}) declined a task. Vabrik will not hand that task to another role or model; you decide what happens next. Task: {} Reason: {}",
                     str_of(&x, "role"), str_of(&x, "modelLabel"), one_line(str_of(&x, "task"), 200), str_of(&x, "reason"))}));
             self.emit(json!({"t": "refusal", "pid": sp.pid, "refusal": x}));
+            }
         }
         self.lock().projects.sub_lids.remove(&id);
         {
@@ -1923,7 +1975,7 @@ impl Shared {
             self.board_sub_end(&sp.pid, tid, &fin);
         }
         self.push_sessions();
-        fin
+        (fin, next)
     }
 
     /// Ok(status) for done / refused / stopped, Err(message) for a failure
@@ -1951,8 +2003,8 @@ impl Shared {
         if str_of(&card, "provider") == "gemini" {
             self.gemini_ready()?;
         }
-        if str_of(&card, "provider") == "codex" {
-            self.codex_ready()?;
+        if matches!(str_of(&card, "provider"), "codex" | "devin") {
+            self.cli_ready(str_of(&card, "provider"))?;
         }
         // a model on another PC (nodes.rs): never for a private folder, only with the "my PCs" boundary, a git folder (the
         // work travels as a bundle), and the node must answer now; if it cannot, ranked substitutes are suggested
@@ -2144,8 +2196,8 @@ impl Shared {
         let opts = if node {
             // a role on another PC: nothing starts here (node_open_live below)
             SpawnOpts { kind, ..Default::default() }
-        } else if matches!(str_of(card, "provider"), "claude" | "codex") {
-            // a Claude or Codex sub-agent: the tools for its permission, in its folder or worktree (claude.rs, codex.rs)
+        } else if matches!(str_of(card, "provider"), "claude" | "codex" | "devin") {
+            // a Claude, Codex or Devin sub-agent: the tools for its permission, in its folder or worktree (claude.rs, codex.rs, devin.rs)
             let main = copy.as_ref().map(|(m, _)| m.as_path());
             SpawnOpts { card: Some(card.clone()), session_dir: Some(sess), claude: Some(crate::claude::role_conf(perm, crate::arch::role_tools("sub"), &rules, None, None, main)), kind, ..Default::default() }
         } else if str_of(card, "provider") == "gemini" {

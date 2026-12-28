@@ -145,7 +145,7 @@ fn a_full_round_trip() {
     assert_eq!(read_json(&b.state().join("updates").join("settings.json")).unwrap(), json!({"autoNew": false, "when": "ask", "monthlyGb": 300}));
     let v = crate::voice::Settings::load(b.state());
     assert!(v.style == crate::voice::Style::Clear && (v.speed - 1.15).abs() < 0.001 && v.respell == "Mythos = mith oss");
-    assert!(!v.enabled && v.mode == crate::voice::Mode::PushToTalk && v.mic.is_empty() && v.keep_audio_days == 0);
+    assert!(!v.enabled && v.mode == crate::voice::Mode::PushToTalk && v.mic.is_empty() && v.keep_audio_days == 0 && !v.cards);
     let t = b.0.templates_list();
     assert_eq!(b.names(), ["Night team"]);
     assert_eq!(t[0]["roster"][0]["permission"], json!("write"));

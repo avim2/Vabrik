@@ -1,6 +1,7 @@
 // Vabrik git guard. Loaded before approve.ts into every project session (orchestrator and sub-agents).
 // Commits, pushes and git network / history commands are the owner's buttons in Vabrik, never a model's: a shell
-// command that runs git (or gh) with such a subcommand is blocked without asking, and so is a file tool aimed inside a
+// command that runs git (or gh) with such a subcommand is blocked without asking, unless the chat is on Auto+ (Vabrik answers that,
+// src\\freedom.rs git_too; then the command goes on to approve.ts like any other), and so is a file tool aimed inside a
 // .git folder (config, hooks, refs). A writer sub-agent in its own worktree (OD_MAIN_FOLDER set) is also kept out of the main
 // project folder: file tools aimed there are blocked with the matching path in its own copy. Read-only git (status, diff, log, show, blame, grep) still goes to the approval card.
 import { homedir } from "node:os";
@@ -68,7 +69,10 @@ export default function (pi: any) {
       return { block: true, reason: "Blocked by Vabrik: that folder is Vabrik's own state, off limits to models." };
     }
     if (SHELL.has(name) && gitBlocked(input.command, process.env.OD_GIT_COMMIT === "1" && !!process.env.OD_MAIN_FOLDER)) {
-      return { block: true, reason: "Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead." };
+      const q = { id: "git", tool: name, input: { command: input.command }, cwd: ctx.cwd, warn: [], git: true };
+      let may = false;
+      try { may = !!ctx.hasUI && (await ctx.ui.select("H1APPROVE:" + JSON.stringify(q), ["Allow", "Deny"])) === "Allow"; } catch {}
+      if (!may) return { block: true, reason: "Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead." };
     }
     const raw = input.path ?? input.file_path;
     if (FILES.has(name) && typeof raw === "string" && raw) {

@@ -297,7 +297,28 @@ impl App {
             13 => {
                 self.ut_screen("chat");
                 let demo = self.ut.as_ref().unwrap().tls["demo"].clone();
+                // (first a card that would change Vabrik itself: what that means stands on it, and its button says it again)
                 let c = self.convs.get_mut(&demo).unwrap();
+                if frames <= 1 {
+                    c.apply(&json!({"t": "approval", "reqId": "own-req", "toolId": "d7", "tool": "write", "input": {"path": "D:\\Vabrik\\extensions\\toolbox.ts", "content": "// mine"}, "cwd": "D:\\work\\site", "warn": [], "own": crate::own::words(crate::own::PROGRAM)}));
+                    return None;
+                }
+                let (said, yes, no) = (probe_rect("own:own-req"), probe_rect("allow:own-req"), probe_rect("deny:own-req"));
+                wait!(said.is_some() && yes.is_some() && no.is_some() && ut_still("allow:own-req"), 5.0, "UI: a card that would change Vabrik itself comes up");
+                let (a, b, c0) = (said.unwrap(), yes.unwrap(), no.unwrap());
+                let right = ctx.content_rect().right();
+                self.ut_check("UI: a card that would change Vabrik itself says so above its buttons, whole", a.bottom() <= b.top() && a.height() > 40.0 && a.right() <= right && c0.right() <= right && b.width() > 90.0, format!("{:?} {:?} {:?}", a, b, c0));
+                // (the picture is made of the next frame: the card goes after it)
+                if !self.ut.as_ref().unwrap().tlx.contains_key("own-shot") {
+                    self.ut_shoot("own-card.png");
+                    self.ut.as_mut().unwrap().tlx.insert("own-shot".into(), frames as f64);
+                    return None;
+                }
+                if (frames as f64) < self.ut.as_ref().unwrap().tlx["own-shot"] + 6.0 {
+                    return None;
+                }
+                let c = self.convs.get_mut(&demo).unwrap();
+                c.apply(&json!({"t": "approval_done", "reqId": "own-req", "allow": false}));
                 c.apply(&json!({"t": "approval_done", "reqId": "demo-req", "allow": true}));
                 c.apply(&json!({"t": "tool_end", "id": "d7", "text": "done", "isError": false}));
                 c.apply(&json!({"t": "msg_start"}));

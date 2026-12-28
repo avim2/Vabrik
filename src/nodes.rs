@@ -1000,6 +1000,9 @@ impl Shared {
         if self.codex_status()["state"] == json!("signed-in") {
             cloud.push("Codex");
         }
+        if self.devin_status()["state"] == json!("signed-in") {
+            cloud.push("Devin");
+        }
         let (loaded, phase) = {
             let c = self.lock();
             (c.model.card_id.clone(), c.model.phase.clone())

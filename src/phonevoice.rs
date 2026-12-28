@@ -3,7 +3,7 @@
 // or sends them, as if they had been typed. A sentence of an answer goes the other way as sound ("speak"), in the voice chosen on
 // this PC. No service is called. What was recorded is held in memory until its words are known, and never written anywhere.
 //
-// Speech does here what typing does, and no more: it is a message. A waiting card is not answered by it (SECURITY.md, Voice).
+// Speech does here what typing does, and no more: it is a message. A waiting card is answered by it only where the owner switched that on (voice/cards.rs).
 //
 // The models are loaded when a phone needs them, each on a thread of its own, and go again after five minutes without work.
 use crate::core::Shared;
@@ -172,7 +172,7 @@ impl Shared {
             }
             m.remove(who.key).map(|c| c.pcm).unwrap_or_default()
         };
-        let secs = pcm.len() / 2 / SR as usize;
+        let (secs, took) = (pcm.len() / 2 / SR as usize, Instant::now());
         let job = Ear { pcm: samples(&pcm), settings: Settings::load(&self.cfg.state_dir), qwen: self.cfg.qwen_flag.clone(), names: self.phone_names() };
         let r = ask(&self.phone_voice.ear, job, |rx| {
             let me = self.clone();
@@ -191,7 +191,17 @@ impl Shared {
             Ok(_) => self.phone_log(who.fp, "hear", true, format!("wrote down {} seconds of speech", secs)),
             Err(e) => self.phone_log(who.fp, "hear", false, format!("could not write down {} seconds of speech: {}", secs, e)),
         }
-        r.map(|t| json!({"text": t}))
+        // (said into a chat where a card waits: with that setting on, a yes or no answers it. voice/cards.rs)
+        let sid = str_of(req, "sid");
+        let began = crate::util::now_ms().saturating_sub(secs as u64 * 1000 + took.elapsed().as_millis() as u64);
+        r.map(|t| match if sid.is_empty() || !self.phone_sid_visible(sid) { None } else { self.voice_card(sid, &t, began, Some(json!({"who": self.phone_who(who.fp)}))) } {
+            Some(done) => {
+                let say = done.map(String::from);
+                self.phone_log(who.fp, "answer", say.is_ok(), format!("by voice: {}", say.as_ref().unwrap_or_else(|e| e)));
+                json!({"text": "", "card": say.unwrap_or_else(|e| e)})
+            }
+            None => json!({"text": t}),
+        })
     }
     /// names the phone may know, for the way they are written
     fn phone_names(&self) -> String {

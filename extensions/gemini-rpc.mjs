@@ -175,7 +175,7 @@ const server = createServer((req, res) => {
     if (req.url === "/approve") {
       // Vabrik's Allow/Deny card, as for any role
       const input = b.input || {};
-      const payload = { id: "gate-" + randomBytes(5).toString("hex"), tool: b.tool, input, cwd: CWD, warn: (Array.isArray(b.warn) ? b.warn : []).map(String) };
+      const payload = { id: "gate-" + randomBytes(5).toString("hex"), tool: b.tool, input, cwd: CWD, warn: (Array.isArray(b.warn) ? b.warn : []).map(String), ...(b.git === true ? { git: true } : {}) };
       const choice = await ask("select", "H1APPROVE:" + JSON.stringify(payload), { options: ["Allow", "Deny"] });
       return send({ allow: choice === "Allow" });
     }

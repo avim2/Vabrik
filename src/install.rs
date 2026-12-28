@@ -561,6 +561,7 @@ fn renew(p: &Payload, dir: &Path, pr: &Mutex<Progress>, say: &dyn Fn(&'static st
         return Err(e);
     }
     say("Putting the files in place", true);
+    crate::own::aside(dir);
     mark(dir, complete, true)?;
     // the program itself last
     let mut all = names(&dir.join(NEW))?;

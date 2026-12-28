@@ -272,8 +272,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     groups.dedup();
     let row = |id: &str| l.iter().find(|r| r["id"] == json!(id)).cloned().unwrap_or_default();
     t.check(
-        "chats: the menu has every model in the order Claude, Gemini, Codex, this PC, with short names and what a row needs first",
-        groups == ["Claude", "Gemini", "Codex", "On this PC"] && row("claude-sonnet-5-5")["label"] == json!("Sonnet 5.5") && row("loads")["note"] == json!("loads first") && row("fake-endpoint")["note"] == json!("") && l.iter().all(|r| r["ready"] == json!(true)),
+        "chats: the menu has every model in the order Claude, Gemini, Codex, Devin, this PC, with short names and what a row needs first",
+        groups == ["Claude", "Gemini", "Codex", "Devin", "On this PC"] && row("claude-sonnet-5-5")["label"] == json!("Sonnet 5.5") && row("loads")["note"] == json!("loads first") && row("fake-endpoint")["note"] == json!("") && l.iter().all(|r| r["ready"] == json!(true)),
         c.to_string(),
     );
     // the small model that comes with the setup file
@@ -530,7 +530,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let _ = std::fs::write(ws.join("plus.txt"), "x");
     let free = [asks("@bash del plus-gone.txt", plus), asks("@write ../plus.txt over there", plus), asks("@bash git push", plus)];
     let v = be.chat_view(&q).unwrap_or_default();
-    let shut = be.chat_set(&f2, None, None, Some(plus));
+    let shut = be.chat_set(&f2, None, None, Some(crate::freedom::Freedom::Plus));
     let held = be.chat_view(&f2).unwrap_or_default();
     t.check(
         "chats: Auto+ asks for nothing, also outside the chat's folder; a folder whose work stays on this PC has none, and says so",
@@ -554,6 +554,41 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
             cards(&a) == 0 && ran && card["t"] == json!("approval") && str_of(&card, "why").contains("git"),
             format!("cards {} ran {} {} {:?}", cards(&a), ran, card, a.err()),
         );
+    }
+    // a spoken yes or no answers a card only where the owner switched that on, and then only plain words for one card that was there before
+    #[cfg(feature = "voice")]
+    {
+        let _ = be.chat_set(&q, None, None, Some(crate::freedom::Freedom::Manual));
+        let set = |on: bool| crate::voice::Settings { cards: on, ..crate::voice::Settings::load(&be.cfg.state_dir) }.save(&be.cfg.state_dir).is_ok();
+        let mut waits = |text: &str| {
+            let _ = be.chat_send(&q, text, &[]);
+            ev.wait(20000, |v| v["t"] == json!("approval") && v["sid"] == json!(q)).is_some()
+        };
+        let there = waits("@bash echo spoken");
+        let later = now_ms() + 5000;
+        let off = be.voice_card(&q, "Yes.", later, None);
+        let on = set(true);
+        let (noise, always, early, words) = (be.voice_card(&q, "Okay.", later, None), be.voice_card(&q, "Always allow.", later, None), be.voice_card(&q, "Yes.", now_ms() - 60_000, None), be.voice_card(&q, "What is this for?", later, None));
+        let still = be.lock().live_by_sid(&q).is_some_and(|l| l.pending.len() == 1);
+        let yes = be.voice_card(&q, "Yes, allow it.", later, None);
+        drop(waits);
+        let went = ev.wait(20000, |v| v["sid"] == json!(q) && v["t"] == json!("tool_end")).is_some_and(|v| v["isError"] != json!(true));
+        ev.wait(20000, |v| v["sid"] == json!(q) && v["t"] == json!("working") && v["on"] == json!(false));
+        t.check(
+            "chats: a spoken yes answers no card at first; switched on, a plain yes does, noise, \"always\", other words and a yes from before the card do not",
+            there && off.is_none() && on && matches!(noise, Some(Err(_))) && matches!(always, Some(Err(_))) && matches!(early, Some(Err(_))) && words.is_none() && still && matches!(yes, Some(Ok("Allowed."))) && went,
+            format!("{} {:?} {:?} {:?} {:?} {:?} {} {:?} {}", there, off, noise, always, early, words, still, yes, went),
+        );
+        // one that would change Vabrik itself says so and is not for the voice, nor for a mode that asks for nothing
+        let _ = be.chat_set(&q, None, None, Some(crate::freedom::Freedom::Plus));
+        let own = be.cfg.state_dir.join("mine.txt").to_string_lossy().replace('\\', "/");
+        let _ = be.chat_send(&q, &format!("@write {} x", own), &[]);
+        let c = ev.wait(20000, |v| v["t"] == json!("approval") && v["sid"] == json!(q)).unwrap_or_default();
+        let said = be.voice_card(&q, "Yes.", now_ms() + 5000, None);
+        let _ = be.session_approval(&q, str_of(&c, "reqId"), false);
+        ev.wait(20000, |v| v["sid"] == json!(q) && v["t"] == json!("working") && v["on"] == json!(false));
+        let _ = set(false);
+        t.check("chats: what would change Vabrik itself has a card in Auto+ too, with what that means, and needs a click", str_of(&c["own"], "title").contains("Vabrik") && !str_of(&c["own"], "text").is_empty() && matches!(said, Some(Err(_))) && !Path::new(&own).exists(), format!("{} {:?}", c, said));
     }
     // a card that waits goes ahead when its chat gets Auto; the same card in a folder that has no Auto cannot
     let _ = be.chat_set(&q, None, None, Some(crate::freedom::Freedom::Manual));

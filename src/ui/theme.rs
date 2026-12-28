@@ -711,9 +711,13 @@ pub fn sign_words(ctx: &egui::Context, prov: &str) -> (String, String, bool) {
     if !w.missing.iter().any(|m| *m == prov) {
         return ("Sign in".into(), String::new(), true);
     }
-    let word = if prov == "gemini" { "Get it from Google".into() } else { format!("Get {} and sign in", name) };
-    // (the updater does one thing at a time; what comes from Google does not need it)
-    (word, crate::signin::source(prov).into(), prov == "gemini" || w.getting.is_none())
+    let word = match prov {
+        "gemini" => "Get it from Google".into(),
+        "devin" => "Get it from Cognition".into(),
+        _ => format!("Get {} and sign in", name),
+    };
+    // (the updater does one thing at a time; what comes from Google or Cognition does not need it)
+    (word, crate::signin::source(prov).into(), matches!(prov, "gemini" | "devin") || w.getting.is_none())
 }
 /// "Sign in" beside a model that is signed out; where the maker's program is missing, the same button gets it first. The press
 /// is kept until the window's next picture (App::sign_in_tick)
@@ -737,6 +741,8 @@ fn sign_in_with(ui: &Ui, prov: &'static str, word: &str, b: Response) {
 pub fn sign_tip(word: &str) -> &'static str {
     if word == "Sign in" {
         "Opens the maker's own sign-in in a window of its own"
+    } else if word.contains("Cognition") {
+        "Opens Cognition's page about its program. Any terms are yours to answer there"
     } else if word.contains("Google") {
         "Opens Windows' installer with Google's program, or Google's page. Any terms are yours to answer there"
     } else {

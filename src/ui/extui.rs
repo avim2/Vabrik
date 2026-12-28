@@ -146,12 +146,12 @@ impl App {
     /// every send to a cloud model, with the files it carried, the secrets scan, the per-provider switch
     pub(super) fn egress_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
-        intro(ui, "Every send to a cloud model, checked for secrets before it leaves.", "Every send to Claude (Claude Code CLI), Gemini (Antigravity CLI), Codex (Codex CLI) or a paid service is checked before it leaves: a provider you switched off gets nothing, and a possible secret (API key, token, private key, .env-style secret, high-entropy string, a file named like a secret) stops the send until you decide. Each entry shows the files it carried with their SHA-256; the text stays on this PC.");
+        intro(ui, "Every send to a cloud model, checked for secrets before it leaves.", "Every send to Claude (Claude Code CLI), Gemini (Antigravity CLI), Codex (Codex CLI), Devin (Devin CLI) or a paid service is checked before it leaves: a provider you switched off gets nothing, and a possible secret (API key, token, private key, .env-style secret, high-entropy string, a file named like a secret) stops the send until you decide. Each entry shows the files it carried with their SHA-256; the text stays on this PC.");
         ui.add_space(TIGHT);
         // the per-provider switch
         let busy = self.pj.busy.contains(&pid);
         let r = ui.horizontal_wrapped(|ui| {
-            for (prov, name, short) in [("claude", "Claude (Anthropic)", "Claude"), ("gemini", "Gemini (Google)", "Gemini"), ("codex", "Codex (OpenAI)", "Codex"), ("service", "Paid services", "paid services")] {
+            for (prov, name, short) in [("claude", "Claude (Anthropic)", "Claude"), ("gemini", "Gemini (Google)", "Gemini"), ("codex", "Codex (OpenAI)", "Codex"), ("devin", "Devin (Cognition)", "Devin"), ("service", "Paid services", "paid services")] {
                 let off = p["egressOff"][prov] == json!(true);
                 chip(ui, &format!("{}: {}", name, if off { "OFF" } else { "on" }), Some(if off { BAD() } else { OK() }));
                 let b = if off { primary(ui, !busy, &format!("Switch {} on", short)) } else { danger(ui, !busy, &format!("Cut {} now", short)) };
@@ -199,6 +199,7 @@ impl App {
                     ui.label(RichText::new(format!("Claude: {}", str_of(v, "claude"))).font(sans(12.0)).color(if v["allowed"] == json!(true) { WARN() } else { OK() }));
                     ui.label(RichText::new(format!("Gemini: {}", str_of(v, "gemini"))).font(sans(12.0)).color(WARN()));
                     ui.label(RichText::new(format!("Codex: {}", str_of(v, "codex"))).font(sans(12.0)).color(if v["allowed"] == json!(true) { WARN() } else { OK() }));
+                    ui.label(RichText::new(format!("Devin: {}", str_of(v, "devin"))).font(sans(12.0)).color(if v["allowed"] == json!(true) { WARN() } else { OK() }));
                     muted(ui, "Policy: \"Cloud CLIs may load project instruction files\" (Policies tab), off by default.", 11.0);
                 }
             }

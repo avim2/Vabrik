@@ -274,11 +274,11 @@ impl Talk {
         if x.trim().is_empty() {
             return;
         }
-        self.items.push(Item::Step { id: String::new(), did: Did { tool: String::new(), on: String::new(), failed: false }, out: x.into(), done: false });
+        self.items.push(Item::Step { id: String::new(), did: Did::default(), out: x.into(), done: false });
     }
     fn step(&mut self, id: &str, name: &str, args: &Value) {
         self.end_thought();
-        self.items.push(Item::Step { id: id.into(), did: Did { tool: name.into(), on: steps::on(name, args), failed: false }, out: String::new(), done: false });
+        self.items.push(Item::Step { id: id.into(), did: Did::of(name, args), out: String::new(), done: false });
     }
     /// the answer finds the line that its question began
     fn aside(&mut self, v: &Value) {
@@ -311,9 +311,11 @@ impl Talk {
             Some(i) => {
                 if let Item::Step { did, out, done, .. } = &mut self.items[i] {
                     (*out, *done, did.failed) = (g(v, "text").into(), true, bad);
+                    // (the owner said no: it never ran)
+                    did.not = bad && g(v, "text").starts_with("The user denied");
                 }
             }
-            None => self.items.push(Item::Step { id: id.into(), did: Did { tool: name.into(), on: String::new(), failed: bad }, out: g(v, "text").into(), done: true }),
+            None => self.items.push(Item::Step { id: id.into(), did: Did { failed: bad, ..Did::of(name, &Value::Null) }, out: g(v, "text").into(), done: true }),
         }
         let p = &v["page"];
         if p.is_object() && !bad {

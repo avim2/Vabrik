@@ -174,8 +174,116 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path) {
     let no = |v: &Option<Value>, w: &str| v.as_ref().is_some_and(|v| v["ok"] == json!(false) && str_of(v, "error").contains(w));
     let (s, l, o) = (raw(json!({"op": "settings"})), raw(json!({"op": "leave"})), raw(json!({"op": "answer", "ticket": "guess", "id": "x", "allow": true})));
     t.check("terminal: settings, an end of Vabrik and the card of another question are not to be had there", no(&s, "not something") && no(&l, "has its window") && no(&o, "is over"), format!("{:?} {:?} {:?}", s, l, o));
+    screen(t, be, ev, d, ab, &raw);
     let sec = be.ask_secret_test();
     t.check("terminal: what looks secret is let go only in the window", sec.as_ref().is_err_and(|e| e.contains("Vabrik's window")), format!("{:?}", sec));
+}
+
+/// Vabrik on a terminal's screen (termdesk.rs, cli\src\tui): the real program, played without a terminal (play.rs)
+fn screen(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path, raw: &dyn Fn(Value) -> Option<Value>) {
+    let s = Desk { cli: d.cli.clone(), state: d.state.clone(), env: vec![("QD_SCREEN".into(), "100x32".into())] };
+    let dir = ab.join("ws").join("kiosk");
+    let _ = std::fs::create_dir_all(&dir);
+    let play = |args: &[&str], l: &[&str]| s.ask(args, &dir, &(l.join("\n") + "\n"));
+    // ---- a chat: a message, its answer, on with it another day
+    let a = play(&["-m", "sonnet"], &["until Sonnet", "paste Say it\\n@say From the **screen**.", "key enter", "until From the screen.", "until Write a message", "key ctrl+n", "until Lately", "until Say it"]);
+    let row = be.list_sessions().iter().find(|r| str_of(r, "cwd").ends_with("kiosk")).cloned().unwrap_or_default();
+    t.check("terminal screen: a message is answered there, as an ordinary chat in the folder one stood in", a.code == 0 && row["model"]["label"].as_str().is_some_and(|m| m.contains("Sonnet")), show(&a));
+    let b = play(&["-c", "And this?\n@say Second one."], &["until Second one.", "until From the screen."]);
+    let n = be.list_sessions().iter().filter(|r| str_of(r, "cwd").ends_with("kiosk")).count();
+    t.check("terminal screen: -c goes on in the last chat of the folder", b.code == 0 && n == 1, format!("{} {}", n, show(&b)));
+    // ---- cards: a no, then a yes
+    let f = dir.join("qd-test2.txt");
+    let no = play(&["-m", "fake-endpoint", "TOOLWRITE2 please"], &["until y yes", "wait 800", "key n", "until Asked to write qd-test2.txt"]);
+    let kept = !f.exists();
+    let yes = play(&["-c", "TOOLWRITE2 again"], &["until y yes", "wait 800", "key y", "until Wrote qd-test2.txt"]);
+    t.check("terminal screen: a card is answered with y or n; what was refused did not happen and is not told as done", no.code == 0 && kept && yes.code == 0 && f.exists(), format!("{} {} no {} yes {}", kept, f.exists(), show(&no), show(&yes)));
+    console(t, be, d, &dir);
+    // ---- a project that is not shown on other devices, in a folder that stays on this PC
+    let home = ab.join("ws").join("h1like").join("prog1");
+    let p = be.project_create("Kept here", &home.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), None).unwrap_or_default();
+    let pid = str_of(&p, "id").to_string();
+    let v = play(&["--project", "kept", "Hello there"], &["until Reply-", "until Kept here", "key alt+2", "until architect", "key alt+3", "key n", "type Paint the door", "key enter", "until Paint the door", "key alt+7", "until Permissions"]);
+    let board = be.project_get(&pid).map(|p| p["board"].to_string()).unwrap_or_default();
+    t.check("terminal screen: this PC's own person sees a project that other devices do not, with its team and its board", v.code == 0 && board.contains("Paint the door"), format!("{} {}", board, show(&v)));
+    t.check("terminal screen: and other devices see it no more than before", !be.phone_show_of(&be.project_get(&pid).unwrap_or_default()) && !crate::termdesk::here(), "");
+    // ---- the same as words for programs
+    let (c, y) = (d.ask(&["board", "--project", "kept", "--json"], &dir, ""), d.ask(&["yes", "1"], &dir, ""));
+    let c: Value = serde_json::from_str(&c.out).unwrap_or_default();
+    t.check("terminal: the board as JSON", c["tasks"].as_array().is_some_and(|l| l.iter().any(|x| x["title"] == json!("Paint the door"))) && c.get("ok").is_none(), c.to_string());
+    t.check("terminal: a card is not answered by a program", y.code == 1 && y.err.contains("by a person"), show(&y));
+    // ---- what it cannot ask for
+    use std::io::BufRead;
+    let name = crate::askname::pipe_name(&d.state);
+    let held = std::fs::OpenOptions::new().read(true).write(true).open(&name).ok().and_then(|mut f| {
+        f.write_all(b"{\"op\": \"desk\"}\n").ok()?;
+        let mut l = String::new();
+        let mut r = std::io::BufReader::new(f);
+        r.read_line(&mut l).ok()?;
+        Some((serde_json::from_str::<Value>(&l).ok()?, r))
+    });
+    let ticket = held.as_ref().map(|h| str_of(&h.0, "ticket").to_string()).unwrap_or_default();
+    let ask = |ticket: &str, req: Value| raw(json!({"op": "do", "ticket": ticket, "req": req})).unwrap_or_default();
+    let fine = ask(&ticket, json!({"op": "sessions"}));
+    t.check("terminal screen: its connection says the colours of the owner's look and has a ticket of its own", held.as_ref().is_some_and(|h| h.0["look"]["colours"]["WAIT"].is_u64()) && ticket.len() >= 32 && fine["ok"] == json!(true), fine["error"].to_string());
+    let shut: Vec<&str> = ["hear", "push_token", "upload", "file", "look_set", "log", "keys", "signin", "quit"].into_iter().filter(|o| ask(&ticket, json!({"op": o}))["ok"] != json!(false)).collect();
+    t.check("terminal screen: what belongs to a phone or to the window is not to be had there", shut.is_empty(), format!("{:?}", shut));
+    let (g, none) = (ask("guess", json!({"op": "needs"})), ask("", json!({"op": "needs"})));
+    drop(held);
+    let shut = wait_until(6000, || ask(&ticket, json!({"op": "needs"}))["ok"] == json!(false));
+    t.check("terminal screen: without the ticket of an open screen nothing is answered, and a closed one is none", g["ok"] == json!(false) && none["ok"] == json!(false) && shut, format!("{} {} {}", g, none, shut));
+    // ---- never a way round Vabrik for a model that it runs
+    if let Ok(mut c) = s.start(&["-m", "sonnet", "Hello\n@say AROUND"], &dir) {
+        let tied = crate::store::tie_to_app(c.id());
+        if let Some(mut i) = c.stdin.take() {
+            let _ = i.write_all(b"until itself\n");
+        }
+        let c = end(c);
+        t.check("terminal screen: a program that Vabrik runs for a model gets none of it", tied && !c.out.contains("AROUND") && !be.list_sessions().iter().any(|r| r["title"].as_str().is_some_and(|x| x.contains("AROUND"))), format!("{} {}", tied, show(&c)));
+    }
+    ev.rx.try_iter().for_each(drop);
+}
+
+/// in a real console of Windows, with real keys
+fn console(t: &mut T, be: &Backend, d: &Desk, dir: &Path) {
+    let mut env = d.env.clone();
+    env.push(("QD_STATE".into(), d.state.to_string_lossy().into_owned()));
+    env.push(("QD_APP".into(), std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned()));
+    let Some(c) = super::conpty::Console::start(&d.cli, &["-m", "sonnet"], dir, &env, 90, 28) else {
+        t.check("terminal in a real console: it starts", false, "no console");
+        return;
+    };
+    let up = c.until(15000, |s| s.contains("What are we working on?") && s.contains("Sonnet") && s.contains("Settings"));
+    // (Alt+Enter is the new line that every terminal can send)
+    c.keys("Say it");
+    c.keys("\x1b\r");
+    c.keys("@say From a real console.");
+    let two = c.until(5000, |s| s.contains("Say it") && s.contains("@say From a real"));
+    c.keys("\r");
+    let said = c.until(15000, |s| s.contains("From a real console.") && s.contains("Write a message"));
+    t.check("terminal in a real console: it draws, takes keys, and a message is answered", up && two && said, format!("{} {} {}\n{}", up, two, said, c.text()));
+    // the wide sign, the umlaut and the smaller window
+    c.keys("Gr\u{fc}\u{df}e \u{65e5}\u{672c}");
+    let odd = c.until(5000, |s| s.contains("Gr\u{fc}\u{df}e \u{65e5}"));
+    c.size(60, 20);
+    let small = c.until(5000, |s| s.contains("Gr\u{fc}\u{df}e") && s.contains("From a real console.") && s.lines().count() <= 20);
+    t.check("terminal in a real console: letters of other languages, and another size of the window", odd && small, format!("{} {}\n{}", odd, small, c.text()));
+    c.keys("\x1b[Z");
+    let mode = c.until(5000, |s| s.contains("Edits"));
+    // the text goes first, then twice to leave
+    c.keys("\x03");
+    let empty = c.until(5000, |s| !s.contains("Gr\u{fc}\u{df}e"));
+    c.keys("\x03");
+    let asked = c.until(5000, |s| s.contains("Ctrl+C"));
+    c.keys("\x03");
+    let left = c.code(8000);
+    std::thread::sleep(Duration::from_millis(300));
+    let end = c.text();
+    t.check("terminal in a real console: Shift+Tab, and Ctrl+C twice leaves it with the way back to the chat", mode && empty && asked && left == Some(0) && end.contains("vabrik --chat"), format!("{} {} {} {:?}\n{}", mode, empty, asked, left, end));
+    // (its last line is longer than this console is wide)
+    let end = end.replace('\n', "");
+    let row = be.list_sessions().iter().find(|r| end.contains(str_of(r, "id"))).cloned().unwrap_or_default();
+    t.check("terminal in a real console: closing it leaves the chat in Vabrik", str_of(&row, "cwd").ends_with("kiosk"), row.to_string());
 }
 
 /// Vabrik is not open: one without a window is started, answers, makes room for a window, and ends by itself

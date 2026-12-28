@@ -15,9 +15,11 @@ pub mod installui;
 mod moveui;
 mod setupui;
 mod ownui;
+mod devinui;
 mod serviceui;
 mod bringui;
 mod maxui;
+mod newsui;
 mod tour;
 pub mod toursteps;
 mod attachui;
@@ -256,6 +258,7 @@ pub struct App {
     toast_good: String,
     max: maxui::MaxUi,
     /// the tutorial
+    news: newsui::NewsUi,
     tour: tour::TourUi,
     // chain
     chains: HashMap<String, Value>,
@@ -589,6 +592,7 @@ impl App {
             max: maxui::MaxUi::default(),
             leave: false,
             drawn: 0,
+            news: newsui::NewsUi::default(),
             tour: tour::TourUi::default(),
             chains: HashMap::new(),
             chain_ui: HashMap::new(),
@@ -1487,7 +1491,10 @@ impl eframe::App for App {
         #[cfg(feature = "voice")]
         self.voice_window(&ctx);
         self.presence_tick(&ctx);
-        self.tour_tick(&ctx);
+        // (what is new comes first; the tutorial asks after it)
+        if !self.news_tick(&ctx) {
+            self.tour_tick(&ctx);
+        }
         if self.ut.is_some() {
             self.ut_tick(&ctx);
         }
@@ -1814,6 +1821,11 @@ impl App {
             }
             return;
         }
+        if p == "devin" {
+            ctx.open_url(egui::OpenUrl::new_tab(crate::devin::PAGE));
+            (self.signed, self.signing, self.alert) = (crate::devin::PAGE.into(), Some((p, self.now(), false)), None);
+            return;
+        }
         if self.getting.as_ref().is_some_and(|g| g.err.is_none()) {
             return;
         }
@@ -1868,6 +1880,7 @@ impl App {
             Ok(match p {
                 "claude" => be.claude_check(),
                 "codex" => be.codex_check(),
+                "devin" => be.devin_check(),
                 _ => be.gemini_check(),
             })
         });

@@ -10,200 +10,31 @@
 // CODEX HAS NO HANDS OF ITS OWN HERE. Its shell can read any file on the PC without asking, so everything it could act with
 // is off (codex.rs FEATURES_OFF: shell, image viewer, sub-agents, apps, plugins, hooks, browser, ...), the folder is marked
 // untrusted (its .codex settings are not loaded), the sandbox is read-only, and its built-in patch tool is always declined.
-// It works through the tools this file serves on a loopback MCP server (127.0.0.1, random port, bearer token): read, ls,
+// It works through the tools that served.mjs serves on a loopback MCP server (127.0.0.1, random port, bearer token): read, ls,
 // find, grep; edit and write for a role that may write; bash for one that may run commands; and Vabrik's own tools for
 // the role. Each call goes through Vabrik's rules (shared.mjs) and its Allow/Deny card, and what a tool returns is
 // scanned for secrets BEFORE it goes to OpenAI.
 // Before the first prompt the CLI itself is asked which features are on: if one that must be off is on, or the switch for
 // its shell is gone in a newer version, nothing is sent. If it uses a tool of its own all the same, the turn is stopped.
-import { spawn, execFileSync } from "node:child_process";
-import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import readline from "node:readline";
-import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, DENIED } from "./shared.mjs";
-import * as ft from "./filetools.mjs";
+import { job } from "./shared.mjs";
+import { serveAll, kill, rd } from "./served.mjs";
 
 const conf = JSON.parse(process.env.OD_CODEX_CONF || "{}");
-const CWD = conf.cwd || process.cwd();
-const STATE = conf.stateDir || CWD;
 let ctxWindow = conf.contextWindow || 272000;
-const WRITES = ["write", "run", "architect"].includes(conf.perm);
-const RUNS = ["run", "architect"].includes(conf.perm);
-
-// ---------------------------------------------------------------- output (Pi RPC framing: one JSON object per line)
-function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
-function reply(id, command, data, error) {
-  if (error) out({ type: "response", id, command, success: false, error: String(error) });
-  else out({ type: "response", id, command, success: true, data: data ?? {} });
-}
-const notify = (message, notifyType = "info") => out({ type: "extension_ui_request", id: randomUUID(), method: "notify", message, notifyType });
-
-// ---------------------------------------------------------------- the session file (Pi's format, + the Codex thread id)
-let sid, thread = "", file, messages = [];
-function loadOrCreate() {
-  if (conf.sessionFile && existsSync(conf.sessionFile)) {
-    file = conf.sessionFile;
-    for (const ln of readFileSync(file, "utf8").split("\n")) {
-      let o; try { o = JSON.parse(ln); } catch { continue; }
-      if (o.type === "session") sid = o.id;
-      else if (o.type === "message" && o.message) messages.push(o.message);
-      else if (o.type === "codex_thread") thread = o.thread;
-    }
-  }
-  if (!sid) {
-    sid = randomUUID();
-    const dir = conf.sessionDir || STATE;
-    mkdirSync(dir, { recursive: true });
-    file = path.join(dir, new Date().toISOString().replace(/[:.]/g, "-") + "_" + sid + ".jsonl");
-    writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: sid, timestamp: new Date().toISOString(), cwd: CWD, provider: "codex", model: conf.model }) + "\n");
-  }
-}
-const record = (o) => { try { appendFileSync(file, JSON.stringify(o) + "\n"); } catch {} };
-function keep(m) {
-  messages.push(m);
-  record({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
-}
-
-// ---------------------------------------------------------------- Vabrik's dialogs (approval cards, ODTOOL, H1SEND)
-const waiting = new Map(); // ui request id -> resolve
-function ask(method, title, extra) {
-  const id = randomUUID();
-  return new Promise((resolve) => { waiting.set(id, resolve); out({ type: "extension_ui_request", id, method, title, ...extra }); });
-}
-/// Vabrik's check BEFORE a send (egress.rs): the provider switch, the secrets scan, the owner's card when something is
-/// found; Vabrik logs the send. No answer = not sent.
-async function sendCheck(kind, text, more) {
-  const raw = await ask("input", "H1SEND:" + JSON.stringify({ kind, text, workDir: CWD, ...more }), { placeholder: "" });
-  let r; try { r = JSON.parse(raw ?? ""); } catch { r = null; }
-  return r || { allow: false, reason: "Vabrik did not answer the egress check; nothing was sent." };
-}
-
-// ---------------------------------------------------------------- the tools
-const { policy, webAllowed, inside, real, judge } = makeRules(conf, CWD, STATE);
-const S = { type: "string" }, N = { type: "number" }, B = { type: "boolean" };
-const tool = (name, description, props, required) => ({ name, description, inputSchema: { type: "object", properties: props, required }, annotations: { readOnlyHint: READS.has(name) } });
-const FILE_TOOLS = [
-  tool("read", "Read a text file. offset (first line, from 1) and limit (number of lines) are for long files.", { path: S, offset: N, limit: N }, ["path"]),
-  tool("ls", "List a folder.", { path: S }, []),
-  tool("find", "Find files by name pattern, e.g. **/*.rs or src/*.ts. Searches the working folder unless path is given.", { pattern: S, path: S }, ["pattern"]),
-  tool("grep", "Search file contents with a regular expression. path limits it to a folder or file, glob to matching names.", { pattern: S, path: S, glob: S, ignore_case: B }, ["pattern"]),
-  ...(WRITES ? [
-    tool("edit", "Replace old_string by new_string in a file. old_string must appear exactly once, unless replace_all is true.", { path: S, old_string: S, new_string: S, replace_all: B }, ["path", "old_string", "new_string"]),
-    tool("write", "Create a file or replace its whole content.", { path: S, content: S }, ["path", "content"]),
-  ] : []),
-  ...(RUNS ? [tool("bash", "Run one command in the working folder (" + (conf.bash ? "bash" : "Windows cmd") + "). timeout is in seconds (default 120, at most 600). Returns the exit code and the output.", { command: S, timeout: N }, ["command"])] : []),
-];
-const FILE_NAMES = new Set(FILE_TOOLS.map((t) => t.name));
-const OD = new Set((conf.odTools || []).filter(isOdTool));
-const box = makeToolbox(conf, ask);
-const toolList = async () => [...FILE_TOOLS, ...odToolList(OD), ...(await box.list())];
-let denyReads = [], stopTurn = null, running = new Set();
-const content = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
-
-/// one of the file tools or bash: judged, asked about, done, and its result checked before it leaves
-async function fileTool(name, a, id) {
-  const raw = a?.path;
-  if (EDITS.has(name) && (typeof raw !== "string" || !raw.trim())) return content("path is missing", true);
-  if (name === "bash" && !String(a?.command ?? "").trim()) return content("command is missing", true);
-  const j = judge(name, raw, a?.command, denyReads);
-  if (j.deny) return content(j.deny, true);
-  if (j.ask) {
-    const choice = await ask("select", "H1APPROVE:" + JSON.stringify({ id, tool: name, input: { ...a }, cwd: CWD, warn: j.warn }), { options: ["Allow", "Deny"] });
-    if (choice !== "Allow") return content(DENIED, true);
-    // the owner allowed this path: it must still lead to the same file (a folder may have been swapped for a link meanwhile)
-    if (name !== "bash" && real(j.abs).toLowerCase() !== j.abs.toLowerCase()) return content("Blocked by Vabrik: that path now leads somewhere else.", true);
-  }
-  const skip = (abs) => !!judge("read", abs, "", denyReads).deny;
-  let r;
-  try {
-    if (name === "read") r = ft.readText(j.abs, a);
-    else if (name === "ls") r = ft.list(j.abs, skip);
-    else if (name === "find" || name === "grep") r = await ft.search({ kind: name, root: j.abs, base: CWD, pattern: a.pattern, glob: a.glob, ignoreCase: !!a.ignore_case }, skip);
-    else if (name === "edit") r = ft.edit(j.abs, a);
-    else if (name === "write") r = ft.write(j.abs, a);
-    else r = await ft.run(String(a.command), { cwd: CWD, bash: conf.bash, seconds: a.timeout, env: childEnv(), running });
-  } catch (e) { r = { text: String(e?.message || e), isError: true }; }
-  // what the tool found goes to OpenAI only after Vabrik's scan
-  const ck = await sendCheck("tool-result", "[" + name + "] " + r.text, { files: name === "read" && !r.isError ? [j.abs] : [] });
-  if (!ck.allow) return content("(Vabrik withheld this result: " + (ck.reason || "blocked") + ")", true);
-  return content(r.text, r.isError);
-}
-async function callTool(name, args) {
-  if (aborted || !busy) return content("Vabrik did not run this (stopped or cancelled).", true);
-  const id = "call-" + randomBytes(6).toString("hex");
-  if (!FILE_NAMES.has(name) && !isOdTool(name) && !box.has(name)) return content("Unknown tool \"" + name + "\".", true);
-  showCall(id, name, args ?? {});
-  let r;
-  if (FILE_NAMES.has(name)) r = await fileTool(name, args ?? {}, id);
-  else {
-    // every Vabrik tool name goes to Vabrik, which checks the role
-    const raw = await ask("input", "ODTOOL:" + JSON.stringify({ ...(args ?? {}), tool: name, call: id }), { placeholder: "" });
-    let o; try { o = raw ? JSON.parse(String(raw)) : null; } catch { o = { text: String(raw) }; }
-    r = o ? content(o.text ?? "", o.isError) : content("Vabrik did not run this (stopped or cancelled).", true);
-    // (a picture of a sound, a page, a part of a picture, for the model; the conversation here keeps the words)
-    for (const p of o?.pictures ?? []) r.content.push({ type: "image", data: p.data, mimeType: p.mimeType });
-    if (o?.stop) stopTurn?.();
-  }
-  showResult(id, name, r.content[0].text, r.isError);
-  return r;
-}
-const TOKEN = randomBytes(24).toString("hex");
-const server = mcpServer(TOKEN, toolList, callTool);
-let port = 0;
-
-// ---------------------------------------------------------------- the conversation as Vabrik shows it
-const NONE = { input: 0, output: 0, totalTokens: 0 };
-const assistant = (c, stopReason, more) => ({ role: "assistant", content: c, stopReason, provider: "codex", model: conf.model, usage: NONE, timestamp: Date.now(), ...more });
-let cur = null; // the message being written: { text, think, textOn }
-function begin() {
-  if (cur) return;
-  cur = { text: "", think: "" };
-  out({ type: "message_start", message: { role: "assistant", content: [], timestamp: Date.now() } });
-}
-function delta(kind, d) {
-  if (!d) return;
-  begin();
-  if (kind === "text") cur.text += d; else cur.think += d;
-  out({ type: "message_update", assistantMessageEvent: { type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex: kind === "text" ? 1 : 0, delta: d } });
-}
-function flush(call) {
-  if (!cur && !call) return;
-  begin();
-  const c = [];
-  if (cur.think) c.push({ type: "thinking", thinking: cur.think });
-  if (cur.text) c.push({ type: "text", text: cur.text });
-  if (call) c.push(call);
-  cur = null;
-  const m = assistant(c, call ? "toolUse" : "stop", { codexOk: true });
-  keep(m);
-  out({ type: "message_end", message: m });
-}
-function showCall(id, name, args) {
-  const tc = { type: "toolCall", id, name, arguments: args };
-  begin();
-  out({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 2, toolCall: tc } });
-  flush(tc);
-  out({ type: "tool_execution_start", toolCallId: id, toolName: name, args });
-}
-function showResult(id, name, text, isError) {
-  const r = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text }], isError: !!isError, timestamp: Date.now() };
-  keep(r);
-  out({ type: "tool_execution_end", toolCallId: id, toolName: name, result: { content: r.content }, isError: !!isError });
-}
-function say(text, stopReason, errorMessage) {
-  const m = assistant(text ? [{ type: "text", text }] : [], stopReason, errorMessage ? { errorMessage } : { codexOk: true });
-  out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m });
-}
-
-// ---------------------------------------------------------------- the CLI
-const kill = (pid) => { try { execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true }); } catch {} };
 function childEnv() {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   for (const k of Object.keys(env)) if (/^(OD_|CODEX|OPENAI)/i.test(k)) delete env[k];
   if (conf.node) env.PATH = path.dirname(conf.node) + ";" + (process.env.PATH || "");
   return env;
 }
+const V = serveAll({ conf, provider: "codex", childEnv });
+const { out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
+
+// ---------------------------------------------------------------- the CLI
 const toml = (s) => JSON.stringify(String(s)); // a JSON string is a TOML basic string
 /// this turn's settings, after Vabrik's fixed ones (codex.rs codex_args): the tool server, web search as the policy says,
 /// the project's instruction files only when the policy lets them in, and no trust for the folder
@@ -213,7 +44,7 @@ function turnArgs() {
   const roots = [...new Set([CWD, ...(conf.roots || [])].flatMap((r) => [r, r.toLowerCase()]))].map((r) => toml(r) + "={trust_level=\"untrusted\"}").join(",");
   const c = (k, v) => ["-c", k + "=" + v];
   return [...(conf.args || []), ...c("web_search", webAllowed() ? "\"live\"" : "\"disabled\""), ...c("project_doc_max_bytes", instr ? "32768" : "0"), ...c("projects", "{" + roots + "}"),
-    ...c("mcp_servers.vabrik", "{url=" + toml("http://127.0.0.1:" + port + "/mcp") + ",bearer_token_env_var=\"OD_CODEX_MCP\",required=true,default_tools_approval_mode=\"approve\",startup_timeout_sec=30,tool_timeout_sec=86400,supports_parallel_tool_calls=true}")];
+    ...c("mcp_servers.vabrik", "{url=" + toml("http://127.0.0.1:" + V.port + "/mcp") + ",bearer_token_env_var=\"OD_CODEX_MCP\",required=true,default_tools_approval_mode=\"approve\",startup_timeout_sec=30,tool_timeout_sec=86400,supports_parallel_tool_calls=true}")];
 }
 /// a run of the app-server: request(method, params) -> result, notifications and questions go to the handlers
 function serve(onNote, onAsk, own) {
@@ -257,9 +88,8 @@ async function checkCli(cx) {
 }
 
 // ---------------------------------------------------------------- one turn
-let busy = false, cx = null, aborted = false, thinking = conf.thinking || "medium", lastTokens = 0, lastSystem = "";
+let cx = null, thinking = conf.thinking || "medium", lastTokens = 0, lastSystem = "";
 const queue = [];
-const rd = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
 const OWN_TOOLS = "Your tools here are the ones of the vabrik server: read, ls, find and grep for files" + (WRITES ? ", edit and write to change them" : "; you change nothing") + (RUNS ? ", bash for commands" : "") +
   ". Your built-in shell and patch tools are switched off in Vabrik and are always declined; that is a setting, not the owner refusing your work. Paths are relative to the working folder " + CWD + ".";
 const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), OWN_TOOLS].filter(Boolean).join("\n\n");
@@ -299,17 +129,17 @@ async function aside(id, r) {
   finally { if (c) { kill(c.pid); asides.delete(c); } }
 }
 async function runTurn({ text, files, scan, before }) {
-  busy = true; aborted = false;
+  V.busy = true; V.aborted = false;
   out({ type: "agent_start" });
   const user = { role: "user", content: [{ type: "text", text }], to: "codex", timestamp: Date.now() };
   out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
   try { await turn(text, files, scan, before); }
-  catch (e) { flush(); if (!aborted) say("", "error", String(e?.message || e).slice(0, 2000)); }
+  catch (e) { flush(); if (!V.aborted) say("", "error", String(e?.message || e).slice(0, 2000)); }
   for (const pid of running) kill(pid);
   running.clear();
   if (cx) { const c = cx; cx = null; kill(c.pid); await c.done; }
-  out({ type: "agent_settled", aborted });
-  busy = false;
+  out({ type: "agent_settled", aborted: V.aborted });
+  V.busy = false;
   const next = queue.shift();
   if (next !== undefined) runTurn(next);
 }
@@ -318,20 +148,20 @@ async function turn(text, files, scan, before) {
   const sent = before + (b ? "(Vabrik: the project's task board as of this turn. It is the record; trust it over your memory of the conversation.)\n" + b + "\n\n---\n\n" + text : text);
   // nothing leaves before Vabrik's check (files it flags in the folder are withheld from the tools this turn)
   const ck = await sendCheck("prompt", sent, { system: hash !== lastSystem ? sys : null, files: scan, scanFolder: true });
-  if (aborted) return;
+  if (V.aborted) return;
   if (!ck.allow) throw new Error(ck.reason || "Vabrik blocked this send.");
-  denyReads = Array.isArray(ck.denyReads) ? ck.denyReads : [];
+  V.denyReads = Array.isArray(ck.denyReads) ? ck.denyReads : [];
   let turnId = "", end, declined = 0, base = null, total = null, stopped = false, webSeen = new Set();
   const finished = new Promise((r) => { end = r; });
   const stop = (why) => { if (stopped) return; stopped = true; if (cx) kill(cx.pid); end({ why }); };
-  stopTurn = () => stop("(Vabrik stopped this turn after the tool result above.)");
+  V.stopTurn = () => stop("(Vabrik stopped this turn after the tool result above.)");
   const strange = (what) => stop("!Vabrik stopped this turn: Codex used a tool of its own that must be off here (" + what + "). This Codex version may need a Vabrik update.");
   const onNote = (m, p) => {
     const it = p.item || {};
     switch (m) {
       case "item/agentMessage/delta": return delta("text", p.delta);
       case "item/reasoning/summaryTextDelta": return delta("think", p.delta);
-      case "item/reasoning/summaryPartAdded": if (cur?.think) delta("think", "\n\n"); return;
+      case "item/reasoning/summaryPartAdded": if (V.cur?.think) delta("think", "\n\n"); return;
       case "item/started": case "item/completed":
         if (it.type === "mcpToolCall") { if (it.server !== "vabrik") strange("server " + it.server); return; }
         if (it.type === "webSearch" && webAllowed()) {
@@ -342,7 +172,7 @@ async function turn(text, files, scan, before) {
         if (it.type === "fileChange" && it.status === "completed") return strange("a file change that was not declined");
         if (m === "item/completed" && it.type === "agentMessage") {
           // (a reply that was not streamed is shown whole)
-          if (it.text && !(cur?.text || "").includes(it.text)) delta("text", (cur?.text ? "\n\n" : "") + it.text);
+          if (it.text && !(V.cur?.text || "").includes(it.text)) delta("text", (V.cur?.text ? "\n\n" : "") + it.text);
           flush();
         }
         return;
@@ -363,7 +193,7 @@ async function turn(text, files, scan, before) {
     switch (m) {
       case "item/fileChange/requestApproval":
         // its built-in patch tool: declined; the first time it is told which tools to use instead
-        if (!declined++ && turnId) cx?.request("turn/steer", { threadId: thread, expectedTurnId: turnId, input: [{ type: "text", text: "(Vabrik: " + OWN_TOOLS + ")", text_elements: [] }] }).catch(() => {});
+        if (!declined++ && turnId) cx?.request("turn/steer", { threadId: V.thread, expectedTurnId: turnId, input: [{ type: "text", text: "(Vabrik: " + OWN_TOOLS + ")", text_elements: [] }] }).catch(() => {});
         return { decision: "decline" };
       case "item/commandExecution/requestApproval": strange("shell command"); return { decision: "cancel" };
       case "applyPatchApproval": case "execCommandApproval": return { decision: "denied" };
@@ -375,26 +205,26 @@ async function turn(text, files, scan, before) {
     }
   };
   cx = serve(onNote, onAsk);
-  cx.done.then(() => end({ why: stopped || aborted ? "" : "!Codex ended without a result" + (cx?.stderr() ? ": " + cx.stderr().slice(-800) : "") }));
+  cx.done.then(() => end({ why: stopped || V.aborted ? "" : "!Codex ended without a result" + (cx?.stderr() ? ": " + cx.stderr().slice(-800) : "") }));
   await checkCli(cx);
   const common = { model: conf.model, cwd: CWD, approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only", developerInstructions: sys };
-  const th = thread ? await cx.request("thread/resume", { threadId: thread, excludeTurns: true, ...common }) : await cx.request("thread/start", common);
+  const th = V.thread ? await cx.request("thread/resume", { threadId: V.thread, excludeTurns: true, ...common }) : await cx.request("thread/start", common);
   // the settings that count, as the CLI understood them (a managed setting on this PC could say otherwise)
   if (th.approvalPolicy !== "untrusted" || th.sandbox?.type !== "readOnly" || (th.approvalsReviewer ?? "user") !== "user") throw new Error("Vabrik did not start Codex: it did not take the read-only settings. Nothing was sent.");
   const own = (th.instructionSources || []).filter((f) => inside(CWD, real(f)) || (conf.mainFolder && inside(conf.mainFolder, real(f))));
   if (own.length && !policy()?.cliInstructions) throw new Error("Vabrik did not start Codex: it loaded the project's instruction files although the policy says not to (" + own.join(", ") + "). Nothing was sent.");
-  if (!thread) { thread = String(th.thread?.id || ""); record({ type: "codex_thread", thread }); }
-  if (aborted) return;
+  if (!V.thread) { V.thread = String(th.thread?.id || ""); record({ type: "codex_thread", thread: V.thread }); }
+  if (V.aborted) return;
   lastSystem = hash;
   // (pictures go along by their place on this PC; it takes no other file with a message)
   const pictures = files.filter((f) => f.mime.startsWith("image/")).map((f) => ({ type: "localImage", path: f.path }));
   const effort = (conf.levels || []).includes(thinking) ? thinking : "medium";
-  const t = await cx.request("turn/start", { threadId: thread, input: [{ type: "text", text: sent, text_elements: [] }, ...pictures], effort, summary: "auto" });
+  const t = await cx.request("turn/start", { threadId: V.thread, input: [{ type: "text", text: sent, text_elements: [] }, ...pictures], effort, summary: "auto" });
   turnId = t.turn?.id || "";
   const r = await finished;
   flush();
   usage(base, total);
-  if (aborted) return;
+  if (V.aborted) return;
   if (r.why) return r.why[0] === "!" ? say("", "error", r.why.slice(1)) : say(r.why, "stop");
   const e = r.turn?.error;
   if (r.turn?.status === "failed" || e) {
@@ -423,9 +253,9 @@ function onRequest(r) {
   const id = r.id;
   switch (r.type) {
     case "get_state":
-      return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: thinking, isStreaming: busy, model: { id: conf.model, provider: "codex", contextWindow: ctxWindow } });
+      return reply(id, "get_state", { sessionId: V.sid, sessionFile: V.file, thinkingLevel: thinking, isStreaming: V.busy, model: { id: conf.model, provider: "codex", contextWindow: ctxWindow } });
     case "prompt": {
-      if (busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
+      if (V.busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
       runTurn(job(r));
       return;
@@ -434,7 +264,7 @@ function onRequest(r) {
     case "get_session_stats": return reply(id, "get_session_stats", { contextUsage: { tokens: lastTokens, contextWindow: ctxWindow } });
     case "set_thinking_level": thinking = String(r.level ?? thinking); return reply(id, "set_thinking_level", {});
     case "abort": {
-      aborted = busy;
+      V.aborted = V.busy;
       queue.length = 0;
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
       for (const pid of running) kill(pid);
@@ -449,9 +279,9 @@ function onRequest(r) {
 function cleanup() { for (const pid of running) kill(pid); for (const a of asides) kill(a.pid); if (cx) kill(cx.pid); }
 process.on("exit", cleanup);
 
-loadOrCreate();
+V.loadOrCreate();
 server.listen(0, "127.0.0.1", () => {
-  port = server.address().port;
+  V.port = server.address().port;
   const rl = readline.createInterface({ input: process.stdin });
   rl.on("line", (ln) => { let r; try { r = JSON.parse(ln); } catch { return; } onRequest(r); });
   rl.on("close", () => { cleanup(); process.exit(0); });

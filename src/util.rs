@@ -65,6 +65,10 @@ pub struct Config {
     /// QD_CODEX_BIN at a fake (test mode only; default desk\test\fake-codex.mjs)
     pub codex_bin: PathBuf,
     pub codex_home: PathBuf,
+    /// the Devin CLI (devin.rs, find) and Vabrik's own folder for it; a test may point QD_DEVIN_BIN at a fake (test mode only;
+    /// default desk\test\fake-devin.mjs)
+    pub devin_bin: PathBuf,
+    pub devin_home: PathBuf,
     /// GitHub's command line, if the owner has it (pulls.rs); empty = not here. A test sets a stand-in with QD_GH ("exe|arg")
     pub gh: Vec<String>,
 }
@@ -196,6 +200,8 @@ impl Config {
             claude_autocheck: get("QD_CLAUDE_AUTOCHECK").as_deref() != Some("0"),
             gemini_bin: if test_mode { get("QD_AGY_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-agy.mjs")) } else { find_agy() },
             codex_bin: if test_mode { get("QD_CODEX_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-codex.mjs")) } else { codex_exe(&llm) },
+            devin_bin: if test_mode { get("QD_DEVIN_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-devin.mjs")) } else { crate::devin::find(&llm) },
+            devin_home: if test_mode { pick("QD_DEVIN_HOME", state_dir.join("devin")) } else { llm.join("state").join("devin") },
             gh: if test_mode { get("QD_GH").map(|s| s.split('|').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default() } else { find_gh() },
             codex_home: if test_mode { pick("QD_CODEX_HOME", state_dir.join("codex")) } else { llm.join("state").join("codex") },
             agent_dir: pick("QD_AGENT_DIR", llm.join("pi").join("agent")),
@@ -228,6 +234,10 @@ impl Config {
     /// where Google's program for Gemini is right now: the owner may put it here while this window is open
     pub fn gemini_now(&self) -> PathBuf {
         if self.test_mode || self.gemini_bin.is_file() { self.gemini_bin.clone() } else { find_agy() }
+    }
+    /// the same for Devin's
+    pub fn devin_now(&self) -> PathBuf {
+        if self.test_mode || self.devin_bin.is_file() { self.devin_bin.clone() } else { crate::devin::find(&self.llm_root) }
     }
     pub fn from_env() -> Config {
         Config::load(&|k| std::env::var(k).ok())

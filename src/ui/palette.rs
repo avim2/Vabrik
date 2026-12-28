@@ -13,6 +13,8 @@ pub const N: usize = 26;
 macro_rules! named {
     ($($i:literal $n:ident $v:literal)*) => {
         pub const OWN: [u32; N] = [$($v),*];
+        #[allow(dead_code)]
+        pub const NAMES: [&str; N] = [$(stringify!($n)),*];
         static NOW: [AtomicU32; N] = [$(AtomicU32::new($v)),*];
         $(#[allow(non_snake_case)]
         pub fn $n() -> Color32 {

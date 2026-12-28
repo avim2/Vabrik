@@ -209,7 +209,7 @@ async function main() {
     if (!RUNS) { deny("this role cannot run commands. To run the project's tests, run the command od-run-tests."); await event({ tool, args }); return; }
     if (hd && cmd.replace(/\//g, "\\").toLowerCase().includes(hd)) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
     if (/holdouts[\\/]/i.test(cmd)) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
-    if (gitBlocked(cmd) && conf.ownerChat !== true && !(conf.gitCommit === true && conf.mainFolder && commitOk(cmd))) { deny("git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik."); await event({ tool, args }); return; }
+    if (gitBlocked(cmd) && conf.ownerChat !== true && !(conf.gitCommit === true && conf.mainFolder && commitOk(cmd)) && (await post("/approve", { tool: "bash", input: { command: cmd }, git: true }, 60 * 1000))?.allow !== true) { deny("git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik."); await event({ tool, args }); return; }
     const r = await post("/approve", { tool: "bash", input: { command: cmd } }, 24 * 3600 * 1000);
     if (!r || r.allow !== true) { deny(r ? "the owner denied this command." : "no answer from Vabrik in time."); await event({ tool, args }); return; }
     answer("allow");

@@ -35,6 +35,11 @@ pub const FEATURES_OFF: [&str; 29] = [
     "in_app_local_automation", "browser_use", "browser_use_full_cdp_access", "browser_use_external", "computer_use", "goals", "memories", "external_agent_memory_import", "workspace_dependencies", "config_tools", "request_permissions_tool", "sleep_tool", "artifact", "deferred_executor",
 ];
 
+/// off as Codex comes, and since 0.175 no setting on its command line: Codex takes a fixed list of names there
+/// (codex-rs/utils/cli/src/legacy_fields.rs) and ends at any other. Asked about before the first prompt like the rest.
+/// Whoever adds a setting here looks it up in that list first (test/fake-codex.mjs refuses what is not on it, as the real one does)
+pub const ONLY_ASKED: [&str; 1] = ["config_tools"];
+
 pub fn card_id(model: &str) -> String {
     format!("codex:{}", model)
 }
@@ -70,7 +75,7 @@ pub fn codex_args() -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    kv.extend(FEATURES_OFF.iter().map(|f| format!("features.{}=false", f)));
+    kv.extend(FEATURES_OFF.iter().filter(|f| !ONLY_ASKED.contains(f)).map(|f| format!("features.{}=false", f)));
     kv.into_iter().flat_map(|x| ["-c".to_string(), x]).collect()
 }
 
@@ -218,8 +223,12 @@ mod tests {
         assert_eq!(a.iter().filter(|x| *x == "-c").count() * 2, a.len());
         let has = |s: &str| a.iter().any(|x| x == s);
         assert!(has("approval_policy=\"untrusted\"") && has("sandbox_mode=\"read-only\"") && has("agents.enabled=false"));
-        for f in ["shell_tool", "unified_exec", "view_image", "multi_agent", "multi_agent_v2", "apps", "plugins", "hooks", "browser_use", "computer_use", "config_tools"] {
+        for f in ["shell_tool", "unified_exec", "view_image", "multi_agent", "multi_agent_v2", "apps", "plugins", "hooks", "browser_use", "computer_use"] {
             assert!(has(&format!("features.{}=false", f)), "{}", f);
+        }
+        // (what it cannot be told it is still asked about)
+        for f in ONLY_ASKED {
+            assert!(FEATURES_OFF.contains(&f) && !a.iter().any(|x| x.contains(f)), "{}", f);
         }
         assert!(!a.iter().any(|x| x.contains("=true") || x.contains("danger") || x.contains("bypass") || x.contains("on-request") || x.contains("never")));
     }

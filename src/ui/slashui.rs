@@ -420,6 +420,7 @@ impl App {
             "look" => self.look.open = true,
             "phone" => self.nodes_open(),
             "updates" => self.updates_open(),
+            "news" => self.news_open(),
             "bring" => self.bring_open(),
             "max" => self.max_open(),
             "tour" => self.tour_map(),

@@ -237,6 +237,8 @@ pub struct PhoneApp {
     cmds: Option<(String, Vec<Value>)>,
     cmd_text: String,
     answered: HashSet<String>,
+    /// cards whose long command is shown to its end
+    whole: HashSet<String>,
     busy: HashSet<String>,
     shots: Option<Shots>,
     /// the show-room's state that is on the screen
@@ -439,6 +441,7 @@ impl PhoneApp {
             cmds: None,
             cmd_text: String::new(),
             answered: HashSet::new(),
+            whole: HashSet::new(),
             busy: HashSet::new(),
             shots,
             #[cfg(not(target_os = "android"))]

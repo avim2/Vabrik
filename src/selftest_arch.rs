@@ -301,6 +301,16 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
         ok && !asked && te.contains("git commits, pushes") && te.contains(".git folder is off limits") && !repo.join(".git").join("hooks").join("pre-commit").exists(),
         te,
     );
+    // ... and in a chat on Auto+ git's own commands go (the owner, 28 Dec 2026)
+    // (the stand-in runs nothing; it says whether it was allowed to)
+    let let_go = |evs: &[Value]| evs.iter().any(|v| v["t"] == json!("tool_end") && str_of(v, "text").contains("nothing was run"));
+    let was = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
+    let (ok, evs) = turn(be, ev, &sid, "@bash git tag by-claude", 60000);
+    let (asked, went) = (evs.iter().any(|v| v["t"] == json!("approval")), let_go(&evs));
+    let _ = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Manual));
+    let (_, evs) = turn(be, ev, &sid, "@bash git tag by-claude-again", 60000);
+    let after_it = evs.iter().any(|v| v["t"] == json!("approval"));
+    t.check("Claude approvals: on Auto+ a project's chat may use git's own commands, and back on Manual they are refused again", was.is_ok() && ok && !asked && went && !after_it && !let_go(&evs), format!("{:?} asked={} {} {}", was.err(), asked, went, let_go(&evs)));
 
     // ---- Claude sub-agents: flags per permission, worktree, approvals
     let roster = json!([

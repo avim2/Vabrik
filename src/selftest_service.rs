@@ -130,6 +130,7 @@ impl Fake {
             return ev("message_stop", &json!({"type": "message_stop"}));
         }
         let piece = |d: Value, f: Value| json!({"id": "x", "object": "chat.completion.chunk", "model": "deep-1", "choices": [{"index": 0, "delta": d, "finish_reason": f}]});
+        let declines = say.contains("@refuse") && say.split("@refuse-by ").nth(1).is_none_or(|x| x.starts_with(str_of(&body, "model")));
         if ask.contains("@read") && !ask.contains("@hand") && after == 0 {
             ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"note.txt\"}"}}]}), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
@@ -143,9 +144,10 @@ impl Fake {
             let a = json!({"path": p, "content": "made by a subagent\n"}).to_string();
             ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "write", "arguments": a}}]}), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
+        // ("@refuse-by deep-1 ...": only that model declines)
         } else if ask.contains("@hand") || ask.contains("@say") || ask.contains("@refuse") || ask.contains("@write") {
             let heard = msgs.last().map(|m| words(&m["content"])).unwrap_or_default();
-            let t = if ask.contains("@hand") { format!("HEARD {}", heard) } else if ask.contains("@refuse") { "DECLINED: this one is not for me".into() } else if ask.contains("@write") { "It is written.".into() }
+            let t = if ask.contains("@hand") { format!("HEARD {}", heard) } else if declines { "DECLINED: this one is not for me".into() } else if let Some(x) = say.split("@refuse-by ").nth(1) { format!("TOOK OVER {}", x.lines().next().unwrap_or("")) } else if ask.contains("@write") { "It is written.".into() }
                 else { format!("REPORT {}", say.split("@say ").nth(1).and_then(|x| x.lines().next()).unwrap_or("")) };
             ev("", &piece(json!({"role": "assistant", "content": t}), Value::Null))?;
             ev("", &piece(json!({}), json!("stop")))?;

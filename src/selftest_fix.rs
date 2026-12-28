@@ -480,6 +480,10 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
         cards.len() == 1 && cards[0]["tool"] == json!("bash") && str_of(&cards[0]["input"], "command").contains("hi-from-gemini") && str_of(&r, "text").contains("ran: hi-from-gemini") && str_of(&r, "text").contains("command refused"),
         format!("{} cards: {}", cards.len(), str_of(&r, "text")),
     );
+    let on = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus)).is_ok();
+    let (r, cards) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "grun", "task": "@bash git tag by-gemini"}), |_| true);
+    let off = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Manual)).is_ok();
+    t.check("Gemini run role: in the team of a chat on Auto+ git's own commands go", on && off && cards.is_empty() && repo.join(".git").join("refs").join("tags").join("by-gemini").is_file(), format!("{} cards: {}", cards.len(), str_of(&r, "text")));
     let mut denied = 0;
     let (r, _) = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "grun", "task": "@bash echo should-not-run"}), |_| {
         denied += 1;

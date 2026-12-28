@@ -619,7 +619,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     let keys: Vec<String> = pv["list"].as_array().map(|a| a.iter().map(|x| str_of(x, "key").to_string()).collect()).unwrap_or_default();
     t.check(
         "policies: each one with its plain-language effect and value; defaults = today's behaviour",
-        keys == ["webCloud", "localWeb", "localLibrary", "tools", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"] && pv["list"].as_array().unwrap().iter().all(|x| !str_of(x, "effect").is_empty()) && pv["list"][0]["value"] == json!({"read": false, "write": false, "run": false}) && pv["list"][1]["value"] == json!("off") && pv["list"][2]["value"] == json!(true) && pv["list"][3]["value"].as_object().is_some_and(|o| o.len() == crate::toolbox::way::names().len() && o.iter().all(|(k, v)| v == &json!(crate::toolbox::way::at_first(k)))) && pv["list"][4]["value"] == json!(false),
+        keys == ["webCloud", "localWeb", "localLibrary", "tools", "onDecline", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"] && pv["list"].as_array().unwrap().iter().all(|x| !str_of(x, "effect").is_empty()) && pv["list"][4]["value"]["on"] == json!(false) && pv["list"][0]["value"] == json!({"read": false, "write": false, "run": false}) && pv["list"][1]["value"] == json!("off") && pv["list"][2]["value"] == json!(true) && pv["list"][3]["value"].as_object().is_some_and(|o| o.len() == crate::toolbox::way::names().len() && o.iter().all(|(k, v)| v == &json!(crate::toolbox::way::at_first(k)))) && pv["list"][5]["value"] == json!(false),
         pv.to_string(),
     );
     // (a) web access for cloud roles, per permission level
@@ -729,6 +729,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     be.write_policy_file(&lpid);
     let web_forced = crate::lookup::rules_for(cfg, &LiveKind::Orch { pid: lpid.clone() }, &fp.to_string_lossy());
     let _ = be.app_policy_set("localWeb", &json!("off"));
+    let set_pass = be.project_policy_set(&lpid, "onDecline", &json!({"on": true, "next": [{"provider": "local", "id": "fake-endpoint"}]}));
     let set_git = be.project_policy_set(&lpid, "gitCommit", &json!(true));
     let _ = be.app_policy_set("localNetwork", &json!(true));
     be.write_policy_file(&lpid);
@@ -737,8 +738,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     be.write_policy_file(&lpid);
     t.check(
         "policies locked on a private-folder project: web and local network greyed with \"this folder is set to stay on this PC\"; changes refused, even via the app default",
-        lv["locked"] == json!(true) && locked == ["webCloud", "localWeb", "localNetwork"] && str_of(&lv, "lockReason") == crate::policies::LOCK_REASON && lv["list"][0]["lockReason"] == json!(crate::policies::LOCK_REASON)
-            && set_web.as_ref().err().map(|e| e.contains("set to stay on this PC")).unwrap_or(false) && set_net.is_err() && set_git.is_ok() && !net_forced && web_forced.web == "off" && web_forced.library && lv["cloudRolesLocked"] == json!(true),
+        lv["locked"] == json!(true) && locked == ["webCloud", "localWeb", "onDecline", "localNetwork"] && str_of(&lv, "lockReason") == crate::policies::LOCK_REASON && lv["list"][0]["lockReason"] == json!(crate::policies::LOCK_REASON)
+            && set_web.as_ref().err().map(|e| e.contains("set to stay on this PC")).unwrap_or(false) && set_net.is_err() && set_pass.is_err() && set_git.is_ok() && !net_forced && web_forced.web == "off" && web_forced.library && lv["cloudRolesLocked"] == json!(true),
         format!("{} {:?} {:?} {}", lv, set_web.err(), set_net.err(), net_forced),
     );
     let _ = be.project_delete(&lpid);

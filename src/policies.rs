@@ -13,6 +13,7 @@
 //                 by themselves (default off: Claude gets CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and --setting-sources user; the
 //                 Antigravity CLI has no switch, so Vabrik detects, logs and scans those files: egress.rs)
 //   localLibrary  local models may look things up in the offline library (lookup.rs; nothing leaves this PC): on
+//   onDecline     what a model declines goes to the next model of a list, or stops there (passon.rs): {on, next}
 //   localWeb      local models may ask the web one question at a time (lookup.rs): "off", "ask" (a card for each) or "on"
 //   tools         Vabrik's own tools, each on ("automatic": offered where it fits) or off (toolbox/way.rs): {name: true/false}.
 //                 What is set is kept tool by tool, so a project that chose for one follows the app in the others. All are on until
@@ -25,11 +26,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const KEYS: [&str; 9] = ["webCloud", "localWeb", "localLibrary", "tools", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"];
+pub const KEYS: [&str; 10] = ["webCloud", "localWeb", "localLibrary", "tools", "onDecline", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"];
 pub const LEVELS: [&str; 3] = ["read", "write", "run"];
 pub const LOCK_REASON: &str = "this folder is set to stay on this PC";
 /// the keys a forced local-only project keeps off (cloud roles are refused there by the data boundary as well)
-pub const LOCKED_KEYS: [&str; 3] = ["webCloud", "localWeb", "localNetwork"];
+pub const LOCKED_KEYS: [&str; 4] = ["webCloud", "localWeb", "onDecline", "localNetwork"];
 /// what localWeb can be, and how the owner reads it
 pub const WEB: [(&str, &str); 3] = [("off", "Off"), ("ask", "Ask me first"), ("on", "On")];
 const KEEP_LOG: usize = 300;
@@ -38,7 +39,7 @@ pub const CONFIRM_PREFIX: &str = "CONFIRM: ";
 
 /// today's behaviour
 pub fn defaults() -> Value {
-    json!({"webCloud": {"read": false, "write": false, "run": false}, "localWeb": "off", "localLibrary": true, "tools": tools(&Value::Null), "localNetwork": false, "gitCommit": false, "openRunnable": false, "subOwnNote": false, "cliInstructions": false})
+    json!({"webCloud": {"read": false, "write": false, "run": false}, "localWeb": "off", "localLibrary": true, "tools": tools(&Value::Null), "onDecline": {"on": false, "next": []}, "localNetwork": false, "gitCommit": false, "openRunnable": false, "subOwnNote": false, "cliInstructions": false})
 }
 
 /// every tool of the toolbox with its switch, as far as nobody touched it
@@ -60,9 +61,9 @@ pub fn effect(key: &str, v: &Value) -> String {
         "webCloud" => {
             let lv: Vec<&str> = LEVELS.iter().copied().filter(|l| v[*l] == json!(true)).collect();
             if lv.is_empty() {
-                "Cloud roles cannot use the web: Claude's WebFetch and WebSearch are denied, Gemini's web tools are refused by the gate, Codex's web search is off.".into()
+                "Cloud roles cannot use the web: Claude's WebFetch and WebSearch are denied, Gemini's web tools are refused by the gate, Codex's and Devin's web search is off.".into()
             } else {
-                format!("Cloud roles with permission {} may use the web (Claude WebFetch / WebSearch, Gemini's web tools, Codex's web search). Pages they fetch go to the provider like any other input.", lv.join(", "))
+                format!("Cloud roles with permission {} may use the web (Claude WebFetch / WebSearch, Gemini's web tools, Codex's and Devin's web search). Pages they fetch go to the provider like any other input.", lv.join(", "))
             }
         }
         "localWeb" => match v.as_str() {
@@ -75,8 +76,13 @@ pub fn effect(key: &str, v: &Value) -> String {
             let n = v.as_object().map_or(0, |o| o.iter().filter(|(k, x)| *x == &json!(false) && crate::toolbox::way::at_first(k)).count());
             format!("Each is offered only where it fits, such as Open documents where there is a PDF. They read what is attached to a chat and what is in its folder, on this PC, and a file is written only after you allow it.{} Models on another of your PCs do not get them, because the files are here.", match n { 0 => String::new(), 1 => " One is switched off.".into(), n => format!(" {} are switched off.", n) })
         }
+        "onDecline" => match (v["on"] == json!(true), v["next"].as_array().is_some_and(|l| !l.is_empty())) {
+            (true, true) => format!("What one model declines goes on to the next one here, in the same words, and you see who declined and who took it over. Each is asked once.{} The project's data boundary, the secrets check and the cards hold for each of them.", if crate::passon::away(v) { " A company's model gets the task like any message of yours." } else { "" }),
+            (true, false) => "Choose at least one model that takes over.".into(),
+            _ => "What a model declines stops there, and you decide what happens next.".into(),
+        },
         "localNetwork" => if on { "Pi may contact pi.dev when a local agent starts, for its newest version and model list. What an agent's commands may reach is not decided here: the approval cards do that.".into() } else { "Pi itself contacts nobody when a local agent starts (--offline). This does not cut off the commands an agent runs: a command that reaches the network goes through the approval cards.".into() },
-        "gitCommit" => if on { "A model working in its own worktree may run `git commit` on its own branch (each command still through the approval card). Push, pull, fetch and every other git verb stay blocked; push is the owner's button.".into() } else { "Models cannot run git commit: Vabrik commits a writer's work on its branch itself.".into() },
+        "gitCommit" => if on { "A model working in its own worktree may run `git commit` on its own branch (each command still through the approval card). Push, pull, fetch and every other git verb stay blocked, except in a chat on Auto+; push is the owner's button.".into() } else { "Models cannot run git commit: Vabrik commits a writer's work on its branch itself.".into() },
         "openRunnable" => if on { "Open may launch runnable files (.cmd, .ps1, .js, .exe, ...) from the created-files list, after you confirm each one.".into() } else { "Open refuses runnable files (.cmd, .ps1, .js, .exe, ...); use Show in Explorer.".into() },
         "subOwnNote" => if on { "Sub-agents see your note about their own model in their standing prompt, and a brief that quotes it is passed on as written.".into() } else { "Sub-agents never see your note about their own model: a brief that quotes it gets \"[owner's note withheld]\".".into() },
         "cliInstructions" => if on { "Cloud CLIs may load the folder's own instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, .agents rules and skills) and send them with each turn; Records, Sent to the cloud lists them, scanned for secrets.".into() } else { "Claude is started with CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and --setting-sources user, so it does not load the folder's CLAUDE.md or project settings, and Codex with project_doc_max_bytes=0, so it does not load AGENTS.md. The Antigravity CLI has no such switch: Vabrik lists the AGENTS.md / GEMINI.md / .agents files it may load under Records, Sent to the cloud, and scans them for secrets.".into() },
@@ -89,6 +95,7 @@ pub fn title(key: &str) -> &'static str {
         "localWeb" => "Local models may ask the web",
         "localLibrary" => "Local models may use the offline library",
         "tools" => "Tools for every model",
+        "onDecline" => "Pass on what a model declines",
         "localNetwork" => "Pi's own connections for local agents",
         "gitCommit" => "Models may git commit on their own branch",
         "openRunnable" => "Open may launch runnable files",
@@ -114,6 +121,7 @@ pub fn norm_value(key: &str, v: &Value) -> Result<Value, String> {
             }
             Ok(json!(crate::toolbox::way::names().into_iter().filter_map(|n| Some((n, v[n].as_bool()?))).collect::<std::collections::BTreeMap<_, _>>()))
         }
+        "onDecline" => crate::passon::norm(v),
         "localWeb" => v.as_str().filter(|x| WEB.iter().any(|w| w.0 == *x)).map(|x| json!(x)).ok_or_else(|| "localWeb is off, ask or on.".to_string()),
         k if KEYS.contains(&k) => v.as_bool().map(|b| json!(b)).ok_or_else(|| format!("{} is true or false.", k)),
         _ => Err(format!("Unknown policy \"{}\".", key)),
@@ -151,6 +159,7 @@ pub fn effective(app: &Value, rec: &Value, forced: bool) -> Value {
     if forced {
         v["webCloud"] = json!({"read": false, "write": false, "run": false});
         v["localWeb"] = json!("off");
+        v["onDecline"]["on"] = json!(false);
         v["localNetwork"] = json!(false);
     }
     v["locked"] = json!(forced);
@@ -184,6 +193,7 @@ impl Shared {
         let forced = self.forced_local(Path::new(str_of(&rec, "folder")));
         let mut v = effective(&app, &rec, forced);
         if self.no_web(&rec) {
+            v["onDecline"]["on"] = json!(false);
             v["localWeb"] = json!("off");
         }
         v
@@ -218,13 +228,14 @@ impl Shared {
         };
         let no_web = rec.as_ref().is_some_and(|r| self.no_web(r));
         if no_web {
+            eff["onDecline"]["on"] = json!(false);
             eff["localWeb"] = json!("off");
         }
         let list: Vec<Value> = KEYS
             .iter()
             .map(|k| {
                 let own = rec.as_ref().map(|r| !r["policies"][*k].is_null() && r["policies"][*k] != json!({})).unwrap_or(false);
-                let locked = forced && LOCKED_KEYS.contains(k) || no_web && *k == "localWeb";
+                let locked = forced && LOCKED_KEYS.contains(k) || no_web && matches!(*k, "localWeb" | "onDecline");
                 json!({"key": k, "title": title(k), "value": eff[*k], "appDefault": app[*k], "projectSet": own, "locked": locked,
                     "lockReason": if locked { json!(LOCK_REASON) } else { Value::Null }, "effect": effect(k, &eff[*k])})
             })
@@ -244,7 +255,7 @@ impl Shared {
     /// the same, logged with who did it ("owner", or "owner (playbook X)" when the owner applied a playbook)
     pub fn policy_set_as(self: &Arc<Self>, pid: &str, key: &str, value: &Value, by: &str) -> Result<Value, String> {
         let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
-        let forced = self.forced_local(Path::new(&folder)) || key == "localWeb" && self.no_web(&json!({"folder": folder}));
+        let forced = self.forced_local(Path::new(&folder)) || matches!(key, "localWeb" | "onDecline") && self.no_web(&json!({"folder": folder}));
         if !KEYS.contains(&key) {
             return Err(format!("Unknown policy \"{}\".", key));
         }
@@ -350,7 +361,7 @@ impl Shared {
         let contract = crate::board::contract_for(&rec, &rname).cloned();
         let done = tid.as_deref().and_then(|t| rec["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(t)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default();
         let spec = crate::projects::SubSpec { pid: pid.into(), parent: str_of(&refusal, "parent").into(), role: role_v, task, files: vec![], kind: "delegate".into(), call: "owner-reassign".into(),
-            via: None, step: None, board: tid.clone(), done, contract, sess_dir: None, base: None, folder: None, fresh: false };
+            via: None, step: None, board: tid.clone(), done, contract, sess_dir: None, base: None, folder: None, fresh: false, passed: vec![] };
         let me = self.clone();
         let p2 = pid.to_string();
         std::thread::spawn(move || {

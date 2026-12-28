@@ -37,6 +37,14 @@ if (argv[0] === "login" && argv[1] === "status") {
 }
 if (!argv.includes("app-server")) { console.error("fake codex: only --version, login status and app-server"); process.exit(2); }
 
+// (since 0.175 the real one takes a fixed list of names after -c and ends at any other; these are the ones of that list that Vabrik uses)
+const TAKES = new Set(("approval_policy sandbox_mode allow_login_shell agents.enabled skills.include_instructions skills.bundled.enabled tools.experimental_request_user_input.enabled " +
+  "analytics.enabled feedback.enabled check_for_update_on_startup history.persistence web_search project_doc_max_bytes projects mcp_servers.vabrik").split(" ")
+  .concat(("shell_tool unified_exec shell_snapshot view_image image_generation multi_agent multi_agent_v2 apps plugins remote_plugin plugin_sharing tool_suggest skill_mcp_dependency_install hooks " +
+  "in_app_local_automation browser_use browser_use_full_cdp_access browser_use_external computer_use goals memories external_agent_memory_import workspace_dependencies request_permissions_tool " +
+  "sleep_tool artifact deferred_executor in_app_browser").split(" ").map((f) => "features." + f)));
+argv.forEach((a, i) => { const k = a === "-c" ? argv[i + 1].split("=")[0] : ""; if (k && !TAKES.has(k)) { console.error("Error: unknown configuration field `" + k + "` for -c/--config. Use a dedicated flag or set the key in config.toml."); process.exit(1); } });
+
 const conf = {};
 argv.forEach((a, i) => { if (a === "-c") { const s = argv[i + 1], k = s.indexOf("="); conf[s.slice(0, k)] = s.slice(k + 1); } });
 const out = (o) => { note(".rpc", { from: "codex", m: o }); process.stdout.write(JSON.stringify(o) + "\n"); };

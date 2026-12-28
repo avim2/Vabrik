@@ -110,9 +110,11 @@ impl PhoneApp {
         self.said_send();
     }
     fn said_send(&mut self) {
-        if let Some((_, Ear::Sent(s))) = self.speech.ear.as_mut() {
+        if let Some((place, Ear::Sent(s))) = self.speech.ear.as_mut() {
             s.why = None;
-            self.net.send(Cmd::Hear { tag: format!("hear:{}", s.n), n: s.n, data: s.data.clone() });
+            // (which chat it was said into, when it goes there at once: a card that waits in it may be meant)
+            let sid = place.strip_prefix("sid:").filter(|_| s.go).map(String::from);
+            self.net.send(Cmd::Hear { tag: format!("hear:{}", s.n), n: s.n, data: s.data.clone(), sid });
         }
     }
     pub(super) fn on_heard(&mut self, key: &str, r: Result<Value, String>) {
@@ -130,6 +132,10 @@ impl PhoneApp {
         };
         let (place, go) = (std::mem::take(place), said.go);
         self.speech.ear = None;
+        // (it answered a card, or was meant to)
+        if !s(&v, "card").is_empty() {
+            return self.toast(s(&v, "card").to_string(), matches!(s(&v, "card"), "Allowed." | "Denied."));
+        }
         let words = s(&v, "text").trim().to_string();
         if words.is_empty() {
             return self.toast("Nothing was heard.", false);

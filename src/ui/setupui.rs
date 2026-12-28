@@ -38,29 +38,50 @@ pub(super) fn sentence(s: &str) -> String {
 pub(super) fn gb(n: f64) -> String {
     if n >= 10e9 { format!("{:.0} GB", n / 1e9) } else { format!("{:.1} GB", n / 1e9) }
 }
+/// one of a long list on a line of its own: its box, its name, a word about it and what it costs (devinui.rs)
+pub(super) fn tick_line(ui: &mut egui::Ui, key: &str, on: bool, name: &str, note: &str, right: &str) -> bool {
+    let r = ui.horizontal(|ui| {
+        ui.set_min_height(30.0);
+        mark(ui, on, false);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            muted(ui, right, 12.5);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(name).font(bold(13.0)).color(TEXT())).selectable(false).truncate());
+                ui.add(egui::Label::new(RichText::new(note).font(sans(12.5)).color(MUTED())).selectable(false).truncate());
+            });
+        });
+    });
+    let resp = ui.interact(r.response.rect, ui.id().with(("setup-tick", key)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
+    probe(key, &resp);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+/// the mark before it: a circle where one is picked, a box where several can be
+fn mark(ui: &mut egui::Ui, on: bool, round: bool) {
+    let (m, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+    let (p, c) = (ui.painter(), m.center());
+    let col = if on { OK() } else { MUTED() };
+    if round {
+        p.circle_stroke(c, 7.0, egui::Stroke::new(1.4, col));
+        if on {
+            p.circle_filled(c, 3.5, col);
+        }
+        return;
+    }
+    let b = egui::Rect::from_center_size(c, egui::vec2(15.0, 15.0));
+    if on {
+        p.rect_filled(b, TICK, col);
+        p.text(c, egui::Align2::CENTER_CENTER, ic::CHECK, icons(9.5), BG());
+    } else {
+        p.rect_stroke(b, TICK, egui::Stroke::new(1.4, col), egui::StrokeKind::Middle);
+    }
+}
 /// a line that can be ticked or picked: mark, name and size on one row, what it is below
 pub(super) fn pick(ui: &mut egui::Ui, key: &str, on: bool, round: bool, enabled: bool, name: &str, right: &str, notes: &[String]) -> bool {
     let r = card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let (m, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-            let (p, c) = (ui.painter(), m.center());
-            let col = if on { OK() } else { MUTED() };
-            if round {
-                p.circle_stroke(c, 7.0, egui::Stroke::new(1.4, col));
-                if on {
-                    p.circle_filled(c, 3.5, col);
-                }
-            } else {
-                // (several of these can be chosen: a box, not a circle)
-                let b = egui::Rect::from_center_size(c, egui::vec2(15.0, 15.0));
-                if on {
-                    p.rect_filled(b, TICK, col);
-                    p.text(c, egui::Align2::CENTER_CENTER, ic::CHECK, icons(9.5), BG());
-                } else {
-                    p.rect_stroke(b, TICK, egui::Stroke::new(1.4, col), egui::StrokeKind::Middle);
-                }
-            }
+            mark(ui, on, round);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 muted(ui, right, 12.5);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -132,19 +153,20 @@ impl App {
         self.subs_section(ui);
         self.svc_section(ui);
         self.move_section(ui);
+        self.setup_declined(ui);
         self.setup_terminal(ui);
         ui.add_space(WIDE);
     }
-    /// Claude, Gemini and Codex on the owner's own subscriptions: each with its state and its one button (signin.rs)
+    /// Claude, Gemini, Codex and Devin on the owner's own subscriptions, and DeepSeek with a key: each with its state and its one button (signin.rs)
     fn subs_section(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Use a subscription you have", "Optional: models on this PC need none of it. Claude, Gemini and Codex answer through their makers' own programs, on your own sign-in with the maker. Vabrik never sees a password and uses no API keys.");
+        section(ui, "Use an account you have", "Optional: models on this PC need none of it. Claude, Gemini, Codex and Devin answer through their makers' own programs, on your own sign-in with the maker, and Vabrik never sees a password. DeepSeek takes a key of yours.");
         ui.add_space(TIGHT);
         let cat = self.pj.catalogue.clone();
         self.plans_due();
         let mut go: Option<&str> = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for prov in ["claude", "gemini", "codex"] {
+            for prov in ["claude", "gemini", "codex", "devin"] {
                 let Some(c) = cat.iter().find(|m| m["provider"] == json!(prov)) else { continue };
                 let st = str_of(c, "signin");
                 let (out, bad) = (matches!(st, "not-signed-in" | "missing"), st == "error");
@@ -160,8 +182,8 @@ impl App {
                                 go = Some(prov);
                             }
                         }
-                        // (Google's program comes without Vabrik, so there is a press to look for it)
-                        if bad || (st == "missing" && prov == "gemini") {
+                        // (Google's and Cognition's programs come without Vabrik, so there is a press to look for them)
+                        if bad || (st == "missing" && matches!(prov, "gemini" | "devin")) {
                             let b = button(ui, !self.pj.claude_checking, "Check again");
                             probe(&format!("{}:again", prov), &b);
                             if b.clicked() {
@@ -185,10 +207,15 @@ impl App {
                 if out {
                     sign_line(ui, prov);
                 } else if st == "signed-in" {
-                    self.plan_lines(ui, prov);
+                    if prov == "devin" {
+                        self.devin_lines(ui);
+                    } else {
+                        self.plan_lines(ui, prov);
+                    }
                     ui.add_space(TIGHT);
                 }
             }
+            self.deepseek_row(ui);
         });
         ui.add_space(WIDE);
         if let Some(p) = go {
@@ -474,6 +501,21 @@ impl App {
         ui.add_space(WIDE);
     }
 
+    /// who takes over what a model declines (passon.rs): the app-wide setting, as under a project's Policies
+    fn setup_declined(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(WIDE);
+        section(ui, "When a model declines", "For every chat and every project that has no choice of its own under Policies. Never where work stays on this PC.");
+        ui.add_space(TIGHT);
+        match self.pj.policies.get("").cloned() {
+            Some(Some(Ok(v))) => {
+                let r = card().show(ui, |ui| self.policy_rows(ui, "", &v, &["onDecline"])).response;
+                probe("setupdeclined", &r);
+            }
+            Some(Some(Err(e))) => notice(ui, "error", None, &e, &[]),
+            Some(None) => _ = muted(ui, "Loading...", 12.0),
+            None => self.load_policies(""),
+        }
+    }
     /// the program for a terminal (cli, onpath.rs): off until the owner switches it on
     fn setup_terminal(&mut self, ui: &mut egui::Ui) {
         let cfg = self.be.cfg.clone();
@@ -481,7 +523,7 @@ impl App {
             return;
         }
         ui.add_space(WIDE);
-        section(ui, "In a terminal", "vabrik ask \"...\" asks a model from the terminal, in the folder you are in.");
+        section(ui, "In a terminal", "vabrik opens your chats, team and board in the terminal. vabrik ask \"...\" asks one question.");
         ui.add_space(TIGHT);
         // (Windows' list is looked at when the page opens and after a press, not with every picture)
         let on = *self.pj.setup.terminal.get_or_insert_with(|| crate::onpath::on(&cfg));
@@ -628,7 +670,7 @@ impl App {
         ui.add_space(TIGHT);
         if done {
             // the programs behind the hosted models: optional, and the owner signs in, never this app
-            muted(ui, "Claude, Gemini and Codex can work beside these models on their own subscriptions: a project's Team tab shows how to sign in. They are optional.", 12.5);
+            muted(ui, "Claude, Gemini, Codex and Devin can work beside these models on their own subscriptions: a project's Team tab shows how to sign in. They are optional.", 12.5);
             // (a team from an earlier setup, or one the owner changed, is not about these models)
             let mine: Vec<&str> = run["results"].as_object().into_iter().flatten().filter(|(_, r)| r["ok"] == json!(true)).map(|(_, r)| str_of(r, "card")).collect();
             if self.pj.templates.iter().any(|t| str_of(t, "name") == crate::updates::TEAM && list(&t["roster"]).iter().all(|r| mine.contains(&str_of(&r["model"], "id")))) {

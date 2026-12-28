@@ -87,7 +87,7 @@ impl Shared {
         self.chat_view(id)
     }
     /// may this model work for this chat? Asked when it is chosen and at every call
-    fn subagent_card(&self, id: &str, row: &Value, m: &Value) -> Result<Value, String> {
+    pub(crate) fn subagent_card(&self, id: &str, row: &Value, m: &Value) -> Result<Value, String> {
         let pid = self.chat_pick(id).pid;
         let card = self.may_answer(pid.as_deref(), Path::new(str_of(row, "cwd")), m)?;
         if crate::pictures::draws(&card) {
@@ -118,12 +118,13 @@ impl Shared {
                 PLAIN.to_string()
             }
         };
-        // a task that a model declined is never tried with another one (the same rule as for a team's roles)
+        // a task that a model declined is tried with another one only by the owner's own list (the same rule as for a team's roles: passon.rs)
         let refused = self.lock().projects.recs.get(&pid).map(|r| r["refused"].clone()).unwrap_or_default();
         for t in &tasks {
-            let hit = refused.as_array().into_iter().flatten().find(|x| same_task(str_of(x, "task"), t));
+            let same = |x: &Value| same_task(str_of(x, "task"), t) && (pid != PLAIN || str_of(x, "parent") == sid);
+            let hit = refused.as_array().into_iter().flatten().find(|x| same(x) && !x["passed"].is_object()).filter(|_| !self.pass_open(&pid, Path::new(str_of(&row, "cwd")), &refused, same));
             // (in a chat without a project: what this chat asked; the others that share the record are not its business)
-            if let Some(x) = hit.filter(|x| pid != PLAIN || str_of(x, "parent") == sid) {
+            if let Some(x) = hit {
                 return json!({"text": format!("STOP. This task was declined by {}. Vabrik does not hand a declined task to another model. Tell the owner, who has seen the refusal, and stop.", str_of(x, "modelLabel")), "isError": true, "stop": true, "taskIds": [x["taskId"]]});
             }
         }
@@ -137,7 +138,7 @@ impl Shared {
             .iter()
             .map(|t| {
                 let spec = SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
-                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone(), fresh: true };
+                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone(), fresh: true, passed: vec![] };
                 let me = self.clone();
                 std::thread::spawn(move || me.run_sub(spec))
             })
@@ -152,6 +153,11 @@ fn told(name: &str, outs: &[Value]) -> Value {
     let (mut text, mut stop, mut bad) = (String::new(), false, 0);
     for (i, o) in outs.iter().enumerate() {
         let head = if outs.len() > 1 { format!("[subagent {} of {}, {}] ", i + 1, outs.len(), name) } else { format!("[subagent, {}] ", name) };
+        // (another model did it: its own name)
+        let from: Vec<&str> = o["passedFrom"].as_array().into_iter().flatten().map(|x| str_of(x, "modelLabel")).collect();
+        if !from.is_empty() {
+            text.push_str(&format!("({} declined this one; the owner's own list passed it on to {}.)\n", from.join(" and "), str_of(o, "modelLabel")));
+        }
         match str_of(o, "status") {
             "done" => {
                 let r = str_of(o, "report").trim();

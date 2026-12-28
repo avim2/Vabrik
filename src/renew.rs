@@ -328,6 +328,10 @@ impl Shared {
         v["installed"] = json!(installed(&self.cfg.llm_root)["done"] == json!(true));
         v["busy"] = json!(n.busy);
         v["pct"] = json!(n.pct);
+        // (what the owner changed in Vabrik itself, and what an update put back. own.rs)
+        if let Some((title, text, gone)) = crate::own::told(&self.cfg) {
+            v["changed"] = json!({"title": title, "text": text, "gone": gone});
+        }
         v
     }
     /// looks at the release page. `get`: a newer version is fetched too, also one that was taken back

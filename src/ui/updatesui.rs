@@ -246,6 +246,11 @@ impl App {
                             }
                         }
                     }
+                    let b = button(ui, true, "What's new");
+                    probe("whatsnew", &b);
+                    if b.clicked() {
+                        self.news_open();
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.label(RichText::new(format!("Vabrik {}", version)).font(display(15.0)).color(TEXT()));
                         let t = if busy {
@@ -283,6 +288,26 @@ impl App {
             }
             if let Some(w) = o["bad"]["why"].as_str().filter(|_| back) {
                 muted(ui, w, 12.5);
+            }
+            let c = &o["changed"];
+            if c.is_object() {
+                ui.add_space(TIGHT);
+                let r = ui.scope(|ui| {
+                    ui.label(RichText::new(str_of(c, "title")).font(bold(13.0)).color(WARN()));
+                    ui.add(egui::Label::new(RichText::new(str_of(c, "text")).font(sans(12.5)).color(TEXT())).wrap());
+                });
+                probe("renewchanged", &r.response);
+                if c["gone"] == json!(true) {
+                    let b = button(ui, true, "OK");
+                    probe("renewread", &b);
+                    if b.clicked() {
+                        self.op(Op::Proj(POp::Upd(UOp::Own)), |be| {
+                            crate::own::read(&be.cfg);
+                            be.emit(json!({"t": "renew"}));
+                            Ok(Value::Null)
+                        });
+                    }
+                }
             }
             if let Some(e) = o["error"].as_str().filter(|_| !busy) {
                 let r = ui.label(RichText::new(e).font(sans(12.5)).color(WARN()));
@@ -439,7 +464,7 @@ impl App {
 
     /// new models on Hugging Face
     fn updates_finds(&mut self, ui: &mut egui::Ui, v: &Value) {
-        section(ui, "New models to try", "Popular new models on Hugging Face that run on this PC, best first. A try downloads the model, finds the settings that fit your card, measures its speed, checks its answers on a long prompt and gives it the same 40 coding problems your own models had. Code it writes runs in a closed container. The result is a comparison; you decide whether it joins your list.");
+        section(ui, "New models to try", "Popular new models on Hugging Face that run on this PC, best first. Builds made to refuse nothing are left out of this search; you can add any of them yourself with its link. A try downloads the model, finds the settings that fit your card, measures its speed, checks its answers on a long prompt and gives it the same 40 coding problems your own models had. Code it writes runs in a closed container. The result is a comparison; you decide whether it joins your list.");
         ui.add_space(TIGHT);
         let all = self.pj.upd.all;
         let finds = list(&v["finds"]);

@@ -686,3 +686,16 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), "Sales|<p>1</p>");
     }
 }
+
+/// the folder of this phone's Downloads that a saved file goes to, and that "Show" opens: one place says it
+pub fn saved_in() -> String {
+    "Download/Vabrik".into()
+}
+/// ... as the Files app knows it
+pub fn saved_there() -> String {
+    format!("content://com.android.externalstorage.documents/document/primary%3A{}", saved_in().replace('/', "%2F").replace(' ', "%20"))
+}
+#[test]
+fn show_opens_the_folder_that_saving_fills() {
+    assert_eq!(saved_there(), "content://com.android.externalstorage.documents/document/primary%3ADownload%2FVabrik");
+}

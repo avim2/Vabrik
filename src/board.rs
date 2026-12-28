@@ -787,12 +787,15 @@ impl Shared {
                         ms += b.saturating_sub(a);
                     }
                     tok += s["tokens"].as_u64().unwrap_or(0);
-                    states.push(str_of(&s, "status").to_string());
+                    // (declined, and somebody else took it over: that one's end counts. passon.rs)
+                    if !s["passed"].is_object() {
+                        states.push(str_of(&s, "status").to_string());
+                    }
                 }
             }
             t["cost"] = json!({"ms": ms, "tokens": tok});
             let what = format!("{} {}{}", sid, st, if st == "done" { format!(", report in ({} characters)", rep.chars().count()) } else { String::new() });
-            if states.iter().any(|s| matches!(s.as_str(), "queued" | "working" | "waiting")) {
+            if states.is_empty() || states.iter().any(|s| matches!(s.as_str(), "queued" | "working" | "waiting")) {
                 push_hist(t, "vabrik", &what);
             } else {
                 let next = if states.iter().any(|s| s == "refused") {

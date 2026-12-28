@@ -587,6 +587,9 @@ struct Task {
     project: String,
     /// who the model may hand pieces to (null: nobody)
     subs: Value,
+    /// a second question in the same chat, and after how many seconds the first is stopped (0: never)
+    then: String,
+    stop: u64,
 }
 const USAGE: &str = "--try-tools <card or model id> <folder> <question> [--project] [--without <tool>|all]...   or   --try-tools <card or model id> --tasks <file>";
 
@@ -609,13 +612,13 @@ pub fn try_real(args: &[String]) -> i32 {
             println!("the file with the tasks must be a list: [{{\"folder\", \"question\", \"without\", \"project\"}}]");
             return 2;
         };
-        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone() }).collect()
+        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0) }).collect()
     } else {
         let [_, folder, ask, rest @ ..] = args else {
             println!("{}", USAGE);
             return 2;
         };
-        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null }]
+        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0 }]
     };
     let names = crate::toolbox::way::names();
     if let Some(x) = tasks.iter().flat_map(|k| &k.without).find(|w| *w != "all" && !names.contains(&w.as_str())) {
@@ -628,7 +631,10 @@ pub fn try_real(args: &[String]) -> i32 {
     }
     crate::updates::HOLD.store(true, std::sync::atomic::Ordering::Relaxed);
     let real = Config::load(&|k| std::env::var(k).ok());
-    let who = ["claude", "codex", "gemini"].into_iter().find(|p| crate::projects::cloud_label(p, model) != *model);
+    // (Devin's own list is not known before its program was asked: "devin:<id>")
+    let named = model.strip_prefix("devin:");
+    let model = named.unwrap_or(model);
+    let who = named.map(|_| "devin").or_else(|| ["claude", "codex", "gemini"].into_iter().find(|p| crate::projects::cloud_label(p, model) != *model));
     if let Some(k) = tasks.iter().find(|k| who.is_some() && attach::stays(&real, &k.folder)) {
         println!("{} stays on this PC", k.folder.display());
         return 2;
@@ -663,6 +669,7 @@ pub fn try_real(args: &[String]) -> i32 {
         }
         Some("claude") => str_of(&be.claude_check(), "state").to_string(),
         Some("codex") => str_of(&be.codex_check(), "state").to_string(),
+        Some("devin") => str_of(&be.devin_check(), "state").to_string(),
         Some(_) => str_of(&be.gemini_check(), "state").to_string(),
     };
     eprintln!("{}: {}", model, state);
@@ -752,12 +759,30 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
     }
     let own = |t: &str| crate::toolbox::way::names().contains(&t);
     let (mut ok, end) = (false, began + 900_000);
+    if k.stop > 0 {
+        let (be, sid, s) = (be.clone(), sid.clone(), k.stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(s));
+            eprintln!("stopped: {:?}", be.session_abort(&sid).is_ok());
+        });
+    }
+    let mut again = k.then.as_str();
     while let Some(v) = ev.wait(end.saturating_sub(now_ms()), |v| v["sid"] == json!(sid) && (v["t"] == json!("approval") || v["t"] == json!("working") && v["on"] == json!(false))) {
         if v["t"] == json!("approval") {
             let _ = be.session_approval(&sid, str_of(&v, "reqId"), own(str_of(&v, "tool")));
             continue;
         }
         ok = true;
+        // (its helper programs have ended by then: the second turn begins with loading the conversation)
+        if !std::mem::take(&mut again).is_empty() {
+            eprintln!("the first took {} s", (now_ms() - began) / 1000);
+            std::thread::sleep(Duration::from_secs(2));
+            ok = false;
+            if be.session_prompt(&sid, &k.then).is_err() {
+                break;
+            }
+            continue;
+        }
         break;
     }
     let secs = (now_ms() - began) as f64 / 1000.0;

@@ -17,7 +17,7 @@ What it will not do: install an engine from anywhere but ggml-org's GitHub relea
 package; run a file whose checksum does not match; use a model from a publisher outside the owner's list, or any build with its
 safety training removed, unless the owner added that one themself (own.py); run code written by a model on trial outside the container (jail.py); delete a file it did not
 download; change a card without having tested the new version on it."""
-import copy, hashlib, json, math, os, re, shutil, socket, ssl, subprocess, sys, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
+import copy, hashlib, json, math, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import hw
 import eyes
@@ -596,14 +596,15 @@ def in_use(folder, script=False):
     if not o.strip().isdigit(): raise Wait("Windows does not say which programs are running, so it is not certain that this one is not in use")         # never replaced on a guess
     return int(o) > 0
 def smoke_codex(home):
-    """its version; and it still says that its own shell is off when told so, which Vabrik asks before every turn"""
+    """its version; it starts with the settings Vabrik gives it; and it says that its own shell and other tools are off then, which Vabrik asks before every turn"""
     cx = codex_cmd(home)
     if not cx: raise Fail("the package came without codex.exe")
     if not TEST:
         sig = ps("$s = Get-AuthenticodeSignature -LiteralPath '%s'; $s.Status.ToString() + '|' + $s.SignerCertificate.Subject" % cx[0].replace("'", "''"))
         if not re.match(r'^Valid\|.*O="?OpenAI', sig): raise Fail("codex.exe is not signed by OpenAI")
-    r = sh(cx + ["--version"], 60, env=codex_env()); shell = None
-    p = subprocess.Popen(cx + ["-c", "features.shell_tool=false", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000, env=codex_env())
+    r = sh(cx + ["--version"], 60, env=codex_env()); shell = None; on = set()
+    own = rd(os.path.join(STATE, "codex.json"), {}); off = set(own.get("off") or []); err = tempfile.TemporaryFile()
+    p = subprocess.Popen(cx + (own.get("args") or ["-c", "features.shell_tool=false"]) + ["app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, creationflags=0x08000000, env=codex_env())
     t = threading.Timer(60, p.kill); t.start()
     try:
         def ask(i, method, params):
@@ -619,11 +620,15 @@ def smoke_codex(home):
             d = ask(2 + n, "experimentalFeature/list", {"cursor": cur, "limit": 200})
             for f in d.get("data") or []:
                 if f.get("name") == "shell_tool": shell = f.get("enabled")
+                if f.get("enabled") and f.get("name") in off: on.add(f["name"])
             cur = d.get("nextCursor")
-            if not cur or shell is not None: break
+            if not cur: break
     except OSError: pass
     finally: t.cancel(); p.kill(); p.wait()
+    err.seek(0); said = re.search(r"unknown configuration field `([\w.]+)`", err.read(20000).decode("utf-8", "replace")); err.close()
+    if said: raise Fail("this version no longer takes a setting that Vabrik gives it (%s). A Vabrik update may be needed for it" % said[1])
     if shell is not False: raise Fail("this version does not let Vabrik switch its own shell off, so Vabrik could not use it")
+    if on: raise Fail("this version keeps tools of its own on (%s), so Vabrik could not use it" % ", ".join(sorted(on)))
     return r
 def smoke_cli(k, home, want):
     pk = os.path.join(home, "node_modules", *CLIS[k]["pkg"].split("/")); node = os.path.join(NODE, "node.exe")

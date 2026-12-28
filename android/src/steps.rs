@@ -1,14 +1,25 @@
 // What a model did between two things it said, as one quiet line: "Read 3 files, ran a command". Tools have names only
 // their makers know; here they get the words a person would use. Used by the phone app and by the window on the PC (src\ui).
+use crate::doing;
 use serde_json::Value;
 
 /// one thing a model did: a tool's name and what it was used on (empty name: it thought)
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Did {
     pub tool: String,
     /// the file, command or question, short
     pub on: String,
+    /// what a command does, in a few words ("Install the packages"): the model's own, or worked out from the command (doing.rs)
+    pub says: String,
     pub failed: bool,
+    /// it was not allowed, or waits for a yes: nothing has happened
+    pub not: bool,
+}
+impl Did {
+    /// a call as it was made
+    pub fn of(tool: &str, args: &Value) -> Did {
+        Did { tool: tool.into(), on: on(tool, args), says: if kind(tool) == Kind::Run { doing::says(args) } else { String::new() }, ..Did::default() }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,7 +147,7 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         // (what a running command is at, if that is known: "Downloading 1.2 of 3.4 GB")
         Kind::Run => match l.last().and_then(|d| d.on.split_once('\u{1f}')).map(|x| x.1).filter(|t| now && !t.is_empty()) {
             Some(t) => t.to_string(),
-            None => times("Ran", "Running", "a command", "commands"),
+            None => ran(l, now),
         },
         Kind::Test => plain("Ran the tests", "Running the tests"),
         Kind::Web => plain("Looked it up on the web", "Looking it up on the web"),
@@ -170,6 +181,66 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
             }
         }
         Kind::Other => times("Used", "Using", "a tool", "tools"),
+    }
+}
+
+/// the same when it is over: what did not work, or was never allowed, is not told as done
+fn over(k: Kind, l: &[&Did]) -> String {
+    // (a command says so itself; tests that fail did run)
+    if matches!(k, Kind::Run | Kind::Think) {
+        return words(k, l, false);
+    }
+    let did: Vec<&Did> = l.iter().copied().filter(|d| !d.not && (!d.failed || k == Kind::Test)).collect();
+    if !did.is_empty() {
+        return words(k, &did, false);
+    }
+    let t = words(k, l, false);
+    let (a, b) = t.split_once(' ').unwrap_or((&t, ""));
+    let a = match a {
+        "Read" => "read",
+        "Changed" => "change",
+        "Wrote" => "write",
+        "Looked" => "look",
+        "Ran" => "run",
+        "Made" => "make",
+        "Updated" => "update",
+        "Listened" => "listen",
+        "Worked" => "work",
+        "Used" => "use",
+        _ => return t,
+    };
+    format!("{} to {} {}", if l.iter().all(|d| d.not) { "Asked" } else { "Tried" }, a, b).trim_end().to_string()
+}
+
+/// commands, by what they do: "Installed the packages and 4 more"
+fn ran(l: &[&Did], now: bool) -> String {
+    let told = |d: &Did| match (d.says.is_empty(), d.not, d.failed && !now) {
+        (true, true, _) => "Asked to run a command".to_string(),
+        (true, _, true) => "Tried to run a command".to_string(),
+        (true, _, _) => (if now { "Running a command" } else { "Ran a command" }).to_string(),
+        (_, true, _) => format!("Asked to {}", low(&d.says)),
+        (_, _, true) => format!("Tried to {}", low(&d.says)),
+        _ => doing::told(&d.says, now),
+    };
+    // (the one that matters most stands for them all, the last of several that matter alike; what did not run counts least)
+    let Some(top) = l.iter().max_by_key(|d| if d.not { 0 } else { 1 + doing::weight(&d.on) }) else { return String::new() };
+    let (first, same) = (told(top), l.iter().filter(|d| told(d) == told(top)).count());
+    let mut rest: Vec<String> = l.iter().map(|d| told(d)).filter(|t| *t != first).collect();
+    rest.dedup();
+    match (l.len() - same, same) {
+        (0, 1) => first,
+        (0, n) if top.says.is_empty() && !top.not && !top.failed => format!("Ran {} commands", n),
+        (0, n) => format!("{} {} times", first, n),
+        (1, 1) => format!("{}, {}", first, low(&rest[0])),
+        (n, _) => format!("{} and {} more", first, n),
+    }
+}
+/// with a small first letter, to go on in a line (a name in capitals keeps them)
+fn low(t: &str) -> String {
+    let mut c = t.chars();
+    match (c.next(), t.chars().nth(1)) {
+        (Some(a), b) if b.is_none_or(|b| !b.is_uppercase()) => a.to_lowercase().collect::<String>() + c.as_str(),
+        _ => t.to_string(),
     }
 }
 
@@ -210,13 +281,11 @@ pub fn say_up_to(l: &[Did], live: bool, most: usize) -> String {
     let mut out = String::new();
     for (i, k) in kinds.iter().take(most).enumerate() {
         let of: Vec<&Did> = l.iter().filter(|d| kind(&d.tool) == *k).collect();
-        let w = words(*k, &of, false);
+        let w = over(*k, &of);
         if i == 0 {
             out = w;
         } else {
-            let mut c = w.chars();
-            let low = c.next().map(|x| x.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default();
-            out = format!("{}, {}", out, low);
+            out = format!("{}, {}", out, low(&w));
         }
     }
     if more {
@@ -226,7 +295,7 @@ pub fn say_up_to(l: &[Did], live: bool, most: usize) -> String {
 }
 /// one thing of the opened list: "Read cart.html"
 pub fn one(d: &Did) -> String {
-    let w = words(kind(&d.tool), &[d], false);
+    let w = over(kind(&d.tool), &[d]);
     match kind(&d.tool) {
         Kind::Read | Kind::Change | Kind::Make | Kind::Think | Kind::Test | Kind::Doc | Kind::Closer | Kind::Titles => w,
         Kind::Look | Kind::Hear | Kind::Sounds if !d.on.is_empty() => format!("{}: {}", w, short(&d.on, 90)),
@@ -235,7 +304,7 @@ pub fn one(d: &Did) -> String {
             Some((_, t)) if !t.trim().is_empty() => format!("{}: {}", w, short(t, 90)),
             _ => w,
         },
-        Kind::Other => format!("Used {}{}", d.tool, if d.on.is_empty() { String::new() } else { format!(": {}", short(&d.on, 90)) }),
+        Kind::Other => format!("{} {}{}", w.strip_suffix(" a tool").unwrap_or("Used"), d.tool, if d.on.is_empty() { String::new() } else { format!(": {}", short(&d.on, 90)) }),
         _ => w,
     }
 }
@@ -246,7 +315,7 @@ mod tests {
     use serde_json::json;
 
     fn did(tool: &str, args: Value) -> Did {
-        Did { tool: tool.into(), on: on(tool, &args), failed: false }
+        Did::of(tool, &args)
     }
 
     #[test]
@@ -264,7 +333,7 @@ mod tests {
         assert_eq!(say(&l[..1], false), "Thought about it");
         assert_eq!(say_up_to(&l, false, 1), "Ran the tests and more");
         assert_eq!(say(&l[..1], true), "Thinking");
-        assert_eq!(say(&[did("bash", json!({"command": "npm test"})), did("bash", json!({"command": "ls"}))], false), "Ran 2 commands");
+        assert_eq!(say(&[did("bash", json!({"command": "npm test"})), did("bash", json!({"command": "ls"}))], false), "Ran the tests, listed the files");
         assert_eq!(say(&[], false), "");
     }
     #[test]
@@ -296,25 +365,55 @@ mod tests {
     #[test]
     fn a_command_that_downloads_says_how_far_it_is() {
         let mut d = did("bash", json!({"command": "curl -o a.bin https://a.example/a.bin"}));
-        assert_eq!(say(std::slice::from_ref(&d), true), "Running a command");
+        assert_eq!(say(std::slice::from_ref(&d), true), "Downloading a.bin");
         d.on = at(&d.on, "Downloading 1.2 of 3.4 GB, about 2 min left");
         assert_eq!(say(std::slice::from_ref(&d), true), "Downloading 1.2 of 3.4 GB, about 2 min left");
-        assert_eq!((one(&d), say(std::slice::from_ref(&d), false)), ("Ran a command: curl -o a.bin https://a.example/a.bin".into(), "Ran a command".into()));
+        assert_eq!((one(&d), say(std::slice::from_ref(&d), false)), ("Downloaded a.bin: curl -o a.bin https://a.example/a.bin".into(), "Downloaded a.bin".into()));
         d.on = at(&d.on, "");
-        assert_eq!(say(std::slice::from_ref(&d), true), "Running a command");
+        assert_eq!(say(std::slice::from_ref(&d), true), "Downloading a.bin");
     }
     #[test]
     fn what_counts_comes_first_when_there_is_much() {
         let l = [did("ls", json!({})), did("read", json!({"path": "a"})), did("bash", json!({"command": "x"})), did("edit", json!({"path": "b.rs"})), did("mcp__od__publish_page", json!({"title": "Plan"}))];
-        assert_eq!(say(&l, false), "Made a page, changed b.rs, ran a command and more");
+        assert_eq!(say(&l, false), "Made a page, changed b.rs, ran x and more");
     }
     #[test]
     fn the_team_has_names() {
         let d = did("delegate", json!({"role": "coder", "task": "write the cart page"}));
         assert_eq!(say(std::slice::from_ref(&d), false), "Worked with the coder");
         assert_eq!(one(&d), "Worked with the coder: write the cart page");
-        assert_eq!(one(&did("bash", json!({"command": "npm test"}))), "Ran a command: npm test");
+        assert_eq!(one(&did("bash", json!({"command": "npm test"}))), "Ran the tests: npm test");
         assert_eq!(one(&did("frobnicate", json!({}))), "Used frobnicate");
         assert_eq!(say(&[did("frobnicate", json!({}))], false), "Used a tool");
+    }
+    #[test]
+    fn a_command_says_what_it_does() {
+        let run = |c: &str, w: &str| did("bash", json!({"command": c, "what": w}));
+        let l = [run("npm ci", "Install the packages"), run("ls", ""), run("node a.js", "Start the shop"), run("cat x.txt", "")];
+        assert_eq!(say(&l[..1], true), "Installing the packages");
+        assert_eq!(say(&l[..1], false), "Installed the packages");
+        assert_eq!(say(&l, false), "Installed the packages and 3 more");
+        assert_eq!(one(&l[2]), "Started the shop: node a.js");
+        // Claude's own words for it
+        assert_eq!(one(&did("Bash", json!({"command": "git status", "description": "Show working tree status"}))), "Showed working tree status: git status");
+        // what did not work, or never ran, is not told as done
+        let mut d = l[0].clone();
+        d.failed = true;
+        assert_eq!((one(&d), say(std::slice::from_ref(&d), false)), ("Tried to install the packages: npm ci".into(), "Tried to install the packages".into()));
+        d.not = true;
+        assert_eq!(say(std::slice::from_ref(&d), false), "Asked to install the packages");
+        assert_eq!(say(&[d, l[1].clone()], false), "Listed the files, asked to install the packages");
+        // the same goes for a file, a page and everything else
+        let gone = |tool: &str, args: Value, not: bool| Did { failed: true, not, ..did(tool, args) };
+        let (w, r) = (gone("write", json!({"path": "D:/shop/cart.html"}), true), gone("read", json!({"path": "D:/shop/pay.html"}), false));
+        assert_eq!((one(&w), say(std::slice::from_ref(&w), false)), ("Asked to write cart.html".into(), "Asked to write cart.html".into()));
+        assert_eq!(one(&r), "Tried to read pay.html");
+        assert_eq!(say(&[w.clone(), did("write", json!({"path": "D:/shop/menu.html"}))], false), "Wrote menu.html");
+        assert_eq!(say(std::slice::from_ref(&w), true), "Writing cart.html");
+        assert_eq!(one(&gone("odd_tool", json!({}), true)), "Asked to use odd_tool");
+        assert_eq!(one(&gone("run_tests", json!({}), false)), "Ran the tests");
+        // the same one again and again, and one that nobody can name
+        assert_eq!(say(&[run("npm test", ""), run("npm test", "")], false), "Ran the tests 2 times");
+        assert_eq!(say(&[run("$X", ""), run("$Y", "")], false), "Ran 2 commands");
     }
 }

@@ -32,7 +32,7 @@ const MAX_FILE: u64 = 256 * 1024;
 pub const FIELDS: [&str; 20] = [
     "format", "version", "name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "rules", "policies", "tests", "holdoutCmd", "queueMode", "notesRefs", "flow", "notes", "saved", "from", "withheld",
 ];
-pub(crate) const MODEL_PROVIDERS: [&str; 5] = ["local", "claude", "gemini", "codex", "service"];
+pub(crate) const MODEL_PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 
 pub fn dir(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("playbooks")

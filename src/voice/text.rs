@@ -266,7 +266,7 @@ pub enum Command {
     Stop,
     /// "more": read on
     More,
-    /// an approval word while a card waits: cards are clicked, never answered by voice
+    /// an approval word while a card waits: a card is clicked, unless the owner let the voice answer it (cards.rs)
     CardWord,
     /// nothing usable (noise, a blank or a Whisper filler like "[BLANK_AUDIO]")
     Empty,
@@ -277,7 +277,7 @@ const APPROVAL_WORDS: &[&str] = &["allow", "allow once", "allow it", "always all
 
 /// one phrase said over and over is that phrase: on a short word the recogniser can fall into a loop ("Allow. Allow. Allow. ...",
 /// heard 25 Dec 2026), and its last round may be cut off. Only for the decision below; a message keeps its words
-fn once(norm: &str) -> String {
+pub(super) fn once(norm: &str) -> String {
     let w: Vec<&str> = norm.split(' ').collect();
     for p in 1..=w.len() / 3 {
         let last = w.len() - 1;

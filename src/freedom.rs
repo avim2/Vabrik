@@ -99,7 +99,69 @@ pub fn no_auto(cfg: &Config, dir: &Path) -> Option<&'static str> {
 }
 /// Vabrik's own files: what a chat may do is written there, so no chat changes them without a yes
 fn ours(cfg: &Config, p: &Path) -> bool {
-    [&cfg.state_dir, &cfg.sessions_dir, &cfg.agent_dir].iter().any(|d| !d.as_os_str().is_empty() && within(p, d))
+    crate::own::data(cfg).any(|d| within(p, d))
+}
+/// In a project Git's own commands are the owner's buttons, and the adapters turn them away. They ask here first: in a chat on Auto+, and for
+/// the team it sends out, they go like any other command (the owner, 28 Dec 2026)
+pub fn git_too(cfg: &Config, projects: &Projects, kind: &LiveKind, free: Freedom) -> bool {
+    approval_ctx(projects, kind, None).is_some_and(|x| holds(cfg, &x.folder, locked(projects, &x.pid), free) == Freedom::Plus)
+}
+/// programs that only look. (`find` and `sed` can change something: their words say so)
+const LOOKS: [&str; 38] = [
+    "ls", "dir", "cat", "type", "head", "tail", "less", "more", "grep", "rg", "findstr", "wc", "stat", "file", "tree", "du", "diff", "cmp", "sha256sum", "md5sum", "sort", "uniq", "cut", "nl", "echo", "cd", "pwd", "test",
+    "which", "where", "get-content", "gc", "get-childitem", "gci", "select-string", "get-item", "get-filehash", "test-path",
+];
+/// what a card would change of Vabrik itself (own.rs), whatever the mode: by the file it names, or by the places its command names
+pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value) -> Option<&'static str> {
+    // (a role's own copy of the project is kept in Vabrik's folder)
+    let copy = approval_ctx(projects, kind, None).and_then(|x| x.worktree);
+    let of = |f: &Path| if copy.as_ref().is_some_and(|w| within(f, w)) { None } else { crate::own::of(cfg, f) };
+    if let Some(f) = crate::rules::card_path(p) {
+        return if matches!(str_of(p, "tool"), "write" | "edit") { of(&f) } else { None };
+    }
+    let cmd = crate::rules::card_cmd(p)?;
+    // (Gemini's program stands in a folder that Vabrik made for it, and works in the chat's own)
+    let at = PathBuf::from(if str_of(p, "cwd").is_empty() || crate::rules::cwd_is_overlay(str_of(p, "cwd")) { cwd } else { str_of(p, "cwd") });
+    let plain = literal(&cmd);
+    let all = commands(&plain, 0);
+    let looks = |c: &One| {
+        let Some((prog, rest)) = called(&c.low) else { return true };
+        let only = match prog {
+            "find" => !rest.iter().any(|w| matches!(w.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
+            "sed" => !rest.iter().any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
+            _ => LOOKS.contains(&prog),
+        };
+        // (2>&1 and what goes nowhere are no files)
+        only && !c.low.iter().enumerate().any(|(i, w)| w.contains('>') && !w.contains("&1") && !w.ends_with("/dev/null") && c.low.get(i + 1).is_none_or(|n| n != "/dev/null" && n != "$null"))
+    };
+    if all.iter().all(looks) {
+        return None;
+    }
+    // (a program of ours that a command only starts is not changed by it: node, python and git are in Vabrik's folder too)
+    let mut to: Vec<PathBuf> = vec![at.clone()];
+    for c in &all {
+        let behind = called(&c.low).map(|x| c.raw.len().saturating_sub(x.1.len())).unwrap_or(0);
+        for w in c.raw.iter().skip(behind) {
+            let w = w.trim_start_matches(['>', '1', '2']);
+            match place(w, &at) {
+                Ok(Some(f)) => to.push(f),
+                Ok(None) if !w.contains("://") => {
+                    to.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
+                    if w.contains(['/', '\\']) && !w.starts_with('-') {
+                        to.push(normalize(&at.join(w.replace('/', "\\"))));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let takes = words(&cmd).iter().any(|w| crate::rules::deletes(prog(w)) || matches!(prog(w), "mv" | "move" | "move-item" | "mi" | "robocopy" | "ren" | "rename-item"));
+    to.sort();
+    to.dedup();
+    let near = |f: &PathBuf| of(f).or_else(|| (takes && !same_path(f, &at) && f.parent().is_some()).then(|| crate::own::holds(cfg, f)).flatten());
+    // (what is lost for good is the worse of the two)
+    let hit: Vec<&str> = to.iter().take(400).filter_map(near).collect();
+    hit.iter().find(|k| **k == crate::own::DATA).or(hit.first()).copied()
 }
 
 /// what every step asks about, Auto+ too: Vabrik's own files, where all of the owner's choices are written, and the folders that stay
@@ -120,13 +182,13 @@ fn guarded_card(cfg: &Config, ctx: &ApprovalCtx, p: &Value) -> Option<String> {
     }
     let cmd = crate::rules::card_cmd(p)?;
     let cwd = str_of(p, "cwd");
-    let at = if cwd.is_empty() { ctx.own_dir().to_path_buf() } else { PathBuf::from(cwd) };
+    let at = if cwd.is_empty() || crate::rules::cwd_is_overlay(cwd) { ctx.own_dir().to_path_buf() } else { PathBuf::from(cwd) };
     if cmd.to_ascii_lowercase().contains("qd_state") {
         return Some("it touches Vabrik's own files".into());
     }
     let mut to: Vec<PathBuf> = abs_paths(&cmd).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))).collect();
     to.push(at.clone());
-    for w in words(&literal(&cmd)) {
+    for w in readings(&literal(&cmd)) {
         match place(&w, &at) {
             Ok(Some(p)) => to.push(p),
             Ok(None) if w.contains(['/', '\\']) && !w.contains("://") => to.push(normalize(&at.join(w.replace('/', "\\")))),
@@ -160,6 +222,9 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
     let locked = locked(projects, &ctx.pid);
     let tool = str_of(p, "tool");
     let auto = free >= Freedom::Auto;
+    if own_change(cfg, projects, kind, cwd, p).is_some() {
+        return Err(auto.then(|| "it changes Vabrik itself".into()));
+    }
     if holds(cfg, &ctx.folder, locked, free) == Freedom::Plus {
         return guarded_card(cfg, &ctx, p).map_or(Ok("Auto+"), |w| Err(Some(w)));
     }
@@ -214,7 +279,7 @@ const CALLED: &[(&str, &[&str])] = &[
     ("it works with another computer or device", &[
         "fastboot", "emulator", "wsl", "kubectl", "terraform", "ansible", "rsync", "rclone", "svn", "hg", "aws", "az", "gcloud", "vercel", "netlify", "wrangler", "firebase", "heroku", "twine", "ping", "nslookup", "dig",
     ]),
-    ("it starts another model", &["vabrik", "claude", "codex", "gemini", "agy", "opencode", "ollama", "llama-server", "llama-cli", "sd-server", "sd-cli"]),
+    ("it starts another model", &["vabrik", "claude", "codex", "devin", "gemini", "agy", "opencode", "ollama", "llama-server", "llama-cli", "sd-server", "sd-cli"]),
     ("it runs words as a command", &["iex", "eval", "invoke-expression"]),
 ];
 /// PowerShell's commands that change something, by how they begin; and those of them that are harmless
@@ -234,7 +299,7 @@ const SAYS: &[(&str, &[&str])] = &[
     ("it switches off what holds a model back", &["dangerously", "bypasspermissions", "--yolo"]),
     // (variables of Windows that hold a place are looked up: var_outside)
     ("it names a place outside its folder", &[
-        "$home", "${home", "$env:home", "homepath", "homedrive", "getenvironmentvariable", "qd_", "claude_config_dir", "codex_home", "getfolderpath", "expanduser", "path.home(", "os.homedir(",
+        "$home", "${home", "$env:home", "homepath", "homedrive", "getenvironmentvariable", "qd_", "claude_config_dir", "codex_home", "devin_", "getfolderpath", "expanduser", "path.home(", "os.homedir(",
     ]),
 ];
 /// programs that run code out of the command itself, and what in such code goes to the internet
@@ -243,10 +308,11 @@ const CODERS: [&str; 12] = ["python", "python3", "py", "node", "deno", "bun", "p
 const SENDS: [&str; 22] = [".upload", "postasync", "putasync", "sendasync", "getrequeststream", "net.mail", ".post(", ".put(", ".patch(", ".request(", "data=", "files=", "json=", "body", "method", "socket", "net.connect", "http.client", "auth", "headers", "'net'", "\"net\""];
 const REACHES: [&str; 14] = ["urllib", "http.client", "requests", "socket", "httpx", "aiohttp", "fetch(", "http.get", "https.get", "http.request", "https.request", "net.connect", "'net'", "\"net\""];
 /// words that only lead to the command behind them
-const LEADS: [&str; 28] = [
+const LEADS: [&str; 37] = [
     "env", "nohup", "time", "exec", "command", "call", "then", "do", "else", "elif", "if", "while", "until", "!", "xargs", "timeout", "cmd", "powershell", "pwsh", "bash", "sh", "zsh", "-command", "-c", "-lc", "-file", "&", "builtin",
+    "nice", "ionice", "setsid", "stdbuf", "winpty", "busybox", "dash", "ksh", "fish",
 ];
-const SHELLS: [&str; 7] = ["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "eval"];
+const SHELLS: [&str; 10] = ["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "eval", "dash", "ksh", "fish"];
 
 /// where installed programs lie: variables that say so
 const TOOLS: [&str; 5] = ["ProgramFiles", "ProgramFiles(x86)", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"];
@@ -411,8 +477,10 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
     let mut cmd = cmd.to_string();
     // ($ANDROID_HOME, ${ANDROID_HOME}, $env:ANDROID_HOME, %ANDROID_HOME%: the place itself)
     for (k, v) in tools.iter().filter(|(k, _)| k.ends_with("_home") || k.ends_with("_root")) {
-        for form in [format!("${{{}}}", k), format!("$env:{}", k), format!("%{}%", k), format!("${}", k)] {
-            while let Some(i) = cmd.to_ascii_lowercase().find(&form) {
+        // (bash's own spelling is its name in capitals and no other: `$java_home/c/Users/x` is /c/Users/x)
+        let n = k.to_ascii_uppercase();
+        for (form, exact) in [(format!("${{{}}}", n), true), (format!("$env:{}", k), false), (format!("%{}%", k), false), (format!("${}", n), true)] {
+            while let Some(i) = if exact { cmd.find(&form) } else { cmd.to_ascii_lowercase().find(&form) } {
                 cmd.replace_range(i..i + form.len(), v);
             }
         }
@@ -466,7 +534,7 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
 }
 /// a variable of Windows that holds a place outside the folder
 fn var_outside(low: &str, own: &Path) -> bool {
-    std::env::vars().filter(|(_, v)| !v.contains(';') && Path::new(v).is_absolute() && !within(Path::new(v), own)).any(|(k, _)| {
+    std::env::vars().filter(|(k, v)| !k.eq_ignore_ascii_case("pwd") && !v.contains(';') && Path::new(v).is_absolute() && !within(Path::new(v), own)).any(|(k, _)| {
         let k = k.to_lowercase();
         let ends = |f: String| low.match_indices(&f).any(|(i, _)| !low[i + f.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
         low.contains(&format!("%{}%", k)) || low.contains(&format!("${{{}}}", k)) || ends(format!("$env:{}", k)) || ends(format!("${}", k))
@@ -600,6 +668,104 @@ fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     Ok(None)
 }
 
+/// The words of a command, and what they are where a variable in it is nothing (`$x/c/Users`, `/c$x/Users`) or a shell takes a \ away
+/// (`\/c/Users`): a place must not hide behind either
+fn readings(t: &str) -> Vec<String> {
+    let mut l = words(t);
+    let low = t.to_lowercase();
+    // (what `for d in a b` gives a value is not nothing: each value is a word of its own here)
+    let full = |n: &str| low.contains(&format!("for {} in ", n)) && !t.contains("''") && !t.contains("\"\"");
+    let (mut out, mut left) = (String::new(), low.as_str());
+    while let Some(i) = left.find('$') {
+        let r = &left[i + 1..];
+        let name = |s: &str| s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(s.len());
+        let n = if let Some(b) = r.strip_prefix('{') {
+            b.find('}').map_or(0, |e| e + 2)
+        } else if let Some(e) = r.strip_prefix("env:") {
+            4 + name(e)
+        } else if r.starts_with(['@', '*', '#', '?', '!', '-']) {
+            1
+        } else {
+            name(r)
+        };
+        let keep = n == 0 || full(&r[..n]) || full(r[..n].trim_matches(['{', '}']));
+        out.push_str(&left[..if keep { i + 1 + n } else { i }]);
+        // (that one is where the command stands)
+        if r[..n].trim_matches(['{', '}']) == "pwd" {
+            out.push('.');
+        }
+        left = &r[n..];
+    }
+    out.push_str(left);
+    if out != low {
+        l.extend(words(&out));
+    }
+    let more: Vec<String> = l.iter().filter(|w| w.contains('\\') && w.contains('/') && w.as_bytes().get(1) != Some(&b':')).map(|w| w.replace('\\', "")).collect();
+    l.extend(more);
+    l
+}
+/// the first word of a command with a variable inside it: `r${x}m` is rm where x is nothing. (In PowerShell a text in quotes is only
+/// printed, unless & or a dot stands before it)
+fn veiled(cmd: &str, ps: bool) -> bool {
+    let (mut text, mut last) = (false, ' ');
+    let (mut fresh, mut quote, mut word, mut at): (bool, Option<char>, String, Option<usize>) = (true, None, String::new(), None);
+    let mut it = cmd.chars().chain(['\n']).peekable();
+    while let Some(c) = it.next() {
+        match quote {
+            Some(q) if q == c => {
+                quote = None;
+                continue;
+            }
+            None if matches!(c, '"' | '\'') => {
+                text |= ps && word.is_empty() && last != '&';
+                quote = Some(c);
+                continue;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = c;
+        }
+        if quote.is_none() && (c.is_whitespace() || ";&|()<>".contains(c)) {
+            if fresh && !word.is_empty() {
+                if !text && at.is_some_and(|i| i > 0 && !word[..i].contains('=')) {
+                    return true;
+                }
+                // (`then`, `env`, `X=1`: the command comes behind them)
+                fresh = word == "{" || word.contains('=') || LEADS.contains(&word.to_lowercase().as_str());
+            }
+            fresh |= matches!(c, ';' | '&' | '|' | '(' | '\n');
+            word.clear();
+            (at, text) = (None, false);
+            continue;
+        }
+        if c == '$' && quote != Some('\'') && at.is_none() && it.peek().is_some_and(|n| n.is_ascii_alphanumeric() || "_{@*".contains(*n)) {
+            at = Some(word.len());
+        }
+        word.push(c);
+    }
+    false
+}
+/// letters written as numbers (`\x2f`, `\057`), where a shell puts the letters in: $'...', or what a command in $( ) prints. Colours (`\033`)
+/// are no letters
+fn numbered(cmd: &str) -> bool {
+    ["$'", "$(", "`"].iter().any(|w| cmd.contains(w))
+        && cmd.match_indices('\\').any(|(i, _)| {
+            let r = &cmd[i + 1..];
+            let run = |s: &str, base: u32, most: usize| {
+                let d: String = s.chars().take(most).take_while(|c| c.is_digit(base)).collect();
+                u32::from_str_radix(&d, base).ok()
+            };
+            let n = match r.chars().next() {
+                Some('x') => run(&r[1..], 16, 2),
+                Some('u' | 'U') => run(&r[1..], 16, 8),
+                Some('0') => run(r, 8, 4),
+                _ => run(r, 8, 3),
+            };
+            n.is_some_and(|n| (0x20..0x7f).contains(&n))
+        })
+}
+
 /// Texts that a command only carries: what goes into a file (`cat > a.md <<'EOF'`) and the message of a commit. They are no commands
 /// and name no place. What a shell or a language gets to run stays: its text is given back as the second one (code, not commands)
 fn carried(cmd: &str) -> (String, String) {
@@ -730,6 +896,12 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     if cmd.as_bytes().windows(3).any(|w| matches!(w[1], b'^' | b'`') && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric()) {
         return Some(HIDES.into());
     }
+    if numbered(&cmd) {
+        return Some(HIDES.into());
+    }
+    if veiled(&cmd, ps) {
+        return Some("it runs something that only a variable names".into());
+    }
     let own = ctx.own_dir();
     let at = if cwd.is_empty() || !within(Path::new(cwd), own) { own.to_path_buf() } else { PathBuf::from(cwd) };
     let all = commands(&plain, 0);
@@ -805,7 +977,13 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
         let shown = ps && p.starts_with('$') && !low.match_indices('$').any(|(i, _)| low[..i].trim_end_matches([' ', '"', '\'']).ends_with(['&', '.']));
         // (`. $x` runs what is in it as well, in either shell)
         let dotted = matches!(p, "." | "source") && rest.first().is_none_or(|w| w.contains(['$', '%', '`']));
-        if (p.starts_with('$') && !shown) || p.starts_with('%') || dotted {
+        // (PowerShell's word for each thing of a list: what stands in its braces is read as commands of its own. With a name behind it, it
+        // calls that of each thing: `ls | % delete`)
+        let each = ps && matches!(p, "%" | "foreach-object");
+        if each && rest.iter().any(|w| !w.starts_with('-') || w.starts_with("-m")) {
+            return Some(HIDES.into());
+        }
+        if (p.starts_with('$') && !shown) || (p.starts_with('%') && !each) || dotted {
             return Some("it runs something that only a variable names".into());
         }
         if CODERS.contains(&p) {
@@ -825,7 +1003,7 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     }
     let moves = all.iter().filter_map(|c| called(&c.low)).any(|(p, _)| matches!(p, "cd" | "chdir" | "pushd" | "popd" | "set-location" | "sl"));
     let both = format!("{}\n{}", plain, code);
-    let mut ws = words(&both);
+    let mut ws = readings(&both);
     ws.extend(all.iter().flat_map(|c| &c.low).flat_map(|w| w.split(['=', ',', '<', '>']).map(String::from)));
     for w in ws.iter().filter(|w| !w.contains("://") || w.starts_with("file:")) {
         let up = w.split(['/', '\\']).any(|s| s == "..");
@@ -834,12 +1012,13 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
         }
         match place(w, &at) {
             Err(()) => return Some(OUT.into()),
-            // (".." means something else once the command has gone to another folder)
-            Ok(Some(p)) if (up && moves) || !within(&p, own) => return Some(OUT.into()),
+            // (".." means something else once the command has gone to another folder, and behind a word that may be any place)
+            Ok(Some(p)) if (up && (moves || w.contains(['$', '%']))) || !within(&p, own) => return Some(OUT.into()),
             _ => {}
         }
-        if w.split(['/', '\\']).any(|s| s == ".git" || s == ".agents") {
-            return Some("it names the .git or .agents folder".into());
+        if w.split(['/', '\\']).any(|s| [".git", ".agents", ".claude", ".codex", ".gemini", ".devin"].contains(&s)) {
+            // (what lies there starts programs: git's hooks, and those of the makers' own programs)
+            return Some("it names a folder of settings that can start programs".into());
         }
         if let Some(k) = crate::egress::secret_name(w) {
             return Some(format!("it names a {}", k));
@@ -1008,7 +1187,7 @@ mod tests {
             // what a build made, single files
             "del a.txt", "rm a.txt", "rm -f a.txt b.txt 2>/dev/null", "rm -rf build", "rm -rf node_modules dist && npm i", "rd /s /q build", "Remove-Item -Recurse -Force .\\build", "rm -f *.log src/*.pyc", "find . -name '*.pyc' -delete", "find . -name __pycache__ -exec rm -rf {} +", "cd app && rm -rf dist", "OUT=build; rm -rf $OUT", "rm -rf no-such-folder",
             // the folder for temporary files
-            "ls /tmp/x > /tmp/y", "echo x > $TEMP/od-freedom-x.txt", "rm -rf /tmp/od-freedom-x", &lies,
+            "printf '\\033[1m%s\\n' \"$(ls)\"", "for d in a b; do ls $d/lib; done", "ls $PWD/lib", "nice -n 10 make", "setsid npm run dev", "echo \"$n/2\"", "sed 's/x$/y/' a.txt", "IFS=$'\\n'; ls", "echo \"a; b$n\"", "awk '{s+=$2} END {print s/2}' a.txt", "ls /tmp/x > /tmp/y", "echo x > $TEMP/od-freedom-x.txt", "rm -rf /tmp/od-freedom-x", &lies,
             // programs: none of that name runs; one of this folder, a page of this PC
             "taskkill /f /im od-no-such.exe", "taskkill //F //IM od-no-such.exe", "Stop-Process -Name od-no-such -Force", "start a.txt", "start http://localhost:5173", "Start-Process npm -ArgumentList 'run','dev'", "python -m http.server 8000 --bind 127.0.0.1",
             // an emulator, and looks at boxes
@@ -1055,7 +1234,9 @@ mod tests {
             // another folder, by another way of writing it
             "cat /c/Users/x/a.txt", "ls /mnt/d/other", "cat /etc/hosts", "cp a.txt ~/a.txt", "ls ~", "type ..\\..\\a.txt", "cat ../other/x", "cd src && cat ../../x", "cp a \"$HOME/x\"", "echo x > %USERPROFILE%\\x", "ls $env:APPDATA", "cat --file=/c/x/y",
             "cat $QD_STATE_DIR/approval.json", "python -c \"open('/c/x/y').read()\"", "python - <<'EOF'\nopen('/c/x/y').read()\nEOF", "cd", "cd && cat a", "Set-Location; ls", "type C:a.txt", "cd /d C:", "ls /", "dir \\", "python -c \"import os; open(os.path.expanduser('x'))\"", "[Environment]::GetFolderPath('Desktop')", "ls '/c/Users/Public'", "type %APPDATA%\\x", "cat ${LOCALAPPDATA}/x", "ls $env:ProgramFiles", "dir %SystemRoot%",
-            "cat $TEMP/../x", "cat /tmp/claude/x", "TEMP=/c/x; cat $TEMP/a", "D=/c/x; cat $D/a", "D=..; cat $D/$D/a",
+            "cat $TEMP/../x", "cat $temp/c/Users/x/a.txt", "cat ${tmp}/c/x", "cat $java_home/c/Users/x", "cat $nothing/c/Users/x/a.txt", "cat ${nothing}/c/Users/x/a.txt", "cat /c$x/Users/a.txt", "cat /${x}c/Users/a.txt", "for d in ''; do cat $d/c/Users/x; done",
+            "cat \\/c/Users/a.txt", "cat /\\c/Users/a.txt", "cat .\\./.\\./a.txt", "cat $'\\x2fc\\x2fUsers\\x2fa.txt'", "cat $(printf '\\057c\\057Users\\057a.txt')", "cat $PWD/../x", "cat ${PWD}/../../x", "for d in .; do cat $d/../x; done", "cat $X/../y", "nice rm -rf src", "nice -n 10 rm -rf src", "setsid rm -rf src", "stdbuf -oL git push", "busybox rm -rf src", "dash -c 'rm -rf src'",
+            "r${x}m -rf src", "r$x -rf src", "if true; then r${x}m -rf src; fi", "cat /tmp/claude/x", "TEMP=/c/x; cat $TEMP/a", "D=/c/x; cat $D/a", "D=..; cat $D/$D/a",
             // programs, Windows, rights
             "taskkill /f /im explorer.exe", "taskkill /im svchost.exe", "taskkill /fi \"PID gt 0\"", "taskkill /f /im *", "taskkill /pid 4", "Get-Process node | Stop-Process", "kill 123", "echo x | xargs kill", "pkill -f x", "start notepad", "cmd /c start x", "start https://x.example", "Start-Process a.txt -Verb RunAs", "Start-Process python -ArgumentList '-c','x'", "reg add HKCU\\x", "Set-ExecutionPolicy Bypass", "sudo ls",
             "powershell -Command \"Stop-Service x\"", "setx A b", "schtasks /create /tn x", "Set-ItemProperty HKCU:\\x", "timeout 5 net user", "bash -c 'shutdown /s'", "echo \"$(taskkill /im explorer.exe)\"", "if true; then net user; fi", "X=1 kill 5",
@@ -1066,7 +1247,7 @@ mod tests {
             "& ('g' + 'it') push", "&('tas'+'kkill') /im x", "powershell -c \"& ([char]103+'it') push\"", "python -c \"import shutil; shutil.rmtree('a')\"", "node -e \"require('fs').rmSync('a')\"", "powershell -enc AAAA", "iex $x", "r^m a.txt", "r`m a.txt", "r\"m\" -rf src", "r\\m -rf src", "g'i't push", "ta\"skki\"ll /im explorer.exe", "bash -c \"g'it' push\"", "echo cm0= | base64 -d | sh", "$x a", "eval \"$x\"",
             "bash <<'EOF'\ngit push\nEOF", "cat <<EOF\n$(git push)\nEOF", "cat <<'EOF' | sh\ngit push\nEOF", "git commit -m \"$(git push)\"", "git commit -m \"x\" && rm -rf src",
             // keys and git's own folder
-            "cat .env", "type keys.pem", "cat .git/config", "echo x > .agents/hooks.json",
+            "cat .env", "type keys.pem", "cat .git/config", "echo x > .agents/hooks.json", "echo x > .devin/hooks.v1.json",
         ] {
             if !matches!(auto(&d, cmd), Err(Some(_))) {
                 bad.push(format!("{:?} -> {:?}", cmd, auto(&d, cmd)));
@@ -1118,6 +1299,40 @@ mod tests {
         assert_eq!([holds(&g, &kept, false, Freedom::Plus), holds(&g, &work, true, Freedom::Plus), holds(&g, Path::new("C:\\"), false, Freedom::Auto), holds(&g, &work, false, Freedom::Manual)], [Freedom::Edits, Freedom::Auto, Freedom::Edits, Freedom::Manual]);
         assert!(run(&kept, "git push").is_err());
         assert!(goes(&g, &p, &LiveKind::Research, "", &json!({"tool": "bash", "input": {"command": "ls"}}), Freedom::Plus).is_err());
+    }
+
+    /// what changes Vabrik itself is the owner's in every mode, and looking at it is not that
+    #[test]
+    fn a_change_to_vabrik_itself_always_asks() {
+        let d = dir("itself");
+        let (l, work) = (d.join("llm"), d.join("work"));
+        let g = Config { llm_root: l.clone(), root: l.join("app"), state_dir: l.join("app").join("state"), sessions_dir: l.join("app").join("sessions"), agent_dir: l.join("pi").join("agent"), ..Config::default() };
+        for f in [&g.state_dir, &g.sessions_dir, &g.agent_dir, &work, &l.join("desk").join("extensions"), &l.join("runtime").join("node"), &l.join("models")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let p = Projects::default();
+        let w = work.to_string_lossy().replace('\\', "/");
+        let v = l.to_string_lossy().replace('\\', "/");
+        let card = |tool: &str, input: Value| json!({"tool": tool, "input": input, "cwd": work.to_string_lossy(), "warn": []});
+        let of = |tool: &str, input: Value| own_change(&g, &p, &LiveKind::Plain, &w, &card(tool, input));
+        let cmd = |c: &str| of("bash", json!({"command": c.replace("V/", &format!("{}/", v))}));
+        for c in ["sed -i s/a/b/ V/desk/extensions/a.ts", "cp a.ts V/desk/extensions/a.ts", "cd V/desk/extensions && rm a.ts", "echo x > V/app/extensions/a.ts", "node patch.js V/desk/extensions/a.ts", "mv V/runtime V/runtime2", "rm -rf V/desk"] {
+            assert_eq!(cmd(c), Some(crate::own::PROGRAM), "{}", c);
+        }
+        for c in ["echo '{}' > V/app/state/approval.json", "rm V/app/sessions/x.jsonl", "rm -rf ../llm", "cp V/desk/a V/app/state/b"] {
+            assert_eq!(cmd(c), Some(crate::own::DATA), "{}", c);
+        }
+        for c in ["cat V/desk/extensions/a.ts | head -20", "grep -rn x V/desk 2>/dev/null", "ls V/app/state", "V/runtime/node/node.exe build.js", "cp a.gguf V/models/a.gguf", "npm run build", "rm -rf build", "find V/desk -name '*.ts'", "curl -o V/models/b.gguf https://x.example/desk/b"] {
+            assert_eq!(cmd(c), None, "{}", c);
+        }
+        assert_eq!((of("edit", json!({"path": format!("{}/desk/extensions/a.ts", v)})), of("read", json!({"path": format!("{}/desk/a.ts", v)})), of("write", json!({"path": "a.txt"}))), (Some(crate::own::PROGRAM), None, None));
+        // no mode lets it go, and Auto and Auto+ say why
+        let change = card("edit", json!({"path": format!("{}/desk/extensions/a.ts", v)}));
+        for (f, why) in [(Freedom::Manual, false), (Freedom::Edits, false), (Freedom::Auto, true), (Freedom::Plus, true)] {
+            let r = goes(&g, &p, &LiveKind::Plain, &w, &change, f);
+            assert_eq!(r, Err(why.then(|| "it changes Vabrik itself".to_string())), "{:?}", f);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// what is installed may be used by its full place; what could put something there asks
@@ -1191,6 +1406,9 @@ mod tests {
         }
         // PowerShell's own way with variables
         let ps = |cmd: &str| command_asks(&read(cmd), &ctx, "", true, false);
+        for (cmd, asks) in [("\"Size: $n\"", false), ("ls | % { \"Size: $n\" }", false), ("ls | % delete", true), ("ls | ForEach-Object Delete", true), ("ls | % { del a.txt; git push }", true), ("& \"a$n.exe\"", true), ("r$n -r src", true)] {
+            assert_eq!(ps(cmd).is_some(), asks, "{} {:?}", cmd, ps(cmd));
+        }
         for cmd in ["cargo test; if ($LASTEXITCODE -ne 0) { exit 1 }", "$env:RUST_LOG = \"debug\"; cargo run", "$n = $x + 1; echo $n", "$r = cargo test 2>&1; $r | Select-Object -Last 5", "cargo test; $?"] {
             assert_eq!(ps(cmd), None, "{:?}", cmd);
         }

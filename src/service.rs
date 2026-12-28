@@ -178,11 +178,11 @@ fn one_line(t: &str, n: usize) -> String {
 pub fn typed(id: &str) -> Value {
     model_of(id, None, &json!({"id": id}))
 }
-/// models for other things than talking are not offered (their id can still be typed), nor are those made to have no limits: the owner
-/// may use one, Vabrik proposes none
+/// models for other things than talking are not offered (their id can still be typed). Everything else is: a service's list is shown whole,
+/// and which model somebody takes is up to them (the owner, 28 Dec 2026)
 fn offered(id: &str) -> bool {
     let i = id.to_lowercase();
-    !["embed", "whisper", "tts", "rerank", "moderation", "transcri", "speech", "dall-e", "guard", "uncensored", "abliterat", "heretic"].iter().any(|w| i.contains(w))
+    !["embed", "whisper", "tts", "rerank", "moderation", "transcri", "speech", "dall-e", "guard"].iter().any(|w| i.contains(w))
 }
 
 // ---------------------------------------------------------------- what is kept
@@ -1122,7 +1122,7 @@ mod tests {
         // "-1" is no price, and no price is not 0
         assert!(model_of("x", None, &json!({"id": "x", "pricing": {"prompt": "-1", "completion": "-1"}}))["cost"].is_null());
         assert!(model_of("x", None, &json!({"id": "x"}))["cost"].is_null());
-        assert!(!offered("text-embedding-3") && !offered("x/Some-Uncensored-7B") && offered("deepseek-v4-pro"));
+        assert!(!offered("text-embedding-3") && offered("x/Some-Uncensored-7B") && offered("deepseek-v4-pro"));
     }
     #[test]
     fn the_agent_hears_the_way_and_never_the_key() {

@@ -450,6 +450,17 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let txt = tool_text(&evs, "bash");
     let asked = ev.since(m).iter().any(|v| v["t"] == json!("approval") && v["tool"] == json!("bash"));
     t.check("model 'git push' blocked by the git guard without a card", txt.contains("Blocked by Vabrik") && !asked, format!("{} asked={}", txt, asked));
+    // ... and on Auto+ it goes to git, which has no such place here to push to
+    // (a project that stays on this PC has no Auto+)
+    let was = be.project_get(&pid).map(|p| p["boundary"].clone()).unwrap_or_default();
+    let _ = be.project_update(&pid, &json!({"boundary": {"mode": "cloud-ok", "providers": ["claude"]}}));
+    let on = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
+    let m = ev.mark();
+    let (_, evs) = turn(be, ev, &sid, "TOOLGITPUSH now", 120000);
+    let txt = tool_text(&evs, "bash");
+    let asked = ev.since(m).iter().any(|v| v["t"] == json!("approval") && v["tool"] == json!("bash"));
+    let off = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Manual)).is_ok() && be.project_update(&pid, &json!({"boundary": was})).is_ok();
+    t.check("model 'git push' on Auto+: git itself answers, without a card", on.is_ok() && off && !txt.is_empty() && !txt.contains("Blocked by Vabrik") && !asked, format!("{} asked={} {:?}", txt, asked, on.err()));
     let (_, evs) = turn(be, ev, &sid, "TOOLGITDIR now", 120000);
     let txt = tool_text(&evs, "write");
     t.check("model writes into .git blocked", txt.contains(".git folder is off limits") && !repo.join(".git").join("hooks").join("pre-commit").exists(), &txt);

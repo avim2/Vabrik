@@ -203,6 +203,36 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
         format!("{} {:?} {:?} {:?} {:?}", last, p1, top, p2, away),
     );
 
+    // ---------------------------------------------------------------- who takes over what a model declines
+    let me = json!({"provider": "local", "id": "fake-endpoint"});
+    let set = [put("p:policies", pid, "onDecline:on", json!(true)), put("p:policies", pid, "onDecline:0", json!("local/fake-endpoint"))];
+    let had = a.policy_effective(pid)["onDecline"].clone();
+    let back = [put("p:policies", pid, "onDecline:0", json!("")), put("p:policies", pid, "onDecline:on", json!(false))];
+    let now = a.policy_effective(pid)["onDecline"].clone();
+    t.check(
+        "phone settings: who takes over what a model declines is switched on, chosen and switched off from a device",
+        set.iter().chain(&back).all(|r| r.is_ok()) && had == json!({"on": true, "next": [me]}) && now == json!({"on": false, "next": []}),
+        format!("{:?} {} {:?} {}", set, had, back, now),
+    );
+
+    // ---------------------------------------------------------------- what is new in this version
+    let shown = page("news", "").map(|p| p["items"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+    let first = shown.iter().find(|i| i["k"] == json!("head")).map(|i| str_of(i, "t").to_string()).unwrap_or_default();
+    // (somebody who worked with the version before sees it once; a new PC and somebody who does not want it see nothing)
+    let file = a.cfg.state_dir.join("news.json");
+    let at = |v: Value, used: bool| {
+        let _ = if v.is_null() { std::fs::remove_file(&file) } else { write_json(&file, &v) };
+        (a.news_due(used), a.news_due(used))
+    };
+    let due = [at(Value::Null, true), at(Value::Null, false), at(json!({"seen": "0.1.0"}), true), at(json!({"seen": crate::renew::VERSION}), true), at(json!({"seen": "0.1.0", "off": true}), true)];
+    let quiet = [put("news", "", "show", json!(false)).is_ok() && a.news_is_off(), put("news", "", "show", json!(true)).is_ok() && !a.news_is_off(), put("news", "", "seen", json!("9")).is_err()];
+    let _ = std::fs::remove_file(&file);
+    t.check(
+        "phone settings: what is new stands on its page, comes once after an update, and can be switched off from a device",
+        first.starts_with(&format!("{}, ", crate::renew::VERSION)) && due[0] == (1, 0) && due[1] == (0, 0) && due[2].0 >= 2 && due[2].1 == 0 && due[3] == (0, 0) && due[4] == (0, 0) && quiet == [true; 3],
+        format!("{:?} {:?} {:?}", first, due, quiet),
+    );
+
     // ---------------------------------------------------------------- what stays at the PC
     let runnable = a.policy_effective(pid)["openRunnable"].clone();
     let no = [

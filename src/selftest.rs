@@ -18,6 +18,8 @@ mod arch_t;
 mod research_t;
 #[path = "selftest_lookup.rs"]
 mod lookup_t;
+#[path = "selftest_devin.rs"]
+mod devin_t;
 #[path = "selftest_codex.rs"]
 mod codex_t;
 #[path = "selftest_attach.rs"]
@@ -32,6 +34,8 @@ pub(crate) mod pictures_t;
 mod chats_t;
 #[path = "selftest_ask.rs"]
 mod ask_t;
+#[path = "selftest_conpty.rs"]
+mod conpty;
 #[path = "selftest_term.rs"]
 mod term_t;
 #[path = "selftest_subs.rs"]
@@ -254,6 +258,12 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| codex_t::codex_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("Codex end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("DEVIN") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| devin_t::devin_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("Devin end-to-end ran without a panic", false, "panic");
         }
     }
     if want("RESEARCH") {

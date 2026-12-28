@@ -1,7 +1,25 @@
-// vabrik for a terminal. It is small on purpose: it finds the running Vabrik (or starts one without a window), hands it the question and
-// prints what comes back. What a model may do is decided over there (src\ask.rs), never here.
+// vabrik for a terminal: the whole of Vabrik on a terminal's screen (tui), and single commands. It holds nothing itself: it finds the
+// running Vabrik (or starts one without a window), asks it and shows what comes back. What a model may do is decided over there
+// (src\ask.rs), never here.
 #[path = "../../src/askname.rs"]
 mod askname;
+// (how a chat is put together from what Vabrik tells is the phone app's own: one way to read it, in two places)
+#[allow(dead_code)]
+#[path = "../../android/src/doing.rs"]
+mod doing;
+#[allow(dead_code)]
+#[path = "../../android/src/flow.rs"]
+mod flow;
+#[allow(dead_code)]
+#[path = "../../android/src/ink.rs"]
+mod ink;
+#[allow(dead_code)]
+#[path = "../../android/src/steps.rs"]
+mod steps;
+#[allow(dead_code)]
+#[path = "../../android/src/talk.rs"]
+mod talk;
+mod tui;
 
 use serde_json::{Value, json};
 use std::fs::File;
@@ -13,10 +31,19 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-vabrik                       opens Vabrik
-vabrik ask \"<question>\"      asks a model, here in the terminal
+vabrik                       Vabrik in this terminal: chats, team, board, settings
+vabrik \"<message>\"          the same, and begins with that message
+vabrik -c                    goes on with the last chat of this folder
+vabrik open                  opens Vabrik's window
+vabrik ask \"<question>\"      asks a model and prints the answer
 vabrik models                the models that can answer
 vabrik chats                 the newest chats
+vabrik cards                 what waits for your yes
+vabrik yes 1, vabrik no 1    answers the first of them
+vabrik team, vabrik board    who does what in a project (--project <name>)
+
+In this terminal you can begin with --chat <id>, --project <name>, -m <model>,
+--mode <mode> and --effort <level>. ? shows the keys.
 
 With ask:
   -m, --model <name>         which model; a part of its name is enough
@@ -41,6 +68,7 @@ It ends with 0 if there is an answer, 1 if not, 2 if it was called wrongly and
 unsafe extern "system" {
     fn SetConsoleCtrlHandler(f: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
     fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+    fn GetConsoleProcessList(list: *mut u32, n: u32) -> u32;
     fn SetHandleInformation(h: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
 }
 /// what is started from here outlives this program, so it must not hold on to where this one writes: whoever reads that
@@ -243,12 +271,17 @@ fn broad(d: &Path) -> bool {
     d.parent().is_none() || is("USERPROFILE") || below("SystemRoot")
 }
 
+/// what a model or a file wrote, for a terminal: no letter in it is a command to the terminal (its colours, its title, its clipboard)
+/// ... and none turns the direction of what follows round, so that it reads as something else
+fn safe(t: &str) -> String {
+    t.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control() && !matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
 fn ask(p: &Place, args: &[String]) -> i32 {
     let a = parse(args);
     let loud = !a.quiet && !a.json;
     let note = |t: &str| {
         if loud {
-            eprintln!("{}", t);
+            eprintln!("{}", safe(t));
         }
     };
     let name = askname::pipe_name(&p.state);
@@ -291,7 +324,7 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                 let t = if fresh { t.trim_start() } else { &t };
                 if !t.is_empty() {
                     (fresh, shown) = (false, true);
-                    print!("{}", t);
+                    print!("{}", safe(t));
                     let _ = std::io::stdout().flush();
                 }
             }
@@ -303,7 +336,7 @@ fn ask(p: &Place, args: &[String]) -> i32 {
             "made" => note(&format!("Made: {}", text(&v, "file"))),
             "note" => note(&text(&v, "text")),
             "card" => {
-                let what = format!("{} {}", text(&v, "tool"), text(&v, "what"));
+                let what = safe(&format!("{} {}", text(&v, "tool"), text(&v, "what")));
                 if v["window"] == json!(true) {
                     eprintln!("Something in what would be sent looks secret. Answer that in Vabrik's window, where you see it.");
                     continue;
@@ -314,7 +347,11 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                 }
                 let say = if person {
                     eprintln!("It wants to: {}", what);
-                    v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).for_each(|w| eprintln!("Look closely: {}", w));
+                    v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).for_each(|w| eprintln!("Look closely: {}", safe(w)));
+                    // (it would change Vabrik itself: what that means, in full)
+                    if v["own"].is_object() {
+                        eprintln!("\n  {}\n  {}\n", text(&v["own"], "title"), text(&v["own"], "text"));
+                    }
                     eprint!("Allow it? (y/n) ");
                     yes()
                 } else {
@@ -333,12 +370,13 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                 *OPEN.lock().unwrap() = None;
                 if v["ok"] != json!(true) {
                     if !a.json {
-                        eprintln!("{}", text(&v, "error"));
+                        eprintln!("{}", safe(&text(&v, "error")));
                     }
                     return 1;
                 }
                 if !a.json && !(live && shown) {
-                    println!("{}", text(&v, "answer"));
+                    let t = text(&v, "answer");
+                    println!("{}", if live { safe(&t) } else { t });
                 }
                 return if refused { 3 } else { 0 };
             }
@@ -357,8 +395,77 @@ fn list(p: &Place, what: &str) -> i32 {
                     let n = text(r, "note");
                     println!("{:<44} {:<12} {}", text(r, "name"), text(r, "group"), if r["now"] == json!(true) { "loaded" } else { &n });
                 } else {
-                    println!("{}  {}", text(r, "id"), text(r, "title"));
+                    println!("{}  {}", text(r, "id"), safe(&text(r, "title")));
                 }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+/// does this console belong to this program alone, as after a double-click? Then there is no terminal to stay in
+fn alone() -> bool {
+    let mut l = [0u32; 4];
+    // SAFETY: room for four numbers, and their count
+    unsafe { GetConsoleProcessList(l.as_mut_ptr(), 4) == 1 }
+}
+/// Vabrik's window
+fn window(p: &Place) -> bool {
+    let_go();
+    Command::new(&p.app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0000_0208).spawn().is_ok()
+}
+pub(crate) fn open_window() -> bool {
+    place().is_some_and(|p| window(&p))
+}
+/// the folder one stands in, unless it holds everything of a person or of Windows
+fn here() -> Option<PathBuf> {
+    std::env::current_dir().ok().filter(|h| !broad(h))
+}
+/// Vabrik on this terminal's screen
+fn screen(p: Place, args: &[String]) -> i32 {
+    let mut b = tui::Begin { folder: here(), ..Default::default() };
+    let mut words = vec![];
+    let mut i = 0;
+    while i < args.len() {
+        let k = args[i].as_str();
+        let mut next = || {
+            i += 1;
+            args.get(i).cloned().unwrap_or_else(|| wrong(&format!("{} needs a word after it.", k)))
+        };
+        match k {
+            "-c" | "--more" | "--continue" => b.more = true,
+            "--chat" | "-r" | "--resume" => b.chat = Some(next()),
+            "--project" => b.project = Some(next()),
+            "-m" | "--model" => b.model = Some(next()),
+            "--mode" => b.mode = Some(next().to_lowercase()).map(|m| if ["manual", "edits", "auto", "auto+"].contains(&m.as_str()) { m } else { wrong("The modes are manual, edits, auto and auto+.") }),
+            "--effort" => b.effort = Some(next().to_lowercase()),
+            "-f" | "--folder" => {
+                let f = std::env::current_dir().unwrap_or_default().join(next());
+                if !f.is_dir() {
+                    wrong(&format!("There is no folder {}.", f.display()));
+                }
+                // (as Windows writes it: a chat is found again by its folder)
+                b.folder = Some(f.components().collect());
+            }
+            _ if k.starts_with('-') && !k.contains(' ') => wrong(&format!("{} is not known here.", k)),
+            _ => words.push(k.to_string()),
+        }
+        i += 1;
+    }
+    b.text = Some(words.join(" ")).filter(|t| !t.trim().is_empty());
+    // (a test's: without a terminal, and only beside a test's Vabrik)
+    if let (Ok(size), true) = (std::env::var("QD_SCREEN"), std::env::var_os("QD_STATE").is_some()) {
+        let n: Vec<usize> = size.split('x').filter_map(|x| x.parse().ok()).collect();
+        return tui::play(p, b, (n.first().copied().unwrap_or(100), n.get(1).copied().unwrap_or(30)));
+    }
+    match tui::run(p, b) {
+        Ok(t) => {
+            if !t.is_empty() {
+                println!("{}", t);
             }
             0
         }
@@ -381,13 +488,15 @@ fn main() {
         std::process::exit(1);
     };
     let code = match first {
-        "" => {
-            let_go();
-            Command::new(&p.app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0000_0208).spawn().map_or(1, |_| 0)
-        }
+        // (a double-click, or a script that has no screen to give: the window, as ever)
+        "" if std::env::var_os("QD_SCREEN").is_none() && (alone() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal()) => i32::from(!window(&p)),
+        "open" => i32::from(!window(&p)),
         "ask" => ask(&p, &args[1..]),
         "models" | "chats" => list(&p, first),
-        _ => wrong(&format!("vabrik {} is not known.", first)),
+        "cards" | "yes" | "no" | "team" | "board" => tui::single(p, first, &args[1..]),
+        // (one word that is no command is more likely a slip than a message)
+        w if !w.starts_with('-') && args.len() == 1 && !w.contains(' ') => wrong(&format!("vabrik {} is not known.", first)),
+        _ => screen(p, &args),
     };
     std::process::exit(code);
 }

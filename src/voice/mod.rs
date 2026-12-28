@@ -7,6 +7,7 @@
 #[cfg(feature = "voice")]
 pub mod analysis;
 pub mod g2p;
+pub mod cards;
 pub mod keep;
 pub mod route;
 pub mod text;
@@ -137,6 +138,8 @@ pub struct Settings {
     pub review: bool,
     /// read replies aloud
     pub speak: bool,
+    /// a spoken yes or no answers a card (cards.rs)
+    pub cards: bool,
     /// keep each spoken turn's audio for this many days (0 = never); never for a private folder
     pub keep_audio_days: u32,
     pub stt: SttDevice,
@@ -164,6 +167,7 @@ impl Default for Settings {
             silence_ms: 700,
             review: false,
             speak: true,
+            cards: false,
             keep_audio_days: 0,
             stt: SttDevice::Auto,
             respell: String::new(),

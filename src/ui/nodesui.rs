@@ -528,7 +528,7 @@ impl App {
                         };
                         let p2 = pid.clone();
                         self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
+                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
                     }
                 });
             });
@@ -551,7 +551,7 @@ impl App {
                         nb["providers"] = json!(provs);
                         let p2 = pid.clone();
                         self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
+                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
                     }
                 }
                 muted(ui, "may see this project", 11.5);
@@ -569,7 +569,7 @@ impl App {
             if r.changed() {
                 let p2 = pid.clone();
                 self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_phone_set(&p2, on));
+                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_phone_set(&p2, on));
             }
             about(ui, "Your paired phones and PCs see this project, its cards and transcripts. The link is encrypted to each of them alone.");
             if forced {
@@ -622,7 +622,7 @@ impl App {
                     if let Some(sel) = pick {
                         let (p2, n2) = (pid.clone(), name.clone());
                         self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_substitute_set(&p2, &n2, sel.as_ref(), "owner"));
+                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_substitute_set(&p2, &n2, sel.as_ref(), "owner"));
                     }
                 });
                 // the latest run that could not reach that PC: its ranked suggestions, one click to use one
@@ -641,7 +641,7 @@ impl App {
                                     let (p2, n2) = (pid.clone(), name.clone());
                                     let (pv, id) = str_of(x, "key").split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
                                     self.pj.busy.insert(pid.clone());
-                                    self.op(Op::Proj(POp::Saved { pid: pid.clone() }), move |be| be.project_substitute_set(&p2, &n2, Some(&json!({"provider": pv, "id": id})), "owner"));
+                                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_substitute_set(&p2, &n2, Some(&json!({"provider": pv, "id": id})), "owner"));
                                 }
                             });
                         }

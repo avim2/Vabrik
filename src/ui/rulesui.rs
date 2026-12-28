@@ -288,6 +288,7 @@ impl App {
                         "webCloud" => crate::policies::LEVELS.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), din(13.0), TEXT()).size().x + 26.0).sum::<f32>() + 2.0 * TIGHT,
                         // (its switches stand below its words)
                         "tools" => 0.0,
+                        "onDecline" => 36.0,
                         // (as wide as its words, so that it ends at the row's right edge: theme.rs, seg)
                         "localWeb" => crate::policies::WEB.iter().map(|w| ui.painter().layout_no_wrap(w.1.to_string(), din(12.5), TEXT()).size().x + 20.0).sum::<f32>() + 4.0,
                         _ => 36.0,
@@ -317,6 +318,25 @@ impl App {
                         }
                         if locked {
                             ui.add(egui::Label::new(RichText::new(str_of(&it, "lockReason")).font(sans(12.0)).color(MUTED())).wrap());
+                        }
+                        // (who takes over, in this order: as many menus as there are models, and one more)
+                        if key == "onDecline" && v["on"] == json!(true) && !locked {
+                            ui.add_space(TIGHT);
+                            let mut cat = vec![json!({"provider": "", "id": "", "label": "Nobody", "enabled": true})];
+                            cat.extend(self.pj.catalogue.iter().filter(|m| m["enabled"] == json!(true)).cloned());
+                            let next = v["next"].as_array().cloned().unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(GAP, TIGHT);
+                                for n in 0..(next.len() + 1).min(crate::passon::MOST) {
+                                    let had = next.get(n).map(crate::notes::mkey).unwrap_or("/".into());
+                                    let mut k = had.clone();
+                                    muted(ui, ["First", "Then", "After that"][n], 12.5);
+                                    super::projui::model_combo(ui, &format!("policy:{}:{}:{}", place, key, n), &mut k, &cat, true);
+                                    if k != had {
+                                        set = Some(crate::passon::with(&v, n, if k == "/" { "" } else { &k }));
+                                    }
+                                }
+                            });
                         }
                         if key == "tools" {
                             ui.add_space(TIGHT);
@@ -349,6 +369,13 @@ impl App {
                             }
                         });
                     } else if key == "tools" {
+                    } else if key == "onDecline" {
+                        let on = v["on"] == json!(true);
+                        let c = switch(ui, !locked, on, str_of(&it, "title"));
+                        probe(&format!("policy:{}:{}", place, key), &c);
+                        if c.clicked() {
+                            set = Some(json!({"on": !on, "next": v["next"]}));
+                        }
                     } else if key == "localWeb" {
                         // (one of three: the same control as for how deep Research looks)
                         ui.add_enabled_ui(!locked, |ui| {

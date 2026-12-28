@@ -23,7 +23,7 @@ You can switch that off on **Models and updates**.
 
 ## What it does
 
-**Any model, side by side.** Local ones with llama.cpp, Claude, Gemini and Codex with your own account, and DeepSeek, OpenRouter
+**Any model, side by side.** Local ones with llama.cpp, Claude, Gemini, Codex and Devin with your own account, and DeepSeek, OpenRouter
 and other services with your own key and a monthly limit you set. You can change the model in the middle of a chat.
 
 **Models that fit your PC.** It looks at your graphics card, suggests what fits, tries out the settings and keeps the fastest. Your own model
@@ -42,7 +42,7 @@ far it is with `/btw`.
 
 **With files and voice.** PDFs, Office files, pictures, sound and film. It can look things up on the web, or offline in a copy of Wikipedia. It can listen and speak, all on your PC.
 
-**In a terminal.** `vabrik ask "what does this folder do?"` answers right there, also in scripts.
+**In a terminal.** `vabrik` shows your chats there, with the team, the board and everything that waits for you one Tab away. `vabrik ask "what does this folder do?"` gives one answer, also in scripts.
 
 **On your phone.** The same chats, projects and questions, encrypted from the phone to your PC, with no company between them.
 

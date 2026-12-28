@@ -47,7 +47,9 @@ def tgz(v, good="true"):
         for name, c in (("package/package.json", json.dumps({"name": "@earendil-works/pi-coding-agent", "version": v})), ("package/dist/bundle/cli.js", CLI_OK % (v, good))):
             i = tarfile.TarInfo(name); c = c.encode(); i.size = len(c); t.addfile(i, io.BytesIO(c))
     return b.getvalue()
-TG = {"1.2.0": tgz("1.2.0"), "1.3.0": tgz("1.3.0", "false"), "cx-0.7.0": cxtgz("0.7.0"), "cx-0.8.0": cxtgz("0.8.0", ""), "cx-0.9.0": cxtgz("0.9.0", "{ name: 'shell_tool', enabled: true }")}
+TG = {"1.2.0": tgz("1.2.0"), "1.3.0": tgz("1.3.0", "false"), "cx-0.7.0": cxtgz("0.7.0"), "cx-0.8.0": cxtgz("0.8.0", ""), "cx-0.9.0": cxtgz("0.9.0", "{ name: 'shell_tool', enabled: true }"),
+      "cx-0.10.0": cxtgz("0.10.0", "(a.includes('features.gone=') && (console.error('Error: unknown configuration field `features.gone` for -c/--config.'), process.exit(1)), { name: 'shell_tool', enabled: false })"),
+      "cx-0.11.0": cxtgz("0.11.0", "{ name: 'shell_tool', enabled: false }, { name: 'hooks', enabled: true }, { name: 'pets', enabled: true }")}
 ZIM = os.urandom(90000); KIWIX = {"devdocs": [("devdocs_en_python_2026-01.zim", b"4.2M"), ("devdocs_en_python_2026-12.zim", b"4.3M"), ("devdocs_en_git_2026-12.zim", b"812K"), ("devdocs_en_docker_2026-12.zim", b"1.0M")],
          "wikipedia": [("wikipedia_en_top_nopic_2026-12.zim", b"3.2G"), ("wikipedia_en_top_maxi_2026-12.zim", b"9.9G"), ("wikipedia_de_top_nopic_2026-12.zim", b"2G")]}
 READER = zx(**{"kiwix-tools_kiwix-serveDOTexe": "r", "kiwix-tools_icudt74DOTdll": "x", "kiwix-tools_icuin74DOTdll": "x", "kiwix-tools_icuuc74DOTdll": "x", "kiwix-tools_readmeDOTbat": "no", "DOTDOT_evilDOTbat": "e"})
@@ -117,7 +119,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif "pi-coding-agent" in u:
             j = {"name": "@earendil-works/pi-coding-agent", "dist-tags": {"latest": "1.9.9"}, "time": {"1.1.0": day(30), "1.2.0": day(9), "1.3.0": day(3 if W["pi"] == "1.3.0" else 0.1), "1.9.9": day(0.1)}, "versions": {v: {"name": "@earendil-works/pi-coding-agent", "version": v, "dist": {"tarball": base + "/tgz/" + v, "integrity": "sha512-" + __import__("base64").b64encode(hashlib.sha512(TG[v]).digest()).decode()}} for v in TG}}; j["versions"]["1.9.9"] = {}
         elif "codex" in u:
-            j = {"name": "@openai/codex", "dist-tags": {"latest": W.get("codex", "0.7.0")}, "time": {"0.7.0": day(9), "0.8.0": day(8), "0.9.0": day(7), "0.9.0-win32-x64": day(7)}, "versions": {v: {"name": "@openai/codex", "version": v, "dist": {"tarball": base + "/tgz/cx-" + v}} for v in ("0.7.0", "0.8.0", "0.9.0", "0.9.0-win32-x64")}}
+            j = {"name": "@openai/codex", "dist-tags": {"latest": W.get("codex", "0.7.0")}, "time": {"0.7.0": day(9), "0.8.0": day(8), "0.9.0": day(7), "0.9.0-win32-x64": day(7), "0.10.0": day(6), "0.11.0": day(5)}, "versions": {v: {"name": "@openai/codex", "version": v, "dist": {"tarball": base + "/tgz/cx-" + v}} for v in ("0.7.0", "0.8.0", "0.9.0", "0.9.0-win32-x64", "0.10.0", "0.11.0")}}
         elif "claude-code" in u: j = {"dist-tags": {"latest": "2.0.0"}, "time": {"2.0.0": day(9)}, "versions": {"2.0.0": {}}}
         else: return self.send(b"{}", 404)
         if j is not None: return self.send(json.dumps(j).encode())
@@ -209,6 +211,10 @@ try:
     m = [(m["id"], m["label"]) for m in V()["newModels"] if m["provider"] == "codex"]; ok("Codex: a newer model of a known kind is offered; hidden, older and unknown ones are not", m == [("gpt-6.9-sol", "GPT-6.9 Sol")], m)
     for v, why in (("0.8.0", "no longer says"), ("0.9.0", "leaves it on")):
         W["codex"] = v; run("check", "cli"); ok("Codex: a version that %s is not taken, the one before stays" % why, cx()["status"] == "available" and run("install", "codex") == 1 and cv() == "0.7.0" and cx()["status"] == "failed" and "shell" in cx()["why"], (cx(), run.ev[-3:]))
+    json.dump({"args": ["-c", "features.shell_tool=false", "-c", "features.gone=false"], "off": ["shell_tool", "hooks"]}, open(os.path.join(env["UPD_STATE"], "codex.json"), "w"))
+    for v, why, what in (("0.10.0", "refuses a setting Vabrik gives it", "features.gone"), ("0.11.0", "keeps another tool of its own on", "(hooks)")):
+        W["codex"] = v; run("check", "cli"); ok("Codex: a version that %s is not taken, and it says which" % why, run("install", "codex") == 1 and cv() == "0.7.0" and what in cx()["why"], (cx(), run.ev[-3:]))
+    W["codex"] = "0.7.0"; ok("Codex: with the same settings the one that takes them is", run("check", "cli") == 0 and cv() == "0.7.0" and cx()["status"] != "absent", cx())
     # CLI
     ok("pi installs", run("install", "pi") == 0, (run.ev[-3:], run.err)); v = V()
     ok("pi is the new version", json.load(open(J(r"pi\node_modules\@earendil-works\pi-coding-agent\package.json")))["version"] == "1.2.0" and v["clis"]["pi"]["current"] == "1.2.0")

@@ -159,10 +159,9 @@ fn message(s: &mut Sum, m: &Value, calls: &mut HashMap<String, (String, String)>
                     "thinking" if thinks => s.add("thinking", "Its thinking", tok(str_of(b, "thinking"))),
                     "toolCall" => {
                         let name = str_of(b, "name");
-                        let on = steps::on(name, &b["arguments"]);
                         let n = tok(&b["arguments"].to_string()) + 12.0;
                         s.add("calls", "What it asked its tools", n);
-                        let line = steps::one(&steps::Did { tool: name.into(), on, failed: false });
+                        let line = steps::one(&steps::Did::of(name, &b["arguments"]));
                         if n > 400.0 {
                             s.big.push((short(&line), n));
                         }
@@ -399,7 +398,7 @@ impl Shared {
             return Err("This chat is at work. Compact it when the answer is there.".into());
         }
         match crate::chats::provider(card.as_deref()) {
-            p @ ("gemini" | "codex") => return Err(format!("{}'s program makes room by itself and takes no order about it.", crate::projects::provider_name(p))),
+            p @ ("gemini" | "codex" | "devin") => return Err(format!("{}'s program makes room by itself and takes no order about it.", crate::projects::provider_name(p))),
             "local" if !card.as_deref().is_some_and(|c| self.model_ready(c)) => return Err("The model of this chat is not loaded. Load it, or send a message, and compact it then.".into()),
             _ => {}
         }

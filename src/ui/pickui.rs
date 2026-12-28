@@ -847,7 +847,7 @@ impl App {
                 ui.add_space(TIGHT);
                 let node = prov == "node";
                 // (signed out, or its program is not here: the press leads to the maker's own sign-in, signin.rs)
-                let out = ["claude", "codex", "gemini"].into_iter().find(|p| *p == prov && matches!(str_of(&models[0], "note"), "signed out" | "not installed"));
+                let out = ["claude", "codex", "gemini", "devin"].into_iter().find(|p| *p == prov && matches!(str_of(&models[0], "note"), "signed out" | "not installed"));
                 let (word, under, on) = out.map(|p| sign_words(ui.ctx(), p)).unwrap_or((str_of(&models[0], "note").to_string(), String::new(), true));
                 let r = row(ui, Row { name, note: &word, note_col: if node || !on { MUTED() } else { ACCENT() }, enabled: on, ..Default::default() }, 0.0);
                 probe(&format!("signin:{}", prov), &r);
@@ -924,6 +924,16 @@ impl App {
         }
         if !list.iter().any(|(_, m)| m[0]["provider"] == json!("local")) {
             self.own_row(ui);
+        }
+        // (with the makers that are not signed in, where models outside this PC may be chosen at all)
+        if list.iter().any(|(_, m)| matches!(str_of(&m[0], "provider"), "claude" | "gemini" | "codex" | "devin")) && self.deepseek_due() {
+            ui.add_space(TIGHT);
+            let r = row(ui, Row { name: "DeepSeek", note: "Add your key", note_col: ACCENT(), ..Default::default() }, 0.0);
+            probe("signin:deepseek", &r);
+            if r.on_hover_text("You make the account there and pay them for what you use").clicked() {
+                self.pick.open = None;
+                self.deepseek_add();
+            }
         }
     }
     /// one the owner found (ownui.rs)

@@ -6,6 +6,9 @@ use crate::rich;
 use crate::theme::*;
 use eframe::egui::{self, pos2, vec2, Align2, Button, Color32, Frame, Margin, Rect, RichText, Sense, Stroke, Ui};
 
+/// this much of a command stands on a card at once; the rest is told, and one tap away
+const LONG: usize = 600;
+
 fn file_name(p: &str) -> &str {
     p.rsplit(['\\', '/']).next().unwrap_or(p)
 }
@@ -190,12 +193,20 @@ impl PhoneApp {
             code_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = HAIR;
-                // (a command has its colours, in the light of the card)
-                let what = one_line(&what, 400);
+                // (a command has its colours, in the light of the card. It stands as it is, line by line; what is not shown is said)
+                let (n, all) = (what.trim().chars().count(), self.whole.contains(&req));
+                let what: String = what.trim().chars().take(if all { usize::MAX } else { LONG }).collect();
                 if matches!(s(c, "tool"), "bash" | "powershell") {
                     ui.add(egui::Label::new(crate::rich::coloured(s(c, "tool"), &what, 13.0)).wrap());
                 } else {
                     ui.add(egui::Label::new(RichText::new(what).font(mono(13.0)).color(TEXT())).wrap());
+                }
+                if n > LONG && !all {
+                    ui.add_space(HAIR);
+                    ui.add(egui::Label::new(RichText::new(format!("{} more letters", n - LONG)).font(sans(14.0)).color(WARN())).wrap());
+                    if fit(ui, true, Button::new(RichText::new("Show all of it").font(strong(14.0)))).clicked() {
+                        self.whole.insert(req.clone());
+                    }
                 }
                 if !lines.is_empty() {
                     ui.add_space(GAP);
@@ -211,28 +222,37 @@ impl PhoneApp {
                     muted(ui, format!("and {} more lines: see them on the PC", lines.len() - 12), 13.0);
                 }
             });
+            if c["own"].is_object() {
+                Frame::new().fill(over(CODE_BG(), BAD(), 0.16)).corner_radius(TIGHT).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = HAIR;
+                    ui.add(egui::Label::new(RichText::new(s(&c["own"], "title")).font(strong(15.0)).color(BAD())).wrap());
+                    ui.add(egui::Label::new(RichText::new(s(&c["own"], "text")).font(sans(15.0)).color(TEXT())).wrap());
+                });
+            }
             for w in list(&c["warn"]) {
                 ui.add(egui::Label::new(RichText::new(js(&w)).font(sans(14.0)).color(WARN())).wrap());
             }
             let busy = self.busy.contains(&req);
             buttons(ui, |ui| {
-                if primary(ui, !busy, "Allow once").clicked() {
+                let own = s(&c["own"], "yes");
+                if (if own.is_empty() { primary(ui, !busy, "Allow once") } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
                 let t = if self.wide { "Always allow in this project" } else { "Always allow" };
                 if c["always"].is_object() && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
-                if fit(ui, !busy, danger_b("Deny")).clicked() {
+                if fit(ui, !busy, if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
                     self.answer(&sid, &req, "deny");
                 }
             });
-            if let Some(w) = c["why"].as_str() {
+            if let Some(w) = c["why"].as_str().filter(|_| !c["own"].is_object()) {
                 muted(ui, format!("Auto asks here: {}.", w.trim_end_matches('.')), 13.0);
             }
             if c["always"].is_object() {
                 muted(ui, format!("\"Always\" adds the rule: {}", s(&c["always"], "label")), 13.0);
-            } else if let (Some(nv), None) = (c["never"].as_str(), c["why"].as_str()) {
+            } else if let (Some(nv), None) = (c["never"].as_str(), c["why"].as_str().or(c["own"]["title"].as_str())) {
                 muted(ui, format!("Never automatic: {}", nv), 13.0);
             }
         });

@@ -160,7 +160,7 @@ impl App {
 
     /// Whisper's initial prompt: names it should spell the way Vabrik does (project, roles, models, board titles)
     fn voice_prompt(&self) -> String {
-        let mut words: Vec<String> = vec!["Vabrik".into(), "Qwen".into(), "Glimmer".into(), "Mythos".into(), "Opus".into(), "Neon".into(), "Claude".into(), "Gemini".into(), "Codex".into()];
+        let mut words: Vec<String> = vec!["Vabrik".into(), "Qwen".into(), "Glimmer".into(), "Mythos".into(), "Opus".into(), "Neon".into(), "Claude".into(), "Gemini".into(), "Codex".into(), "Devin".into()];
         if let Some(p) = self.voice_project() {
             words.push(str_of(&p, "name").to_string());
             for r in p["roster"].as_array().cloned().unwrap_or_default() {
@@ -204,6 +204,7 @@ impl App {
             return;
         }
         let roles = if str_of(ev, "t") == "approval" { self.voice_roles() } else { HashMap::new() };
+        self.vc.router.cards = self.vc.settings.cards;
         let says = self.vc.router.on_event(ev, &roles);
         for s in says {
             self.voice_say(s);
@@ -355,7 +356,16 @@ impl App {
         if let Some(f) = keep::keep_turn(&self.state_dir(), &sid, self.vc.settings.keep_audio_days, private, &audio) {
             self.vc.kept.push(f);
         }
+        let began = crate::voice::cards::began(audio.len() as f32 / crate::voice::stt::SR as f32, stt_ms);
         drop(audio);
+        // (with that setting on, a spoken yes or no answers a card that waits)
+        if let Some(done) = self.vc.router.target.clone().and_then(|s| self.be.voice_card(&s, &text, began, None)) {
+            let say = done.map(String::from).unwrap_or_else(|e| e);
+            self.vc.status = say.trim_end_matches('.').to_lowercase();
+            self.toast = Some((say.clone(), self.now() + 6.0));
+            self.voice_say(Say::Announce(say));
+            return;
+        }
         match command(&text, self.vc.router.card_waiting()) {
             Command::Empty => self.vc.status = "heard nothing".into(),
             Command::Stop => {
@@ -375,7 +385,7 @@ impl App {
             Command::CardWord => {
                 // a misheard "allow" must never grant anything: cards are answered with a click
                 self.vc.refused_card_words += 1;
-                self.toast = Some(("Cards are answered with a click (Allow / Deny), never by voice.".into(), self.now() + 6.0));
+                self.toast = Some(("Cards are answered with a click (Allow / Deny). The Voice settings can let a spoken yes or no answer them.".into(), self.now() + 6.0));
                 self.voice_say(Say::Announce("Cards are answered with a click, not by voice.".into()));
             }
             Command::Message(t) => {
@@ -891,6 +901,8 @@ impl App {
                 }
                 tick(ui, true, &mut s.speak, "Read replies aloud");
                 tick(ui, true, &mut s.review, "Review text before sending");
+                let c = tick(ui, true, &mut s.cards, "Answer cards by voice").on_hover_text("A spoken yes or no answers a card that waits. A word that is heard wrongly can allow something you did not mean.");
+                super::uitest::probe("voice:cards", &c);
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Keep each turn's audio for").font(sans(12.5)).color(MUTED()));

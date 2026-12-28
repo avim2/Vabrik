@@ -149,5 +149,108 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let last = f.posts().last().map(|q| names(&q.body)).unwrap_or_default();
     let says = |r: &Result<Value, String>, w: &str| r.as_ref().is_ok_and(|v| str_of(v, "say").contains(w));
     t.check("Subagents: the command chooses them by name, tells who they are and takes them away", says(&on, "Subagents: B Free") && says(&now, "B Free") && says(&off, "No subagents") && !last.is_empty() && !last.iter().any(|n| n == "subagents"), format!("{:?} {:?} {:?} {:?}", on, now, off, last));
+    passes(t, be, ev, cfg, &f, &sv, &ws);
+}
+
+/// what one model declines goes to the next one of the owner's list, or stops (passon.rs)
+fn passes(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, f: &Fake, sv: &str, ws: &Path) {
+    let model = |m: &str| json!({"provider": "service", "id": format!("{}/{}", sv, m)});
+    let chat = || be.chat_new(None, None, Some(&model("deep-1")), None, None).unwrap_or_default();
+    let set = |on: bool, l: Vec<Value>| be.app_policy_set("onDecline", &json!({"on": on, "next": l})).is_ok();
+    let posts = |from: usize| f.posts()[from..].iter().map(|q| str_of(&q.body, "model").to_string()).collect::<Vec<_>>();
+    // a turn to its very end: nobody is at work and nothing is on its way
+    let mut turn = |c: &str, say: &str| -> Vec<Value> {
+        let m = ev.mark();
+        if be.chat_send(c, say, &[]).is_err() {
+            return vec![];
+        }
+        ev.wait(60000, |v| v["sid"] == json!(c) && v["t"] == json!("turn_over"));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        ev.since(m).iter().filter(|v| v["sid"] == json!(c)).cloned().collect()
+    };
+    let told = |l: &[Value], w: &str| l.iter().any(|v| v["t"] == json!("notice") && str_of(v, "text").contains(w));
+    let of = |c: &str| be.lock().index["chats"][c]["model"].clone();
+    let words = |c: &str| be.chat_history(c).map(|h| h["history"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+
+    // off, as it comes: it stops
+    let (c, n) = (chat(), f.posts().len());
+    turn(&c, "@refuse-by deep-1 the top shelf");
+    t.check("Declined: as it comes, what a model declines stops there", posts(n) == ["deep-1"] && of(&c) == model("deep-1"), format!("{:?} {}", posts(n), of(&c)));
+
+    // on: the next one has it, in the same words, and the chat says so
+    let on = set(true, vec![model("a/b:free")]);
+    let (c, n) = (chat(), f.posts().len());
+    let evs = turn(&c, "@refuse-by deep-1 the top shelf");
+    let h = words(&c);
+    let took = flat(&json!({"history": h}));
+    let line = h.iter().filter(|m| m["role"] == json!("notice")).map(|m| str_of(m, "text").to_string()).collect::<Vec<_>>();
+    let sent = f.posts().last().map(|q| q.body["messages"].as_array().and_then(|l| l.last()).map(|m| m["content"].to_string()).unwrap_or_default()).unwrap_or_default();
+    t.check(
+        "Declined: switched on, the next model of the list has the question at once, in the same words",
+        on && posts(n) == ["deep-1", "a/b:free"] && took.last().is_some_and(|l| l.starts_with("A TOOK OVER deep-1 the top shelf")) && sent.contains("@refuse-by deep-1 the top shelf"),
+        format!("{} {:?} {:?} {}", on, posts(n), took, sent),
+    );
+    t.check(
+        "Declined: the chat says who declined and who took it over, live and in its history, where the question stands once",
+        told(&evs, "declined. B Free takes it over.") && line.len() == 1 && line[0].contains("declined. B Free takes it over.") && took.iter().filter(|l| l.starts_with("U ")).count() == 1 && evs.iter().filter(|v| v["t"] == json!("turn_over")).count() == 1,
+        format!("{:?} {:?}", line, took),
+    );
+    turn(&c, "@say and one more");
+    t.check("Declined: the chat goes on with the model that took it over", of(&c) == model("a/b:free") && posts(n).last().is_some_and(|m| m == "a/b:free"), format!("{:?}", posts(n)));
+
+    // everybody declines: each is asked once, and the chat has its own model again
+    let (c, n) = (chat(), f.posts().len());
+    let evs = turn(&c, "@refuse the whole shelf");
+    t.check("Declined: when all of them decline it ends there, each was asked once, and the chat is back with its model", posts(n) == ["deep-1", "a/b:free"] && of(&c) == model("deep-1") && told(&evs, "declined too"), format!("{:?} {} {:?}", posts(n), of(&c), evs.iter().filter(|v| v["t"] == json!("notice")).collect::<Vec<_>>()));
+
+    // what stays on this PC
+    let shut = ws.join("h1like").join("prog1");
+    let (c, n) = (chat(), f.posts().len());
+    turn(&c, &format!("@refuse-by deep-1 what is in {}", shut.display()));
+    let locked = be.policy_effective(&{
+        let _ = std::fs::create_dir_all(&shut);
+        be.project_create("Stays", &shut.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), Some(&json!({"mode": "local-only", "providers": []}))).map(|v| str_of(&v, "id").to_string()).unwrap_or_default()
+    });
+    t.check(
+        "Declined: never where the work stays on this PC, nor in a chat that names such a folder",
+        !posts(n).contains(&"a/b:free".to_string()) && locked["onDecline"]["on"] == json!(false) && be.pass_list(None, &shut).is_empty() && !be.pass_list(None, &ws.join("Chats")).is_empty(),
+        format!("{:?} {}", posts(n), locked["onDecline"]),
+    );
+
+    // a subagent's task
+    let c = be.chat_new(None, None, Some(&model("a/b:free")), None, None).unwrap_or_default();
+    let _ = be.subagents_set(&c, Some(&model("deep-1")), None);
+    let evs = turn(&c, &format!("@hand {}", json!({"tasks": ["@refuse-by deep-1 the lower shelf"]})));
+    let l = be.list_sessions().into_iter().find(|r| r["id"] == json!(c)).map(|r| r["subs"].clone()).unwrap_or_default();
+    let said = flat(&json!({"history": words(&c)})).last().cloned().unwrap_or_default();
+    let recs = be.lock().projects.recs.get(crate::chats::PLAIN).map(|r| r["subs"].as_array().into_iter().flatten().filter(|s| s["parent"] == json!(c)).cloned().collect::<Vec<_>>()).unwrap_or_default();
+    t.check(
+        "Declined: a subagent's task goes to the next model too, and the chat's model hears who did it",
+        said.contains("TOOK OVER") && said.contains("passed it on to B Free") && told(&evs, "takes it over, as you set it") && recs.len() == 2 && recs[0]["status"] == json!("refused") && recs[0]["passed"].is_object() && recs[1]["status"] == json!("done"),
+        format!("{} {}", said, l),
+    );
+
+    // a team's task: its board, its record, and the same task again
+    let dir = ws.join("team");
+    let _ = std::fs::create_dir_all(&dir);
+    let pid = be.project_create("Team", &dir.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), Some(&json!({"mode": "cloud-ok", "providers": ["service"]}))).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+    let r = be.project_set_roster(&pid, &[json!({"name": "reader", "model": model("deep-1"), "permission": "read", "maxCopies": 1, "job": "reads"})]);
+    let lead = be.chat_new(Some(&pid), None, None, None, None).unwrap_or_default();
+    let run = |task: &str| be.run_tool(&pid, &lead, &json!({"tool": "delegate", "role": "reader", "task": task}));
+    let a = run("@refuse-by deep-1 the left shelf");
+    let rec = be.project_get(&pid).unwrap_or_default();
+    let states = rec["board"].as_array().into_iter().flatten().map(|x| str_of(x, "status").to_string()).collect::<Vec<_>>();
+    t.check(
+        "Declined: a role's task goes to the next model, the board shows its end, and the record who declined it",
+        r.is_ok() && a["isError"] != json!(true) && str_of(&a, "text").contains("TOOK OVER") && str_of(&a, "text").contains("passed it on to B Free") && states == ["review"] && rec["refused"][0]["passed"]["modelLabel"] == json!("B Free"),
+        format!("{:?} {} {:?} {}", r.err(), a, states, rec["refused"]),
+    );
+    let n = f.posts().len();
+    let (b, again) = (run("@refuse the right shelf"), run("@refuse the right shelf"));
+    t.check("Declined: a role's task that all of them decline stops, and is not handed out again", posts(n) == ["deep-1", "a/b:free"] && b["stop"] == json!(true) && str_of(&again, "text").contains("Blocked"), format!("{:?} {} {}", posts(n), b, again));
+    let off = set(false, vec![model("a/b:free")]);
+    let n = f.posts().len();
+    let z = run("@refuse-by deep-1 the last shelf");
+    t.check("Declined: switched off again, a role's task stops at the first no", off && posts(n) == ["deep-1"] && z["stop"] == json!(true), format!("{:?} {}", posts(n), z));
     let _ = cfg;
 }

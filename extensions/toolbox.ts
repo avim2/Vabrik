@@ -3,7 +3,17 @@
 // what Vabrik says of them (OD_TOOLBOX), asks before each turn which of them fit what is in the folder and what the owner left
 // switched on, and hands every call over.
 // One is offered in the middle of a message too: a model that has just written a page could otherwise look at it only at the next one.
+// And Pi's own bash gets a place for a few words about the command, which stand in the chat while it runs ("Installing the packages",
+// android\src\doing.rs). They are a caption: a card shows the command itself, and no rule reads them.
+import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
+function askWhat() {
+  try {
+    const p: any = createBashToolDefinition(process.cwd()).parameters;
+    if (p?.properties?.command && !p.properties.what) p.properties.what = { type: "string", description: "What the command does, in at most five words, for example: Install the packages" };
+  } catch {}
+}
 export default function (pi: any) {
+  askWhat();
   let all: any[] = [];
   try { all = JSON.parse(process.env.OD_TOOLBOX ?? "[]"); } catch {}
   const ours = new Set(all.map((t) => t.name));

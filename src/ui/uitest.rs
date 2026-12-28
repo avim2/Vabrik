@@ -889,6 +889,8 @@ impl App {
                     ("role:1:perm:write", ""),
                     ("role:1:name", "coder"),
                     ("role:1:job", "writes code on its own branch"),
+                    ("!effort", ""),
+                    ("!kept", ""),
                     ("saveroster", ""),
                 ];
                 self.ut.as_mut().unwrap().steps = steps.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
@@ -902,6 +904,28 @@ impl App {
                     next!(58);
                     return;
                 };
+                // something else of the project is saved while the roles are still being written
+                let pid = self.ut.as_ref().unwrap().s2.clone();
+                if key == "!effort" {
+                    let p2 = pid.clone();
+                    self.pj.busy.insert(pid.clone());
+                    self.op(super::Op::Proj(super::projui::POp::Saved { pid, roles: None }), move |be| be.project_update(&p2, &json!({"thinking": "low"})));
+                    let ut = self.ut.as_mut().unwrap();
+                    (ut.frames, ut.t0) = (0, now);
+                    return;
+                }
+                if key == "!kept" {
+                    if self.pj.busy.contains(&pid) && el < 8.0 {
+                        self.ut.as_mut().unwrap().steps.push_front((key, text));
+                        return;
+                    }
+                    let n: Vec<String> = self.pj.drafts.get(&pid).into_iter().flatten().map(|r| str_of(r, "name").to_string()).collect();
+                    let ok = n == ["reader", "coder"] && self.pj.dirty.contains(&pid) && !self.pj.busy.contains(&pid);
+                    self.ut_check("UI: another effort for the architect leaves roles that are not saved yet where they are", ok, format!("{:?} {:?}", n, self.pj.note.get(&pid)));
+                    let ut = self.ut.as_mut().unwrap();
+                    (ut.frames, ut.t0) = (0, now);
+                    return;
+                }
                 if !self.ut_click(&key, PointerButton::Primary) {
                     // the widget may need a frame more (a new row); try again
                     if el > 5.0 {
@@ -1634,6 +1658,9 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 6 {
                     return;
                 }
+                // (another role's contract is being written at the same time)
+                let pid = self.ut.as_ref().unwrap().s2.clone();
+                self.pj.contract_drafts.insert((pid, "another".into()), ("not saved yet".into(), String::new()));
                 wait!(self.ut_click("contract:0:save", PointerButton::Primary), 5.0, "UI: Save contract button", END_STAGE);
                 next!();
             }
@@ -1647,6 +1674,8 @@ impl App {
                     return;
                 }
                 self.ut_check("UI: the owner edits a role's contract (report parts) and saves it", true, String::new());
+                let left: Vec<_> = self.pj.contract_drafts.drain().map(|(k, _)| k.1).collect();
+                self.ut_check("UI: ... and only that one: another that is being written stays", left == ["another"], format!("{:?}", left));
                 self.ut_shoot("board-contracts.png");
                 next!(FIX_STAGE);
             }
@@ -2325,6 +2354,36 @@ impl App {
                 }
                 self.ut_check("UI: the owner switches one of the tools off, and the others stay on", true, String::new());
                 self.ut_shoot("policies-tools.png");
+                scroll_to("policy:proj:onDecline:card", egui::Align::Center);
+                next!(916);
+            }
+            // what a model declines: off, then on with a menu for who takes it over, and off again
+            916 => {
+                if self.ut.as_ref().unwrap().frames < 30 {
+                    return;
+                }
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let off = self.be.policy_effective(&cpid)["onDecline"]["on"] == json!(false) && probe_rect("policy:proj:onDecline:0").is_none();
+                wait!(self.ut_click("policy:proj:onDecline", PointerButton::Primary), 5.0, "UI: the switch for declined tasks", END_STAGE);
+                self.ut_check("UI: declined tasks go to nobody until the owner says so", off, String::new());
+                next!(917);
+            }
+            917 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let on = self.be.policy_effective(&cpid)["onDecline"]["on"] == json!(true);
+                wait!(on && probe_rect("policy:proj:onDecline:0").is_some(), 10.0, "UI: switched on, a menu asks who takes a declined task over", END_STAGE);
+                if self.ut.as_ref().unwrap().frames < 40 {
+                    return;
+                }
+                let (card, menu) = (probe_rect("policy:proj:onDecline:card").unwrap_or(egui::Rect::NOTHING), probe_rect("policy:proj:onDecline:0").unwrap());
+                self.ut_check("UI: switched on, a menu asks who takes a declined task over", card.contains_rect(menu) && probe_rect("policy:proj:onDecline:1").is_none(), format!("{:?} {:?}", card, menu));
+                self.ut_shoot("policies-declined.png");
+                wait!(self.ut_click("policy:proj:onDecline", PointerButton::Primary), 5.0, "UI: the switch for declined tasks, off again", END_STAGE);
+                next!(918);
+            }
+            918 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                wait!(self.be.policy_effective(&cpid)["onDecline"]["on"] == json!(false), 10.0, "UI: declined tasks: off again", END_STAGE);
                 scroll_to("policy:proj:gitCommit:card", egui::Align::Center);
                 next!(902);
             }

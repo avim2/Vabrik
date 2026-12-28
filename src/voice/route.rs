@@ -30,6 +30,8 @@ pub struct Router {
     in_reply: bool,
     idx: usize,
     announced: HashMap<String, u64>,
+    /// the voice may answer a card, so what is said about one ends with how
+    pub cards: bool,
     /// cards waiting for the owner in the voice's session or its sub-agents
     pub waiting: HashSet<String>,
 }
@@ -63,7 +65,7 @@ impl Router {
                         Some(r) => format!("the {}", r),
                         None => "the agent".to_string(),
                     };
-                    out.push(Say::Card { id: n, text: format!("A card is waiting: {} wants to {}.", who, card_action(ev)) });
+                    out.push(Say::Card { id: n, text: format!("A card is waiting: {} wants to {}.{}", who, card_action(ev), if self.cards { super::cards::ending(ev) } else { "" }) });
                 }
             }
             "approval_done" => {
@@ -132,7 +134,8 @@ pub fn card_action(ev: &Value) -> String {
         "bash" | "powershell" | "shell" => {
             let c = str_of(input, "command");
             let words: Vec<&str> = c.split_whitespace().take(6).collect();
-            if words.is_empty() { "run a command".into() } else { format!("run {}", words.join(" ")) }
+            let more = if c.split_whitespace().nth(6).is_some() { ", and more" } else { "" };
+            if words.is_empty() { "run a command".into() } else { format!("run {}{}", words.join(" "), more) }
         }
         "write" => format!("write {}", file("path")),
         "edit" => format!("edit {}", file("path")),

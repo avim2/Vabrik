@@ -138,6 +138,7 @@ pub const ALL: &[Cmd] = &[
     c("look", &["theme", "colours", "colors"], "", "Colours, light or dark, size", There, false),
     c("phone", &["pcs"], "", "Your PCs and your phone", There, false),
     c("updates", &[], "", "Updates and new models", There, false),
+    c("news", &["changelog", "whatsnew"], "", "What's new in this version", There, false),
     c("bring", &["import"], "", "Bring chats over from another program", There, false),
     c("max", &["heavy"], "", "Restart the PC with almost nothing beside Vabrik, or go back", There, false),
     c("login", &["setup", "doctor"], "", "Set up this PC and the accounts", There, false),
@@ -403,7 +404,7 @@ impl Shared {
         let row = self.chat_row(id).filter(|r| r["research"] != json!(true)).ok_or("This chat cannot be copied.")?;
         let l = crate::chats::lines(Path::new(str_of(&row, "file")));
         // (a tool that still runs has no result: the copy ends before that answer)
-        let mut keep: Vec<&Value> = l.iter().filter(|o| !matches!(str_of(o, "type"), "session" | "claude_started" | "codex_thread" | "made_room")).collect();
+        let mut keep: Vec<&Value> = l.iter().filter(|o| !matches!(str_of(o, "type"), "session" | "claude_started" | "codex_thread" | "devin_thread" | "made_room")).collect();
         if let Some(i) = keep.iter().rposition(|o| o["type"] == json!("message") && o["message"]["role"] == json!("assistant")) {
             let asked: Vec<&Value> = keep[i]["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == json!("toolCall")).map(|b| &b["id"]).collect();
             if asked.iter().any(|a| !keep[i..].iter().any(|o| o["message"]["toolCallId"] == **a)) {
@@ -464,7 +465,7 @@ impl Shared {
                             "text" => said.push_str(&format!("\n{}\n", str_of(b, "text").trim())),
                             "toolCall" => {
                                 let n = str_of(b, "name");
-                                let d = vabrik_phone::steps::Did { tool: n.into(), on: vabrik_phone::steps::on(n, &b["arguments"]), failed: false };
+                                let d = vabrik_phone::steps::Did::of(n, &b["arguments"]);
                                 said.push_str(&format!("\n- {}\n", vabrik_phone::steps::one(&d)));
                             }
                             _ => {}
@@ -488,7 +489,11 @@ impl Shared {
     pub(crate) fn chat_usage(&self, id: &str) -> Result<String, String> {
         let row = self.chat_row(id).ok_or("This chat has nothing in it yet.")?;
         let (mut n, mut read_, mut again, mut wrote, mut cost, mut paid, mut away) = (0u64, 0u64, 0u64, 0u64, 0.0, 0.0, false);
-        for m in crate::chats::file_msgs(Path::new(str_of(&row, "file"))).iter().filter(|m| m["role"] == json!("assistant") && m["usage"].is_object()) {
+        let f = std::path::PathBuf::from(str_of(&row, "file"));
+        // (Codex and Devin count a whole turn, not each answer in it: those are lines of their own, and their answers say 0)
+        let whole = |v: &Value| ["codex", "devin"].contains(&str_of(v, "provider"));
+        let turns = crate::chats::turn_usages(&f).into_iter().filter(|t| whole(t));
+        for m in crate::chats::file_msgs(&f).into_iter().filter(|m| m["role"] == json!("assistant") && m["usage"].is_object() && !whole(m)).chain(turns) {
             let u = |k: &str| m["usage"][k].as_u64().unwrap_or(0);
             n += 1;
             read_ += u("input") + u("cacheRead") + u("cacheWrite");
@@ -497,7 +502,7 @@ impl Shared {
             let usd = m["usage"]["cost"]["total"].as_f64().unwrap_or(0.0);
             // (a paid service sends a bill; the others are a subscription)
             *(if m["provider"] == json!(crate::service::PROVIDER) { &mut paid } else { &mut cost }) += usd;
-            away |= crate::projects::is_cloud_provider(str_of(m, "provider"));
+            away |= crate::projects::is_cloud_provider(str_of(&m, "provider"));
         }
         if n == 0 {
             return Ok("This chat has used nothing yet.".into());

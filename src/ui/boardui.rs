@@ -82,7 +82,9 @@ impl App {
                     }
                     "note" => self.pj.board_note.clear(),
                     "contract" => {
-                        self.pj.contract_drafts.retain(|(p2, _), _| *p2 != pid);
+                        if let Some((k, was)) = self.pj.contract_sent.take() {
+                            self.pj.contract_drafts.retain(|k2, d| *k2 != k || *d != was);
+                        }
                     }
                     _ => {}
                 }
@@ -681,6 +683,7 @@ impl App {
                         let (p2, n2, d2) = (pid.clone(), name.clone(), done.clone());
                         let pv: Vec<String> = parts.split('|').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
                         self.pj.busy.insert(pid.clone());
+                        self.pj.contract_sent = Some((key.clone(), (done.clone(), parts.clone())));
                         self.op(Op::Proj(POp::Board { pid: pid.clone(), what: "contract" }), move |be| be.project_contract_set(&p2, &n2, &d2, &pv));
                     }
                     if button(ui, true, "Fill defaults").on_hover_text("The defaults for this kind of role (code roles: real build, listed in the build, nothing commented out, everything wired)").clicked() {

@@ -6,7 +6,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 ## What it must do well
 
 1. **Many models, one project.** The owner picks a model per role: a strong one as architect at the helm, others as coder,
-   reader, judge. Local models (llama.cpp), Claude, Gemini and Codex work side by side.
+   reader, judge. Local models (llama.cpp), Claude, Gemini, Codex and Devin work side by side.
 2. **Agents that can be left alone.** Work goes on for hours, survives a closed window or a sleeping PC, and says clearly
    what is done, what failed and what waits for the owner.
 3. **The owner stays in charge.** They see what every agent did and what was sent to a cloud, and they decide what is
@@ -33,13 +33,16 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
    it, two sounds side by side, and, with a small model the owner can add in the Voice window, what kinds of sound are in it. What a model works out
    and can back up it writes down, by itself; from then on every model is told when something sounds like it, and how sure that is (`src/learned.rs`).
 7. **From anywhere.** Phones and other PCs control the same desk; the PC holds the only copy, so there is nothing to merge.
-   A terminal does too: `vabrik ask "..."` asks any of the models in the folder one stands in, with or without the window open, and gives back the answer
-   alone, for scripts (`cli/`, `src/ask.rs`). It is switched on in Setup.
+   So does a terminal (`cli/`, `src/termdesk.rs`). `vabrik` there is the whole of it: the chat is home, and the team, the board, finished work,
+   what waits for the owner, the times and the settings are pages beside it. It is a view of the running Vabrik, never a second one: what begins there
+   is in the window and on the phone too, and goes on when the terminal is closed. `vabrik ask "..."` asks one question and gives back the answer alone,
+   for scripts; `vabrik cards`, `yes`, `no`, `team` and `board` do one thing each. With or without the window open. It is switched on in Setup.
 8. **Simple enough to need no explanation.** A new chat is one sentence and Enter. How it answers is in one button under the text, what
    can go along behind `+`, everything needed less often one press behind "More". What a model did is one line until it is opened.
    Who wants more is shown around: a tutorial in the window itself (`src/ui/tour.rs`; what it shows and says is in `src/ui/toursteps.rs`) lights up one thing
    after another on every page, and sets up a practice project whose team is played by a practice model (`src/practice.rs`): prepared answers, no cost, nothing
    leaves the PC. A new page needs a step there (a test), a new function a line in its `NEWS`, which is shown once after the update.
+   Every version begins with its own part of `CHANGELOG.md` (a unit test compares it with the version in `Cargo.toml`).
 
 ## Decisions already made (do not reopen without the owner)
 
@@ -51,20 +54,28 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - The window takes little of the graphics card: drawn through DirectX 12, since Vulkan kept 15 MB for every new size of the window, with memory in small blocks (`lean` in `src/ui/again.rs`), at most 12 MB of pictures that are out of sight (`SPARE` in `look.rs`). When the card is full all the same, the window opens again by itself with its chat (`again.rs`)
 - What is not used takes no room. The speech programs for the graphics card are packed in the program (`src/voice/speech-pack.hpp`: 53 MB become 6); what understands speech and the small voice come into memory when somebody speaks or an answer is read, and leave after 15 minutes without either (`src/voice/engine.rs`; hands-free keeps the first); Git's files that are the same under several names come once (`names_again` in `src/install.rs`); AMD's libraries go only onto a PC with an RX 7000 card (`for_amd`)
 - Cloud models through the makers' own programs and the owner's sign-ins, not API keys
-- A paid service can be added with a key of one's own (`src/service.rs`): DeepSeek first in the list, OpenRouter and others, or any address that takes requests in OpenAI's or Anthropic's form. Prices are shown before there is a key, there is always a limit for the month, and it is never suggested or used by itself
+- A paid service can be added with a key of one's own (`src/service.rs`): DeepSeek first in the list, OpenRouter and others, or any address that takes requests in OpenAI's or Anthropic's form. Prices are shown before there is a key, there is always a limit for the month, and it is never suggested or used by itself. DeepSeek stands with the accounts on the Setup page and in the model menu, where a press leads to its key; the others are behind "Add a service"
 - A chat's model can have subagents on any other model, chosen per chat in the model menu or with `/subagents` (`src/subagents.rs`); no project and no roles are needed. It hands out briefs, up to four of a company's model work at once, and their reports come back to it
 - One small model is packed with the setup file: LFM3 1.7B, with llama.cpp for the processor. It comes once; who takes it away does not get it back with an update. Any other model goes before it
 - The setup has a button for the folder, beside its path. An empty folder is taken as it is; in one that is in use Vabrik gets a folder of its own
 - Who has Vabrik already needs only a small file (`Vabrik-update.exe`, 57 MB in place of 1.65 GB): it renews the program and nothing else, and says so where the copy is too old for it
 - Vabrik renews itself from its releases on GitHub (`src/renew.rs`): it looks once a day, fetches the small file, and puts it in at the next start or with "Restart now". A version that does not start is taken back
+- What is new comes up once after an update, by itself and before the tutorial says anything (`src/whatsnew.rs`, `src/ui/newsui.rs`). It is `CHANGELOG.md`, built in; it stays under Updates, behind `/news`, and on the phone's and the terminal's Updates page
 - A PC without the makers' programs gets them through the same "Sign in" button; the setup page offers Claude, Gemini and Codex as an option, never as a must
 - A phone can do what the window can with chats, a team, finished work, the board, plans and research, each through the window's own function and its checks, and it has the settings: colours, models and model mode, updates, voice, research, what models may do, and a project's own. Sign-ins, keys, pairing, boundaries and every file that no chat handed over stay on the PC
 - Every device wears one palette; it is chosen on any of them
 - A file that a model made for the owner is a card under its answer: opened on the PC, and saved, opened or shared on the phone (an app file: shown in its folder, to install it from there). The same for the files of a message
-- How much a chat asks is chosen beside its model, on the PC and on the phone. Manual asks for everything and is where every chat starts. Edits lets it change files in its folder. Auto does the everyday work there, git, packages and downloads included, and asks before it sends or publishes something, deletes work, touches other folders or changes Windows; the card says why. Auto+ never asks and takes two presses (SECURITY.md, rule 5)
+- How much a chat asks is chosen beside its model, on the PC and on the phone. Manual asks for everything and is where every chat starts. Edits lets it change files in its folder. Auto does the everyday work there, git, packages and downloads included, and asks before it sends or publishes something, deletes work, touches other folders or changes Windows; the card says why. Auto+ never asks, also not for git in a project, and takes two presses (SECURITY.md, rule 5)
 - A message can be sent while a model works. It stands above the box and goes when the model is done, the first one first. It can go at once, come back into the box, or be taken away, on the PC and on the phone. Stop leaves it there. A message is never accepted and then out of sight
 - The phone app and Vabrik fit each other. When the app is older, its first page says so and the PC hands it the right one; when Vabrik is older, the app says that. My PCs shows which version a phone has
+- A line of work says what a command does, in five words or fewer: "Installed the packages", not "Ran a command". The model says it with the command; without that it is worked out from the command (`doing.rs`). The command itself is one press away and stands on every card
+- A change to Vabrik's own files is the owner's to allow. Its card says that Vabrik may become unstable and that the next update undoes it; after an update the page says what has to be made again and where the copies are
+- Devin works here like Claude, Gemini and Codex (`src/devin.rs`): through its own program, on the sign-in the owner made there, with Vabrik's tools and cards in place of its own. The menus hold its maker's models; any other of the account is ticked on the Setup page, with what it costs the plan in Devin's own words
+- In a terminal Vabrik is a full program of its own, as good to use as the makers' own ones, and its manager's side is there as pages, one Tab away from the chat
+- What a model declines can go to the next model of a list the owner made. Off at first; always in sight who declined and who took it over (SECURITY.md, rule 3)
+- A paid service's list of models is shown whole. Vabrik's own search for new models leaves builds out that are made to refuse nothing, and says so
 - Every chat can show a page (a report, a chart, a small tool), with or without a project; a card in the chat opens it, on the PC and on the phone
+- A spoken yes or no can answer a card, at the PC and on the phone, once the owner switched that on (SECURITY.md, rule 14)
 - The owner can speak to a chat on the phone and hear its answer there. The PC writes down what was said and makes the voice; the words go into the box or straight out. An answer is read when its question was spoken, or at a tap
 - Model mode is a switch in the list of models, on the PC and on the phone. It says what it would stop first
 - No Vabrik account; settings move in one readable file. no server to run or trust

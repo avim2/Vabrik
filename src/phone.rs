@@ -77,7 +77,7 @@ const QUEUE: usize = 1024;
 
 /// the session a device follows, and the last event of it that the transcript it loaded holds already ("seq", chats.rs)
 #[derive(Default)]
-struct Follow {
+pub(crate) struct Follow {
     m: Mutex<Option<(String, u64)>>,
     /// held while a transcript is read and sent, and while an event is: no event overtakes the transcript that lacks it, and
     /// none comes after one that has it
@@ -90,16 +90,18 @@ impl Follow {
     fn set(&self, v: Option<(String, u64)>) -> Option<(String, u64)> {
         std::mem::replace(&mut *self.m.lock().unwrap_or_else(|e| e.into_inner()), v)
     }
-    fn order(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn order(&self) -> std::sync::MutexGuard<'_, ()> {
         self.order.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-type Watch = Arc<Follow>;
+pub(crate) type Watch = Arc<Follow>;
+/// cuts a connection
+type Cut = Arc<dyn Fn() + Send + Sync>;
 struct ConnRec {
     cid: u64,
     peer: String,
     tx: SyncSender<Value>,
-    link: Link,
+    link: Cut,
     watch: Watch,
 }
 #[derive(Default)]
@@ -146,8 +148,8 @@ impl PhoneHub {
             true
         });
         // links are closed without the hub's lock: every event in the app passes through it
-        for l in late {
-            l.close();
+        for cut in late {
+            cut();
         }
     }
     /// the device was told of the answer to this message, or will be through Google: nothing more about it
@@ -160,14 +162,14 @@ impl PhoneHub {
     pub fn connected(&self, peer: &str) -> usize {
         self.g().conns.iter().filter(|c| c.peer == peer).count()
     }
-    fn add(&self, peer: &str, tx: SyncSender<Value>, link: &Link, watch: &Watch) -> u64 {
+    pub(crate) fn add(&self, peer: &str, tx: SyncSender<Value>, link: Cut, watch: &Watch) -> u64 {
         let mut g = self.g();
         g.next += 1;
         let cid = g.next;
-        g.conns.push(ConnRec { cid, peer: peer.into(), tx, link: link.clone(), watch: watch.clone() });
+        g.conns.push(ConnRec { cid, peer: peer.into(), tx, link, watch: watch.clone() });
         cid
     }
-    fn drop_conn(&self, cid: u64) {
+    pub(crate) fn drop_conn(&self, cid: u64) {
         self.g().conns.retain(|c| c.cid != cid);
     }
     /// a removed phone's open links are cut at once
@@ -179,8 +181,8 @@ impl PhoneHub {
             }
             c.peer != peer
         });
-        for l in &gone {
-            l.close();
+        for cut in &gone {
+            cut();
         }
         gone.len()
     }
@@ -237,6 +239,10 @@ impl Shared {
             None => !self.forced_local(Path::new(str_of(rec, "folder"))),
         }
     }
+    /// may the one who asks see it? This PC's own terminal is no other device
+    pub(crate) fn phone_sees(&self, rec: &Value) -> bool {
+        crate::termdesk::here() || self.phone_show_of(rec)
+    }
     fn phone_can(&self) -> Vec<&'static str> {
         #[allow(unused_mut)]
         let mut l = CAN.to_vec();
@@ -258,7 +264,7 @@ impl Shared {
     pub(crate) fn phone_pid_visible(&self, pid: &str) -> bool {
         // (the record that chats without a project share is no project: nothing can be asked of it by its id)
         let rec = self.lock().projects.recs.get(pid).filter(|_| pid != crate::chats::PLAIN).cloned();
-        rec.map(|r| self.phone_show_of(&r)).unwrap_or(false)
+        rec.map(|r| self.phone_sees(&r)).unwrap_or(false)
     }
     /// which project a session belongs to (a live child's kind, else the project's session list), and its folder
     pub(crate) fn phone_sid_place(&self, sid: &str) -> (Option<String>, String) {
@@ -282,7 +288,7 @@ impl Shared {
     pub(crate) fn phone_sid_visible(&self, sid: &str) -> bool {
         match self.phone_sid_place(sid) {
             (Some(pid), _) => self.phone_pid_visible(&pid),
-            (None, cwd) => !cwd.is_empty() && !self.forced_local(Path::new(&cwd)),
+            (None, cwd) => !cwd.is_empty() && (crate::termdesk::here() || !self.forced_local(Path::new(&cwd))),
         }
     }
 
@@ -304,11 +310,19 @@ impl Shared {
     }
 
     // ---------------------------------------------------------------- log
-    fn phone_who(&self, fp: &str) -> String {
+    pub(crate) fn phone_who(&self, fp: &str) -> String {
+        if crate::termdesk::here() {
+            return "owner (this PC's terminal)".into();
+        }
         let pc = self.phone_peers().iter().any(|p| p["fp"] == json!(fp) && p["form"] == json!("pc"));
         format!("owner ({} {})", if pc { "PC" } else { "phone" }, fp)
     }
     pub(crate) fn phone_log(&self, fp: &str, op: &str, ok: bool, text: String) {
+        // (that record is of what other devices did, and they can read it: what is done at this PC, perhaps in a project they do not see,
+        // is none of it)
+        if crate::termdesk::here() {
+            return;
+        }
         let who = self.phone_who(fp);
         let e = json!({"at": now_ms(), "by": who, "op": op, "ok": ok, "text": text});
         let f = self.cfg.state_dir.join("nodes").join("phone-log.jsonl");
@@ -372,7 +386,8 @@ impl Shared {
         let (tx, rx) = sync_channel::<Value>(QUEUE);
         let watch: Watch = Default::default();
         // on the list of open links first, then looked up: a Remove in between finds the link, or this finds it removed
-        let cid = self.phones.add(&pid_, tx, &link, &watch);
+        let l = link.clone();
+        let cid = self.phones.add(&pid_, tx, Arc::new(move || l.close()), &watch);
         let Some(peer) = self.peer_by_key(&pk, true) else {
             self.phones.drop_conn(cid);
             let _ = link.send(&json!({"ok": false, "error": "this phone is not paired with this PC (or it was removed): pair again with a code"}), &[]);
@@ -391,93 +406,7 @@ impl Shared {
         self.node_log("phone", format!("{} connected from {}", self.phone_who(&fp), from));
         // pushes: cards, the session it follows, list changes (coalesced), new escalations
         let (me2, l2, w2, peer2) = (self.clone(), link.clone(), watch.clone(), pid_.clone());
-        let pushes = std::thread::Builder::new().spawn(move || {
-            let mut dirty = false;
-            let mut last = 0u64;
-            // may the followed session still be shown? asked again every second and whenever a project changed
-            let mut may: Option<(String, u64, bool, bool)> = None;
-            let mut known: HashSet<String> = me2.phone_open_escalations().into_iter().map(|e| str_of(&e, "id").to_string()).collect();
-            loop {
-                let v = match rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(v) => Some(v),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(_) => break,
-                };
-                let mut out: Vec<Value> = vec![];
-                let _order = w2.order();
-                if let Some(v) = v {
-                    let t = str_of(&v, "t");
-                    let sid = str_of(&v, "sid").to_string();
-                    if matches!(t, "sessions" | "projects" | "notice" | "approval_done") {
-                        dirty = true;
-                    }
-                    if t == "look" {
-                        out.push(json!({"ev": "look", "look": v["look"]}));
-                    }
-                    if t == "answered" {
-                        out.extend(me2.phone_answered(&sid, v["aborted"] == json!(true)).map(|mut e| {
-                            e["id"] = v["id"].clone();
-                            e
-                        }));
-                    }
-                    if t == "approval_done" {
-                        // (with a number when the phone was told of the card through Google: it says "told" to it, or it goes that way too)
-                        let mut e = json!({"ev": "card_done", "reqId": v["reqId"]});
-                        if let Some(id) = me2.notices.done_id(&peer2, &format!("card:{}", str_of(&v, "reqId"))) {
-                            e["id"] = json!(id);
-                        }
-                        out.push(e);
-                    }
-                    if t == "push" {
-                        out.push(json!({"ev": "push", "push": v["push"]}));
-                    }
-                    if t == "approval" {
-                        let id = me2.notices.id_of(&format!("card:{}", str_of(&v, "reqId")));
-                        if me2.phone_sid_visible(&sid) {
-                            out.push(json!({"ev": "card", "id": id, "card": me2.phone_card(&sid, &v)}));
-                        } else {
-                            out.push(json!({"ev": "hidden_card", "id": id}));
-                        }
-                    }
-                    if t == "projects" {
-                        may = None;
-                    }
-                    // (what the transcript it loaded meanwhile holds already is left out)
-                    let w = w2.now().filter(|f| f.0 == sid && !sid.is_empty() && v["seq"].as_u64().is_none_or(|n| n > f.1));
-                    if w.is_some() && (TX_EVENTS.contains(&t) || t == "approval") {
-                        if may.as_ref().is_none_or(|m| m.0 != sid || now_ms() >= m.1 + 1000) {
-                            let ok = me2.phone_sid_visible(&sid);
-                            may = Some((sid.clone(), now_ms(), ok, ok && me2.phone_sid_locked(&sid)));
-                        }
-                        if may.as_ref().is_some_and(|m| m.2) {
-                            let mut e = if t == "approval" { cap_strings(&v, TEXT_CAP) } else { v };
-                            if may.as_ref().is_some_and(|m| m.3) {
-                                for_app_locked(&mut e);
-                            }
-                            out.push(json!({"ev": "tx", "e": e}));
-                        } else {
-                            unwatch(&w2, &sid);
-                        }
-                    }
-                }
-                if dirty && now_ms().saturating_sub(last) >= 600 {
-                    dirty = false;
-                    last = now_ms();
-                    out.push(json!({"ev": "sessions"}));
-                    for e in me2.phone_open_escalations() {
-                        let id = str_of(&e, "id").to_string();
-                        if known.insert(id.clone()) {
-                            out.push(json!({"ev": "escalation", "id": me2.notices.id_of(&format!("esc:{}", id)), "escalation": e}));
-                        }
-                    }
-                }
-                for o in out {
-                    if l2.send(&o, &[]).is_err() {
-                        return;
-                    }
-                }
-            }
-        });
+        let pushes = std::thread::Builder::new().spawn(move || me2.phone_pushes(rx, &w2, &peer2, |v| v.is_none_or(|v| l2.send(v, &[]).is_ok())));
         if pushes.is_err() {
             link.close();
         }
@@ -512,8 +441,103 @@ impl Shared {
         self.node_log("phone", format!("{} disconnected", self.phone_who(&fp)));
     }
 
+    /// what one device or terminal is told as it happens, until it is gone (`send` says so). None: a moment in which nothing happened
+    pub(crate) fn phone_pushes(self: &Arc<Self>, rx: std::sync::mpsc::Receiver<Value>, w2: &Watch, peer2: &str, mut send: impl FnMut(Option<&Value>) -> bool) {
+        let me2 = self;
+        {
+            let mut dirty = false;
+            let mut last = 0u64;
+            // may the followed session still be shown? asked again every second and whenever a project changed
+            let mut may: Option<(String, u64, bool, bool)> = None;
+            let mut known: HashSet<String> = me2.phone_open_escalations().into_iter().map(|e| str_of(&e, "id").to_string()).collect();
+            loop {
+                let v = match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(v) => Some(v),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(_) => break,
+                };
+                if v.is_none() && !send(None) {
+                    return;
+                }
+                let mut out: Vec<Value> = vec![];
+                let _order = w2.order();
+                if let Some(v) = v {
+                    let t = str_of(&v, "t");
+                    let sid = str_of(&v, "sid").to_string();
+                    if matches!(t, "sessions" | "projects" | "notice" | "approval_done") {
+                        dirty = true;
+                    }
+                    if t == "look" {
+                        out.push(json!({"ev": "look", "look": v["look"]}));
+                    }
+                    if t == "answered" {
+                        out.extend(me2.phone_answered(&sid, v["aborted"] == json!(true)).map(|mut e| {
+                            e["id"] = v["id"].clone();
+                            e
+                        }));
+                    }
+                    if t == "approval_done" {
+                        // (with a number when the phone was told of the card through Google: it says "told" to it, or it goes that way too)
+                        let mut e = json!({"ev": "card_done", "reqId": v["reqId"]});
+                        if let Some(id) = me2.notices.done_id(peer2, &format!("card:{}", str_of(&v, "reqId"))) {
+                            e["id"] = json!(id);
+                        }
+                        out.push(e);
+                    }
+                    if t == "push" {
+                        out.push(json!({"ev": "push", "push": v["push"]}));
+                    }
+                    if t == "approval" {
+                        let id = me2.notices.id_of(&format!("card:{}", str_of(&v, "reqId")));
+                        if me2.phone_sid_visible(&sid) {
+                            out.push(json!({"ev": "card", "id": id, "card": me2.phone_card(&sid, &v)}));
+                        } else {
+                            out.push(json!({"ev": "hidden_card", "id": id}));
+                        }
+                    }
+                    if t == "projects" {
+                        may = None;
+                    }
+                    // (what the transcript it loaded meanwhile holds already is left out)
+                    let w = w2.now().filter(|f| f.0 == sid && !sid.is_empty() && v["seq"].as_u64().is_none_or(|n| n > f.1));
+                    if w.is_some() && (TX_EVENTS.contains(&t) || t == "approval") {
+                        if may.as_ref().is_none_or(|m| m.0 != sid || now_ms() >= m.1 + 1000) {
+                            let ok = me2.phone_sid_visible(&sid);
+                            may = Some((sid.clone(), now_ms(), ok, ok && me2.phone_sid_locked(&sid)));
+                        }
+                        if may.as_ref().is_some_and(|m| m.2) {
+                            let mut e = if t == "approval" { cap_strings(&v, TEXT_CAP) } else { v };
+                            if may.as_ref().is_some_and(|m| m.3) {
+                                for_app_locked(&mut e);
+                            }
+                            out.push(json!({"ev": "tx", "e": e}));
+                        } else {
+                            unwatch(w2, &sid);
+                        }
+                    }
+                }
+                if dirty && now_ms().saturating_sub(last) >= 600 {
+                    dirty = false;
+                    last = now_ms();
+                    out.push(json!({"ev": "sessions"}));
+                    for e in me2.phone_open_escalations() {
+                        let id = str_of(&e, "id").to_string();
+                        if known.insert(id.clone()) {
+                            out.push(json!({"ev": "escalation", "id": me2.notices.id_of(&format!("esc:{}", id)), "escalation": e}));
+                        }
+                    }
+                }
+                for o in out {
+                    if !send(Some(&o)) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     /// one request from the phone, checked against the phone's permission set
-    fn phone_handle(self: &Arc<Self>, who: &Who, op: &str, req: &Value, bytes: &[u8], watch: &Watch) -> Result<Value, String> {
+    pub(crate) fn phone_handle(self: &Arc<Self>, who: &Who, op: &str, req: &Value, bytes: &[u8], watch: &Watch) -> Result<Value, String> {
         let fp = who.fp;
         if !PHONE_OPS.contains(&op) {
             let e = format!("\"{}\" is not allowed from the phone (it can read your projects, answer cards and escalations, chat, send files of its own along, start or stop runs, and change settings; the PC's files, keys, sign-ins, boundaries and pairing stay on the PC)", one_line(op, 40));
@@ -843,7 +867,7 @@ impl Shared {
         let mut list = vec![];
         let mut hidden = 0;
         for p in self.projects_list() {
-            if !self.phone_show_of(&p) {
+            if !self.phone_sees(&p) {
                 hidden += 1;
                 continue;
             }
@@ -863,7 +887,7 @@ impl Shared {
         json!({"list": list, "hidden": hidden, "plainSessions": plain})
     }
     fn phone_sessions(&self, pid: Option<&str>, archived: bool) -> Vec<Value> {
-        let vis: HashMap<String, bool> = self.projects_list().iter().map(|p| (str_of(p, "id").to_string(), self.phone_show_of(p))).collect();
+        let vis: HashMap<String, bool> = self.projects_list().iter().map(|p| (str_of(p, "id").to_string(), self.phone_sees(p))).collect();
         // (those the owner keeps at the top come first, as in the window)
         let mut l = self.list_sessions();
         l.sort_by_key(|s| s["pinned"] != json!(true));
@@ -872,13 +896,15 @@ impl Shared {
             .filter(|s| (s["archived"] == json!(true)) == archived && s["kind"] != json!("chain"))
             .filter(|s| match s["project"].as_str() {
                 Some(p) => vis.get(p).copied().unwrap_or(false) && pid.map(|x| x == p).unwrap_or(true),
-                None => pid.is_none() && !self.forced_local(Path::new(str_of(s, "cwd"))),
+                None => pid.is_none() && (crate::termdesk::here() || !self.forced_local(Path::new(str_of(s, "cwd")))),
             })
             .take(200)
             .map(|s| {
                 let helpers = crate::subagents::chosen(&chats[str_of(&s, "id")]).map(|c| { let (p, id) = crate::projects::mref_of(&c["model"]); self.chat_label(&p, &id) });
-                let subs: Vec<Value> = s["subs"].as_array().map(|a| a.iter().map(|x| json!({"id": x["id"], "role": x["role"], "status": x["status"], "model": self.name_of(&x["model"], &x["modelLabel"]), "sid": x["sid"]})).collect()).unwrap_or_default();
-                json!({"id": s["id"], "title": s["title"], "status": s["status"], "updated": s["updated"], "project": s["project"], "projectName": s["projectName"],
+                let subs: Vec<Value> = s["subs"].as_array().map(|a| a.iter().map(|x| json!({"id": x["id"], "role": x["role"], "status": x["status"], "model": self.name_of(&x["model"], &x["modelLabel"]), "sid": x["sid"], "since": x["started"], "task": x["task"]})).collect()).unwrap_or_default();
+                // (where a chat works is a place on this PC: only its own terminal hears it)
+                let cwd = if crate::termdesk::here() { s["cwd"].clone() } else { Value::Null };
+                json!({"id": s["id"], "title": s["title"], "status": s["status"], "updated": s["updated"], "project": s["project"], "projectName": s["projectName"], "cwd": cwd,
                     "model": s["model"]["label"], "last": s["last"], "research": s["research"], "archived": s["archived"] == json!(true), "pinned": s["pinned"] == json!(true), "folder": s["folder"], "live": s["live"], "run": s["run"], "unread": s["unread"], "subs": subs, "subagents": helpers})
             })
             .collect()
@@ -907,8 +933,10 @@ impl Shared {
             (pname, role)
         };
         let p = json!({"tool": v["tool"], "input": v["input"]});
-        json!({"sid": sid, "reqId": v["reqId"], "tool": v["tool"], "what": crate::rules::card_what(&p), "input": cap_strings(&v["input"], 2000), "cwd": v["cwd"],
-            "warn": v["warn"], "always": v["always"], "never": v["never"], "why": v["why"], "node": v["node"], "project": pid, "projectName": pname, "role": role, "secrets": str_of(v, "reqId").starts_with("sec-"), "at": now_ms()})
+        // (this PC's own terminal can show all of it)
+        let most = if crate::termdesk::here() { 200_000 } else { 2000 };
+        json!({"sid": sid, "reqId": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&p), "input": cap_strings(&v["input"], most), "cwd": v["cwd"],
+            "warn": v["warn"], "always": v["always"], "never": v["never"], "why": v["why"], "own": v["own"], "node": v["node"], "project": pid, "projectName": pname, "role": role, "secrets": str_of(v, "reqId").starts_with("sec-"), "at": now_ms()})
     }
     /// the "needs you" list: open cards and open escalations of the projects shown on the phone, and how many are hidden
     fn phone_needs(&self) -> Value {
@@ -925,14 +953,14 @@ impl Shared {
                 hidden += 1;
                 continue;
             }
-            let mut ev = json!({"reqId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "node": p["node"]});
+            let mut ev = json!({"reqId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "own": p["own"], "node": p["node"]});
             ev["sid"] = json!(sid);
             cards.push(self.phone_card(&sid, &ev));
         }
         let mut escalations = self.phone_open_escalations();
         let hidden_esc = {
             let c = self.lock();
-            c.projects.recs.values().filter(|r| !self.phone_show_of(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null()).count()).unwrap_or(0)).sum::<usize>()
+            c.projects.recs.values().filter(|r| !self.phone_sees(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null()).count()).unwrap_or(0)).sum::<usize>()
         };
         escalations.truncate(100);
         json!({"cards": cards, "escalations": escalations, "hidden": hidden + hidden_esc})
@@ -941,7 +969,7 @@ impl Shared {
         let recs: Vec<Value> = self.lock().projects.recs.values().cloned().collect();
         let mut out = vec![];
         for r in recs {
-            if !self.phone_show_of(&r) {
+            if !self.phone_sees(&r) {
                 continue;
             }
             for e in r["escalations"].as_array().cloned().unwrap_or_default() {

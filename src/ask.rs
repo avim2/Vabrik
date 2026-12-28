@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// so many connections at once; a request is at most so long
-const MOST: usize = 16;
+const MOST: usize = 48;
 const LONGEST: u64 = 4 << 20;
 
 #[derive(Default)]
@@ -44,6 +44,10 @@ impl AskBox {
         if let Some(sid) = v["sid"].as_str().filter(|_| !l.is_empty()) {
             l.iter().filter(|x| x.1 == sid).for_each(|x| drop(x.2.send(v.clone())));
         }
+    }
+    /// the window opens, so a Vabrik without one lets go of its terminals (they find the other)
+    pub(crate) fn leaving(&self) -> bool {
+        self.leave.load(SeqCst)
     }
     fn chat_of(&self, ticket: &str) -> Result<String, String> {
         let l = self.open.lock().unwrap_or_else(|e| e.into_inner());
@@ -123,8 +127,15 @@ pub(crate) fn model_named(list: &[Value], word: &str) -> Result<Value, String> {
 }
 /// what a tool is at, in a line
 fn at_work(name: &str, args: &Value) -> String {
-    let a = ["command", "path", "file_path", "file", "pattern", "query", "url", "question"].iter().find_map(|k| args[*k].as_str()).unwrap_or("");
-    one_line(&format!("{} {}", name, a), 160).trim().to_string()
+    use vabrik_phone::steps::{say, Did};
+    let d = Did::of(name, args);
+    let what = say(std::slice::from_ref(&d), true);
+    match args["command"].as_str().filter(|c| !c.trim().is_empty()) {
+        // (what it does, and the command itself)
+        Some(c) if d.says.is_empty() => one_line(c, 160),
+        Some(c) => one_line(&format!("{}: {}", what, c), 160),
+        None => one_line(&what, 160),
+    }
 }
 
 impl Shared {
@@ -188,6 +199,9 @@ impl Shared {
             "ask" => return self.ask_question(f, &req),
             "answer" => self.ask_answer(&req),
             "stop" => self.asks.chat_of(str_of(&req, "ticket")).and_then(|sid| self.session_abort(&sid)).map(|_| json!({})),
+            // Vabrik on a terminal's screen (termdesk.rs)
+            "desk" => return self.screen_serve(|v| say(&mut f, v.clone())),
+            "do" => self.screen_do(str_of(&req, "ticket"), &req["req"]).map(|v| if v.is_object() || v.is_null() { v } else { json!({"value": v}) }),
             "models" => Ok(json!({"models": self.ask_models()})),
             "chats" => Ok(json!({"chats": self.ask_chats()})),
             // the window opens: the Vabrik without one makes room
@@ -280,7 +294,8 @@ impl Shared {
     /// does that chat's model work, or does a message wait for it?
     fn chat_working(&self, id: &str) -> bool {
         let c = self.lock();
-        c.index["chats"][id]["waiting"].is_object() && c.index["chats"][id]["waiting"]["failed"] != json!(true) || c.by_sid.get(id).and_then(|l| c.lives.get(l)).is_some_and(|l| l.streaming)
+        // (or one that a model declined is on its way to the next one: passon.rs)
+        c.index["chats"][id]["passing"]["now"] == json!(true) || c.index["chats"][id]["waiting"].is_object() && c.index["chats"][id]["waiting"]["failed"] != json!(true) || c.by_sid.get(id).and_then(|l| c.lives.get(l)).is_some_and(|l| l.streaming)
     }
     fn ask_question(self: &Arc<Self>, mut f: File, req: &Value) {
         let bad = |f: &mut File, e: String| drop(say(f, json!({"t": "end", "ok": false, "error": e})));
@@ -344,7 +359,7 @@ impl Shared {
                     "made" => Some(json!({"t": "made", "file": v["file"]})),
                     "approval" => {
                         let warn: Vec<&str> = v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
-                        Some(json!({"t": "card", "id": v["reqId"], "tool": v["tool"], "what": crate::rules::card_what(&v), "in": v["cwd"], "warn": warn, "window": str_of(&v, "reqId").starts_with("sec-")}))
+                        Some(json!({"t": "card", "id": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&v), "in": v["cwd"], "warn": warn, "own": v["own"], "window": str_of(&v, "reqId").starts_with("sec-")}))
                     }
                     "approval_done" => Some(json!({"t": "card_done", "id": v["reqId"]})),
                     "working" if v["on"] == json!(true) => {

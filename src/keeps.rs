@@ -49,6 +49,8 @@ pub fn earlier<'a>(subs: &'a [Value], parent: &str, role: &str) -> Vec<&'a Value
     subs.iter()
         .filter(|s| str_of(s, "parent") == parent && str_of(s, "role").eq_ignore_ascii_case(role) && str_of(s, "status") == "done")
         .filter(|s| matches!(str_of(s, "kind"), "delegate" | "fan_out" | "ask") && s["fresh"] != json!(true))
+        // (what the role's own model declined and another one did)
+        .filter(|s| s["passedFrom"].as_array().is_none_or(|l| l.is_empty()))
         .collect()
 }
 /// may an earlier task go along to a model that is not on this PC? Not when a folder came up in it that stays here (as with a chat

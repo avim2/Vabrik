@@ -38,7 +38,7 @@ pub fn is_cloud_card(card: &str) -> bool {
 }
 /// those that work in their maker's own program. A paid service's model works in Pi, as one on this PC does (service.rs)
 pub fn is_cli_card(card: &str) -> bool {
-    ["claude:", "gemini:", "codex:"].iter().any(|p| card.starts_with(p))
+    ["claude:", "gemini:", "codex:", "devin:"].iter().any(|p| card.starts_with(p))
 }
 /// the built-in ones, then those the owner added from the Updates page
 pub fn models() -> Vec<(&'static str, &'static str)> {
@@ -77,8 +77,8 @@ const GIT_VERBS: [&str; 30] = [
 ];
 /// credentials locations a Claude role may not read or change (the CLI reads files inside its folder without asking, so
 /// these are deny rules, matched by the CLI itself; approve.ts's list for local models)
-const SECRETS: [&str; 22] = [
-    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/*api-key*", "**/*api_key*", "**/*credential*", "**/*password*", "**/*token*",
+const SECRETS: [&str; 23] = [
+    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/*api-key*", "**/*api_key*", "**/*credential*", "**/*password*", "**/*token*",
 ];
 
 /// the built-in tools a role gets: read only = Read/Glob/Grep; write = + Edit/Write (in its folder, each through the

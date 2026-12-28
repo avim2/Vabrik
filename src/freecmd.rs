@@ -571,7 +571,7 @@ pub fn literal(cmd: &str) -> String {
     out
 }
 /// folders below the one for temporary files that belong to other models' programs
-const THEIRS: [&str; 5] = ["claude", "codex", "gemini", "vabrik", "open-desk"];
+const THEIRS: [&str; 6] = ["claude", "codex", "devin", "gemini", "vabrik", "open-desk"];
 /// a file or folder in the PC's folder for temporary files, which every program may use (not that folder itself)
 pub fn scratch(p: &Path) -> bool {
     let t = std::env::temp_dir();
@@ -586,16 +586,22 @@ pub fn temp_names(cmd: &str) -> String {
     let sh = if t.as_bytes().get(1) == Some(&b':') { format!("/{}{}", &f[..1], &f[2..]) } else { f.clone() };
     let low = cmd.to_ascii_lowercase();
     let mut forms: Vec<String> = vec![b.to_ascii_lowercase(), f.to_ascii_lowercase(), sh.to_ascii_lowercase(), "/tmp".into()];
+    let mut exact: Vec<String> = vec![];
     for v in ["temp", "tmp", "tmpdir"] {
         if !low.contains(&format!("{}=", v)) && !low.contains(&format!("{} =", v)) {
-            forms.extend([format!("$env:{}", v), format!("${{env:{}}}", v), format!("%{}%", v), format!("${{{}}}", v), format!("${}", v)]);
+            forms.extend([format!("$env:{}", v), format!("${{env:{}}}", v), format!("%{}%", v)]);
+            // (bash tells capitals from small letters, and a name that nothing sets is nothing there: `$temp/c/Users/x` is /c/Users/x)
+            let n = v.to_ascii_uppercase();
+            if std::env::var_os(&n).is_some() {
+                exact.extend([format!("${{{}}}", n), format!("${}", n)]);
+            }
         }
     }
     let mut out = String::new();
     let mut i = 0;
     while let Some(c) = cmd[i..].chars().next() {
         let begins = out.chars().next_back().is_none_or(|c| c.is_whitespace() || "\"'=:(>|;&,`{".contains(c));
-        let hit = if begins && low.is_char_boundary(i) { forms.iter().filter(|x| low[i..].starts_with(x.as_str())).map(String::len).max() } else { None };
+        let hit = if begins { forms.iter().filter(|x| low[i..].starts_with(x.as_str())).chain(exact.iter().filter(|x| cmd[i..].starts_with(x.as_str()))).map(String::len).max() } else { None };
         if let Some(n) = hit {
             let rest = &low[i + n..];
             let path = &rest[..rest.find(|c: char| c.is_whitespace() || "\"';&|)<>,`".contains(c)).unwrap_or(rest.len())];
@@ -659,7 +665,7 @@ mod tests {
         ] {
             assert_eq!(temp_names(&cmd), want);
         }
-        for cmd in ["cat /tmp/../Users/x", "cat /tmp/claude/x", "ls /tmpx", "ls a/tmp", "TEMP=/c/x; ls $TEMP/a", "echo $TEMPO"] {
+        for cmd in ["cat /tmp/../Users/x", "cat /tmp/claude/x", "ls /tmpx", "ls a/tmp", "TEMP=/c/x; ls $TEMP/a", "echo $TEMPO", "cat $temp/c/Users/x", "cat ${tmp}/c/x", "cat $tmpdir/c/x"] {
             assert_eq!(temp_names(cmd), cmd);
         }
         assert_eq!(one_stroke("taskkill //F //IM a.exe && ls //server/share"), "taskkill /F /IM a.exe && ls //server/share");

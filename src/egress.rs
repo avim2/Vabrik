@@ -30,7 +30,7 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const PROVIDERS: [&str; 4] = crate::projects::CLOUD_PROVIDERS;
+pub const PROVIDERS: [&str; 5] = crate::projects::CLOUD_PROVIDERS;
 const FILE_MAX: u64 = 2 * 1024 * 1024;
 const TEXT_KEEP: usize = 200_000;
 const KEEP_ENTRIES: usize = 2000;
@@ -535,7 +535,7 @@ pub fn secret_place(rel: &Path) -> bool {
     let segs: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
     let Some((name, dirs)) = segs.split_last() else { return true };
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    dirs.iter().any(|d| [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", "secret", "secrets", "keys"].contains(&d.as_str()))
+    dirs.iter().any(|d| [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", ".devin", "secret", "secrets", "keys"].contains(&d.as_str()))
         || dirs.windows(2).any(|w| w[0] == ".config" && w[1] == "gh")
         || secret_name(name).is_some()
         || (["token", "password", "credential"].iter().any(|w| name.contains(w)) && ["txt", "json", "xml", "env", "ini"].contains(&ext))
@@ -595,11 +595,12 @@ pub fn instruction_files(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// can the provider's CLI be told not to load the folder's instruction files? (Claude: yes, CLAUDE_CODE_DISABLE_CLAUDE_MDS=1
-/// and --setting-sources user; Codex: yes, its size limit for them set to 0; the Antigravity CLI has no such flag in 1.x)
+/// and --setting-sources user; Codex: yes, its size limit for them set to 0; Devin: yes, its settings say whose files it reads; the Antigravity CLI has no such flag in 1.x)
 pub fn can_disable_instructions(provider: &str) -> Option<&'static str> {
     match provider {
         "claude" => Some("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and --setting-sources user"),
         "codex" => Some("project_doc_max_bytes=0"),
+        "devin" => Some("read_config_from: nothing"),
         _ => None,
     }
 }
@@ -838,7 +839,7 @@ impl Shared {
             .collect();
         let off = |p: &str| if allowed { "may load them (policy on)".to_string() } else { format!("not loaded: Vabrik passes {}", can_disable_instructions(p).unwrap_or("")) };
         let gemini = if allowed { "may load them (policy on)" } else { "may still load them: the Antigravity CLI has no switch to stop it (Vabrik logs and scans them)" };
-        Ok(json!({"files": files, "allowed": allowed, "claude": off("claude"), "gemini": gemini, "codex": off("codex"), "entropy": rec["egressEntropy"].as_f64().unwrap_or(ENTROPY_DEFAULT)}))
+        Ok(json!({"files": files, "allowed": allowed, "claude": off("claude"), "gemini": gemini, "codex": off("codex"), "devin": off("devin"), "entropy": rec["egressEntropy"].as_f64().unwrap_or(ENTROPY_DEFAULT)}))
     }
 
     /// the text of a file a send carried (as it was when it left)

@@ -82,8 +82,7 @@ fn record(msgs: &[Value], room: usize) -> String {
                     "text" if !str_of(b, "text").trim().is_empty() => Some(format!("YOU: {}", cut(str_of(b, "text"), 1500))),
                     "toolCall" => {
                         let n = str_of(b, "name");
-                        let on = steps::on(n, &b["arguments"]);
-                        Some(format!("YOUR STEP: {} ({})", steps::one(&steps::Did { tool: n.into(), on, failed: false }), cut(&b["arguments"].to_string(), 300)))
+                        Some(format!("YOUR STEP: {} ({})", steps::one(&steps::Did::of(n, &b["arguments"])), cut(&b["arguments"].to_string(), 300)))
                     }
                     _ => None,
                 });
@@ -121,7 +120,7 @@ fn running(msgs: &[Value]) -> Vec<(String, u64, String)> {
     let l = m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == json!("toolCall") && !done.contains(&&b["id"]));
     l.map(|b| {
         let n = str_of(b, "name");
-        (str_of(b, "id").to_string(), m["timestamp"].as_u64().unwrap_or(0), steps::one(&steps::Did { tool: n.into(), on: steps::on(n, &b["arguments"]), failed: false }))
+        (str_of(b, "id").to_string(), m["timestamp"].as_u64().unwrap_or(0), steps::one(&steps::Did::of(n, &b["arguments"])))
     })
     .collect()
 }

@@ -2,13 +2,13 @@
 // sign-in program opens in a window of its own, the same file the owner could start by hand. Nothing is typed into it, nothing
 // is read from it. Where the program is missing, the same button gets it first: Claude Code and Codex through the updater
 // (updates.rs), Google's from Google. Then the app only asks that program whether it is
-// signed in (claude.rs, codex.rs, gemini.rs).
+// signed in (claude.rs, codex.rs, gemini.rs, devin.rs).
 use crate::util::Config;
 use std::path::{Path, PathBuf};
 
 /// the maker a refusal is about, so that a "Sign in" can stand beside it
 pub fn of(text: &str) -> Option<&'static str> {
-    [("claude", crate::claude::NOT_HERE), ("codex", crate::codex::NOT_HERE), ("gemini", crate::gemini::NOT_HERE), ("claude", crate::claude::NOT_SIGNED_IN), ("codex", crate::codex::NOT_SIGNED_IN), ("codex", crate::codex::NO_PLAN), ("gemini", crate::gemini::NOT_SIGNED_IN)].into_iter().find(|(_, t)| text.contains(t)).map(|x| x.0)
+    [("claude", crate::claude::NOT_HERE), ("codex", crate::codex::NOT_HERE), ("gemini", crate::gemini::NOT_HERE), ("devin", crate::devin::NOT_HERE), ("claude", crate::claude::NOT_SIGNED_IN), ("codex", crate::codex::NOT_SIGNED_IN), ("codex", crate::codex::NO_PLAN), ("gemini", crate::gemini::NOT_SIGNED_IN), ("devin", crate::devin::NOT_SIGNED_IN)].into_iter().find(|(_, t)| text.contains(t)).map(|x| x.0)
 }
 
 /// is the maker's program on this PC? Looked up every time: it may have come a moment ago
@@ -16,6 +16,7 @@ pub fn here(cfg: &Config, prov: &str) -> bool {
     match prov {
         "claude" => cfg.claude_now().is_file(),
         "codex" => cfg.codex_bin.is_file(),
+        "devin" => cfg.devin_now().is_file(),
         crate::service::PROVIDER => true,
         _ => cfg.gemini_now().is_file(),
     }
@@ -25,6 +26,7 @@ pub fn source(prov: &str) -> &'static str {
     match prov {
         "claude" => "From npm, Anthropic's own package, about 300 MB.",
         "codex" => "From npm, OpenAI's own package.",
+        "devin" => "From Cognition itself. Its page says how; come back here afterwards.",
         _ => "From Google itself: its Antigravity CLI.",
     }
 }
@@ -61,19 +63,20 @@ pub fn get_google(cfg: &Config) -> Result<Get, String> {
     Ok(g)
 }
 
-/// what "Sign in" opens: the file, and the one word its program needs. There is nothing else it can open
-fn program(llm_root: &Path, gemini: &Path, prov: &str) -> Result<(PathBuf, &'static str), String> {
+/// what "Sign in" opens: the file, and the word or two its program needs. There is nothing else it can open
+fn program(llm_root: &Path, gemini: &Path, devin: &Path, prov: &str) -> Result<(PathBuf, &'static str), String> {
     match prov {
         "claude" => Ok((llm_root.join("claude-signin.cmd"), "")),
         "codex" => Ok((llm_root.join("codex-signin.cmd"), "")),
         "gemini" => Ok((gemini.to_path_buf(), "login")),
+        "devin" => Ok((devin.to_path_buf(), "auth login")),
         _ => Err("There is nothing to sign in to here.".into()),
     }
 }
 
 /// open it. Only the window's own button calls this (the test below holds that); tests learn only what would be opened
 pub fn open(cfg: &Config, prov: &str) -> Result<String, String> {
-    let (file, word) = program(&cfg.llm_root, &cfg.gemini_now(), prov)?;
+    let (file, word) = program(&cfg.llm_root, &cfg.gemini_now(), &cfg.devin_now(), prov)?;
     if !cfg.test_mode {
         if !file.is_file() {
             return Err(format!("The sign-in program is not where it belongs: {}", file.display()));
@@ -88,16 +91,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_three_sign_in_programs() {
+    fn only_the_makers_sign_in_programs() {
         let (root, agy) = (Path::new("C:/x"), Path::new("C:/y/agy.exe"));
-        let p = |s| program(root, agy, s);
+        let dev = Path::new("C:/y/devin.exe");
+        let p = |s| program(root, agy, dev, s);
         assert_eq!(p("claude"), Ok((root.join("claude-signin.cmd"), "")));
         assert_eq!(p("codex"), Ok((root.join("codex-signin.cmd"), "")));
         assert_eq!(p("gemini"), Ok((agy.to_path_buf(), "login")));
+        assert_eq!(p("devin"), Ok((dev.to_path_buf(), "auth login")));
         for s in ["", "local", "node", "claude2", "../claude", "claude & calc"] {
             assert!(p(s).is_err(), "{}", s);
         }
-        for (p, t) in [("claude", crate::claude::NOT_HERE), ("codex", crate::codex::NOT_HERE), ("gemini", crate::gemini::NOT_HERE)] {
+        for (p, t) in [("claude", crate::claude::NOT_HERE), ("codex", crate::codex::NOT_HERE), ("gemini", crate::gemini::NOT_HERE), ("devin", crate::devin::NOT_HERE)] {
             assert_eq!(of(t), Some(p));
         }
         assert_eq!((of("Claude is not signed in on this PC (401)"), of("Codex is not signed in on this PC"), of("Claude: signed in")), (Some("claude"), Some("codex"), None));

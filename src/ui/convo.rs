@@ -56,6 +56,8 @@ pub struct Approval {
     pub why: Option<String>,
     /// the owner said yes to many like this one by hand, and with Auto this chat would not ask for them (freedom.rs)
     pub freer: bool,
+    /// it changes Vabrik itself (own.rs): a headline, what that means, and the words of its yes
+    pub own: Option<(String, String, String)>,
     /// the paired PC the role runs on (nodes.rs); the card is answered here, on the PC that owns the project
     pub node: Option<String>,
 }
@@ -436,6 +438,7 @@ impl Conv {
                     self.push_user(h);
                 }
                 "aside" => self.push_aside(h, false),
+                "notice" => self.notice(str_of(h, "level"), None, str_of(h, "text").to_string()),
                 "assistant" => {
                     let mut parts = vec![];
                     // the reply that is being written: what comes next goes on in it (its parts have the names "delta" uses)
@@ -718,19 +721,22 @@ impl Step<'_> {
     }
     fn did(&self) -> Option<Did> {
         match self {
-            Step::Part(_, _, Part::Thinking { .. }) => Some(Did { tool: String::new(), on: String::new(), failed: false }),
+            Step::Part(_, _, Part::Thinking { .. }) => Some(Did::default()),
             Step::Part(_, _, Part::Tool(t)) => Some(did(t)),
             _ => None,
         }
     }
 }
 fn did(t: &Tool) -> Did {
-    let mut on = steps::on(&t.name, &t.args);
+    let mut d = Did::of(&t.name, &t.args);
     if !t.now.is_empty() {
-        on = steps::at(&on, &t.now);
+        d.on = steps::at(&d.on, &t.now);
     }
     // (a research chat hands over lists: its searches, or the page it opens)
-    Did { on: if on.is_empty() && !t.args.is_null() && t.args != json!({}) { short_args(&t.args) } else { on }, tool: t.name.clone(), failed: t.is_error && !t.denied }
+    if d.on.is_empty() && !t.args.is_null() && t.args != json!({}) {
+        d.on = short_args(&t.args);
+    }
+    Did { failed: t.is_error && !t.denied, not: t.denied || t.waiting, ..d }
 }
 /// a page that is there: the call went well
 fn made_page(t: &Tool) -> bool {
@@ -1562,6 +1568,7 @@ impl Approval {
             never: ev["never"].as_str().map(String::from),
             why: ev["why"].as_str().map(String::from),
             freer: ev["freer"] == json!(true),
+            own: ev["own"].is_object().then(|| (str_of(&ev["own"], "title").into(), str_of(&ev["own"], "text").into(), str_of(&ev["own"], "yes").into())),
             node: ev["node"].as_str().filter(|s| !s.is_empty()).map(String::from),
         }
     }
@@ -1634,6 +1641,10 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 }
                 _ => code_block_in(ui, "json", &pretty(&a.input), max_h, &[]),
             }
+            if let Some((title, text, _)) = &a.own {
+                let r = ui.scope(|ui| notice(ui, "error", Some(title), text, &[])).response;
+                super::uitest::probe(&format!("own:{}", a.req_id), &r);
+            }
             for w in &a.warn {
                 ui.horizontal_top(|ui| {
                     icon(ui, ic::WARNING, 12.5, WARN());
@@ -1647,7 +1658,10 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
             let busy = rc.busy_approvals.contains(&a.req_id);
             // Allow once / Always allow in this project (never offered for what is never automatic) / Deny
             ui.horizontal(|ui| {
-                let ab = primary(ui, !busy, "Allow once");
+                let ab = match &a.own {
+                    Some((_, _, yes)) => danger(ui, !busy, yes),
+                    None => primary(ui, !busy, "Allow once"),
+                };
                 super::uitest::probe(&format!("allow:{}", a.req_id), &ab);
                 if ab.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
@@ -1660,7 +1674,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                     }
                 }
-                let db = danger(ui, !busy, "Deny");
+                let db = if a.own.is_some() { button(ui, !busy, "Deny") } else { danger(ui, !busy, "Deny") };
                 super::uitest::probe(&format!("deny:{}", a.req_id), &db);
                 if db.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
@@ -1676,13 +1690,13 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                     }
                 });
             }
-            if let Some(w) = &a.why {
+            if let Some(w) = a.why.as_ref().filter(|_| a.own.is_none()) {
                 let r = ui.add(egui::Label::new(RichText::new(format!("Auto asks here: {}.", w.trim_end_matches('.'))).font(sans(11.5)).color(MUTED())).wrap());
                 super::uitest::probe(&format!("why:{}", a.req_id), &r);
             }
             if let Some(label) = &a.always {
                 ui.label(RichText::new(format!("\"Always\" would add the rule: {}", label)).font(sans(11.5)).color(MUTED()));
-            } else if let (Some(n), None) = (&a.never, &a.why) {
+            } else if let (Some(n), None, None) = (&a.never, &a.why, &a.own) {
                 let r = ui.label(RichText::new(format!("No \"always\" for this one. {}", n)).font(sans(11.5)).color(MUTED()));
                 super::uitest::probe(&format!("never:{}", a.req_id), &r);
             }

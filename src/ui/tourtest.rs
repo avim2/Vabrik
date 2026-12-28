@@ -31,6 +31,8 @@ impl App {
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if small { SMALL } else { egui::vec2(1180.0, 760.0) }));
                     self.tour_test_first();
+                    // (an update brings both: what is new stands there first, and the question waits for it)
+                    self.news_test(2);
                     // (a model of the person's own is loaded: the tutorial has to leave it so)
                     if !self.model_up() {
                         let _ = self.be.start_model("fake-endpoint");
@@ -39,8 +41,58 @@ impl App {
                     let tool = std::env::current_exe().ok().and_then(|e| e.ancestors().map(|d| d.join("test").join("fake-updates.py")).find(|p| p.is_file())).unwrap_or_default();
                     unsafe { std::env::set_var("QD_UPDATES_PY", tool) };
                 }
+                let nth = self.tour_ut("news");
+                if nth != "done" {
+                    if frames < 20 || el > 20.0 {
+                        if el > 20.0 {
+                            self.ut_check("UI: what is new: it comes, tells and closes", false, format!("stands at {:?}", nth));
+                            self.news.open = None;
+                            self.tour_ut_set("news", "done");
+                        }
+                        return None;
+                    }
+                    let since = el - self.tour_ut("news-at").parse::<f64>().unwrap_or(0.0);
+                    if !nth.is_empty() && since < 0.6 {
+                        return None;
+                    }
+                    let mut to = |a: &mut App, s: &str| {
+                        a.tour_ut_set("news", s);
+                        a.tour_ut_set("news-at", el.to_string());
+                    };
+                    let whole = ["news:show", "news:close"].iter().all(|k| probe_rect(k).is_some_and(|r| ctx.content_rect().contains_rect(r)));
+                    let f = cleantest::faults(ctx);
+                    match nth.as_str() {
+                        "" => {
+                            self.ut_check("UI: what is new: after an update it stands there by itself, whole, and the tutorial waits", whole && f.is_empty() && probe_rect("news:older").is_some() && probe_rect("tour:yes").is_none(), format!("{} {:?}", whole, f));
+                            self.ut_shoot("news.png");
+                            to(self, "seen");
+                        }
+                        "seen" => {
+                            self.ut_click("news:older", PointerButton::Primary);
+                            to(self, "all");
+                        }
+                        "all" => {
+                            let n = self.news.open;
+                            self.ut_check("UI: what is new: the older versions stand below it", n == Some(crate::whatsnew::all().len()) && whole && f.is_empty() && probe_rect("news:older").is_none(), format!("{:?} {} {:?}", n, whole, f));
+                            self.ut_shoot("news-all.png");
+                            self.ut_click("news:show", PointerButton::Primary);
+                            to(self, "ticked");
+                        }
+                        "ticked" => {
+                            self.ut_click("news:close", PointerButton::Primary);
+                            to(self, "closed");
+                        }
+                        _ => {
+                            let (open, off) = (self.news.open.is_some(), self.be.news_is_off());
+                            self.ut_check("UI: what is new: it closes, and without its tick it does not come again", !open && off, format!("open {} off {}", open, off));
+                            self.be.news_off(false);
+                            self.tour_ut_set("news", "done");
+                        }
+                    }
+                    return None;
+                }
                 if frames < 20 || probe_rect("tour:yes").is_none() {
-                    if el > 20.0 {
+                    if el > 40.0 {
                         self.ut_check("UI: tutorial: the first start asks whether to show it", false, "no question".into());
                         return Some(END);
                     }

@@ -19,7 +19,7 @@ pub const MAKERS: [&str; 3] = ["claude", "gemini", "codex"];
 const FRESH: u64 = 60_000;
 /// and this long after the last one an answer leads to a new one
 const AFTER: u64 = 300_000;
-const WEEK: &str = "This week";
+pub(crate) const WEEK: &str = "This week";
 const HOURS: &str = "5 hours";
 
 // ---------------------------------------------------------------- what the three programs say, as rows {t, used (percent), resets (ms)}
@@ -365,10 +365,13 @@ impl Shared {
     /// for /usage: one line for each subscription
     pub(crate) fn plans_words(self: &Arc<Self>) -> String {
         let (v, now) = (self.plans_now(), now_ms());
-        let l: Vec<String> = v["list"].as_array().into_iter().flatten().map(|p| {
+        let mut l: Vec<String> = v["list"].as_array().into_iter().flatten().map(|p| {
             let rows: Vec<String> = p["rows"].as_array().into_iter().flatten().map(|r| words(r, now)).collect();
             format!("{}: {}.", str_of(p, "name"), if rows.is_empty() { format!("not known ({})", p["why"].as_str().unwrap_or("nobody has asked yet")) } else { rows.join(", ") })
         }).collect();
+        if self.devin_status()["state"] == json!("signed-in") {
+            l.push(format!("Devin: not known. {}.", crate::devin::NO_COUNT));
+        }
         if l.is_empty() { String::new() } else { format!("Used of your subscriptions:\n{}", l.join("\n")) }
     }
 }

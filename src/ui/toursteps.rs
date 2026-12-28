@@ -92,12 +92,13 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Setup, "setuppc", "This PC", "Vabrik looks at your graphics card, memory and drive. What fits comes from that."),
         look(Go::Setup, "setup:model:*|setupnolist", "Suggestions", "Models that fit, with their size. What you tick is downloaded, then measured here to find its best settings."),
         look(Go::Setup, "setupown", "Any other model", "Give a link or a file. You are told if it is too big for this PC."),
-        look(Go::Setup, "sub:claude+sub:gemini+sub:codex", "Accounts", "Claude, Gemini and Codex work with the plan you have. This is optional, and you sign in yourself."),
-        look(Go::Setup, "svcadd", "Paid services", "DeepSeek, OpenRouter and others work with a key of yours. You pay them for what you use."),
+        // (the list of Devin's models closes: with it open the five do not fit into one light)
+        ready(look(Go::Setup, "sub:claude+sub:gemini+sub:codex+sub:devin+svc:deepseek", "Accounts", "Claude, Gemini, Codex and Devin work with the plan you have, DeepSeek with a key. All of it is optional."), |a| a.pj.devin.open = false),
+        look(Go::Setup, "svcadd", "Paid services", "OpenRouter and others work with a key of yours. You pay them for what you use."),
         look(Go::Service, "setup:svcmodel:*", "What it costs", "Every model shows its price, in dollars for a million tokens. That is about 750,000 words."),
         look(Go::Service, "svckey", "Your key", "You make it on their site and paste it here. It stays locked on this PC and is never shown again."),
         look(Go::Service, "svclimit", "Your limit", "When the month has cost this much, nothing more is sent. /usage says what a chat has cost."),
-        look(Go::Setup, "setupterminal", "In a terminal", "Switch this on and vabrik ask works in every terminal."),
+        look(Go::Setup, "setupterminal", "In a terminal", "Switch this on, and vabrik in any terminal shows your chats, your team and the board."),
         look(Go::Updates, "updcheck|setupbtn", "Models and updates", "New versions of Vabrik, the engines and your models. Nothing is exchanged without you."),
         look(Go::Fly(Fly::Model), "mode", "Model mode", "It frees the graphics card for a large model. What would be closed is shown first."),
     ] },
@@ -179,6 +180,14 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Start, "newproject", "Roles remember", "New: a role of a project keeps its conversation. Judges start fresh. There is a switch at each role."),
     look(Go::Fly(Fly::Model), "fly", "Your subscriptions", "New: how full each one is stands beside its name. A chat tells you when one is nearly used up."),
     look(Go::Start, "msgbox", "A chat's memory", "New: hold one chat to fewer tokens. Write /context 300k, or press the meter in the chat."),
+]), ("2026-12-28 b", &[
+    look(Go::Setup, "setupdeclined", "A declined task", "New: another model can take over what one declines. You choose which, and the chat says who did it."),
+    look(Go::Fly(Fly::Free), "free", "Git in a project", "New: on Auto+ a project's models can use git too. In the other modes it stays with your buttons."),
+]), ("2026-12-28 c", &[
+    look(Go::Setup, "sub:devin", "Devin", "New: the models of your Devin plan can work here too. You sign in yourself, and choose which ones stand in the menus."),
+]), ("2026-12-28 d", &[
+    look(Go::Setup, "setupterminal", "All of it in a terminal", "New: type vabrik in a terminal for your chats, team, board and settings. Tab goes from page to page."),
+    look(Go::Setup, "svc:deepseek", "DeepSeek", "New: it stands with the other accounts. Add a key of yours, and you pay them for what you use."),
 ])];
 
 /// a card holds two short sentences, not more

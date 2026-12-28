@@ -98,6 +98,7 @@ impl Shared {
             "models" => Ok(self.set_models()),
             "away" => Ok(self.set_away()),
             "updates" => Ok(self.set_updates()),
+            "news" => Ok(self.set_news()),
             "finds" => Ok(self.set_finds()),
             "own" => Ok(self.set_own()),
             "research" => Ok(self.set_research()),
@@ -127,6 +128,9 @@ impl Shared {
             self.set_room_do(who, sid, key, v)
         } else if page == "max" {
             self.set_max_do(key)
+        } else if page == "news" && key == "show" {
+            self.news_off(*v != json!(true));
+            Ok(json!({}))
         } else {
             self.set_app_do(page, key, v, seen)
         };
@@ -290,6 +294,14 @@ impl Shared {
             return json!({"title": "Updates and new models", "items": [note("The updater of this PC did not answer.")]});
         }
         let mut l = vec![];
+        if let Some((title, text, gone)) = crate::own::told(&self.cfg) {
+            let mut c = vec![warn(title), note(text)];
+            if gone {
+                c.push(act("ownread", "OK"));
+            }
+            l.push(card(c));
+        }
+        l.push(go("news", "What's new", crate::renew::VERSION));
         let job = &v["job"];
         let idle = !job.is_object();
         let checked = v["checked"].as_object().and_then(|c| c.values().filter_map(Value::as_u64).max());
@@ -449,7 +461,7 @@ impl Shared {
     fn set_finds(&self) -> Value {
         let v = self.updates_view();
         let idle = !v["job"].is_object();
-        let mut l = vec![note("Popular new models that run on this PC, best first. A try downloads the model, finds its settings and tests it.")];
+        let mut l = vec![note("Popular new models that run on this PC, best first. Builds made to refuse nothing are left out of this search; you can add any of them yourself with its link. A try downloads the model, finds its settings and tests it.")];
         if !idle {
             l.push(card(vec![line(str_of(&v["job"], "what"), v["job"]["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), str_of(&v["job"], "text")), act("halt", "Stop")]));
         }
@@ -556,6 +568,10 @@ impl Shared {
                 self.updates_stop();
                 return self.updates_hold().map(|_| Value::Null);
             }
+            ("ownread", _) => {
+                crate::own::read(&self.cfg);
+                return Ok(Value::Null);
+            }
             ("check", _) => return run(&["check"], false, "Checking for updates".into()),
             _ => {}
         }
@@ -650,6 +666,7 @@ impl Shared {
         l.push(pick("pitch", "Pitch", "", json!((near(s.pitch, 0.5) as f64 * 100.0).round() / 100.0), steps(-6, 6, 0.5, " semitones")));
         l.push(sw("speak", "Read answers aloud", "", s.speak));
         l.push(sw("review", "Show me the text before it is sent", "", s.review));
+        l.push(sw("cards", "Answer cards by voice", "A spoken yes or no answers a card that waits, here and at the PC. A word that is heard wrongly can allow something you did not mean.", s.cards));
         l.push(pick("stt", "Speech is understood on", "", json!(format!("{:?}", s.stt)), vec![(json!("Auto"), "Automatic".into(), "The graphics card, unless a model needs it".into()), (json!("Gpu"), "Graphics card".into(), "Fastest".into()), (json!("Cpu"), "Processor".into(), "Leaves the card to the models".into())]));
         let _ = SttDevice::Auto;
         l.push(pick("keep", "Keep the recordings of turns", "Never for a project whose material stays on this PC.", json!(s.keep_audio_days), [0u32, 1, 7, 14, 30].iter().map(|d| (json!(d), if *d == 0 { "Never".to_string() } else if *d == 1 { "1 day".into() } else { format!("{} days", d) }, String::new())).collect()));
@@ -668,6 +685,7 @@ impl Shared {
             "effects" => s.effects = on(v)?,
             "speak" => s.speak = on(v)?,
             "review" => s.review = on(v)?,
+            "cards" => s.cards = on(v)?,
             "mode" => s.mode = match v.as_str() {
                 Some("push") => Mode::PushToTalk,
                 Some("hands") => Mode::HandsFree,
@@ -767,6 +785,20 @@ impl Shared {
                     }
                 }
                 "localWeb" => l.push(pick(k, t, "", val.clone(), policies::WEB.iter().map(|w| opt(w.0, w.1, "")).collect())),
+                "onDecline" => {
+                    l.push(head(t));
+                    l.push(sw("onDecline:on", "Another model takes it over", str_of(p, "effect"), val["on"] == json!(true)));
+                    if val["on"] == json!(true) {
+                        let next = list(&val["next"]);
+                        let cat: Vec<Value> = self.catalogue().into_iter().filter(|m| m["enabled"] == json!(true)).collect();
+                        for n in 0..(next.len() + 1).min(crate::passon::MOST) {
+                            let mut o = vec![opt("", "Nobody", "")];
+                            o.extend(cat.iter().map(|m| (json!(crate::notes::mkey(m)), str_of(m, "label").to_string(), String::new())));
+                            l.push(pick(&format!("onDecline:{}", n), ["First", "Then", "After that"][n], "", json!(next.get(n).map(crate::notes::mkey).unwrap_or_default()), o));
+                        }
+                    }
+                    l.push(head("More"));
+                }
                 "tools" => {
                     l.push(head(t));
                     for x in crate::toolbox::all() {
@@ -937,10 +969,10 @@ impl Shared {
                 let ref_ = list(&rec["refused"]);
                 l.push(head("Declined tasks"));
                 if ref_.is_empty() {
-                    l.push(note("None. A task that a model declines goes to no other one."));
+                    l.push(note("None."));
                 }
                 for r in ref_.iter().rev().take(20) {
-                    l.push(line(&one_line(str_of(r, "task"), 160), capital(str_of(r, "role")), one_line(str_of(r, "reason"), 300)));
+                    l.push(line(&one_line(str_of(r, "task"), 160), capital(str_of(r, "role")), if r["passed"].is_object() { format!("{} took it over. {}", str_of(&r["passed"], "modelLabel"), one_line(str_of(r, "reason"), 300)) } else { one_line(str_of(r, "reason"), 300) }));
                 }
                 let esc = list(&rec["escalations"]);
                 if !esc.is_empty() {
@@ -1201,6 +1233,15 @@ fn policy_of(key: &str, v: &Value, now: &Value) -> Result<(String, Value), Strin
         }
         x[lv] = json!(on(v)?);
         return Ok(("webCloud".into(), x));
+    }
+    if let Some(n) = key.strip_prefix("onDecline:") {
+        let mut x = now["onDecline"].clone();
+        if n == "on" {
+            x["on"] = json!(on(v)?);
+        } else {
+            x = crate::passon::with(&x, n.parse().map_err(|_| gone())?, v.as_str().ok_or_else(gone)?);
+        }
+        return Ok(("onDecline".into(), x));
     }
     if let Some(t) = key.strip_prefix("tools:") {
         if !crate::toolbox::way::names().contains(&t) {
