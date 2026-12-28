@@ -449,23 +449,126 @@ pub fn shade(tex: &str, c: [f32; 3], x: f32, y: f32, t: f32, ink: f32) -> [f32; 
 pub fn dark_ink(p: &Palette) -> bool {
     p.stops.iter().map(|s| lab(*s).0).sum::<f32>() / p.stops.len() as f32 > 0.76 || p.id == "moss-light"
 }
+/// a picture made row by row: on several cores where it is large, so that the window does not stand still for it
+fn paint(size: [usize; 2], row: impl Fn(usize) -> Vec<Color32> + Sync) -> egui::ColorImage {
+    let [w, h] = size;
+    let n = if w * h > 60_000 { std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) } else { 1 };
+    let part = h.div_ceil(n);
+    let row = &row;
+    let px: Vec<Color32> = std::thread::scope(|s| {
+        let l: Vec<_> = (1..n).map(|k| s.spawn(move || (k * part..((k + 1) * part).min(h)).flat_map(row).collect::<Vec<_>>())).collect();
+        let mut px: Vec<Color32> = (0..part.min(h)).flat_map(row).collect();
+        px.extend(l.into_iter().flat_map(|t| t.join().unwrap_or_default()));
+        px
+    });
+    egui::ColorImage::new(size, px)
+}
 /// a picture of the palette, top to bottom; `desk` = hushed (for a light look or a dark one), for lettering to stand on
 pub fn picture(p: &Palette, tex: &str, size: [usize; 2], ppp: f32, desk: Option<bool>) -> egui::ColorImage {
-    let [w, h] = size;
-    let mut px = Vec::with_capacity(w * h);
-    for j in 0..h {
-        let t = (j as f32 + 0.5) / h as f32;
+    let dark = dark_ink(p);
+    paint(size, |j| {
+        let t = (j as f32 + 0.5) / size[1] as f32;
         let c = along(p.stops, t);
         let (c, ink) = match desk {
             Some(light) => (hush(c, light), if light { -0.035 } else { 0.035 }),
-            None => (c, if dark_ink(p) { -0.42 } else { 0.42 }),
+            None => (c, if dark { -0.42 } else { 0.42 }),
         };
-        for i in 0..w {
+        printed(tex, c, size[0], j, ppp, t, ink)
+    })
+}
+/// one row of it: a colour with the texture on it
+fn printed(tex: &str, c: [f32; 3], w: usize, j: usize, ppp: f32, t: f32, ink: f32) -> Vec<Color32> {
+    (0..w)
+        .map(|i| {
             let v = pack(shade(tex, c, (i as f32 + 0.5) / ppp, (j as f32 + 0.5) / ppp, t, ink));
-            px.push(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+            Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+        })
+        .collect()
+}
+
+/// how high the palette comes up behind the message box, in points
+pub const GLOW: f32 = 330.0;
+/// the palette behind the message box: at its top it is the page's own ground, from there it rises like light from below.
+/// Above the box it stays where every quiet word reads on it; only in the lowest `low` points, where the box stands, does it come out
+pub fn glow(p: &Palette, tex: &str, size: [usize; 2], ppp: f32, light: bool, low: f32) -> egui::ColorImage {
+    let ground = lab(colours(p, light, p.id == PALETTES[0].id)[2]);
+    let at = |t: f32| lab(pack(along(p.stops, t)));
+    // a palette that ends in the ground's own depth would have nothing to show: it is hung the other way round
+    let far = |t: f32| (at(t).0 - ground.0).abs();
+    let turned = far(1.0) < 0.15 && far(0.0) > far(1.0);
+    paint(size, |j| {
+        let t = (j as f32 + 0.5) / size[1] as f32;
+        // 0 above the box, 1 behind it
+        let b = ((low - (1.0 - t) * GLOW) / (low * 0.7)).clamp(0.0, 1.0);
+        let b = b * b * (3.0 - 2.0 * b);
+        let c = at(if turned { 1.0 - t } else { t });
+        let l = if light { c.0.clamp(0.885 - 0.145 * b, 0.985) } else { c.0.clamp(ground.0, 0.365 + 0.275 * b) };
+        let c = c.at(l, c.chroma().min(if light { 0.06 + 0.04 * b } else { 0.10 + 0.03 * b }));
+        let s = t.powf(0.8);
+        let mix = |a: f32, z: f32| a + (z - a) * s;
+        let c = unpack(hex(Lab(mix(ground.0, c.0), mix(ground.1, c.1), mix(ground.2, c.2))));
+        printed(tex, c, size[0], j, ppp, t, (0.02 + 0.14 * b) * s * if light { -1.0 } else { 1.0 })
+    })
+}
+/// what does not read on the glow (the message box is its lowest `low` points, `glass` of it its own colour) or on the ground of the owner's
+/// words, on every palette, light and dark, with its texture and every sixth with all of them; also a glow with nothing to see
+#[cfg(test)]
+pub fn unread(low: f32, glass: f32) -> Vec<String> {
+    let rgb = |c: Color32| (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
+    let mut bad: Vec<String> = vec![];
+    for (n, p) in PALETTES.iter().enumerate().skip(1) {
+        let texs: Vec<&str> = if n % 6 == 0 { TEXTURES.to_vec() } else { vec![p.tex] };
+        for light in [false, true] {
+            let c = colours(p, light, false);
+            let (bg, bg2, text, muted, accent) = (c[2], c[3], c[8], c[10], c[15]);
+            for tex in &texs {
+                let (w, h) = (48, GLOW as usize);
+                let g = glow(p, tex, [w, h], 1.0, light, low);
+                let mut least = [99.0f32; 4];
+                for (i, px) in g.pixels().iter().enumerate() {
+                    if GLOW - (i / w) as f32 > low + 4.0 {
+                        for (k, ink) in [text, muted, accent].into_iter().enumerate() {
+                            least[k] = least[k].min(contrast(ink, rgb(*px)));
+                        }
+                    } else {
+                        // (the message box over it)
+                        let (a, b) = (unpack_srgb(rgb(*px)), unpack_srgb(bg2));
+                        let v: [u32; 3] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * glass).round() as u32);
+                        least[3] = least[3].min(contrast(muted, v[0] << 16 | v[1] << 8 | v[2]));
+                    }
+                }
+                if least[0] < 7.0 || least[1] < 4.5 || least[2] < 4.5 || least[3] < 4.5 {
+                    bad.push(format!("{} light {light} {tex}: {least:.2?}", p.name));
+                }
+                let (top, foot) = (lab(rgb(g.pixels()[w / 2])), lab(rgb(g.pixels()[w * (h - 4) + w / 2])));
+                if top.far(lab(bg)) >= 0.02 {
+                    bad.push(format!("{} light {light} {tex}: it does not begin as the page's ground", p.name));
+                }
+                if foot.far(lab(bg)) < 0.09 {
+                    bad.push(format!("{} light {light} {tex}: nothing to see, {:.3}", p.name, foot.far(lab(bg))));
+                }
+                let least = words(p, tex, [w, 300], 1.0, light).pixels().iter().map(|x| contrast(text, rgb(*x))).fold(99.0, f32::min);
+                if least < 4.5 {
+                    bad.push(format!("{} light {light} {tex}: own words {least:.2}", p.name));
+                }
+            }
         }
     }
-    egui::ColorImage::new(size, px)
+    bad
+}
+#[cfg(test)]
+fn unpack_srgb(v: u32) -> [f32; 3] {
+    [16, 8, 0].map(|s| (v >> s & 255) as f32)
+}
+/// the palette as the owner's own words stand on it: its colours, all at a depth on which they read
+pub fn words(p: &Palette, tex: &str, size: [usize; 2], ppp: f32, light: bool) -> egui::ColorImage {
+    paint(size, |j| {
+        let t = (j as f32 + 0.5) / size[1] as f32;
+        let c = lab(pack(along(p.stops, t)));
+        let (l, ch) = if light { (0.80 + 0.10 * c.0, 0.10) } else { (0.36 + 0.12 * c.0, 0.125) };
+        let c = unpack(hex(c.at(l, c.chroma().min(ch))));
+        printed(tex, c, size[0], j, ppp, t, if light { -0.05 } else { 0.06 })
+    })
 }
 
 // ---------------------------------------------------------------- the logo

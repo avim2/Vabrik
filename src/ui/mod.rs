@@ -1462,6 +1462,11 @@ impl eframe::App for App {
                 });
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((till - now).clamp(0.05, 60.0)));
             }
+            self.look.words(ui, COLUMN);
+            if self.composer_shown() {
+                let works = self.busy_here();
+                self.look.glow(ui, sheet.shrink(1.0), works);
+            }
             self.room_panel(ui);
             // no message box where a message can go nowhere: the Timeline (its own transport), My PCs, a sub-agent's page
             if self.composer_shown() {

@@ -70,7 +70,7 @@ const SLOW_MAX: usize = 4;
 /// what this PC can do beyond the first version ("can" in the first line)
 const CAN: [&str; 15] = ["ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
-const TX_EVENTS: [&str; 16] = ["aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
+const TX_EVENTS: [&str; 17] = ["ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
 /// (an event is never left out silently)
 const QUEUE: usize = 1024;

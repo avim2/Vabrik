@@ -570,7 +570,7 @@ pub fn title(cfg: &Config, msg: &str) -> String {
         return auto_title(t);
     }
     let names: Vec<String> = ids.iter().filter_map(|i| info(cfg, i)).map(|v| str_of(&v, "name").to_string()).collect();
-    auto_title(&names.join(", "))
+    short_title(&names.join(", "))
 }
 /// a film or a recording: no model opens it, whatever tool it has
 fn film(a: &Value) -> bool {

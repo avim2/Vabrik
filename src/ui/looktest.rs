@@ -127,6 +127,11 @@ impl App {
                     return None;
                 }
                 if frames == 25 {
+                    if n % 2 == 0 {
+                        // (Vabrik's own colours have no picture, and so neither of them)
+                        let got = (probe_rect("glow").is_some(), look::has_words(ctx));
+                        self.ut_check("UI: Look: a palette glows behind the message box and under the owner's messages", got == (i != 0, i != 0), format!("{}: {:?}", PALETTES[i].id, got));
+                    }
                     self.ut_shoot(&format!("look-{}-{}{}.png", if n % 2 == 1 { "start" } else { "chat" }, PALETTES[i].id, if light { "-light" } else { "" }));
                     return None;
                 }

@@ -754,7 +754,7 @@ fn e2e(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path, pids: &mut
     std::thread::sleep(Duration::from_millis(300));
     let rows = be.list_sessions();
     let row = rows.iter().find(|r| r["id"] == json!(sid)).cloned().unwrap_or(json!({}));
-    t.check("session listed with auto title, folder and file", row["title"] == json!("hello there") && row["folder"] == json!("ws") && row["file"].is_string(), row.to_string());
+    t.check("session listed with auto title, folder and file", row["title"] == json!("Hello there") && row["folder"] == json!("ws") && row["file"].is_string(), row.to_string());
     be.session_rename(&sid, "Renamed one");
     be.session_flag("pinned", &sid, true);
     be.session_flag("archived", &sid, true);

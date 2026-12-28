@@ -75,7 +75,7 @@ const CODE: &str = "The timer lives in `Dance.kt` now:\n\n```kotlin\n// one step
 const ANSWER: &str = "Here is the page \u{1F389} It shows your twelve photos, and a press on one makes it large.\n\n### What is where\n- **Top**: a title and the date, in your own words\n- **Middle**: the photos, three in a row on a PC and one on a phone\n- **Bottom**: a link to [the map](https://example.com/map)\n\n| Photo | Taken | Size |\n|---|---|---|\n| Beach | 3 Aug | 2.1 MB |\n| Old town, by night | 5 Aug | 3.4 MB |\n\nTo change the title, edit this line in `index.html`:\n\n```html\n<h1>Summer by the sea</h1>\n```\n\n> The photos stay on your PC. Nothing was uploaded.\n\nShall I add the videos too?";
 fn talk(more: Value) -> Value {
     let mut v = json!({"sid": "s-1", "title": "Holiday photo page", "seq": 10, "total": 6, "streaming": false, "model": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "thinking": "xhigh",
-        "levels": ["low", "medium", "high", "xhigh", "max"], "auto": false, "project": "p-1", "projectName": "Family site",
+        "levels": ["low", "medium", "high", "xhigh", "max"], "auto": false, "project": "p-1", "projectName": "Family site", "ctx": {"tokens": 412_000, "window": 1_000_000},
         "history": [
             {"role": "user", "text": "Make me a page with these photos, please.", "files": [{"id": "f1", "name": "beach.jpg", "kind": "picture", "bytes": 2_100_000, "pic": true}, {"id": "f2", "name": "old town.jpg", "kind": "picture", "bytes": 3_400_000, "pic": true}, {"id": "f3", "name": "where we were.pdf", "kind": "pdf", "bytes": 88_000, "pic": false}]},
             {"role": "assistant", "by": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "blocks": [
@@ -817,6 +817,65 @@ mod tests {
         b.app.on_event(json!({"ev": "look", "look": {"max": false}}));
         b.rest();
         assert!(!flame(&mut b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// from the top of a chat: its project, its context and what its project has are one or two presses away. While the PC is not there,
+    /// its name says so; and a PC that does not say how full a chat is leaves no ring
+    #[test]
+    fn the_top_of_a_chat_leads_to_its_project_and_its_context() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-top-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(x, _)| *x == "chat-start").unwrap());
+        let (net, _asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let has = |b: &mut Bench, w: &str| b.controls().iter().any(|(n, _)| n == w);
+        let press = |b: &mut Bench, name: &str| {
+            let l = b.controls();
+            let at = l.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {} among {:?}", name, l)).1;
+            b.press(at);
+            b.rest();
+        };
+        let chat = Screen::Session("s-1".into());
+        let (name, dots) = ("Holiday photo page, Family site", "What can be done with this chat");
+        press(&mut b, name);
+        assert!(b.app.screen == Screen::Project("p-1".into()));
+        b.app.go_back();
+        b.rest();
+        assert!(b.app.screen == chat);
+        press(&mut b, "Context, 41% full");
+        assert!(b.app.screen == Screen::Set("room:s-1".into(), "".into()));
+        b.app.go_back();
+        b.rest();
+        for (t, to) in [("Project", Screen::Project("p-1".into())), ("Pages", Screen::Pages("p-1".into())), ("Changes", Screen::Changes("p-1".into())), ("Board", Screen::Board("p-1".into())), ("Team", Screen::Team("p-1".into())), ("Context", Screen::Set("room:s-1".into(), "".into()))] {
+            press(&mut b, dots);
+            press(&mut b, t);
+            assert!(b.app.screen == to, "{}", t);
+            b.app.go_back();
+            b.rest();
+            assert!(b.app.screen == chat && b.app.sheet.is_none(), "{}", t);
+        }
+        // the ring follows the work, and a message to another chat does not move it
+        b.app.on_event(json!({"ev": "tx", "e": {"t": "ctx", "sid": "s-2", "tokens": 1, "window": 100}}));
+        b.app.on_event(json!({"ev": "tx", "e": {"t": "ctx", "sid": "s-1", "tokens": 90_000, "window": 100_000}}));
+        b.rest();
+        assert!(has(&mut b, "Context, 90% full"));
+        // no link: said under the name, and a press leads to the PC
+        let up = std::mem::replace(&mut b.app.conn, Conn::Down("no answer".into()));
+        b.rest();
+        press(&mut b, "Holiday photo page, Not connected");
+        assert!(b.app.screen == Screen::Pc);
+        b.app.go_back();
+        b.app.conn = up;
+        // a chat of its own, on a PC from before: its name opens what can be done with it
+        let mut v = talk(json!({}));
+        (v["sid"], v["ctx"], v["project"], v["title"]) = (json!("s-4"), Value::Null, Value::Null, json!("make a small game"));
+        b.app.go(Screen::Session("s-4".into()));
+        b.app.tx = Some(Talk::of(&v));
+        b.rest();
+        assert!(!b.controls().iter().any(|(n, _)| n.starts_with("Context")) && has(&mut b, dots));
+        press(&mut b, "make a small game");
+        assert!(matches!(&b.app.sheet, Some(Sheet::Chat(id, _)) if id == "s-4") && !has(&mut b, "Project") && !has(&mut b, "Changes"));
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// an app that is older than the PC's Vabrik says so on its first page, and takes the right one from the PC. One that fits says nothing there

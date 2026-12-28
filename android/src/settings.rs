@@ -416,7 +416,7 @@ impl PhoneApp {
         if let Some(i) = segments(ui, now.light as usize, &["Dark", "Light"]) {
             next.light = i == 1;
         }
-        if now.palette != 0 && set_row(ui, "Show the picture", "Behind the lists and on the start page. Off, only the colours are used.", End::Switch(now.gradient), false, 0.0).clicked() {
+        if now.palette != 0 && set_row(ui, "Show the picture", "Behind the lists, the message box and your own messages. Off, only the colours are used.", End::Switch(now.gradient), false, 0.0).clicked() {
             next.gradient = !now.gradient;
         }
         let of = |i: usize| (i, if i == 0 { "" } else { now.tex.unwrap_or(PALETTES[i].tex) }, PALETTES[i].name.to_string());

@@ -135,7 +135,7 @@ impl App {
             let on = ui.memory(|m| m.has_focus(egui::Id::new("msg-box")));
             let t = ease(ui.ctx(), egui::Id::new("msg-box-on"), on);
             let r = egui::Frame::new()
-                .fill(BG2())
+                .fill(if self.look.look.shows_gradient() { alpha(BG2(), super::look::GLASS) } else { BG2() })
                 .stroke(egui::Stroke::new(1.0, LINE().lerp_to_gamma(alpha(ACCENT(), 0.55), t)))
                 .corner_radius(SHEET)
                 .inner_margin(pad4(GAP, GAP, GAP, GAP))

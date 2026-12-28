@@ -332,11 +332,13 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
     let mut user = false;
     let mut deltas = String::new();
     let mut ended = false;
+    let mut room = Value::Null;
     let end = now_ms() + 60000;
     while now_ms() < end && !ended {
         let Some(v) = next_ev(&s, 2000, |v| v["ev"] == json!("tx")) else { continue };
         let e = &v["e"];
         match str_of(e, "t") {
+            "ctx" => room = e.clone(),
             "user" if str_of(e, "text").contains("hello from the phone") => user = true,
             "delta" if e["kind"] == json!("text") => deltas.push_str(str_of(e, "delta")),
             "working" if e["on"] == json!(false) => ended = true,
@@ -360,6 +362,12 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
     let tr1 = s.call("transcript", json!({"sid": sid, "watch": true}), 20000).unwrap_or(json!({}));
     let read = mark();
     t.check("phone: a finished reply shows as new in the list until the chat is opened", new == json!("done") && read.is_null(), format!("{} {}", new, read));
+    let holds = |v: &Value| v["tokens"].as_u64().is_some_and(|n| n > 0) && v["window"].as_u64().is_some_and(|w| w > 1000);
+    t.check(
+        "phone: how full a chat is comes with it and while it works, for the ring at its top",
+        holds(&tr1["ctx"]) && holds(&room) && tr1["ctx"]["window"] == room["window"],
+        format!("{} {}", tr1["ctx"], room),
+    );
     let hist = tr1["history"].as_array().cloned().unwrap_or_default();
     t.check(
         "phone: a message sent from the phone runs on the PC and the transcript streams to the phone live (user line, text deltas, turn end)",

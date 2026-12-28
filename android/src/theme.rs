@@ -222,6 +222,26 @@ pub enum Ic {
     Share,
     Mic,
     Sound,
+    /// the context of a chat: a ring that is filled in part
+    Room,
+}
+/// how full something is, from 0 to 1: a ring that fills with the clock
+pub fn ring(p: &Painter, c: Pos2, r: f32, full: f32) {
+    let w = 2.8;
+    p.circle_stroke(c, r, Stroke::new(w, over(BG3(), TEXT(), 0.2)));
+    let full = full.clamp(0.0, 1.0);
+    if full >= 0.005 {
+        // (a little shows even of a chat that has only begun)
+        let full = full.max(0.03);
+        let n = (full * 64.0).ceil().max(2.0) as usize;
+        let at = |i: usize| c + Vec2::angled(i as f32 / n as f32 * full * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2) * r;
+        p.add(egui::Shape::line((0..=n).map(at).collect(), Stroke::new(w, ACCENT())));
+        if full < 1.0 {
+            for i in [0, n] {
+                p.circle_filled(at(i), w / 2.0, ACCENT());
+            }
+        }
+    }
 }
 pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
     let k = size / 24.0;
@@ -273,6 +293,11 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
             path(&[(3.8, 9.4), (7.2, 9.4), (11.6, 5.4), (11.6, 18.6), (7.2, 14.6), (3.8, 14.6)], true);
             path(&[(15.0, 9.2), (16.0, 10.5), (16.3, 12.0), (16.0, 13.5), (15.0, 14.8)], false);
             path(&[(17.8, 6.6), (19.4, 9.0), (20.0, 12.0), (19.4, 15.0), (17.8, 17.4)], false);
+        }
+        Ic::Room => {
+            p.circle_stroke(at(12.0, 12.0), 8.0 * k, Stroke::new(st.width, alpha(col, 0.35)));
+            let l: Vec<Pos2> = (0..=16).map(|i| at(12.0, 12.0) + Vec2::angled((i as f32 / 16.0 * 0.62 - 0.25) * std::f32::consts::TAU) * 8.0 * k).collect();
+            p.add(egui::Shape::line(l, st));
         }
         Ic::Check => path(&[(5.0, 12.5), (10.0, 17.5), (19.5, 7.0)], false),
         Ic::Relay => {
@@ -466,25 +491,69 @@ fn logo_show(ui: &Ui, c: Pos2, size: f32) {
 /// the palette's own picture with its texture, or hushed (`under`) for lettering to stand on; nothing with Vabrik's own colours.
 /// On a phone it is worked out beside the app (it can take a quarter of a second), and until then the smooth colours stand there
 pub fn picture(p: &Painter, r: Rect, round: f32, under: bool) -> bool {
-    use super::palette::{picture, PALETTES};
-    let l = look();
-    if !l.shows_gradient() || r.width() < 1.0 || r.height() < 1.0 {
-        return false;
+    let tex = painted(p, if under { "under" } else { "face" }, r.size());
+    if let Some(t) = &tex {
+        part(p, r, r, CornerRadius::same(round as u8), t);
     }
+    tex.is_some()
+}
+/// how much of the message box is its own colour: a little of the glow comes through
+pub const GLASS: f32 = 0.82;
+/// how much of the glow's foot is the message box's own place, in points
+const BOX_HIGH: f32 = 140.0;
+/// the palette behind the message box, over the whole width of the page and up from `foot` (where the keyboard begins, or the
+/// screen ends). `lit`: 0 at rest, 1 while a model works
+pub fn glow(p: &Painter, page: Rect, foot: f32, lit: f32) {
+    let r = Rect::from_min_max(egui::pos2(page.left(), foot - super::palette::GLOW), egui::pos2(page.right(), foot));
+    if let Some(t) = painted(p, "glow", r.size()) {
+        part(p, r, r, CornerRadius::ZERO, &t);
+        // (what is painted is the brightest it gets: at rest the page lies over it like a thin sheet)
+        p.rect_filled(r, 0.0, alpha(BG(), 0.38 * (1.0 - lit.clamp(0.0, 1.0))));
+    }
+}
+/// under the owner's own words: the palette as if it hung behind the whole screen, so that a message changes its colour on its way
+pub fn words_ground(p: &Painter, r: Rect, round: f32) -> bool {
+    let of = p.ctx().content_rect();
+    let tex = painted(p, "words", of.size());
+    if let Some(t) = &tex {
+        part(p, r, of, CornerRadius::same(round as u8), t);
+    }
+    tex.is_some()
+}
+/// a piece `r` of a picture that covers `of`
+fn part(p: &Painter, r: Rect, of: Rect, round: CornerRadius, t: &egui::TextureHandle) {
+    let u = |q: egui::Pos2| egui::pos2((q.x - of.left()) / of.width(), (q.y - of.top()) / of.height());
+    p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(t.id(), Rect::from_min_max(u(r.min), u(r.max))));
+}
+/// one of the palette's pictures: its "face", "under" lettering, the "glow" behind the message box, the ground of one's own "words"
+fn painted(p: &Painter, what: &'static str, of: Vec2) -> Option<egui::TextureHandle> {
+    use super::palette::{self, PALETTES};
+    let l = look();
+    if !l.shows_gradient() || of.x < 1.0 || of.y < 1.0 {
+        return None;
+    }
+    let draw = move |l: &Look, tex: &str, size: [usize; 2], k: f32| {
+        let pal = &PALETTES[l.palette];
+        match what {
+            "glow" => palette::glow(pal, tex, size, k, l.light, BOX_HIGH),
+            "words" => palette::words(pal, tex, size, k, l.light),
+            _ => palette::picture(pal, tex, size, k, (what == "under").then_some(l.light)),
+        }
+    };
     let k = p.ctx().pixels_per_point();
-    let size = [(r.width() * k).round() as usize, (r.height() * k).round() as usize];
-    let id = egui::Id::NULL.with(("picture", under));
+    let size = [(of.x * k).round() as usize, (of.y * k).round() as usize];
+    let id = egui::Id::NULL.with(("picture", what));
     type Kept = (([usize; 2], Look), Option<egui::TextureHandle>);
     let key = (size, l.clone());
     let kept: Option<Kept> = p.ctx().data(|d| d.get_temp(id));
-    let tex = match kept {
+    match kept {
         Some((of, t)) if of == key => t,
         _ => {
             let ctx = p.ctx().clone();
             let key2 = key.clone();
             let make = move || {
                 let l = &key2.1;
-                let t = ctx.load_texture("picture", picture(&PALETTES[l.palette], l.texture(), size, k, under.then_some(l.light)), egui::TextureOptions::LINEAR);
+                let t = ctx.load_texture(what, draw(l, l.texture(), size, k), egui::TextureOptions::LINEAR);
                 ctx.data_mut(|d| {
                     // (another look or size may have been asked for meanwhile)
                     if d.get_temp::<Kept>(id).is_none_or(|(of, _)| of == key2) {
@@ -497,8 +566,7 @@ pub fn picture(p: &Painter, r: Rect, round: f32, under: bool) -> bool {
             // (the simulator, one pixel to a point, has it at once: its screens are saved as pictures)
             if k > 1.0 && size[0] * size[1] > 60_000 {
                 // the same colours without the texture stand in
-                let plain = picture(&PALETTES[l.palette], "", [2, 96], 1.0, under.then_some(l.light));
-                let t = p.ctx().load_texture("picture", plain, egui::TextureOptions::LINEAR);
+                let t = p.ctx().load_texture(what, draw(&l, "", [2, 96], 1.0), egui::TextureOptions::LINEAR);
                 p.ctx().data_mut(|d| d.insert_temp::<Kept>(id, (key, Some(t.clone()))));
                 std::thread::spawn(make);
                 Some(t)
@@ -507,12 +575,7 @@ pub fn picture(p: &Painter, r: Rect, round: f32, under: bool) -> bool {
                 Some(make())
             }
         }
-    };
-    if let Some(t) = &tex {
-        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(round as u8), Color32::WHITE).with_texture(t.id(), uv));
     }
-    tex.is_some()
 }
 /// the face of the start page: the palette's picture with the logo on it, or the logo alone
 pub fn face(ui: &mut Ui, high: f32) {
@@ -802,6 +865,12 @@ mod colour {
         assert_eq!(drawn(Look::from_json(&serde_json::json!({"palette": "kyoto-dusk", "gradient": false}))), (false, false));
         assert_eq!(drawn(Look::default()), (false, false));
     }
+    /// each word reads on the glow behind the message box and on the ground of the owner's own words (palette.rs, `unread`)
+    #[test]
+    fn every_word_reads_on_the_glow_and_on_the_words_ground() {
+        let low = crate::palette::unread(BOX_HIGH, GLASS);
+        assert!(low.is_empty(), "{} of them\n{}", low.len(), low.join("\n"));
+    }
     /// "Tap again to forget" is longer than "Forget this PC": the button after it goes to the next line, not off the screen
     #[test]
     fn a_row_of_buttons_stays_on_the_screen() {
@@ -832,7 +901,7 @@ mod colour {
                 LOOK.lock().unwrap_or_else(|e| e.into_inner()).replace(look.clone());
                 there = picture(ui.painter(), Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(380.0, 148.0)), BOX, false);
             });
-            let of: Option<(([usize; 2], Look), Option<egui::TextureHandle>)> = ctx.data(|d| d.get_temp(egui::Id::NULL.with(("picture", false))));
+            let of: Option<(([usize; 2], Look), Option<egui::TextureHandle>)> = ctx.data(|d| d.get_temp(egui::Id::NULL.with(("picture", "face"))));
             (there, of.and_then(|x| x.1).map_or(0, |t| t.resolution_vec2().x as usize))
         };
         // (the first frame of a context still has its old scale)

@@ -63,7 +63,8 @@ impl PhoneApp {
             self.load();
         }
         // the keyboard is taller than a margin can say: an empty panel takes its place
-        egui::Panel::bottom("system").exact_size(bottom).frame(Frame::new().fill(BG())).show_separator_line(false).show(ui, |_| {});
+        ui.painter().rect_filled(ctx.content_rect(), 0.0, BG());
+        egui::Panel::bottom("system").exact_size(bottom).frame(Frame::new()).show_separator_line(false).show(ui, |_| {});
         let paired = self.pc.is_some() && self.compare.is_none();
         if wide && paired {
             egui::Panel::left("side").exact_size(300.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(DESK()).inner_margin(m(16.0, 12.0, 16.0, 8.0))).show(ui, |ui| {
@@ -73,10 +74,25 @@ impl PhoneApp {
                 self.menu(ui)
             });
         }
-        let side = ((ui.available_width() - 820.0) / 2.0).clamp(if wide { 24.0 } else { 16.0 }, 120.0);
-        egui::Panel::top("top").frame(Frame::new().fill(BG()).inner_margin(m(if wide { side } else { 4.0 }, top + 4.0, if wide { side } else { 4.0 }, 4.0))).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        // the palette behind the message box: brighter while a model works, and then it breathes slowly
         if self.has_box() {
-            egui::Panel::bottom("composer").frame(Frame::new().fill(BG()).inner_margin(m(side - GAP, 4.0, side - GAP, 8.0))).show_separator_line(false).show(ui, |ui| self.composer(ui));
+            let works = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working);
+            let lit = ctx.animate_bool_with_time(egui::Id::NULL.with("glow"), works, 0.9);
+            let wave = if works && look().shows_gradient() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                0.5 + 0.5 * (now * 1.5).cos() as f32
+            } else {
+                1.0
+            };
+            let page = ui.available_rect_before_wrap();
+            // (it goes on under the phone's own bar, at most 48 high, and rises with the keyboard without a jump)
+            let foot = ctx.content_rect().bottom() - (bottom - 48.0).max(0.0);
+            glow(ui.painter(), page, foot, lit * (0.72 + 0.28 * wave));
+        }
+        let side = ((ui.available_width() - 820.0) / 2.0).clamp(if wide { 24.0 } else { 16.0 }, 120.0);
+        egui::Panel::top("top").frame(Frame::new().inner_margin(m(if wide { side } else { STEP }, top + 6.0, if wide { side } else { STEP }, 6.0))).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        if self.has_box() {
+            egui::Panel::bottom("composer").frame(Frame::new().inner_margin(m(side - GAP, 4.0, side - GAP, 8.0))).show_separator_line(false).show(ui, |ui| self.composer(ui));
         }
         // a page fades in and settles, so that the eye sees where it went
         let t = ((now - self.turned) / 0.16).clamp(0.0, 1.0) as f32;
@@ -85,7 +101,7 @@ impl PhoneApp {
             ctx.request_repaint();
         }
         let mut below = false;
-        egui::CentralPanel::default().frame(Frame::new().fill(BG()).inner_margin(m(side, 0.0, side, 0.0))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().inner_margin(m(side, 0.0, side, 0.0))).show(ui, |ui| {
             // ids that do not depend on which bars are showing: a field whose id changed with the keyboard would lose it again
             let page = egui::UiBuilder::new().scope_id(egui::Id::unique(format!("{:?}", self.screen)));
             ui.scope_builder(page, |ui| {
@@ -161,13 +177,13 @@ impl PhoneApp {
             let paired = self.pc.is_some() && self.compare.is_none();
             let mut words = None;
             if self.screen.under() && !self.back.is_empty() {
-                if quiet(ui, Ic::Back, 23.0, "Back").clicked() {
+                if key(ui, Ic::Back, "Back").clicked() {
                     self.go_back();
                 }
             } else if paired && !self.wide {
-                let r = quiet(ui, Ic::Menu, 24.0, "Menu");
+                let r = key(ui, Ic::Menu, "Menu");
                 if self.needs_count() > 0 && self.screen != Screen::Home {
-                    ui.painter().circle_filled(r.rect.center() + vec2(9.0, -8.0), 4.5, WAIT());
+                    ui.painter().circle_filled(r.rect.center() + vec2(15.0, -15.0), 5.0, WAIT());
                 }
                 self.spots.borrow_mut().insert("menu".into(), r.rect);
                 if r.clicked() {
@@ -177,7 +193,7 @@ impl PhoneApp {
                 }
             } else {
                 // no icon: the title begins where the words of the page begin
-                words = Some(ui.cursor().left() + if self.wide { 0.0 } else { STEP });
+                words = Some(ui.cursor().left() + if self.wide { 0.0 } else { TIGHT });
                 ui.allocate_exact_size(vec2(0.0, 44.0), Sense::hover());
             }
             let title = self.title();
@@ -188,10 +204,11 @@ impl PhoneApp {
                 Conn::Down(_) if paired && !self.told_off => Some(("Not connected", BAD())),
                 _ => None,
             };
-            let mut right = ui.max_rect().right() - if chat.is_some() { 48.0 } else { 6.0 };
             let cy = ui.max_rect().center().y;
             let p = ui.painter().clone();
-            if let Some((t, c)) = state {
+            let mut right = chat.as_ref().map_or(ui.max_rect().right() - TIGHT, |sid| self.chat_keys(ui, sid, &title));
+            // (in a chat that word stands under its name)
+            if let Some((t, c)) = state.filter(|_| chat.is_none()) {
                 let g = galley(&p, t, strong(13.0), c, 140.0);
                 let r = Rect::from_min_size(pos2(right - g.size().x - 24.0, cy - 15.0), vec2(g.size().x + 24.0, 30.0));
                 p.rect_filled(r, half(r), over(BG(), c, 0.13));
@@ -218,23 +235,84 @@ impl PhoneApp {
                 }
                 right = r.left() - 4.0;
             }
-            let x = words.unwrap_or(ui.cursor().left() + HAIR);
-            let l = rich::line(&p, &title, display(18.5), TEXT(), right - x);
-            l.paint(&p, pos2(x, cy - l.size().y / 2.0));
+            let x = words.unwrap_or(ui.cursor().left() + GAP);
             if let Some(sid) = chat {
-                let at = pos2(ui.max_rect().right() - 22.0, cy);
-                let r = Rect::from_center_size(at, Vec2::splat(44.0));
-                let resp = ui.interact(r, egui::Id::NULL.with("more"), Sense::click());
-                if resp.is_pointer_button_down_on() {
-                    p.circle_filled(at, 20.0, BG3());
-                }
-                icon(&p, Ic::Dots, at, 23.0, over(BG(), TEXT(), 0.78));
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "What can be done with this chat"));
-                if resp.clicked() {
-                    self.open_sheet(Sheet::Chat(sid, title));
-                }
+                return self.chat_name(ui, Rect::from_min_max(pos2(x, cy - 22.0), pos2(right - GAP, cy + 22.0)), &sid, &title, state);
             }
+            let l = rich::line(&p, &title, strong(17.0), TEXT(), right - x);
+            l.paint(&p, pos2(x, cy - l.size().y / 2.0));
         });
+    }
+    /// at the right of a chat's top, two keys in one shape: how full its context is, and what can be done with it. Where they begin
+    fn chat_keys(&mut self, ui: &mut Ui, sid: &str, title: &str) -> f32 {
+        const W: f32 = 45.0;
+        let (end, cy) = (ui.max_rect().right(), ui.max_rect().center().y);
+        let p = ui.painter().clone();
+        // (one key alone is round)
+        let full = self.tx.as_ref().filter(|t| t.sid == sid && self.can("ask")).and_then(Talk::full);
+        let key = |x: f32, name: &str, id: &str, left: bool, right: bool| {
+            let r = Rect::from_min_size(pos2(x, cy - 22.0), vec2(if left && right { 44.0 } else { W }, 44.0));
+            let resp = ui.interact(r, egui::Id::NULL.with(id), Sense::click());
+            let c = |outer: bool| if outer { 22 } else { 6 };
+            p.rect_filled(r, egui::CornerRadius { nw: c(left), sw: c(left), ne: c(right), se: c(right) }, if resp.is_pointer_button_down_on() { LINE() } else { BG3() });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            (r, resp)
+        };
+        let alone = full.is_none();
+        let (r, more) = key(end - if alone { 44.0 } else { W }, "What can be done with this chat", "more", alone, true);
+        icon(&p, Ic::Dots, r.center() - vec2(if alone { 0.0 } else { 1.0 }, 0.0), 22.0, over(BG3(), TEXT(), 0.85));
+        self.spots.borrow_mut().insert("more".into(), r);
+        let mut begins = r.left();
+        if let Some(f) = full {
+            let (r, ring) = key(end - 2.0 * W - 2.0, &format!("Context, {:.0}% full", f * 100.0), "ring", true, false);
+            crate::theme::ring(&p, r.center() + vec2(1.0, 0.0), 10.0, f);
+            self.spots.borrow_mut().insert("ring".into(), r);
+            begins = r.left();
+            if ring.clicked() {
+                self.go(Screen::Set(format!("room:{}", sid), String::new()));
+            }
+        }
+        if more.clicked() {
+            self.open_sheet(Sheet::Chat(sid.into(), title.into()));
+        }
+        begins
+    }
+    /// a chat's name, and under it the project it belongs to: a press goes there. While the PC is not there, that is said instead
+    fn chat_name(&mut self, ui: &mut Ui, r: Rect, sid: &str, title: &str, state: Option<(&str, Color32)>) {
+        let p = ui.painter().clone();
+        let of = self.tx.as_ref().filter(|t| t.sid == sid).and_then(|t| t.project.clone().map(|id| (id, t.project_name.clone())));
+        let under = state.map(|(t, c)| (t.to_string(), c, None)).or_else(|| of.as_ref().map(|(_, n)| (n.clone(), MUTED(), Some(Ic::Folder))));
+        let name = name_line(&p, title, strong(16.5), r.width());
+        let resp = ui.interact(r, egui::Id::NULL.with("chat name"), Sense::click());
+        let Some((t, c, ic)) = under else {
+            name.paint(&p, pos2(r.left(), r.center().y - name.size().y / 2.0));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            if resp.clicked() {
+                self.open_sheet(Sheet::Chat(sid.into(), title.into()));
+            }
+            return;
+        };
+        let left = if ic.is_some() { 18.0 } else { 0.0 };
+        let l = rich::line(&p, &t, sans(13.5), c, r.width() - left - 16.0);
+        if resp.is_pointer_button_down_on() {
+            let w = name.size().x.max(left + l.size().x + 16.0);
+            p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())).expand2(vec2(GAP, 0.0)), BOX, BG2());
+        }
+        name.paint(&p, pos2(r.left(), r.top() + 12.0 - name.size().y / 2.0));
+        let y = r.top() + 33.0;
+        if let Some(ic) = ic {
+            icon(&p, ic, pos2(r.left() + 7.0, y), 14.0, c);
+        }
+        l.paint(&p, pos2(r.left() + left, y - l.size().y / 2.0));
+        icon(&p, Ic::Next, pos2(r.left() + left + l.size().x + 8.0, y + 0.5), 12.0, c);
+        self.spots.borrow_mut().insert("chat project".into(), r);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", title, t)));
+        if resp.clicked() {
+            match of.filter(|_| state.is_none()) {
+                Some((pid, _)) => self.go(Screen::Project(pid)),
+                None => self.go(Screen::Pc),
+            }
+        }
     }
 
     // ---------------------------------------------------------------- what lies over the page
@@ -546,7 +624,8 @@ impl PhoneApp {
         let p = ui.painter().clone();
         // (in the menu the names stand under its other lines, and the box reaches past them; on a page the box ends where the page's other things do)
         let (at, inside) = if small { (r.expand2(vec2(GAP, 0.0)), 0.0) } else { (r, EDGE) };
-        p.rect_filled(at, BOX, chat_box(small, on, &resp));
+        let (ink, a) = chat_box(on, resp.is_pointer_button_down_on() || resp.hovered());
+        p.rect_filled(at, BOX, alpha(ink, a));
         let (left, right) = (r.left() + inside, r.right() - inside);
         // (its place is kept, so that a name does not change its length when a model starts)
         dot(&p, pos2(right - 5.0, r.center().y - if small { 0.0 } else { 10.0 }), st);
@@ -557,7 +636,10 @@ impl PhoneApp {
             icon(&p, Ic::Pin, pos2(right - 6.0 - beside, r.center().y - if small { 0.0 } else { 10.0 }), 15.0, MUTED());
         }
         let w = right - left - if pin { 40.0 } else { 22.0 };
-        let l = rich::line(&p, s(x, "title"), if on { strong(15.5) } else if small { sans(15.5) } else { strong(16.5) }, TEXT(), w);
+        if !ui.is_rect_visible(r) {
+            return false;
+        }
+        let l = name_line(&p, s(x, "title"), if on { strong(15.5) } else if small { sans(15.5) } else { strong(16.5) }, w);
         if small {
             l.paint(&p, pos2(left, r.center().y - l.size().y / 2.0));
         } else {
@@ -616,11 +698,12 @@ impl PhoneApp {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::click());
             let p = ui.painter();
             // (chats too: the same boxes as in chat_row)
-            p.rect_filled(r, BOX, chat_box(false, false, &resp));
+            let (ink, a) = chat_box(false, resp.is_pointer_button_down_on() || resp.hovered());
+            p.rect_filled(r, BOX, alpha(ink, a));
             let r = r.shrink2(vec2(EDGE, 0.0));
             let g = galley(p, &x["updated"].as_u64().map(when).unwrap_or_default(), sans(13.0), MUTED(), 90.0);
             p.galley(pos2(r.right() - g.size().x, r.top() + 13.0), g.clone(), MUTED());
-            rich::line(p, s(x, "title"), strong(16.5), TEXT(), r.width() - g.size().x - 12.0).paint(p, pos2(r.left(), r.top() + 11.0));
+            name_line(p, s(x, "title"), strong(16.5), r.width() - g.size().x - 12.0).paint(p, pos2(r.left(), r.top() + 11.0));
             rich::line(p, s(x, "snippet"), sans(14.5), MUTED(), r.width()).paint(p, pos2(r.left(), r.top() + 36.0));
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s(x, "title")));
             if resp.clicked() {
@@ -690,15 +773,57 @@ impl PhoneApp {
     }
 }
 
-/// the ground of a chat's box: on a page as strong as a button's, in the menu (which is darker) one step quieter, and the open one's lit
-fn chat_box(small: bool, on: bool, resp: &egui::Response) -> Color32 {
-    let still = if small { BG2() } else { BG3() };
-    if on {
-        over(BG3(), ACCENT(), 0.22)
-    } else if resp.is_pointer_button_down_on() || resp.hovered() {
-        over(still, TEXT(), 0.08)
-    } else {
-        still
+/// a round key at the top of a page
+fn key(ui: &mut Ui, ic: Ic, name: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+    ui.painter().circle_filled(r.center(), 22.0, if resp.is_pointer_button_down_on() { LINE() } else if resp.hovered() { over(BG3(), TEXT(), 0.05) } else { BG3() });
+    icon(ui.painter(), ic, r.center(), 22.0, over(BG3(), TEXT(), 0.85));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp
+}
+/// a chat's name on one line, as every list and the top of the chat show it
+fn name_line(p: &egui::Painter, title: &str, font: egui::FontId, w: f32) -> rich::Laid {
+    let wide = |t: &str| rich::line(p, t, font.clone(), TEXT(), f32::INFINITY).size().x;
+    let t = whole_words(&capital(title), |t| wide(t) <= w);
+    rich::line(p, &t, font, TEXT(), w)
+}
+/// a name that is too long for its place ends after a whole word, and not after a small one ("Make your own version\u{2026}", not "\u{2026}version of t\u{2026}")
+fn whole_words(t: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(t) {
+        return t.into();
+    }
+    let mut l: Vec<&str> = t.split_whitespace().collect();
+    while l.len() > 1 {
+        l.pop();
+        while l.len() > 2 && matches!(l[l.len() - 1].to_lowercase().as_str(), "a" | "an" | "the" | "of" | "to" | "for" | "and" | "or" | "in" | "on" | "at" | "by" | "with" | "from" | "my" | "your" | "is" | "that") {
+            l.pop();
+        }
+        let s = format!("{}\u{2026}", l.join(" ").trim_end_matches([',', ';', ':', '.', '\u{2026}']));
+        if fits(&s) {
+            return s;
+        }
+    }
+    // (one long word: cut where it has to be)
+    t.into()
+}
+/// a title begins with a large letter, unless its first word is a name of its own ("iPhone", "main.rs"); the PC does the same (util.rs).
+/// One that is the names of files keeps the letters they have
+pub(super) fn capital(t: &str) -> String {
+    let word = t.split_whitespace().next().unwrap_or("").trim_end_matches([',', ':', ';', '!', '?', '.', '\u{2026}']);
+    let file = |x: &str| x.trim().rsplit_once('.').is_some_and(|(_, e)| (1..6).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    if word.is_empty() || !word.chars().all(|c| c.is_lowercase() || c == '\'') || t.split(',').all(file) {
+        return t.into();
+    }
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+/// a chat's box is see-through: a breath of ink on what lies behind it, so that the palette's picture goes on under the list;
+/// the open one is lit with the palette's pencil. The colour and how much of it
+fn chat_box(on: bool, held: bool) -> (Color32, f32) {
+    match (on, held, light()) {
+        (true, ..) => (ACCENT(), if light() { 0.16 } else { 0.24 }),
+        (_, true, l) => (TEXT(), if l { 0.09 } else { 0.13 }),
+        (_, _, l) => (TEXT(), if l { 0.045 } else { 0.07 }),
     }
 }
 
@@ -706,6 +831,49 @@ fn chat_box(small: bool, on: bool, resp: &egui::Response) -> Color32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_chats_box_is_see_through_and_its_name_reads_on_every_picture() {
+        use crate::palette::{along, contrast, hush, pack, Look, PALETTES};
+        let _t = crate::theme::turn();
+        let rgb = |c: Color32| (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
+        for (palette, p) in PALETTES.iter().enumerate() {
+            for l in [false, true] {
+                Look { palette, light: l, ..Default::default() }.apply();
+                for (on, held) in [(false, false), (false, true), (true, false)] {
+                    let (c, a) = chat_box(on, held);
+                    assert!((0.03..0.3).contains(&a), "{}: {a}", p.name);
+                    // the menu: the hushed picture; a page: its plain ground
+                    let mut grounds: Vec<Color32> = (0..=20).map(|i| pack(hush(along(p.stops, i as f32 / 20.0), l))).map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)).collect();
+                    grounds.push(BG());
+                    for g in grounds {
+                        let n = contrast(rgb(TEXT()), rgb(over(g, c, a)));
+                        assert!(n >= 4.5, "{} light {l} on {on} held {held}: {n}", p.name);
+                    }
+                    if !on {
+                        let n = contrast(rgb(MUTED()), rgb(over(BG(), c, a)));
+                        assert!(n >= if held { 3.5 } else { 4.5 }, "{} light {l} held {held}: the second line {n}", p.name);
+                    }
+                }
+            }
+        }
+        Look::default().apply();
+    }
+    #[test]
+    fn a_long_name_ends_after_a_whole_word() {
+        let cut = |t: &str, n: usize| whole_words(t, |x| x.chars().count() <= n);
+        assert_eq!(cut("Make your own version of the chrome dino game", 27), "Make your own version\u{2026}");
+        assert_eq!(cut("Make your own version of the chrome dino game", 36), "Make your own version of the chrome\u{2026}");
+        assert_eq!(cut("Garden plan", 27), "Garden plan");
+        assert_eq!(cut("Move the old invoices, then name them by\u{2026}", 24), "Move the old invoices\u{2026}");
+        // one word that does not fit is cut by the line itself
+        assert_eq!(cut("Donaudampfschifffahrtsgesellschaft", 10), "Donaudampfschifffahrtsgesellschaft");
+    }
+    #[test]
+    fn a_title_begins_with_a_large_letter_and_a_file_keeps_its_name() {
+        for (t, want) in [("make your own game", "Make your own game"), ("iPhone app", "iPhone app"), ("main.rs does not build", "main.rs does not build"), ("garden plan.pdf, beach.jpg", "garden plan.pdf, beach.jpg"), ("Garden plan", "Garden plan"), ("", "")] {
+            assert_eq!(capital(t), want);
+        }
+    }
     #[test]
     fn a_chats_state_in_words() {
         let st = |v: Value| state(&v);

@@ -183,7 +183,9 @@ impl PhoneApp {
             focus = true;
         }
         let lit = ui.ctx().animate_bool_with_time(id.with("lit"), ui.memory(|m| m.has_focus(id)), 0.15);
-        Frame::new().fill(BG2()).stroke(Stroke::new(1.0, over(LINE(), MUTED(), lit * 0.35))).corner_radius(LARGE).inner_margin(Margin::same(8)).show(ui, |ui| {
+        // (a little of the glow comes through it)
+        let glass = if look().shows_gradient() { alpha(BG2(), GLASS) } else { BG2() };
+        Frame::new().fill(glass).stroke(Stroke::new(1.0, over(LINE(), MUTED(), lit * 0.35))).corner_radius(LARGE).inner_margin(Margin::same(8)).show(ui, |ui| {
             if !board {
                 self.files_view(ui, &place);
             }
@@ -776,22 +778,48 @@ impl PhoneApp {
     }
     fn chat_sheet(&mut self, ui: &mut Ui, sid: &str, title: &str) {
         ui.add_space(HAIR);
-        rich::Text::new(title, strong(17.0), TEXT()).show(ui, title);
-        ui.add_space(TIGHT);
+        let name = home::capital(title);
+        rich::Text::new(&name, strong(17.0), TEXT()).show(ui, &name);
+        ui.add_space(GAP);
         let row_of = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid).cloned().unwrap_or(json!({}));
         let pid = row_of["project"].as_str().map(String::from).or_else(|| self.tx.as_ref().filter(|t| t.sid == sid).and_then(|t| t.project.clone()));
+        // what its project has, one press away (on the project's own page it stands there already)
         if let Some(pid) = pid.filter(|_| !matches!(self.screen, Screen::Project(_))) {
-            if choice(ui, Ic::Folder, &format!("Go to {}", self.project_name(&pid)), false).clicked() {
-                self.go(Screen::Project(pid));
-                return;
+            let info = self.project(&pid).unwrap_or(json!({}));
+            let new = |k: &str| info[k].as_u64().unwrap_or(0) > 0;
+            let mut l = vec![(Ic::Folder, "Project", false, Screen::Project(pid.clone()))];
+            if self.can("pages") {
+                l.push((Ic::Page, "Pages", new("newPages"), Screen::Pages(pid.clone())));
             }
+            if self.can("work") {
+                l.push((Ic::Changes, "Changes", new("work"), Screen::Changes(pid.clone())));
+            }
+            l.push((Ic::Board, "Board", false, Screen::Board(pid.clone())));
+            if self.can("team") {
+                l.push((Ic::Team, "Team", false, Screen::Team(pid)));
+            }
+            let w = (ui.available_width() - GAP * (l.len() - 1) as f32) / l.len() as f32;
+            let to = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                l.into_iter().filter_map(|(ic, t, new, to)| tile(ui, ic, t, new, w.min(120.0)).clicked().then_some(to)).last()
+            }).inner;
+            if let Some(to) = to {
+                return self.go(to);
+            }
+            ui.add_space(TIGHT);
         }
         if !self.can("chats") {
             return;
         }
-        if self.can("ask") && choice(ui, Ic::Page, "What fills its memory", false).clicked() {
-            self.sheet_off = true;
-            return self.go(Screen::Set(format!("room:{}", sid), String::new()));
+        if self.can("ask") {
+            let r = choice(ui, Ic::Room, "Context", false);
+            if let Some(f) = self.tx.as_ref().filter(|t| t.sid == sid).and_then(Talk::full) {
+                ui.painter().text(pos2(r.rect.right() - TIGHT, r.rect.center().y), egui::Align2::RIGHT_CENTER, format!("{:.0}%", f * 100.0), sans(15.0), MUTED());
+            }
+            if r.clicked() {
+                self.sheet_off = true;
+                return self.go(Screen::Set(format!("room:{}", sid), String::new()));
+            }
         }
         if self.can("subagents") && row_of["research"] != json!(true) {
             let who = row_of["subagents"].as_str().map_or("Subagents".to_string(), |n| format!("Subagents: {}", short_model(n)));
@@ -805,7 +833,7 @@ impl PhoneApp {
         }
         let away = row_of["archived"] == json!(true);
         let pin = row_of["pinned"] == json!(true);
-        if self.can("settings") && !away && choice(ui, Ic::Pin, if pin { "Do not keep it at the top" } else { "Keep it at the top" }, false).clicked() {
+        if self.can("settings") && !away && choice(ui, Ic::Pin, if pin { "Unpin" } else { "Pin" }, false).clicked() {
             self.act("gone@", "chat_pin", json!({"sid": sid, "on": !pin}));
             self.sheet_off = true;
         }
@@ -884,6 +912,20 @@ fn word(ui: &mut Ui, ic: Ic, t: &str, end: Ic) -> egui::Response {
     icon(&p, ic, pos2(r.left() + 24.0, r.center().y), 16.0, MUTED());
     l.paint(&p, pos2(r.left() + 40.0, r.center().y - l.size().y / 2.0));
     icon(&p, end, pos2(r.right() - 14.0, r.center().y + 0.5), 13.0, MUTED());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+    resp
+}
+/// one of a few places side by side: its icon above its name, and a dot when something new is there
+fn tile(ui: &mut Ui, ic: Ic, t: &str, new: bool, w: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, BOX, if resp.is_pointer_button_down_on() { LINE() } else if resp.hovered() { over(BG3(), TEXT(), 0.05) } else { BG3() });
+    let c = pos2(r.center().x, r.top() + 24.0);
+    icon(p, ic, c, 22.0, TEXT());
+    if new {
+        p.circle_filled(c + vec2(14.0, -9.0), 3.5, ACCENT());
+    }
+    p.text(pos2(r.center().x, r.bottom() - 15.0), egui::Align2::CENTER_CENTER, t, sans(13.0), TEXT());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
     resp
 }

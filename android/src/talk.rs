@@ -76,6 +76,8 @@ pub struct Talk {
     pub no_plus: Option<String>,
     pub project: Option<String>,
     pub project_name: String,
+    /// what its context holds and can hold, in tokens; None: the PC does not say (one from before 0.1.2)
+    pub ctx: Option<(u64, u64)>,
     pub waiting: Option<Waiting>,
     /// messages that go when the model is done, and whether "now" means that it is stopped for them
     pub queue: Vec<Queued>,
@@ -201,6 +203,16 @@ impl Talk {
             self.project = Some(x.into());
             self.project_name = g(v, "projectName").into();
         }
+        self.count(&v["ctx"]);
+    }
+    fn count(&mut self, v: &Value) {
+        if let (Some(n), Some(w)) = (v["tokens"].as_u64(), v["window"].as_u64().filter(|w| *w > 0)) {
+            self.ctx = Some((n, w));
+        }
+    }
+    /// how full its context is, from 0 to 1
+    pub fn full(&self) -> Option<f32> {
+        self.ctx.map(|(n, w)| (n as f32 / w as f32).min(1.0))
     }
     /// a file of one of its messages
     pub fn file(&self, id: &str) -> Option<Att> {
@@ -345,6 +357,7 @@ impl Talk {
             self.seq = n;
         }
         match g(e, "t") {
+            "ctx" => self.count(e),
             "user" => {
                 let text = g(e, "text");
                 self.sent = None;

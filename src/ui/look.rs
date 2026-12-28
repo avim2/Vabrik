@@ -7,6 +7,21 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// how much of the glow's foot is the message box's own place, in points
+const BOX_HIGH: f32 = 112.0;
+/// how much of the message box is its own colour: a little of the glow comes through
+pub const GLASS: f32 = 0.82;
+type Ground = (egui::TextureId, egui::Vec2);
+/// the palette under a message of the owner's: a piece of it as it hangs behind the column, whose right edge is `right`
+pub fn on_words(ctx: &egui::Context, r: Rect, right: f32, round: CornerRadius) -> Option<egui::Shape> {
+    let (id, of) = ctx.data(|d| d.get_temp::<Ground>(egui::Id::NULL.with("words ground")))?;
+    let u = |q: egui::Pos2| pos2(1.0 - (right - q.x) / of.x, q.y / of.y);
+    Some(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, Rect::from_min_max(u(r.min), u(r.max))).into())
+}
+pub fn has_words(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Ground>(egui::Id::NULL.with("words ground"))).is_some()
+}
+
 fn file(state: &Path) -> PathBuf {
     state.join("look.json")
 }
@@ -170,6 +185,48 @@ impl LookUi {
         let id = self.pic(ui.ctx(), format!("desk {pal} {light} {tex} {size:?}"), || picture(&PALETTES[pal], tex, size, k, Some(light)));
         ui.painter().image(id, Rect::from_min_size(full.min, vec2(side, full.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, cut)), Color32::WHITE);
     }
+    /// the palette behind the message box, at the foot of the `sheet` (palette.rs, glow). It comes out more while a model `works`, and then breathes slowly
+    /// as long as somebody looks
+    pub fn glow(&mut self, ui: &egui::Ui, sheet: Rect, works: bool) {
+        if !self.look.shows_gradient() {
+            return;
+        }
+        let lit = ui.ctx().animate_bool_with_time(egui::Id::NULL.with("glow"), works, pace() * 6.0);
+        let wave = if works && pace() > 0.0 && ui.input(|i| i.focused) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+            breath(ui.ctx(), 4.2)
+        } else {
+            1.0
+        };
+        let lit = lit * (0.72 + 0.28 * wave);
+        let (pal, light, tex) = (self.look.palette, self.look.light, self.look.texture());
+        // (wider in steps and cut to fit, as in `desk`)
+        let wide = (sheet.width() / 256.0).ceil() * 256.0;
+        let k = ui.ctx().pixels_per_point();
+        let size = [(wide * k).round().max(1.0) as usize, (GLOW * k).round() as usize];
+        let id = self.pic(ui.ctx(), format!("glow {pal} {light} {tex} {size:?}"), || glow(&PALETTES[pal], tex, size, k, light, BOX_HIGH));
+        let r = Rect::from_min_max(pos2(sheet.left(), sheet.bottom() - GLOW), sheet.max);
+        // uneven: it lies inside the sheet's own line, one point in
+        let round = CornerRadius { sw: BOX as u8 - 1, se: BOX as u8 - 1, ..CornerRadius::ZERO };
+        let p = ui.painter().with_clip_rect(sheet);
+        p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(sheet.width() / wide, 1.0))));
+        // (what is painted is the brightest it gets: at rest the sheet lies over it)
+        p.rect_filled(r, round, alpha(BG(), 0.38 * (1.0 - lit)));
+        super::uitest::probe_at("glow", r);
+    }
+    /// the ground of the owner's own words, `wide` as the column: kept where a message finds it (`on_words`)
+    pub fn words(&mut self, ui: &egui::Ui, wide: f32) {
+        let at = egui::Id::NULL.with("words ground");
+        if !self.look.shows_gradient() {
+            return ui.ctx().data_mut(|d| d.remove::<Ground>(at));
+        }
+        let (pal, light, tex) = (self.look.palette, self.look.light, self.look.texture());
+        let of = vec2((wide / 64.0).ceil() * 64.0, (ui.ctx().content_rect().height() / 256.0).ceil() * 256.0);
+        let k = ui.ctx().pixels_per_point();
+        let size = [(of.x * k).round().max(1.0) as usize, (of.y * k).round().max(1.0) as usize];
+        let id = self.pic(ui.ctx(), format!("words {pal} {light} {tex} {size:?}"), || super::palette::words(&PALETTES[pal], tex, size, k, light));
+        ui.ctx().data_mut(|d| d.insert_temp::<Ground>(at, (id, of)));
+    }
     /// how high the start page's picture is when it may be `h` high
     pub fn banner_h(&self, h: f32) -> f32 {
         if self.look.shows_gradient() { h } else { h.min(56.0) }
@@ -250,7 +307,7 @@ impl App {
                     }
                     if next.palette != 0 {
                         ui.add_space(GAP);
-                        let r = toggle(ui, next.gradient, "Show the gradient").on_hover_text("Behind the sidebar and on the start page. Off, only the colours are used");
+                        let r = toggle(ui, next.gradient, "Show the gradient").on_hover_text("Behind the sidebar, the message box and your own messages. Off, only the colours are used");
                         probe("look:gradient", &r);
                         if r.clicked() {
                             next.gradient = !next.gradient;
@@ -425,6 +482,12 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} problems\n{}", bad.len(), bad[..bad.len().min(40)].join("\n"));
+    }
+    /// each word reads on the glow behind the message box and on the ground of the owner's own words (palette.rs, `unread`)
+    #[test]
+    fn every_word_reads_on_the_glow_and_on_the_words_ground() {
+        let low = unread(BOX_HIGH, GLASS);
+        assert!(low.is_empty(), "{} of them\n{}", low.len(), low.join("\n"));
     }
     #[test]
     fn every_texture_marks_and_every_logo_reads() {

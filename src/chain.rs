@@ -127,7 +127,7 @@ fn file_ids(r: &Value) -> Vec<String> {
 pub fn chain_title(r: &Value) -> String {
     let names = || r["files"].as_array().into_iter().flatten().map(|f| str_of(f, "name")).collect::<Vec<_>>().join(", ");
     match str_of(r, "request") {
-        "" => auto_title(&names()),
+        "" => short_title(&names()),
         w => auto_title(w),
     }
 }

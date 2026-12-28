@@ -298,14 +298,17 @@ fn js_string_or_empty(v: &Value) -> String {
 
 /// a session's title from its first message: the first sentence without the asking around it, cut between words
 pub fn auto_title(t: &str) -> String {
+    capital(&short_title(t))
+}
+/// the same for names of files, which keep the letters they have
+pub fn short_title(t: &str) -> String {
     let mut s: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
     s = s.trim_start_matches(['#', '>', '*', '`', '-', ' ']).to_string();
-    let mut asked = false;
+    let before = s.len();
     'again: loop {
         for p in ["please ", "hey, ", "hey ", "hi, ", "hi ", "hello, ", "ok, ", "ok ", "so, ", "can you ", "could you ", "would you ", "i want you to ", "i need you to ", "i'd like you to "] {
             if s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && s.len() > p.len() + 3 {
                 s = s[p.len()..].to_string();
-                asked = true;
                 continue 'again;
             }
         }
@@ -314,9 +317,7 @@ pub fn auto_title(t: &str) -> String {
     if let Some(e) = [". ", "? ", "! "].iter().filter_map(|m| s.find(m)).min().filter(|e| *e >= 12) {
         s.truncate(e);
     }
-    if asked {
-        let mut c = s.chars();
-        s = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    if s.len() < before {
         s = s.trim_end_matches('?').to_string();
     }
     if s.chars().count() > 60 {
@@ -325,6 +326,15 @@ pub fn auto_title(t: &str) -> String {
         s = format!("{}…", cut[..e].trim_end_matches([',', ';', ':', ' ']));
     }
     if s.is_empty() { "New session".into() } else { s }
+}
+/// a title begins with a large letter, unless its first word is a name of its own ("iPhone", "main.rs", "x86")
+pub fn capital(t: &str) -> String {
+    let word = t.split_whitespace().next().unwrap_or("").trim_end_matches([',', ':', ';', '!', '?', '.', '\u{2026}']);
+    if word.is_empty() || !word.chars().all(|c| c.is_lowercase() || c == '\'') {
+        return t.into();
+    }
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// at most `n` bytes from the start of a text, never cut inside a letter
@@ -970,11 +980,13 @@ pub(crate) mod tests {
         assert_eq!(parse_iso_ms("1970-01-01T00:00:01.500Z"), Some(1500));
         assert_eq!(group(131072), "131,072");
         assert_eq!(js_num(&serde_json::Number::from_f64(131072.0).unwrap()), "131072");
-        assert_eq!(auto_title("  a \n b  "), "a b");
+        assert_eq!(auto_title("  a \n b  "), "A b");
+        assert_eq!((auto_title("main.rs does not build").as_str(), auto_title("iPhone app, how hard?").as_str(), auto_title("make, then test").as_str()), ("main.rs does not build", "iPhone app, how hard?", "Make, then test"));
         assert_eq!(auto_title("Hey, can you fix the login test? It fails on Windows"), "Fix the login test");
-        assert_eq!(auto_title("please"), "please");
+        assert_eq!(auto_title("please"), "Please");
         assert_eq!(auto_title(""), "New session");
-        assert_eq!(auto_title("add a command line switch that prints the version and the build date of every part"), "add a command line switch that prints the version and the…");
+        assert_eq!(short_title("garden plan.pdf, beach.jpg"), "garden plan.pdf, beach.jpg");
+        assert_eq!(auto_title("add a command line switch that prints the version and the build date of every part"), "Add a command line switch that prints the version and the…");
     }
 }
 

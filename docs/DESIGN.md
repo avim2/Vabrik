@@ -31,8 +31,14 @@ page in a light palette too.
 - **Buttons are as wide as their words.** Related buttons share one row and wrap only when they really do not fit. Never
   stretch a button across the page, on the phone either.
 - What waits for the owner comes first on every overview.
-- What can be pressed looks like it. On the phone every chat in a list stands in a box of its own, and the open one's is lighter (the owner,
+- What can be pressed looks like it. On the phone every chat in a list stands in a box of its own, see-through, so that the palette's picture goes on behind
+  the list (28 Dec 2026), and the open one's is lit with the palette's pencil (the owner,
   26 Dec 2026: "not immediately obvious that all of the line items are interactive"). Lines with a picture in front (Search, a project) need none.
+- The palette comes up behind the message box like light from below, on every page that has one, brighter and slowly breathing while the chat's
+  model works; the owner's own messages stand on the palette's colours and change them on their way up. On the phone and at the PC (28 Dec 2026: the
+  owner chose it out of three pictures). Above the box every quiet word must read on it in all palettes, light and dark: `unread` in `palette.rs`,
+  asked by a test on both sides. At rest it costs nothing.
+  Vabrik's own colours, and "gradient off", have none of it.
 - A list on the phone runs on as any Android list does: as fast as the finger was, faster with every flick, and a finger on it stops it and presses
   nothing (`android/src/flick.rs`; every list that goes up and down is drawn with `flick::list`).
 - The sidebar holds New chat, Search, what waits and what is at work (only while there is something), Projects, Chats. All else is one
@@ -56,6 +62,11 @@ page in a light palette too.
   Each opens one panel right above itself (`src/ui/pickui.rs`), and a press beside the panel closes it. A new setting for "how it
   answers" goes into the panel of the pill, a new way to give it something goes behind `+`. No second row of buttons.
 - Where a new chat starts is a quiet word above the box. It never has to be answered.
+- The top of a chat on the phone (`home.rs chat_name`, `chat_keys`):
+  its name in quiet letters, under it its project, which a press opens; at the right one shape with two keys, the ring of the context and
+  the dots. Behind the dots what the project has stands first, side by side: project, pages, changes, board, team. While the PC is not
+  there, that is said in place of the project.
+- A chat's name begins with a large letter, unless its first word is a name of its own (`util.rs capital`).
 - A model, an effort and permissions (Manual, Edits, Auto, Auto+; a button of its own beside the model) belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat
   begins with the last choice. A message whose model is not loaded yet stands in the chat and says what it waits for.
 - A message for a chat that is at work goes into its queue (`src/queue.rs`; `composer.rs queue_rows`, on the phone `compose.rs queue_rows`):
@@ -73,7 +84,7 @@ page in a light palette too.
   words, never less colour.
 - The search box at the top right is there only while it is used (Ctrl+F, or its small button in a chat), and goes with the page or chat
   that is left. "Search" at the left is always there.
-- The owner's message is a bubble (`PAPER2`, the palette's paper) as wide as its words, its pictures above the text as pictures. An answer has no box.
+- The owner's message is a bubble (on the palette's colours; `PAPER2`, the palette's paper, with Vabrik's own) as wide as its words, its pictures above the text as pictures. An answer has no box.
 - What a model did between two answers is one quiet line in plain words (`steps::say`) that opens to everything. Errors, cards and
   whatever waits for the owner are never folded.
 - An answer beside the work ("You, on the side", `render_aside`) stands behind a line of its own, so that it is no part of what the model does. Under it one quiet

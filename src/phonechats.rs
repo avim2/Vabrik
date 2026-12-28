@@ -152,9 +152,14 @@ impl Shared {
         pid.is_some_and(|p| self.phone_open(&p).is_err()) || self.forced_local(Path::new(&cwd))
     }
 
-    pub(crate) fn phone_transcript(&self, sid: &str) -> Result<Value, String> {
+    /// how full the context of a chat is, for the ring at the top of its page. Null: not known
+    fn phone_ctx(self: &Arc<Self>, sid: &str) -> Value {
+        self.context_view(sid).map(|v| json!({"tokens": v["total"], "window": v["window"]})).unwrap_or(Value::Null)
+    }
+    pub(crate) fn phone_transcript(self: &Arc<Self>, sid: &str) -> Result<Value, String> {
         let h = self.chat_history(sid)?;
         let mut v = self.chat_view(sid)?;
+        v["ctx"] = self.phone_ctx(sid);
         let locked = self.phone_sid_locked(sid);
         let all = h["history"].as_array().cloned().unwrap_or_default();
         let n = all.len();
@@ -240,7 +245,7 @@ impl Shared {
             Err(e) => self.phone_log(who.fp, "chat_set", false, format!("could not change chat {}: {}", sid, e)),
         }
         let v = r?;
-        Ok(json!({"sid": sid, "model": v["model"], "thinking": v["thinking"], "levels": v["levels"], "auto": v["auto"], "free": v["free"], "plus": v["plus"], "noAuto": v["noAuto"], "noPlus": v["noPlus"]}))
+        Ok(json!({"sid": sid, "model": v["model"], "thinking": v["thinking"], "levels": v["levels"], "auto": v["auto"], "free": v["free"], "plus": v["plus"], "noAuto": v["noAuto"], "noPlus": v["noPlus"], "ctx": self.phone_ctx(sid)}))
     }
 
     // ---------------------------------------------------------------- pages

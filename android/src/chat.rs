@@ -13,6 +13,16 @@ pub fn breath(ui: &Ui) -> f32 {
     let t = ui.input(|i| i.time);
     0.62 + 0.38 * (0.5 + 0.5 * (t * 3.4).sin()) as f32
 }
+/// what the PC's loop guard told a model that went in circles (convo.rs, STEER)
+fn by_guard(t: &str) -> bool {
+    t.starts_with("Your last reply was stopped before it finished")
+}
+#[test]
+fn the_loop_guards_words_are_not_the_owners() {
+    let said = include_str!("../../src/ui/convo.rs").lines().find_map(|l| l.strip_prefix("pub const STEER: &str = \"")).unwrap().trim_end().trim_end_matches("\";");
+    assert!(by_guard(&format!("{said} (it went in circles). Do not start the analysis over.")));
+    assert!(!by_guard("Your last reply was good"));
+}
 /// a quiet line that says what goes on at this moment
 pub fn alive(ui: &mut Ui, t: &str) {
     let b = breath(ui);
@@ -125,7 +135,12 @@ impl PhoneApp {
                     if i > 0 {
                         ui.add_space(GAP);
                     }
-                    self.bubble(ui, sid, text, files, 1.0);
+                    if by_guard(text) {
+                        // (not the owner's words, though they went to the model as such)
+                        muted(ui, "The loop guard stopped the reply and put the model back on its way.", 14.0);
+                    } else {
+                        self.bubble(ui, sid, text, files, 1.0);
+                    }
                     ui.add_space(TIGHT);
                 }
                 Item::Text { text, flow, done } => {
@@ -235,7 +250,10 @@ impl PhoneApp {
             }
             let l = rich::block(ui.painter(), text.trim_end(), sans(16.0), TEXT(), most - 32.0);
             let (r, resp) = ui.allocate_exact_size(l.size() + vec2(32.0, 22.0), Sense::click());
-            ui.painter().rect_filled(r, ONE_LINE, BG3());
+            // the owner's own words stand on their palette
+            if !words_ground(ui.painter(), r, ONE_LINE) {
+                ui.painter().rect_filled(r, ONE_LINE, BG3());
+            }
             l.paint(ui.painter(), r.min + vec2(16.0, 11.0));
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
             if resp.long_touched() || resp.secondary_clicked() {

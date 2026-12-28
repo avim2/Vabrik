@@ -1240,8 +1240,10 @@ fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) 
     let max = (avail * 0.86 - 32.0).max(80.0);
     let pics: Vec<&Value> = files.iter().filter(|f| super::attachui::has_pic(ui.ctx(), f)).collect();
     let rest: Vec<&Value> = files.iter().filter(|f| !super::attachui::has_pic(ui.ctx(), f)).collect();
-    // the owner's words are ink on the palette's paper: found at a glance when scrolling
-    let mut job = hl_job(text, sans(14.5), INK(), &words);
+    // the owner's words are ink on the palette's paper, or stand on its colours: found at a glance when scrolling
+    let colour = super::look::has_words(ui.ctx());
+    let right = ui.max_rect().right();
+    let mut job = hl_job(text, sans(14.5), if colour { TEXT() } else { INK() }, &words);
     job.wrap.max_width = max;
     // as wide as its words (or the pictures and files above them)
     let mut w = if text.trim().is_empty() { 0.0 } else { ui.painter().layout_job(job.clone()).size().x.ceil() + 1.0 };
@@ -1262,7 +1264,8 @@ fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space((avail - w - 2.0 * WIDE).max(0.0));
-        let f = Frame::new().fill(PAPER2()).corner_radius(bubble()).inner_margin(pad(WIDE, GAP));
+        let under = ui.painter().add(egui::Shape::Noop);
+        let f = Frame::new().fill(if colour { Color32::TRANSPARENT } else { PAPER2() }).corner_radius(bubble()).inner_margin(pad(WIDE, GAP));
         let r = f.show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(w);
@@ -1295,13 +1298,17 @@ fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) 
                 if spoken {
                     let r = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = TIGHT;
-                        icon(ui, ic::MIC, 10.5, IDLE_DOT());
-                        ui.label(RichText::new("spoken").font(din(12.0)).color(IDLE_DOT())).on_hover_text("Said out loud. Only the text is kept, never the audio.");
+                        let quiet = if colour { alpha(TEXT(), 0.8) } else { IDLE_DOT() };
+                        icon(ui, ic::MIC, 10.5, quiet);
+                        ui.label(RichText::new("spoken").font(din(12.0)).color(quiet)).on_hover_text("Said out loud. Only the text is kept, never the audio.");
                     });
                     super::uitest::probe(&format!("voice:mark:{}", uid), &r.response);
                 }
             });
         });
+        if let Some(s) = super::look::on_words(ui.ctx(), r.response.rect, right, bubble()) {
+            ui.painter().set(under, s);
+        }
         super::uitest::probe(&format!("bubble:{}", uid), &r.response);
     });
     ui.add_space(GAP);
