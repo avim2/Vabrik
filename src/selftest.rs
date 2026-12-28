@@ -36,6 +36,8 @@ mod ask_t;
 mod term_t;
 #[path = "selftest_subs.rs"]
 mod subs_t;
+#[path = "selftest_renew.rs"]
+mod renew_t;
 #[path = "selftest_service.rs"]
 pub(crate) mod service_t;
 #[path = "selftest_bring.rs"]
@@ -349,6 +351,13 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| subs_t::subs_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("subagents end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // Vabrik's own new versions
+    if want("RENEW") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renew_t::renew_e2e(&mut t, &llm, &base)));
+        if res.is_err() {
+            t.check("new versions ran without a panic", false, "panic");
         }
     }
     // questions from a terminal

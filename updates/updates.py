@@ -43,7 +43,7 @@ GB = 10 ** 9
 DAY = 86400
 
 DEFAULTS = {
-    "check": True, "everyHours": 24, "when": "away", "awayMinutes": 20,
+    "check": True, "autoOwn": True, "everyHours": 24, "when": "away", "awayMinutes": 20,
     "autoEngine": True, "autoCli": True, "autoMine": True, "autoNew": True, "anyLicence": False, "pictures": True, "onMetered": False,
     "engineKind": "", "settleDays": 2, "maxFileGb": 45, "monthlyGb": 150, "keepFreeGb": 50, "newPerWeek": 1,
     # model makers whose files are fetched without asking; anything else is only listed

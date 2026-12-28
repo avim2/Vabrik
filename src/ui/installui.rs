@@ -19,9 +19,32 @@ struct Inst {
     /// the last answer about the folder, and what it was asked about
     seen: (String, f64, Result<bool, String>),
     shots: Option<(PathBuf, u32, usize)>,
+    /// started by Vabrik itself: it goes ahead, and closes when Vabrik is open again
+    alone: bool,
 }
 
 pub fn run(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>) -> i32 {
+    open(pay, dir, shortcut, shots, None)
+}
+/// Vabrik renews itself (renew.rs). The work does not hang on this window: where none can be shown, or it breaks off, it goes on to its end
+pub fn renew(pay: Result<Payload, String>, dir: String, wait: u64) -> i32 {
+    let Ok(p) = pay.clone() else { return open(pay, Some(dir), false, None, None) };
+    let pr = Arc::new(Mutex::new(Progress::default()));
+    let work = install::start_by_itself(p, PathBuf::from(dir.trim()), wait, pr.clone());
+    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(pay, Some(dir), false, None, Some(pr)))).unwrap_or(1);
+    match work.join() {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => {
+            if shown != 0 {
+                crate::remove::ask(&e, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
+            }
+            1
+        }
+        Err(_) => 1,
+    }
+}
+fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>, by_itself: Option<Arc<Mutex<Progress>>>) -> i32 {
+    let alone = by_itself.is_some();
     let drives = install::drives();
     let first = drives.first().map(|d| d.0.clone()).unwrap_or_else(|| "C:\\".into());
     let look = Look::default();
@@ -39,7 +62,7 @@ pub fn run(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, sh
             restyle(&cc.egui_ctx, look.light);
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             let dir = dir.unwrap_or(format!("{}Vabrik", first));
-            Ok(Box::new(Inst { pay, dir, drives, shortcut, pr: None, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)) }))
+            Ok(Box::new(Inst { pay, dir, drives, shortcut, pr: by_itself, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)), alone }))
         }),
     );
     match r {
@@ -114,6 +137,11 @@ impl Inst {
         };
         let (part, done, what, swap) = self.pr.as_ref().map(|p| p.lock().unwrap()).map(|p| (Some(p.part), p.done.clone(), p.what, p.swap)).unwrap_or((None, None, "", false));
         match (part, done) {
+            (Some(_), Some(Ok(_))) if self.alone => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            (_, Some(Err(e))) if self.alone => {
+                (self.msg, self.pr) = (Some(e), None);
+            }
+            (None, None) if self.alone => self.head(ui, "Vabrik was not updated", "Your chats, models and settings are as they were."),
             (Some(_), Some(Ok(note))) => {
                 if small {
                     self.head(ui, "Vabrik is up to date", "Chats, models and settings are as they were.");
@@ -134,7 +162,7 @@ impl Inst {
                 ui.horizontal(|ui| {
                     if primary(ui, true, "Open it").clicked() {
                         match install::begin(std::path::Path::new(self.dir.trim())) {
-                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                             Err(e) => self.msg = Some(e),
                         }
                     }
@@ -144,7 +172,9 @@ impl Inst {
                 });
             }
             (Some(p), None) => {
-                if small {
+                if self.alone {
+                    self.head(ui, "Updating Vabrik", "It opens again by itself");
+                } else if small {
                     self.head(ui, "Updating Vabrik", "Less than a minute");
                 } else {
                     self.head(ui, "Installing Vabrik", "A minute or two");
@@ -160,10 +190,10 @@ impl Inst {
                 });
                 ui.add_space(WIDE);
                 // the exchange of the files takes a moment and is not left half done, not by closing the window either
-                if button(ui, !swap, "Stop").clicked() {
+                if !self.alone && button(ui, !swap, "Stop").clicked() {
                     self.pr.as_ref().unwrap().lock().unwrap().stop = true;
                 }
-                if swap && ctx.input(|i| i.viewport().close_requested()) {
+                if (swap || self.alone) && ctx.input(|i| i.viewport().close_requested()) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(120));

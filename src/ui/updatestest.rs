@@ -2,7 +2,66 @@
 use super::*;
 pub(super) const UPD_STAGE: u32 = 600;
 
+/// Vabrik's own new versions: each thing the card at the top can say
+pub(super) const RENEW_STAGE: u32 = 1400;
+const OWN: [(&str, &str, &str); 8] = [
+    ("fresh", "renewlook", r#"{"version":"0.1.0","installed":true,"looked":1}"#),
+    ("looking", "", r#"{"version":"0.1.0","installed":true,"busy":true}"#),
+    ("fetching", "", r#"{"version":"0.1.0","installed":true,"busy":true,"pct":42,"new":{"version":"0.2.0","says":["A folder button in the setup"]}}"#),
+    ("out", "renewget", r#"{"version":"0.1.0","installed":true,"new":{"version":"0.2.0","says":["A folder button in the setup","Subagents on any model"]}}"#),
+    ("back", "renewget", r#"{"version":"0.1.0","installed":true,"new":{"version":"0.2.0","says":[]},"bad":{"version":"0.2.0","why":"It ended before its window opened (exit code: 1)."}}"#),
+    ("fault", "renewlook", r#"{"version":"0.1.0","installed":true,"looked":1,"error":"github.com was not found. Is this PC online?"}"#),
+    ("ready while a model works", "renewnow", r#"{"version":"0.1.0","installed":true,"ready":true,"new":{"version":"0.2.0","says":["A folder button in the setup"]}}"#),
+    ("ready", "renewnow", r#"{"version":"0.1.0","installed":true,"ready":true,"new":{"version":"0.2.0","says":["A folder button in the setup","Subagents on any model"]}}"#),
+];
+
 impl App {
+    pub(super) fn ut_renew(&mut self, stage: u32, el: f64) -> Option<u32> {
+        let (i, second) = (((stage - RENEW_STAGE) / 2) as usize, (stage - RENEW_STAGE) % 2 == 1);
+        let frames = self.ut.as_ref().unwrap().frames;
+        // (what earlier parts left at work, or not, is no matter here: first one chat works, then none)
+        if i >= 6 {
+            self.sessions = if i == 6 { vec![json!({"id": "renew", "title": "A chat at work", "run": {"state": "working", "label": "A model"}})] } else { vec![] };
+        }
+        let Some((name, btn, own)) = OWN.get(i) else {
+            // the button without a file that was fetched: it says so and stays open
+            if el > 10.0 || self.pj.upd.msg.as_deref().is_some_and(|m| m.contains("not whole")) {
+                self.ut_check("UI: New versions: the restart without a whole file says so and nothing closes", el <= 10.0 && !self.leave, format!("{:?}", self.pj.upd.msg));
+                self.pj.upd.msg = None;
+                self.be.push_sessions();
+                return Some(self.ut_updates_end());
+            }
+            return None;
+        };
+        if !second {
+            if i == 0 {
+                self.updates_open();
+            }
+            scroll_to("renew", egui::Align::Min);
+            self.pj.upd.own = serde_json::from_str(own).unwrap();
+            return Some(stage + 1);
+        }
+        if frames < 12 {
+            return None;
+        }
+        if i == 6 && frames < 40 {
+            if frames == 12 {
+                self.ut_click(btn, PointerButton::Primary);
+            }
+            return None;
+        }
+        if i == 6 {
+            self.ut_check("UI: New versions: while a model works the restart cannot be pressed", self.pj.upd.msg.is_none() && !self.pj.upd.busy && !self.leave, format!("{:?}", self.pj.upd.msg));
+        }
+        let has = |b: &str| probe_rect(b).is_some();
+        let right = has("renew") && ["renewlook", "renewget", "renewnow"].iter().all(|b| has(b) == (b == btn)) && has("renewerr") == (*name == "fault");
+        self.ut_check(&format!("UI: New versions: the card, {}", name), right, btn.to_string());
+        self.ut_shoot(&format!("renew-{}.png", name.replace(' ', "-")));
+        if *name == "ready" {
+            self.ut_click(btn, PointerButton::Primary);
+        }
+        Some(stage + 1)
+    }
     pub(super) fn ut_updates(&mut self, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
         macro_rules! wait {
@@ -291,14 +350,14 @@ impl App {
                 wait!(self.model["phase"] == json!("ready") && self.be.model_view()["phase"] == json!("ready"), 30.0, "UI: a model starts again after the setup");
                 self.ut_check("UI: Setup: Close leaves the page", !self.pj.upd.open && !self.pj.setup.open, String::new());
                 std::fs::remove_file(&self.be.cfg.qwen_flag).ok();
-                Some(self.ut_updates_end())
+                Some(RENEW_STAGE)
             }
         }
     }
     fn ut_updates_end(&mut self) -> u32 {
         self.pj.upd.open = false;
         // (this part alone: QD_UITEST_FROM=600)
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == UPD_STAGE.to_string());
+        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == UPD_STAGE.to_string() || v == RENEW_STAGE.to_string());
         if only { END_STAGE } else { enginetest::ENG_STAGE }
     }
 }

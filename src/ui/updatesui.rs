@@ -18,6 +18,8 @@ pub struct UpdUi {
     pub loading: bool,
     again: bool,
     pub all: bool,
+    /// Vabrik's own new version (renew.rs)
+    pub own: Value,
     /// a model whose files the owner is about to delete (asked once more)
     dropping: Option<String>,
 }
@@ -25,6 +27,10 @@ pub struct UpdUi {
 pub enum UOp {
     View,
     Act,
+    /// about Vabrik itself; the answer comes as an event
+    Own,
+    /// the update waits for this program to close
+    Leave,
 }
 
 fn gb(n: &Value) -> String {
@@ -113,6 +119,7 @@ impl App {
         self.pj.res.open = false;
         self.pj.nodes.open = false;
         self.desk.inbox = false;
+        self.pj.upd.own = self.be.renew_view();
         self.updates_load();
     }
     fn updates_load(&mut self) {
@@ -164,6 +171,9 @@ impl App {
                 self.pj.upd.busy = false;
                 self.pj.upd.msg = Some(e);
             }
+            (UOp::Own, _) => self.pj.upd.own = self.be.renew_view(),
+            (UOp::Leave, Ok(_)) => self.leave = true,
+            (UOp::Leave, Err(e)) => self.pj.upd.msg = Some(e),
         }
     }
     fn updates_set_view(&mut self, v: Value) {
@@ -183,6 +193,8 @@ impl App {
     pub(super) fn updates_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
         intro(ui, "Keeps the engine, the command lines and your models current, and tries new models for you.", "Everything is downloaded with its publisher's checksum. A new engine or model file is tried on this PC against the one you use, with the same questions, and replaces it only if it is at least as good; what it replaced is kept, so Undo brings it back. New models from Hugging Face are measured and put through the test suite; they join your list only when you add them. Uncensored and attack-tuned builds are never listed or fetched.");
+        self.renew_card(ui);
+        ui.add_space(GAP);
         let Some(v) = self.pj.upd.view.clone() else {
             muted(ui, "Loading...", 12.0);
             return;
@@ -205,6 +217,79 @@ impl App {
         self.updates_prefs(ui, &v["settings"]);
         self.updates_history(ui, &v);
         ui.add_space(WIDE);
+    }
+
+    /// Vabrik itself: which version this is, and a newer one
+    fn renew_card(&mut self, ui: &mut egui::Ui) {
+        let o = self.pj.upd.own.clone();
+        if !o.is_object() {
+            return;
+        }
+        let (new, version) = (str_of(&o["new"], "version"), str_of(&o, "version"));
+        let (busy, ready, back) = (o["busy"] == json!(true), o["ready"] == json!(true) && !new.is_empty(), o["bad"].is_object() && !new.is_empty() && o["bad"]["version"] == o["new"]["version"]);
+        // (a chat that works would be cut off)
+        let work = self.at_work().iter().any(|a| a.state != "waiting") || self.pj.upd.job.is_object();
+        let r = card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if o["installed"] == json!(true) && !busy {
+                        let (id, t) = if ready { ("renewnow", "Restart now") } else if back { ("renewget", "Try again") } else if !new.is_empty() { ("renewget", "Get it") } else { ("renewlook", "Look now") };
+                        let b = if ready { primary(ui, !work, t) } else { button(ui, true, t) };
+                        probe(id, &b);
+                        let b = if ready && work { b.on_disabled_hover_text("Something is at work. It goes in at the next start by itself.") } else { b };
+                        if b.clicked() {
+                            match id {
+                                "renewnow" => self.op(Op::Proj(POp::Upd(UOp::Leave)), |be| be.renew_now().map(|_| Value::Null)),
+                                "renewget" => self.op(Op::Proj(POp::Upd(UOp::Own)), |be| be.renew_look(true)),
+                                _ => self.op(Op::Proj(POp::Upd(UOp::Own)), |be| be.renew_look(false)),
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(format!("Vabrik {}", version)).font(display(15.0)).color(TEXT()));
+                        let t = if busy {
+                            match o["pct"].as_u64() {
+                                Some(_) => format!("fetching {}", new),
+                                None => "looking for a newer one".into(),
+                            }
+                        } else if ready {
+                            format!("{} is ready and goes in at the next start", new)
+                        } else if back {
+                            format!("{} did not work here, so {} is back", new, version)
+                        } else if !new.is_empty() {
+                            format!("{} is out", new)
+                        } else if o["installed"] != json!(true) {
+                            "a copy of your own, it does not renew itself".into()
+                        } else {
+                            match o["looked"].as_u64() {
+                                Some(a) => format!("the newest, looked {}", ago(a)),
+                                None => "looks for new versions by itself".into(),
+                            }
+                        };
+                        ui.add(egui::Label::new(RichText::new(t).font(sans(12.5)).color(if back { WARN() } else { MUTED() })).truncate());
+                    });
+                });
+            });
+            if let Some(p) = o["pct"].as_u64().filter(|_| busy) {
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 48.0;
+                    gauge(ui, w, p as f32 / 100.0, ACCENT());
+                    muted(ui, format!("{}%", p), 12.0);
+                });
+            }
+            for s in list(&o["new"]["says"]).iter().filter_map(Value::as_str).filter(|_| !new.is_empty()) {
+                ui.label(RichText::new(s).font(sans(13.0)).color(TEXT()));
+            }
+            if let Some(w) = o["bad"]["why"].as_str().filter(|_| back) {
+                muted(ui, w, 12.5);
+            }
+            if let Some(e) = o["error"].as_str().filter(|_| !busy) {
+                let r = ui.label(RichText::new(e).font(sans(12.5)).color(WARN()));
+                probe("renewerr", &r);
+            }
+        });
+        probe("renew", &r.response);
     }
 
     /// what runs now, or when it last looked
@@ -469,7 +554,7 @@ impl App {
         });
         setting(ui, "What it may update", "Never while something uses it.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (k, t) in [("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also with the maker's own licence"), ("onMetered", "Also on metered internet")] {
+                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also with the maker's own licence"), ("onMetered", "Also on metered internet")] {
                     let is = s[k] == json!(true);
                     let on = on && (k != "anyLicence" || s["autoNew"] == json!(true));
                     // (a switched-off group does not break the line by itself)

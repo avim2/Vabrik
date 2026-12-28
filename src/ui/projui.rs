@@ -324,6 +324,10 @@ impl App {
                 self.on_updates_event(ev);
                 true
             }
+            "renew" => {
+                self.pj.upd.own = self.be.renew_view();
+                true
+            }
             "cards" => {
                 self.cards = ev["list"].as_array().cloned().unwrap_or_default();
                 self.cat_load();

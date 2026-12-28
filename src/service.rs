@@ -91,6 +91,13 @@ pub struct Place {
     path: String,
     secure: bool,
 }
+impl Place {
+    /// one whole address, whoever asks looked at it before (renew.rs)
+    pub fn exact(u: &url::Url) -> Place {
+        let path = format!("{}{}", u.path(), u.query().map(|q| format!("?{}", q)).unwrap_or_default());
+        Place { host: u.host_str().unwrap_or("").into(), port: u.port_or_known_default().unwrap_or(443), path, secure: u.scheme() == "https" }
+    }
+}
 /// where a service is: https and a name on the internet, nothing on this PC or in the home (that is what "Add a model" is for)
 pub fn place(base: &str, test: bool) -> Result<Place, String> {
     let u = url::Url::parse(base.trim()).map_err(|_| "This is no web address. It begins with https://".to_string())?;
@@ -273,13 +280,15 @@ pub fn agent_models(card: &Value, port: u16) -> Value {
 }
 
 // ---------------------------------------------------------------- https
-struct Reply {
-    status: u16,
+pub struct Reply {
+    pub status: u16,
     json: bool,
     wait: Option<String>,
+    /// where else it is, when it says so. Nobody goes there by itself: who asks decides
+    pub to: Option<String>,
 }
 /// one request; `on` gets the head once and then the body as it comes, and ends it with false
-fn send(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: Duration, on: &mut dyn FnMut(&Reply, &[u8]) -> bool) -> Result<(), String> {
+pub fn send(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: Duration, on: &mut dyn FnMut(&Reply, &[u8]) -> bool) -> Result<(), String> {
     let no = || match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
         12002 => "It did not answer in time.".to_string(),
         12007 => format!("{} was not found. Is this PC online?", p.host),
@@ -314,12 +323,12 @@ fn send(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: Du
             return Err(no());
         }
         let text = |what: u32, name: *const u16| {
-            let (mut t, mut n) = ([0u16; 256], 510u32);
+            let (mut t, mut n) = ([0u16; 4096], 8190u32);
             (WinHttpQueryHeaders(r.0, what, name, t.as_mut_ptr() as *mut c_void, &mut n, null_mut()) != 0).then(|| String::from_utf16_lossy(&t[..n as usize / 2]))
         };
         let status = text(WINHTTP_QUERY_STATUS_CODE, null()).and_then(|t| t.trim().parse().ok()).ok_or_else(no)?;
         let name = wide("Retry-After");
-        let head = Reply { status, json: text(WINHTTP_QUERY_CONTENT_TYPE, null()).is_some_and(|t| t.contains("json")), wait: text(WINHTTP_QUERY_CUSTOM, name.as_ptr()).filter(|t| t.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) };
+        let head = Reply { to: (300..400).contains(&status).then(|| text(WINHTTP_QUERY_LOCATION, null())).flatten(), status, json: text(WINHTTP_QUERY_CONTENT_TYPE, null()).is_some_and(|t| t.contains("json")), wait: text(WINHTTP_QUERY_CUSTOM, name.as_ptr()).filter(|t| t.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) };
         let mut b = vec![0u8; 32 << 10];
         loop {
             // (what there is, at once: an answer comes word by word)

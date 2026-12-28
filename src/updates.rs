@@ -105,7 +105,7 @@ fn idle_ms() -> u64 {
 /// a setting of the right kind and within its limits
 pub(crate) fn norm_setting(key: &str, v: &Value) -> Result<Value, String> {
     Ok(match key {
-        "check" | "autoEngine" | "autoCli" | "autoMine" | "autoNew" | "anyLicence" | "pictures" | "onMetered" => json!(v.as_bool().ok_or(format!("{} is on or off.", key))?),
+        "check" | "autoOwn" | "autoEngine" | "autoCli" | "autoMine" | "autoNew" | "anyLicence" | "pictures" | "onMetered" => json!(v.as_bool().ok_or(format!("{} is on or off.", key))?),
         "when" => json!(v.as_str().filter(|w| WHEN.contains(w)).ok_or("when is away, always or ask.")?),
         "awayMinutes" => json!(v.as_u64().ok_or("awayMinutes is a number of minutes.")?.clamp(5, 600)),
         "maxFileGb" => json!(v.as_u64().ok_or("maxFileGb is a number.")?.clamp(5, 200)),
@@ -197,7 +197,7 @@ impl Shared {
         self.updates.m.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn updates_settings(&self) -> Value {
-        let mut d = json!({"check": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150});
+        let mut d = json!({"check": true, "autoOwn": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150});
         if let Some(f) = crate::store::read_state(&dir(&self.cfg).join("settings.json"), Value::is_object) {
             for (k, v) in obj(&f) {
                 d[k] = v;
@@ -501,9 +501,11 @@ impl Shared {
     /// the keeper (the app calls this once; tests call updates_tick themselves)
     pub fn updates_start(self: &Arc<Self>) {
         self.updates_load_models();
-        if self.cfg.test_mode || HOLD.load(Ordering::Relaxed) || tool(&self.cfg).is_none() {
+        if self.cfg.test_mode || HOLD.load(Ordering::Relaxed) {
             return;
         }
+        self.renew_begin();
+        let tools = tool(&self.cfg).is_some();
         // the start of the app comes first
         self.upd().next = now_ms() + 60000;
         self.upd().allowed = "check,download,install,trial".into();
@@ -514,6 +516,9 @@ impl Shared {
                 std::thread::sleep(Duration::from_millis(500));
                 n += 1;
                 if n % 20 == 0 {
+                    me.renew_tick();
+                }
+                if n % 20 == 0 && tools {
                     me.updates_tick();
                 }
             }

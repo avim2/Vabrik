@@ -50,6 +50,8 @@ const PARTS: &[(&str, Of)] = &[
     ("voice", Models),
     ("library", Models),
     ("app/state", Chats),
+    // a newer version that was fetched (renew.rs)
+    ("app/state/renew", Program),
     ("app/sessions", Chats),
     ("pi/agent", Chats),
     ("state", Chats),
@@ -270,11 +272,11 @@ fn old_key(dir: &Path) -> String {
 fn key_as(name: &str, dir: &Path) -> String {
     format!(r"{}\{}-{}", LIST, name, Sha256::digest(comps_lower(dir).join("\\")).iter().take(4).map(|b| format!("{:02x}", b)).collect::<String>())
 }
-fn entry(dir: &Path, bytes: u64) -> (Vec<(&'static str, String)>, Vec<(&'static str, u32)>) {
+fn entry(dir: &Path, bytes: u64, version: &str) -> (Vec<(&'static str, String)>, Vec<(&'static str, u32)>) {
     let (exe, at) = (dir.join(DESK_EXE).to_string_lossy().replace('/', "\\"), dir.to_string_lossy().into_owned());
     let texts = vec![
         ("DisplayName", "Vabrik".into()),
-        ("DisplayVersion", env!("CARGO_PKG_VERSION").into()),
+        ("DisplayVersion", version.into()),
         ("Publisher", "Vabrik".into()),
         ("InstallLocation", at),
         ("DisplayIcon", exe.clone()),
@@ -284,8 +286,11 @@ fn entry(dir: &Path, bytes: u64) -> (Vec<(&'static str, String)>, Vec<(&'static 
     (texts, vec![("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", (bytes / 1024).min(u32::MAX as u64) as u32)])
 }
 pub fn list(root: HKEY, dir: &Path, bytes: u64) -> Result<(), String> {
+    list_as(root, dir, bytes, crate::renew::VERSION)
+}
+fn list_as(root: HKEY, dir: &Path, bytes: u64, version: &str) -> Result<(), String> {
     let bad = |c: u32| format!("Vabrik could not be put into Windows' list of apps: {}", std::io::Error::from_raw_os_error(c as i32));
-    let (texts, numbers) = entry(dir, bytes);
+    let (texts, numbers) = entry(dir, bytes, version);
     unsafe {
         let mut k: HKEY = std::ptr::null_mut();
         let c = reg::RegCreateKeyExW(root, wide(&key(dir)).as_ptr(), 0, std::ptr::null(), 0, reg::KEY_SET_VALUE, std::ptr::null(), &mut k, std::ptr::null_mut());
@@ -311,11 +316,16 @@ pub fn list(root: HKEY, dir: &Path, bytes: u64) -> Result<(), String> {
         }
     }
 }
-/// the small update makes no entry, but one that still says Open Desk becomes one that says Vabrik
-pub fn relist(root: HKEY, dir: &Path) -> Result<(), String> {
-    let (mut kb, mut len) = (0u32, 4u32);
-    let there = unsafe { reg::RegGetValueW(root, wide(&old_key(dir)).as_ptr(), wide("EstimatedSize").as_ptr(), reg::RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut kb as *mut u32 as *mut _, &mut len) } == 0;
-    if there { list(root, dir, kb as u64 * 1024) } else { Ok(()) }
+/// the small update makes no entry, but one that is there says the version that is there now, and one that still says Open Desk becomes one that says Vabrik
+pub fn relist(root: HKEY, dir: &Path, version: &str) -> Result<(), String> {
+    let kb = |key: String| {
+        let (mut kb, mut len) = (0u32, 4u32);
+        (unsafe { reg::RegGetValueW(root, wide(&key).as_ptr(), wide("EstimatedSize").as_ptr(), reg::RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut kb as *mut u32 as *mut _, &mut len) } == 0).then_some(kb)
+    };
+    match kb(key(dir)).or_else(|| kb(old_key(dir))) {
+        Some(kb) => list_as(root, dir, kb as u64 * 1024, version),
+        None => Ok(()),
+    }
 }
 /// the folders in which Vabrik is, as that list says
 pub fn listed(root: HKEY) -> Vec<PathBuf> {
@@ -691,10 +701,14 @@ mod tests {
             reg::RegCloseKey(k);
         };
         let c = Path::new(r"D:\OpenDesk");
-        assert!(relist(root, c).is_ok() && listed(root) == [b]);
+        assert!(relist(root, c, "0.9.1").is_ok() && listed(root) == [b]);
         was(c);
         assert_eq!(listed(root).len(), 2);
-        relist(root, c).unwrap();
+        relist(root, c, "0.9.1").unwrap();
+        // the next update: the same entry, with the version that is there then (or that came back)
+        for v in ["0.9.2", "0.9.1"] {
+            assert!(relist(root, c, v).is_ok() && get(c, "DisplayVersion").as_deref() == Some(v) && listed(root).len() == 2);
+        }
         assert_eq!((get(c, "DisplayName").as_deref(), get(c, "EstimatedSize").as_deref(), listed(root).len()), (Some("Vabrik"), Some("4711"), 2));
         was(c);
         list(root, c, 1 << 30).unwrap();

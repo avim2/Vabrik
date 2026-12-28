@@ -18,6 +18,9 @@ For Windows 10 and 11, with an app for Android. Free, under the Apache License 2
 
 A small model comes along and runs on the processor, so there is an answer before anything else is downloaded.
 
+Newer versions come by themselves: Vabrik looks here once a day and renews itself when you open it. Only versions signed by its maker are taken.
+You can switch that off on **Models and updates**.
+
 ## What it does
 
 **Any model, side by side.** Local ones with llama.cpp, Claude, Gemini and Codex with your own account, and DeepSeek, OpenRouter
@@ -47,7 +50,7 @@ far it is with `/btw`.
 
 ## Privacy
 
-Vabrik has no account, no server of its own, and sends nobody how you use it. What you write goes to the model you chose and nowhere else. What it guards and
+Vabrik has no account, no server of its own, and sends nobody how you use it. It asks GitHub once a day for a newer version, with nothing about you or your PC. What you write goes to the model you chose and nowhere else. What it guards and
 what it does not is written down in [docs/SECURITY.md](docs/SECURITY.md), with its gaps.
 
 ## Build it
@@ -60,7 +63,7 @@ cargo test
 ```
 
 Vabrik works with other programs beside it (llama.cpp, Node, Pi). Install it once with the setup file, close it, and put your `target/release/vabrik.exe` in
-place of `desk/vabrik.exe` in its folder.
+place of `desk/vabrik.exe` in its folder. Switch off "Vabrik itself" on **Models and updates**, or the next release takes its place.
 
 `cargo build --no-default-features` leaves the voice out. The phone app is in `android/`, the maker of the setup file in `installer/`. How everything is
 tested: [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md).

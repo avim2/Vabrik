@@ -82,6 +82,8 @@ pub struct Shared {
     pub notices: crate::notices::Notices,
     /// keeping the engine, the CLIs and the models current (updates.rs)
     pub updates: crate::updates::UpdBox,
+    /// Vabrik's own new versions (renew.rs)
+    pub renew: crate::renew::RenewBox,
     pub research: crate::research::ResearchBox,
     /// chats from other programs on this PC (bring.rs)
     pub(crate) bring: crate::bring::BringBox,
@@ -411,6 +413,7 @@ impl Shared {
             phone_voice: Default::default(),
             notices: Default::default(),
             updates: Default::default(),
+            renew: Default::default(),
             research: Default::default(),
             bring: Default::default(),
             txseq: AtomicU64::new(now_ms()),

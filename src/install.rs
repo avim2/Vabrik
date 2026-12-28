@@ -194,6 +194,9 @@ pub struct Progress {
     /// Ok(Some(..)) = installed, with a remark
     pub done: Option<Result<Option<String>, String>>,
     pub stop: bool,
+    /// the old files stay until the new program has shown that it starts; what was exchanged is noted here
+    keep: bool,
+    kept: Vec<Moved>,
 }
 pub fn gb(n: u64) -> String {
     let g = n as f64 / 1e9;
@@ -202,6 +205,7 @@ pub fn gb(n: u64) -> String {
 
 /// inside the folder, so on the same drive: the new files until they are all there, and the old ones until the new ones are in place
 const NEW: &str = "~od-new";
+const TOO_OLD: &str = "This Vabrik is too old for the small update";
 const OLD: &str = "~od-old";
 /// what is exchanged as one: a mix of two versions of these would not work
 const WHOLE: [&str; 4] = ["pi/node_modules", "runtime/python", "runtime/git", "runtime/node/node_modules/npm"];
@@ -256,7 +260,7 @@ fn feed(p: &Payload, pr: &Mutex<Progress>, from: f32, till: f32, to: &mut dyn Fn
 }
 
 /// move a file or folder on the same drive. A virus scanner holds new files for a moment, so it is tried for a few seconds
-fn mv(from: &Path, to: &Path) -> Result<(), String> {
+pub fn mv(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p).map_err(|e| format!("{} could not be made: {}", p.display(), e))?;
     }
@@ -300,16 +304,29 @@ fn place(dir: &Path, rel: &Path, log: &mut Vec<Moved>) -> Result<(), String> {
         return Ok(());
     }
     if here.exists() {
-        mv(&here, &dir.join(OLD).join(rel))?;
+        // the program itself is never missing, not for a moment: it is what finishes an update that was cut off. (A second name keeps the old one; a drive
+        // without second names goes the other way)
+        let old = dir.join(OLD).join(rel);
+        if is_desk(rel) && old.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::hard_link(&here, &old).is_ok() {
+            mv(&new, &here)?;
+            log.extend([Moved::Away(rel.into()), Moved::In(rel.into())]);
+            return Ok(());
+        }
+        mv(&here, &old)?;
         log.push(Moved::Away(rel.into()));
     }
     mv(&new, &here)?;
     log.push(Moved::In(rel.into()));
     Ok(())
 }
+fn is_desk(rel: &Path) -> bool {
+    rel == Path::new(DESK_EXE)
+}
 fn undo(dir: &Path, log: &[Moved]) -> Result<(), String> {
     for m in log.iter().rev() {
         match m {
+            // (the old one takes its place in one step)
+            Moved::In(r) if is_desk(r) && dir.join(OLD).join(r).exists() => {}
             Moved::In(r) => mv(&dir.join(r), &dir.join(NEW).join(r))?,
             Moved::Away(r) => mv(&dir.join(OLD).join(r), &dir.join(r))?,
         }
@@ -328,7 +345,7 @@ fn restore(dir: &Path, rel: &Path) -> Result<(), String> {
     if !old.exists() {
         return Ok(());
     }
-    if here.exists() {
+    if here.exists() && !is_desk(rel) {
         mv(&here, &dir.join(NEW).join("~back").join(rel))?;
     }
     mv(&old, &here)
@@ -345,7 +362,7 @@ fn had_small(dir: &Path) -> bool {
 pub fn mark(dir: &Path, done: bool, updating: bool) -> Result<(), String> {
     // (`small`: this folder had the small model once. An owner who took it away does not get it back with an update)
     let small = had_small(dir) || dir.join(SMALL[0]).is_file();
-    crate::store::write_json(&dir.join(INSTALLED), &json!({"program": "Vabrik", "version": env!("CARGO_PKG_VERSION"), "done": done, "updating": updating, "small": small, "at": crate::util::now_ms()})).map_err(|x| x.to_string())
+    crate::store::write_json(&dir.join(INSTALLED), &json!({"program": "Vabrik", "version": crate::renew::VERSION, "done": done, "updating": updating, "small": small, "at": crate::util::now_ms()})).map_err(|x| x.to_string())
 }
 
 /// the new files beside the old ones, in NEW
@@ -462,7 +479,7 @@ fn fits(dir: &Path, amd: bool) -> Result<(), String> {
         Some(f) => {
             let n = if no.len() == 1 { "1 part here is".to_string() } else { format!("{} parts here are", no.len()) };
             let first = f.replace('/', "\\");
-            Err(format!("This Vabrik is too old for the small update: {} missing or older than it needs ({}). Nothing was changed. Use the whole setup file this once; chats, models and settings stay.", n, first))
+            Err(format!("{TOO_OLD}: {} missing or older than it needs ({}). Nothing was changed. Use the whole setup file this once; chats, models and settings stay.", n, first))
         }
     }
 }
@@ -473,7 +490,7 @@ pub fn install(p: &Payload, dir: &Path, shortcut: bool, pr: &Mutex<Progress>) ->
     let list = |d: &Path| crate::remove::list(crate::remove::REAL, d, p.unpacked);
     let list: &dyn Fn(&Path) -> Result<(), String> = &list;
     let lead: &dyn Fn(&Path) -> Result<(), String> = &|d| follow(d, PLACES);
-    let relist: &dyn Fn(&Path) -> Result<(), String> = &|d| crate::remove::relist(crate::remove::REAL, d);
+    let relist: &dyn Fn(&Path) -> Result<(), String> = &|d| crate::remove::relist(crate::remove::REAL, d, crate::renew::VERSION);
     let after: Vec<_> = if p.update {
         // (its entries are as the whole setup made them, or as the owner wanted them; those with the old name get the new one)
         [real.then_some(lead), real.then_some(relist)].into_iter().flatten().collect()
@@ -527,7 +544,17 @@ fn renew(p: &Payload, dir: &Path, pr: &Mutex<Progress>, say: &dyn Fn(&'static st
     say("Unpacking", false);
     let ready = unpack(p, dir, complete, pr).and_then(|_| if p.update { fits(dir, p.amd) } else { Ok(()) }).and_then(|_| leave_out(dir, complete)).and_then(|_| {
         // (it may have been opened, or stopped, meanwhile)
-        if pr.lock().unwrap().stop { Err("Stopped. Nothing was changed.".into()) } else { closed(dir) }
+        let (stop, keep) = {
+            let pr = pr.lock().unwrap();
+            (pr.stop, pr.keep)
+        };
+        if stop {
+            return Err("Stopped. Nothing was changed.".into());
+        }
+        if keep {
+            settled(&dir.join(NEW))?;
+        }
+        closed(dir)
     });
     if let Err(e) = ready {
         let _ = remove(&dir.join(NEW));
@@ -554,9 +581,113 @@ fn renew(p: &Payload, dir: &Path, pr: &Mutex<Progress>, say: &dyn Fn(&'static st
         return Err(format!("{}. Everything is as it was before. Close it and try again.", e));
     }
     mark(dir, true, false)?;
-    pr.lock().unwrap().part = 1.0;
-    let _ = (remove(&dir.join(NEW)), remove(&dir.join(OLD)));
+    let keep = {
+        let mut pr = pr.lock().unwrap();
+        pr.part = 1.0;
+        if pr.keep {
+            pr.kept = log;
+        }
+        pr.keep
+    };
+    let _ = remove(&dir.join(NEW));
+    if !keep {
+        let _ = remove(&dir.join(OLD));
+    }
     Ok(())
+}
+/// what was unpacked is really on the disk, not only on its way there: after a power cut the old files are gone and these are all there is
+fn settled(dir: &Path) -> Result<(), String> {
+    for n in names(dir)? {
+        let p = dir.join(n);
+        if p.is_dir() {
+            settled(&p)?;
+        } else {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).open(&p).and_then(|f| f.sync_all()).map_err(|e| format!("{} could not be written: {}", p.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- started by Vabrik itself (renew.rs)
+/// how long a new program may take until its window is there; longer than that it runs, and is left alone
+const UP: u64 = 120;
+/// waits until Vabrik is closed, exchanges the files, starts the new program and stays until its window is there. One that ends before that is taken
+/// back, and the version before starts. What went wrong is left for Vabrik to tell (failed.json). Err: nothing could be started, so this window says it
+pub fn by_itself(p: &Payload, dir: &Path, wait: u64, start: &dyn Fn(&Path) -> Result<std::process::Child, String>, pr: &Mutex<Progress>) -> Result<(), String> {
+    let desk = dir.join("app").join("state").join("renew");
+    // (`own`: this version itself does not work here. Anything else may pass)
+    let failed = |why: &str, own: bool| {
+        let _ = crate::store::write_json(&desk.join("failed.json"), &json!({"version": crate::renew::VERSION, "why": why, "own": own, "at": crate::util::now_ms()}));
+    };
+    let shut = |secs: u64| {
+        let t0 = std::time::Instant::now();
+        loop {
+            match closed(dir) {
+                Err(_) if t0.elapsed().as_secs() < secs => std::thread::sleep(std::time::Duration::from_millis(300)),
+                r => return r,
+            }
+        }
+    };
+    pr.lock().unwrap().what = "Waiting until Vabrik is closed";
+    if !p.update {
+        return Err("This is not an update file.".into());
+    }
+    // (still open, another window of it say: nothing was touched, and it goes in at a later start)
+    if shut(wait).is_err() {
+        return start(dir).map(|_| ());
+    }
+    // nobody opens it meanwhile. (Somebody just did, or another update is at work: then there is nothing to do here)
+    let Some(hold) = crate::store::lock_state(&dir.join("app").join("state"), 1500) else { return Ok(()) };
+    let mut before = crate::store::read_state(&dir.join(INSTALLED), Value::is_object).unwrap_or(json!({}));
+    before["updating"] = json!(false);
+    pr.lock().unwrap().keep = true;
+    let done = install(p, dir, false, pr);
+    drop(hold);
+    if let Err(e) = done {
+        failed(&e, e.starts_with(TOO_OLD));
+        return start(dir).map(|_| ()).map_err(|s| format!("{} {}", e, s));
+    }
+    pr.lock().unwrap().what = "Opening the new version";
+    let _ = std::fs::remove_file(desk.join("up.json"));
+    let _ = crate::store::write_json(&desk.join("go.json"), &json!({"version": crate::renew::VERSION, "from": before["version"]}));
+    let up = || crate::util::read_json(&desk.join("up.json")).is_some_and(|v| v.is_object());
+    let why = match start(dir) {
+        Err(e) => Some(e),
+        Ok(mut child) => {
+            let t0 = std::time::Instant::now();
+            loop {
+                if up() {
+                    break None;
+                }
+                if let Ok(Some(s)) = child.try_wait() {
+                    // (it may have written the word and ended right then)
+                    break (!up()).then(|| format!("It ended before its window opened ({}).", s));
+                }
+                if t0.elapsed().as_secs() > UP {
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    };
+    let Some(why) = why else {
+        let _ = (remove(&dir.join(OLD)), std::fs::remove_file(desk.join("up.json")));
+        return Ok(());
+    };
+    failed(&why, true);
+    pr.lock().unwrap().what = "Putting the version before back";
+    let _ = std::fs::remove_file(desk.join("go.json"));
+    let log = std::mem::take(&mut pr.lock().unwrap().kept);
+    shut(20)?;
+    mark(dir, true, true)?;
+    undo(dir, &log).map_err(|e| format!("The new version did not start, and the one before could not be put back: {}. Start the setup file: chats, models and settings stay.", e))?;
+    crate::store::write_json(&dir.join(INSTALLED), &before).map_err(|e| e.to_string())?;
+    let _ = (remove(&dir.join(NEW)), remove(&dir.join(OLD)));
+    if LISTED.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = crate::remove::relist(crate::remove::REAL, dir, crate::util::str_of(&before, "version"));
+    }
+    start(dir).map(|_| ())
 }
 
 /// Start menu: Vabrik
@@ -594,9 +725,10 @@ fn follow(dir: &Path, places: &str) -> Result<(), String> {
     if o.status.success() { Ok(()) } else { Err("An entry that starts the program by its old name, Open Desk, could not be changed. The program is desk\\vabrik.exe in that folder.".into()) }
 }
 
-pub fn begin(dir: &Path) -> Result<(), String> {
+pub fn begin(dir: &Path) -> Result<std::process::Child, String> {
     let exe = dir.join("desk").join("vabrik.exe");
-    std::process::Command::new(&exe).current_dir(exe.parent().unwrap()).spawn().map(|_| ()).map_err(|e| format!("Vabrik did not start: {}", e))
+    // (--as-is: it does not look for an update to put in first)
+    std::process::Command::new(&exe).arg("--as-is").current_dir(exe.parent().unwrap()).spawn().map_err(|e| format!("Vabrik did not start: {}", e))
 }
 
 /// `--quiet --dir <folder> [--no-shortcut]` installs without a window (--no-shortcut: nothing in the Start menu, nor in Windows' list of apps); `--shots <dir>` is the window's own test
@@ -606,6 +738,10 @@ pub fn main(args: &[String]) -> i32 {
     let p = payload(&exe);
     let bare = args.iter().any(|a| a == "--no-shortcut");
     LISTED.store(!bare, std::sync::atomic::Ordering::Relaxed);
+    // Vabrik fetched this file and closes now: no question is asked, and it opens again by itself
+    if args.iter().any(|a| a == "--renew") {
+        return crate::ui::installui::renew(p, get("--dir").unwrap_or_default(), get("--wait").and_then(|w| w.parse().ok()).unwrap_or(90));
+    }
     if args.iter().any(|a| a == "--quiet") {
         crate::attach_console();
         let r = p.and_then(|p| {
@@ -626,6 +762,14 @@ pub fn main(args: &[String]) -> i32 {
     crate::ui::installui::run(p, get("--dir").or_else(|| Some(suggest())), !bare, get("--shots").map(PathBuf::from))
 }
 
+/// by_itself, beside the window that shows it
+pub fn start_by_itself(p: Payload, dir: PathBuf, wait: u64, pr: Arc<Mutex<Progress>>) -> std::thread::JoinHandle<Result<(), String>> {
+    std::thread::spawn(move || {
+        let r = by_itself(&p, &dir, wait, &begin, &pr);
+        pr.lock().unwrap().done = Some(r.clone().map(|_| None));
+        r
+    })
+}
 /// in the background, for the window
 pub fn start(p: Payload, dir: PathBuf, shortcut: bool, pr: Arc<Mutex<Progress>>, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
@@ -964,6 +1108,107 @@ mod tests {
         assert!(go(&p, &b.0.join("q")).is_err() && !b.0.join("q").exists());
     }
 
+    /// a program that Vabrik's own update starts: `ends` at once, or stays for some seconds and, when its window is there, says so
+    fn starts(to: &Path, ends: bool, says: bool, n: &std::cell::Cell<u32>) -> Result<std::process::Child, String> {
+        n.set(n.get() + 1);
+        let r = to.join("app").join("state").join("renew");
+        assert!(ends || r.join("go.json").is_file());
+        if says {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                std::fs::write(r.join("up.json"), "{\"version\":\"x\"}").unwrap();
+            });
+        }
+        let mut c = std::process::Command::new(r"C:\Windows\System32\ping.exe");
+        crate::util::hidden(&mut c).args(["-n", if ends { "1" } else { "4" }, "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())
+    }
+    fn small_and_used(name: &str) -> (Box_, PathBuf, Payload) {
+        let b = Box_::new(name);
+        let to = b.to();
+        let whole = pack(&b.0, false);
+        let small = pack_small(&b.0, json!({"pi": [1, 2, 0], "dirs": ["pi/node_modules", "runtime/node"], "files": {}}));
+        used(&whole, &to, "1.10.0");
+        std::fs::create_dir_all(to.join("app/state/renew")).unwrap();
+        // (whoever was open left this file)
+        drop(crate::store::lock_state(&to.join("app/state"), 0).unwrap());
+        (b, to, small)
+    }
+    #[test]
+    fn an_update_by_itself_stays_when_the_new_program_starts() {
+        let (_b, to, small) = small_and_used("w1");
+        let n = std::cell::Cell::new(0);
+        assert_eq!(by_itself(&small, &to, 1, &|d| starts(d, false, true, &n), &Mutex::new(Progress::default())), Ok(()));
+        let a = all(&to);
+        assert!(a["desk/vabrik.exe"] == "new" && a["desk/extensions/own.ts"] == "mine" && n.get() == 1 && !to.join(OLD).exists() && !to.join(NEW).exists());
+        assert!(!to.join("app/state/renew/failed.json").exists() && !to.join("app/state/renew/up.json").exists());
+    }
+    #[test]
+    fn an_update_by_itself_goes_back_when_the_new_program_does_not_start() {
+        let (_b, to, small) = small_and_used("w2");
+        std::fs::write(to.join(INSTALLED), r#"{"program":"Vabrik","version":"0.0.7","done":true,"updating":false}"#).unwrap();
+        let (was, n) = (all(&to), std::cell::Cell::new(0));
+        assert_eq!(by_itself(&small, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())), Ok(()));
+        let mut a = all(&to);
+        let f: Value = serde_json::from_str(&a.remove("app/state/renew/failed.json").unwrap()).unwrap();
+        assert_eq!(a, was, "everything is as it was");
+        assert!(crate::util::str_of(&f, "why").contains("before its window opened") && f["own"] == json!(true) && n.get() == 2, "{f} {}", n.get());
+        assert_eq!(crate::util::read_json(&to.join(INSTALLED)).unwrap()["version"], json!("0.0.7"));
+        assert!(!to.join(OLD).exists() && !to.join(NEW).exists());
+        // the same when it cannot even be started; then the one before is
+        let again = std::cell::Cell::new(0);
+        let start = |d: &Path| if again.get() == 0 { again.set(1); Err("Vabrik did not start: x".to_string()) } else { starts(d, true, false, &again) };
+        assert_eq!(by_itself(&small, &to, 1, &start, &Mutex::new(Progress::default())), Ok(()));
+        let mut a = all(&to);
+        a.remove("app/state/renew/failed.json").unwrap();
+        assert!(a == was && again.get() == 2);
+        // an update that had been cut off before does not stay "cut off" for ever: the next start would put the bad one in again
+        std::fs::write(to.join(INSTALLED), r#"{"program":"Vabrik","version":"0.0.7","done":true,"updating":true}"#).unwrap();
+        assert_eq!(by_itself(&small, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())), Ok(()));
+        assert_eq!(crate::util::read_json(&to.join(INSTALLED)).unwrap()["updating"], json!(false));
+    }
+    #[test]
+    fn the_program_is_never_missing_during_an_exchange() {
+        let (_b, to, small) = small_and_used("w4");
+        let (exe, over) = (to.join(DESK_EXE), std::sync::atomic::AtomicBool::new(false));
+        let (seen, gone) = std::thread::scope(|s| {
+            let look = s.spawn(|| {
+                let (mut seen, mut gone) = (0u32, 0u32);
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    seen += 1;
+                    gone += (std::fs::symlink_metadata(&exe).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) as u32;
+                }
+                (seen, gone)
+            });
+            let n = std::cell::Cell::new(0);
+            // there and back again
+            by_itself(&small, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())).unwrap();
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+            look.join().unwrap()
+        });
+        assert!(seen > 50 && gone == 0, "{seen} looks, {gone} times missing");
+    }
+    #[test]
+    fn an_update_by_itself_touches_nothing_while_vabrik_is_open_or_when_it_does_not_fit() {
+        let (b, to, small) = small_and_used("w3");
+        let (was, n) = (all(&to), std::cell::Cell::new(0));
+        let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(to.join("desk/vabrik.exe")).unwrap();
+        assert_eq!(by_itself(&small, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())), Ok(()));
+        assert!(all(&to) == was && n.get() == 1, "open: left alone, no fault of the new version, and Vabrik is shown again");
+        drop(open);
+        // one that needs more than is there says so, and the old program opens again
+        let big = pack_small(&b.0, json!({"pi": [99, 0, 0], "dirs": ["pi/node_modules"], "files": {}}));
+        assert_eq!(by_itself(&big, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())), Ok(()));
+        let mut a = all(&to);
+        let f = a.remove("app/state/renew/failed.json").unwrap();
+        assert!(f.contains("too old for the small update") && f.contains(r#""own": true"#) && a == was && n.get() == 2, "{f} {}", n.get());
+        // while an update or a window has the records, another one leaves everything alone and starts nothing
+        let held = crate::store::lock_state(&to.join("app/state"), 0).unwrap();
+        assert_eq!(by_itself(&small, &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())), Ok(()));
+        assert!(n.get() == 2 && !to.join(OLD).exists());
+        drop(held);
+        // the whole setup file is no update
+        assert!(by_itself(&pack(&b.0, false), &to, 1, &|d| starts(d, true, false, &n), &Mutex::new(Progress::default())).is_err() && n.get() == 2);
+    }
     #[test]
     fn a_cut_off_update_is_put_back_first() {
         let b = Box_::new("d");

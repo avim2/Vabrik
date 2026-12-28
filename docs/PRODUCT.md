@@ -56,6 +56,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - One small model is packed with the setup file: LFM3 1.7B, with llama.cpp for the processor. It comes once; who takes it away does not get it back with an update. Any other model goes before it
 - The setup has a button for the folder, beside its path. An empty folder is taken as it is; in one that is in use Vabrik gets a folder of its own
 - Who has Vabrik already needs only a small file (`Vabrik-update.exe`, 57 MB in place of 1.65 GB): it renews the program and nothing else, and says so where the copy is too old for it
+- Vabrik renews itself from its releases on GitHub (`src/renew.rs`): it looks once a day, fetches the small file, and puts it in at the next start or with "Restart now". A version that does not start is taken back
 - A PC without the makers' programs gets them through the same "Sign in" button; the setup page offers Claude, Gemini and Codex as an option, never as a must
 - A phone can do what the window can with chats, a team, finished work, the board, plans and research, each through the window's own function and its checks, and it has the settings: colours, models and model mode, updates, voice, research, what models may do, and a project's own. Sign-ins, keys, pairing, boundaries and every file that no chat handed over stay on the PC
 - Every device wears one palette; it is chosen on any of them

@@ -269,6 +269,7 @@ const PARTS: &[(&str, u32)] = &[
     ("my PCs", NODE_STAGE),
     ("desk", DESK_STAGE),
     ("updates", updatestest::UPD_STAGE),
+    ("renew", updatestest::RENEW_STAGE),
     ("own models", owntest::OWN_STAGE),
     ("looks", looktest::LOOK_STAGE),
     ("pages", pagestest::PAGES_STAGE),
@@ -3232,6 +3233,11 @@ impl App {
                     next!(s);
                 }
             }
+            updatestest::RENEW_STAGE..=1420 => {
+                if let Some(s) = self.ut_renew(stage, el) {
+                    next!(s);
+                }
+            }
             updatestest::UPD_STAGE..=639 => {
                 if let Some(s) = self.ut_updates(stage, el) {
                     next!(s);
@@ -3258,5 +3264,16 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_two_parts_begin_at_the_same_stage() {
+        // (the first arm would take both, and the other part would never run without anybody noticing)
+        let mut n: Vec<u32> = super::PARTS.iter().map(|p| p.1).collect();
+        n.sort();
+        assert!(n.windows(2).all(|w| w[0] < w[1]), "{:?}", n);
     }
 }

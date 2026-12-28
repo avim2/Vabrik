@@ -191,6 +191,10 @@ struct Shot {
 
 pub struct App {
     look: look::LookUi,
+    /// the window closes: an update takes over (renew.rs)
+    leave: bool,
+    /// frames drawn; an update that started this program hears of the tenth
+    drawn: u32,
     be: Backend,
     rx: Receiver<Value>,
     op_tx: Sender<(Op, Result<Value, String>)>,
@@ -580,6 +584,8 @@ impl App {
             // (the restart out of max mode has just been: maxmode.rs)
             toast: std::env::args().any(|a| a == "--back").then(|| (BACK.to_string(), 12.0)),
             max: maxui::MaxUi::default(),
+            leave: false,
+            drawn: 0,
             tour: tour::TourUi::default(),
             chains: HashMap::new(),
             chain_ui: HashMap::new(),
@@ -1386,6 +1392,16 @@ impl eframe::App for App {
         }
         self.setup_auto();
         self.max_tick(&ctx);
+        self.drawn = self.drawn.saturating_add(1);
+        if self.drawn == 10 && !self.be.cfg.test_mode {
+            crate::renew::is_up(&self.be.cfg);
+        }
+        if self.drawn < 10 {
+            ctx.request_repaint();
+        }
+        if std::mem::take(&mut self.leave) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let now = self.now();
         // debounced jobs
         if let Some(d) = self.sr.due {

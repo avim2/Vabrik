@@ -361,6 +361,15 @@ What does not hold: any other program that runs as this Windows account can ask 
     says that they may change files, and every change goes through the owner's card as the chat's own do. They have no subagents. A task that
     one declined is not handed out again, to nobody. What goes to a company is looked at and written down as for a role of a team.
     Tests: part `SUBS` of `--selftest`.
+21. **Vabrik's own new versions** (`src/renew.rs`) come from its releases on GitHub and from nowhere else, and only when the list of the release carries the
+    signature of a key that is not on GitHub. The program knows the public halves of two such keys (`installer/release-key-1.txt`, `-2.txt`): the everyday
+    one, and a spare for the case that the first is lost. So whoever gets into the GitHub account can take a release away, but give nobody a program.
+    Nothing of the list is looked at before its signature was; an older or the same version is never taken; the file has to have the signed size and SHA-256,
+    and is compared again right before it starts. Asked are github.com and its file servers, over https with the certificate checked; sent is a plain
+    request without an account, a cookie or anything about the PC. Not on a metered connection, and not when the owner switched it off.
+    The old program files stay until the new program has shown its window; if it ends before that they come back, and that version is not tried
+    again by itself (`by_itself` in `src/install.rs`). A copy that the setup file did not make is left alone.
+    Tests: part `RENEW` of `--selftest`, the unit tests of `renew.rs` and `an_update_by_itself_...` in `install.rs`.
 
 ## What needs no guarding
 
@@ -370,7 +379,8 @@ given; a role editing its own copy of the folder when the owner allowed it; whic
 ## Never in git, in a setup file, in a log or in a chat
 
 Server keys, `auth.json` and other sign-ins, the keys for paid services, `app\state`, pairing keys, the relay's setup line, the key file for
-Google's push service and the phones' addresses there, the phone app's signing key
+Google's push service and the phones' addresses there, the keys that sign a release (`state\release`; whoever has one can give every Vabrik a program to
+run, and with both lost none takes an update any more), the phone app's signing key
 (`android\keys`; losing it means phones cannot update), chats, and anything from a confidential folder. `installer/make.py`
 searches its own files for such names and texts and stops; if it does, remove the cause, not the check. The setup file
 brings work of others (AMD's libraries and the small model with its engine among it): their licence texts come along, `LICENCES.txt` says where they are, and

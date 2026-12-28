@@ -170,6 +170,8 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Fly(Fly::Foot), "tourbtn", "The tutorial", "New: a tour through everything, with a project to practise on. It is always here."),
 ]), ("2026-12-27 b", &[
     look(Go::Fly(Fly::Model), "helpers", "Subagents", "New: this chat's model can hand pieces of its work to any other model. Choose which one here, or write /subagents."),
+]), ("2026-12-27 c", &[
+    look(Go::Updates, "renew", "New versions", "New: Vabrik renews itself when you open it. Here you see what is new, and can switch it off."),
 ])];
 
 /// a card holds two short sentences, not more

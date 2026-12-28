@@ -203,7 +203,7 @@ pub fn install_crash_log(logs: PathBuf, state: PathBuf) {
         let thread = std::thread::current().name().unwrap_or("background").to_string();
         let f = logs.join(format!("crash-{}.txt", iso_for_file(now_ms())));
         let _ = std::fs::create_dir_all(&logs);
-        let _ = std::fs::write(&f, format!("Vabrik {}\r\nthread: {}\r\nat: {}\r\n\r\n{}\r\n", env!("CARGO_PKG_VERSION"), thread, at, msg));
+        let _ = std::fs::write(&f, format!("Vabrik {}\r\nthread: {}\r\nat: {}\r\n\r\n{}\r\n", crate::renew::VERSION, thread, at, msg));
         // (a window that could not be drawn is opened again: ui/again.rs)
         if thread == "main" && info.location().is_some_and(|l| crate::ui::again::draws(l.file())) {
             crate::ui::again::DRAWING.store(true, std::sync::atomic::Ordering::SeqCst);

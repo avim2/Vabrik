@@ -31,6 +31,7 @@ mod nodes;
 mod playbooks;
 mod policies;
 mod remove;
+mod renew;
 mod rights;
 mod rules;
 mod runs;
@@ -156,6 +157,11 @@ fn main() {
     if args.iter().any(|a| a == "--remove") {
         std::process::exit(remove::main(&args));
     }
+    if args.iter().any(|a| a == "--version") {
+        attach_console();
+        println!("{}", renew::VERSION);
+        return;
+    }
     // the setup program is this program, built with OD_SETUP and with its files attached (install.rs)
     if option_env!("OD_SETUP").is_some() || args.iter().any(|a| a == "--install") {
         end(install::main(&args));
@@ -276,6 +282,10 @@ fn main() {
             ask: args.iter().any(|a| a == "--shot-ask"),
             width: val("--shot-width").and_then(|w| w.parse().ok()),
         });
+    }
+    // a newer version that was fetched goes in before the window opens (renew.rs)
+    if shot.is_none() && args.is_empty() && renew::at_start(&util::Config::from_env()) {
+        return;
     }
     let code = ui::run(shot);
     end(code);
