@@ -1,0 +1,42 @@
+{
+  "format": "vabrik-playbook",
+  "version": 1,
+  "name": "Claude architect + local workers",
+  "description": "Claude Opus plans, checks and signs off; the reading, coding and reviewing run on local models. Only the architect's prompts and tool results go to Anthropic.",
+  "architect": {"provider": "claude", "id": "claude-opus-5-6", "thinking": "high"},
+  "dispatcher": null,
+  "boundary": {"mode": "cloud-ok", "providers": ["claude"]},
+  "roster": [
+    {"name": "reader", "model": {"provider": "local", "id": "swift-131k", "match": ["swift", "ista", "qwen"]}, "maxCopies": 3, "permission": "read", "thinking": "high",
+     "job": "reads files and answers one question with paths and line numbers; changes nothing"},
+    {"name": "coder", "model": {"provider": "local", "id": "ista-131k", "match": ["ista", "qwen"]}, "maxCopies": 1, "permission": "write", "thinking": "high",
+     "job": "writes and fixes code in its own worktree; runs run_tests before it reports"},
+    {"name": "judge", "model": {"provider": "local", "id": "glimmer15-131k", "match": ["glimmer"]}, "maxCopies": 1, "permission": "read", "thinking": "high",
+     "job": "reviews the coder's diff against the brief and the tests; ends with VERDICT: APPROVE or VERDICT: REJECT"}
+  ],
+  "contracts": {
+    "reader": {"done": "The brief's question is answered with evidence (paths, lines, commands and what they printed), and nothing outside the brief was changed.",
+               "parts": ["Answer", "Evidence", "Open questions"]},
+    "coder": {"done": "It builds in the real build (the project's own build command, not a stand-alone compile of one file).\nEvery new file is listed in the build.\nNo code is commented out (and no test disabled) to make tests pass.\nEvery place the task names is wired in, not only shown.",
+              "parts": ["Files changed", "Tests run", "What I did NOT do", "Open questions"]},
+    "judge": {"done": "The verdict names the lines it is based on; every REJECT says what would make it an APPROVE.",
+              "parts": ["Checked", "Problems", "Verdict reasons"]}
+  },
+  "rules": [
+    {"role": "*", "kind": "edit-own-worktree", "default": true},
+    {"role": "*", "kind": "test-command", "default": true}
+  ],
+  "policies": {},
+  "tests": null,
+  "holdoutCmd": "python {checks_file}",
+  "queueMode": "click",
+  "notesRefs": ["claude/claude-opus-5-6", "local/swift-131k", "local/ista-131k", "local/glimmer15-131k"],
+  "flow": [
+    "fan_out readers (up to 3) to map the code the task touches.",
+    "Plan on the board; one board task per change.",
+    "coder writes each change in its own worktree and runs run_tests.",
+    "judge reviews each diff and ends with a VERDICT line.",
+    "Sign off after a passing test run; the owner presses Apply."
+  ],
+  "notes": "Starter playbook shipped with Vabrik. Needs the Claude Code CLI signed in (claude-signin.cmd). On a folder under a local-only root the architect falls back to a local model."
+}

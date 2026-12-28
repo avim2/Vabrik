@@ -1,0 +1,446 @@
+// Files a model made for the owner. An answer that names one ("The app file: D:\test\build\Skeleton.apk") gets a card for it, in the
+// window and on the owner's phone, where it can be saved, opened and shared (phone.rs "file").
+//
+// Which files: only one that is really there, inside the folder this chat works in (its project's, a role's own copy), of a kind
+// that is made to be opened, not a piece of source. Never one whose name says that it holds secrets, nor anything hidden or of
+// Vabrik's own. A device never names a place: it asks for the number of a card that stands in a chat it may see, and what is behind
+// the number is looked up here again. What is in a folder that has to stay on this PC gets no card on a device.
+use crate::attach;
+use crate::core::Shared;
+use crate::phonefiles::Who;
+use crate::projects::one_line;
+use crate::util::*;
+use serde_json::{Value, json};
+use sha2::Digest;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
+
+/// cards under one answer
+const MOST: usize = 6;
+/// looks at the drive for one answer
+const TRIES: usize = 40;
+/// answers of one chat that are looked through, the newest
+const ANSWERS: usize = 60;
+/// what a device gets in one piece (that is 700 KB as base64)
+pub const PIECE: usize = 512 << 10;
+/// a file nobody asked on for is looked up again
+const IDLE: u64 = 600;
+
+/// made to be opened
+#[rustfmt::skip]
+const WARE: [&str; 77] = [
+    "apk", "aab", "ipa", "exe", "msi", "msix", "jar", "whl", "deb", "rpm", "appimage", "dmg", "iso", "img", "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2",
+    "pdf", "doc", "docx", "odt", "rtf", "epub", "ppt", "pptx", "odp", "xls", "xlsx", "ods",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg", "ico", "heic", "psd",
+    "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "ogg", "flac", "m4a", "opus", "aac", "mid", "srt", "vtt",
+    "stl", "3mf", "step", "stp", "obj", "glb", "dxf", "gcode", "ttf", "otf", "woff2", "ics", "vcf", "gpx", "kml",
+];
+/// as often a part of a project as something for the owner: only when it is as new as the answer
+const PAPER: [&str; 8] = ["html", "htm", "md", "txt", "csv", "tsv", "tex", "log"];
+
+/// for the standing prompt of a model that makes files here
+pub fn told() -> &'static str {
+    "When you made a file for the owner (an app, a document, a picture, a film), make it inside your working folder and name its full path in your answer: under the answer stands a card for it then, which opens it. The owner may be reading on their phone, where the same card saves the file on the phone; so do not leave it at a command that copies it there. When they ask you to send or attach a file, naming its full path is how you send it, to their phone as well: do that, and do not say that you cannot."
+}
+
+/// the places on this PC that an answer names, in its order. Told from the text alone; nothing is looked at
+fn named(text: &str, cwd: &Path) -> Vec<Vec<PathBuf>> {
+    let mut out: Vec<Vec<PathBuf>> = vec![];
+    let mut add = |l: Vec<PathBuf>| {
+        if !l.is_empty() {
+            out.push(l);
+        }
+    };
+    for line in text.lines() {
+        let b = line.as_bytes();
+        // D:\...  D:/...  anywhere in the line
+        let mut whole = vec![];
+        let mut i = 0;
+        while i + 3 < b.len() {
+            if b[i].is_ascii_alphabetic() && b[i + 1] == b':' && matches!(b[i + 2], b'\\' | b'/') && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+                let rest = &line[i..];
+                let end = rest.char_indices().skip(3).find(|(_, c)| matches!(c, '"' | '<' | '>' | '|' | '*' | '?' | '`' | ':') || (*c as u32) < 32).map(|x| x.0).unwrap_or(rest.len());
+                // (the ":" of the next place in the same line: its letter belongs to that one)
+                let next = rest[end..].starts_with(":\\") || rest[end..].starts_with(":/");
+                let end = if next && rest.as_bytes()[end - 1].is_ascii_alphabetic() { end - 1 } else { end };
+                whole.push((i, i + end));
+                add(ends(&rest[..end]).into_iter().map(PathBuf::from).collect());
+                i += end.max(1);
+            } else {
+                i += 1;
+            }
+        }
+        // `build\app.apk`, [the app](build/app.apk)
+        let mut spans: Vec<(usize, usize)> = vec![];
+        let ticks: Vec<usize> = line.match_indices('`').map(|x| x.0).collect();
+        spans.extend(ticks.chunks_exact(2).map(|p| (p[0] + 1, p[1])));
+        for (k, _) in line.match_indices("](") {
+            if let Some(n) = line[k + 2..].find(')') {
+                spans.push((k + 2, k + 2 + n));
+            }
+        }
+        spans.sort();
+        for (a, z) in spans {
+            let t = line[a..z].trim();
+            if t.is_empty() || t.contains(':') || whole.iter().any(|w| w.0 < z && a < w.1) || t.starts_with(['/', '\\', '~', '%', '$', '#']) {
+                continue;
+            }
+            let t = if t.contains("%20") { t.replace("%20", " ") } else { t.to_string() };
+            if kind(&t).is_some() {
+                // a name, or a command that ends with one (`adb install build\x.apk`): the longest that is there counts
+                let from = t.char_indices().filter(|(i, c)| c.is_whitespace() && t[i + 1..].contains(['/', '\\'])).map(|(i, c)| i + c.len_utf8());
+                add([0].into_iter().chain(from).take(8).map(|i| cwd.join(t[i..].trim_start())).collect());
+            } else {
+                // (of another command only its words with a place)
+                for w in t.split_whitespace().filter(|w| w.contains(['/', '\\']) && kind(w).is_some()) {
+                    add(vec![cwd.join(w)]);
+                }
+            }
+        }
+    }
+    out
+}
+/// the beginnings of a text that end like the name of a file, the longest first: "D:\a b.apk (17 KB). It" -> "D:\a b.apk"
+fn ends(t: &str) -> Vec<String> {
+    let mut l = vec![];
+    for (i, _) in t.match_indices('.') {
+        let e: String = t[i + 1..].chars().take_while(char::is_ascii_alphanumeric).collect();
+        let after = t[i + 1 + e.len()..].chars().next();
+        if ours(&e) && after.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '\\' | '/')) {
+            l.push(t[..i + 1 + e.len()].to_string());
+        }
+    }
+    l.reverse();
+    l.truncate(4);
+    l
+}
+fn ours(ext: &str) -> bool {
+    let e = ext.to_ascii_lowercase();
+    WARE.contains(&e.as_str()) || PAPER.contains(&e.as_str())
+}
+/// Some(true): made to be opened. Some(false): only when it is new. None: no card
+fn kind(name: &str) -> Option<bool> {
+    let e = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    if WARE.contains(&e.as_str()) { Some(true) } else { PAPER.contains(&e.as_str()).then_some(false) }
+}
+fn ms(t: std::io::Result<SystemTime>) -> u64 {
+    t.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+fn number(p: &Path) -> String {
+    sha2::Sha256::digest(p.to_string_lossy().to_lowercase().as_bytes()).iter().take(10).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// a file on its way to a device: looked up once, then only the same file goes on
+pub(crate) struct Going {
+    path: PathBuf,
+    name: String,
+    of: u64,
+    changed: u64,
+    used: Instant,
+}
+#[derive(Default)]
+pub struct Goings(pub(crate) Mutex<HashMap<String, Going>>);
+
+impl Shared {
+    /// where the files of a chat may lie: its folder, and of a project also the folder and the copies its roles work in
+    fn made_roots(&self, cwd: &Path, pid: Option<&str>) -> Vec<PathBuf> {
+        let mut l = vec![cwd.to_path_buf()];
+        if let Some(p) = pid {
+            l.extend(self.lock().projects.recs.get(p).map(|r| PathBuf::from(str_of(r, "folder"))));
+            l.push(self.cfg.state_dir.join("worktrees").join(p));
+        }
+        l.retain(|p| p.is_absolute() && !off_pc(p));
+        l
+    }
+    /// this file as a card, if it may be one
+    fn made_card(&self, p: &Path, roots: &[PathBuf], since: u64) -> Option<Value> {
+        let raw = p.to_string_lossy();
+        let always = kind(&raw)?;
+        if crate::pages::bad_path(&raw).is_some() {
+            return None;
+        }
+        let p = normalize(p);
+        // (from the text first: a place outside is not even looked at)
+        let fits = |p: &Path, roots: &[PathBuf]| {
+            roots.iter().any(|r| inside(p, r) && !p.strip_prefix(r).map(|x| x.to_path_buf()).unwrap_or_default().components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))
+        };
+        if !fits(&p, roots) || link_off_pc(&p).is_some() {
+            return None;
+        }
+        let real = realpath(&p).ok()?;
+        let there: Vec<PathBuf> = roots.iter().filter_map(|r| realpath(r).ok()).collect();
+        let own = [self.cfg.state_dir.clone(), self.cfg.sessions_dir.clone(), self.cfg.llm_root.join("state")];
+        let copy = self.cfg.state_dir.join("worktrees");
+        if !fits(&real, &there) || own.iter().any(|d| inside(&real, &realpath(d).unwrap_or(d.clone()))) && !inside(&real, &realpath(&copy).unwrap_or(copy.clone())) {
+            return None;
+        }
+        let m = std::fs::metadata(&real).ok().filter(|m| m.is_file() && m.len() > 0)?;
+        if crate::egress::secret_name(&real.to_string_lossy()).is_some() || crate::egress::secret_name(&p.to_string_lossy()).is_some() {
+            return None;
+        }
+        // (a clock of the drive may stand a little behind)
+        if !always && since > 0 && ms(m.modified()) + 2000 < since {
+            return None;
+        }
+        let what = match crate::projects::kind_of(&real.to_string_lossy()) {
+            "image" => "picture",
+            _ => "other",
+        };
+        let mut v = json!({"id": number(&real), "name": real.file_name()?.to_string_lossy(), "bytes": m.len(), "kind": what, "path": real.to_string_lossy(),
+            "run": crate::projects::runnable(&real), "stays": self.forced_local(real.parent()?)});
+        // (one that Windows can show stands in the chat itself: ui/picui.rs, android/src/chat.rs)
+        if let Some((w, h)) = Some(&real).filter(|_| what == "picture").and_then(|p| crate::media::picture_size(p)) {
+            v["w"] = json!(w);
+            v["h"] = json!(h);
+        }
+        Some(v)
+    }
+    /// the cards for one answer. `since`: when it was asked for
+    pub(crate) fn made_in(&self, text: &str, cwd: &Path, pid: Option<&str>, since: u64) -> Vec<Value> {
+        let mut l: Vec<Value> = vec![];
+        let all = named(text, cwd);
+        if all.is_empty() {
+            return l;
+        }
+        let roots = self.made_roots(cwd, pid);
+        let mut tries = 0;
+        for way in all {
+            for p in way {
+                tries += 1;
+                if tries > TRIES || l.len() >= MOST {
+                    return l;
+                }
+                if let Some(c) = self.made_card(&p, &roots, since) {
+                    if !l.iter().any(|x| x["id"] == c["id"]) {
+                        l.push(c);
+                    }
+                    break;
+                }
+            }
+        }
+        l
+    }
+    /// ... for every answer of a chat ("made"). A file that several answers to one message name has its card under the last of them
+    pub(crate) fn made_dress(&self, h: &mut [Value], cwd: &Path, pid: Option<&str>) {
+        let mut asked = 0;
+        let since: Vec<u64> = h
+            .iter()
+            .map(|e| {
+                if e["role"] == json!("user") {
+                    asked = e["at"].as_u64().unwrap_or(asked);
+                }
+                asked
+            })
+            .collect();
+        let mut had: Vec<Value> = vec![];
+        let mut left = ANSWERS;
+        for i in (0..h.len()).rev() {
+            if h[i]["role"] == json!("user") {
+                had.clear();
+            }
+            if h[i]["role"] != json!("assistant") || h[i]["partial"] == json!(true) {
+                continue;
+            }
+            let t = h[i]["blocks"].as_array().into_iter().flatten().filter(|b| b["type"] == json!("text")).map(|b| str_of(b, "text")).collect::<Vec<_>>().join("\n");
+            if t.trim().is_empty() {
+                continue;
+            }
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            let mut l = self.made_in(&t, cwd, pid, since[i]);
+            l.retain(|c| !had.contains(&c["id"]));
+            had.extend(l.iter().map(|c| c["id"].clone()));
+            if !l.is_empty() {
+                h[i]["made"] = json!(l);
+            }
+        }
+    }
+    /// an answer is whole: its cards follow it
+    pub(crate) fn made_tell(self: &Arc<Self>, sid: String, text: String, cwd: String, pid: Option<String>, since: u64) {
+        if named(&text, Path::new(&cwd)).is_empty() {
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let l = me.made_in(&text, Path::new(&cwd), pid.as_deref(), since);
+            if !l.is_empty() {
+                me.emit(json!({"t": "made", "sid": sid, "made": l}));
+            }
+        });
+    }
+    /// the file behind a card of this chat, looked up again
+    pub(crate) fn made_find(&self, sid: &str, id: &str) -> Result<Value, String> {
+        let h = self.chat_history(sid)?;
+        let f = h["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().into_iter().flatten()).find(|f| f["id"] == json!(id)).cloned();
+        f.ok_or("This file is not on the PC any more, or it is not a file of this chat.".to_string())
+    }
+    /// the window's buttons. A file that would run is only shown where it lies
+    pub fn made_open(&self, sid: &str, id: &str, show: bool) -> Result<Value, String> {
+        let f = self.made_find(sid, id)?;
+        let p = PathBuf::from(str_of(&f, "path"));
+        if show || f["run"] == json!(true) {
+            if self.cfg.test_mode {
+                return self.made_note("show", &p);
+            }
+            use std::os::windows::process::CommandExt;
+            let (exe, arg) = crate::projects::reveal_cmdline(&p);
+            std::process::Command::new(exe).raw_arg(arg).spawn().map_err(|e| e.to_string())?;
+            return Ok(json!({"ok": true}));
+        }
+        if self.cfg.test_mode {
+            return self.made_note("open", &p);
+        }
+        let (verb, file) = crate::projects::open_call(&p);
+        crate::projects::shell_open(&verb, &file)?;
+        Ok(json!({"ok": true}))
+    }
+
+    /// tests open nothing: they read what would have been
+    fn made_note(&self, what: &str, p: &Path) -> Result<Value, String> {
+        use std::io::Write;
+        let f = std::fs::File::options().append(true).create(true).open(made_said(&self.cfg));
+        f.and_then(|mut f| writeln!(f, "{} {}", what, p.display())).map(|_| json!({"ok": true})).map_err(|e| e.to_string())
+    }
+
+    // ---------------------------------------------------------------- to a device
+    /// a piece of a file: of a card under an answer ("made"), or of what went along with a message of this chat ("file")
+    pub(crate) fn phone_file(&self, who: &Who, sid: &str, req: &Value) -> Result<Value, String> {
+        let (made, id) = match req["made"].as_str() {
+            Some(m) => (true, m),
+            None => (false, str_of(req, "file")),
+        };
+        let at = req["at"].as_u64().unwrap_or(0);
+        // (locked meanwhile, or a chat the device may not see any more: asked again for every piece)
+        if !sid.is_empty() && self.phone_sid_locked(sid) {
+            return Err("The folder of this chat stays on the PC, so its files can only be opened there.".into());
+        }
+        let key = format!("{}|{}|{}|{}", who.key, sid, made, id);
+        if at == 0 {
+            let r = self.phone_file_find(sid, made, id);
+            let g = match r {
+                Ok(g) => g,
+                Err(e) => {
+                    self.phone_log(who.fp, "file", false, format!("{}: {}", if sid.is_empty() { "the phone app" } else { "a file of a chat" }, e));
+                    return Err(e);
+                }
+            };
+            self.phone_log(who.fp, "file", true, format!("took {} ({} bytes)", one_line(&g.name, 80), g.of));
+            let mut m = self.phones.out.0.lock().unwrap_or_else(|e| e.into_inner());
+            m.retain(|_, g| g.used.elapsed().as_secs() < IDLE);
+            m.insert(key.clone(), g);
+        }
+        let (path, name, of, was) = {
+            let mut m = self.phones.out.0.lock().unwrap_or_else(|e| e.into_inner());
+            let g = m.get_mut(&key).ok_or("The file was not asked for from its start.")?;
+            g.used = Instant::now();
+            (g.path.clone(), g.name.clone(), g.of, g.changed)
+        };
+        let gone = |_| "This file is not on the PC any more.".to_string();
+        let mut f = std::fs::File::open(&path).map_err(gone)?;
+        let m = f.metadata().map_err(gone)?;
+        if m.len() != of || ms(m.modified()) != was {
+            return Err("The file was changed on the PC meanwhile. Save it once more.".into());
+        }
+        if at > of || at == of && of > 0 {
+            return Err("That part of the file does not exist.".into());
+        }
+        f.seek(SeekFrom::Start(at)).map_err(gone)?;
+        let mut b = vec![];
+        f.take(PIECE as u64).read_to_end(&mut b).map_err(gone)?;
+        if at + b.len() as u64 >= of {
+            self.phones.out.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        }
+        Ok(json!({"name": name, "at": at, "of": of, "data": attach::base64(&b)}))
+    }
+    fn phone_file_find(&self, sid: &str, made: bool, id: &str) -> Result<Going, String> {
+        let (path, name) = if sid.is_empty() {
+            // the phone app that belongs to this Vabrik, and nothing else that is of no chat
+            let a = crate::phone::phone_app(&self.cfg);
+            let v = str_of(&a, "version");
+            if made || v.is_empty() || id.strip_prefix(vabrik_phone::APP_FILE) != Some(v) {
+                return Err("That version of the phone app is not on this PC.".into());
+            }
+            (PathBuf::from(str_of(&a, "path")), format!("Vabrik {}.apk", v))
+        } else if made {
+            let f = self.made_find(sid, id)?;
+            if f["stays"] == json!(true) {
+                return Err("This file comes from a folder that stays on the PC.".into());
+            }
+            (PathBuf::from(str_of(&f, "path")), str_of(&f, "name").to_string())
+        } else {
+            if !self.chat_has_file(sid, id) {
+                return Err("That file is not in this chat.".into());
+            }
+            let a = attach::info(&self.cfg, id).ok_or("This file is not on the PC any more.")?;
+            if a["stays"] == json!(true) {
+                return Err("This file comes from a folder that stays on the PC.".into());
+            }
+            (PathBuf::from(a["path"].as_str().ok_or("This file is not on the PC any more.")?), str_of(&a, "name").to_string())
+        };
+        let m = std::fs::metadata(&path).ok().filter(|m| m.is_file()).ok_or("This file is not on the PC any more.")?;
+        Ok(Going { path, name, of: m.len(), changed: ms(m.modified()), used: Instant::now() })
+    }
+}
+
+pub fn made_said(cfg: &Config) -> PathBuf {
+    cfg.state_dir.join("made-opened.txt")
+}
+
+/// the cards of an answer for another device: no place on this PC, and nothing that has to stay on it
+pub fn for_device(l: &Value) -> Value {
+    l.as_array().into_iter().flatten().filter(|f| f["stays"] != json!(true)).map(|f| {
+        let mut o = json!({"id": f["id"], "name": f["name"], "kind": f["kind"], "bytes": f["bytes"]});
+        // (a picture is shown there too: phonechats.rs, "pic")
+        if f["w"].is_u64() {
+            (o["w"], o["h"], o["pic"]) = (f["w"].clone(), f["h"].clone(), json!(true));
+        }
+        o
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(t: &str) -> Vec<String> {
+        named(t, Path::new(r"D:\test")).into_iter().map(|l| l[0].to_string_lossy().replace('/', "\\")).collect()
+    }
+    #[test]
+    fn the_files_an_answer_names() {
+        // the answer of 26 Dec that this is for
+        let t = "**The app file:** `D:\\test\\build\\direct\\SkeletonDance-debug.apk` (17 KB). With a phone connected, install it with:\n\n`adb install -r D:\\test\\build\\direct\\SkeletonDance-debug.apk`";
+        assert_eq!(first(t), vec![r"D:\test\build\direct\SkeletonDance-debug.apk"; 2]);
+        for (t, want) in [
+            ("It is in D:/test/My Reports/May 2026.pdf, 3 pages.", r"D:\test\My Reports\May 2026.pdf"),
+            ("Saved as `out/song.mp3`.", r"D:\test\out\song.mp3"),
+            ("Open [the report](docs/Report%202.docx).", r"D:\test\docs\Report 2.docx"),
+            ("```\ncopy build/a.zip there\n`build/a.zip`\n```", r"D:\test\build\a.zip"),
+            ("The film: \"D:\\test\\a.v2.mp4\"", r"D:\test\a.v2.mp4"),
+            ("Take `My Reports/May 2026.pdf`", r"D:\test\My Reports\May 2026.pdf"),
+            ("Run `adb install build\\x.apk -r` now", r"D:\test\build\x.apk"),
+        ] {
+            assert_eq!(first(t).first().map(String::as_str), Some(want), "{}", t);
+        }
+        assert_eq!(first("Made D:\\test\\a.pdf and D:\\test\\b.pdf and D:/test/c.pdf, D:\\test\\d.pdf"), [r"D:\test\a.pdf", r"D:\test\b.pdf", r"D:\test\c.pdf", r"D:\test\d.pdf"]);
+        // a command that ends with the file: what is there decides
+        let l: Vec<String> = named("Run `adb install my build\\x.apk` now", Path::new(r"D:\test")).concat().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(l, [r"D:\test\adb install my build\x.apk", r"D:\test\install my build\x.apk", r"D:\test\my build\x.apk", r"D:\test\build\x.apk"]);
+        // source, addresses, other computers, and words that only look like it
+        for t in ["Changed `src/main.rs` and `Cargo.toml`.", "See https://example.com/a.pdf", "`https://example.com/a.zip`", r"\\server\share\a.pdf", "`//server/a.pdf`", "e.g. a.pdf without a sign", "`~/a.pdf`", "`$HOME/a.pdf`", "D:\\test\\a.pdfx"] {
+            assert!(first(t).is_empty(), "{} {:?}", t, first(t));
+        }
+    }
+    #[test]
+    fn a_device_hears_no_place_and_nothing_that_stays() {
+        let l = json!([{"id": "1", "name": "a.apk", "bytes": 5, "kind": "other", "path": "D:\\test\\a.apk", "run": false, "stays": false}, {"id": "2", "name": "b.pdf", "bytes": 5, "kind": "other", "path": "D:\\x\\b.pdf", "stays": true}]);
+        assert_eq!(for_device(&l), json!([{"id": "1", "name": "a.apk", "kind": "other", "bytes": 5}]));
+        let p = json!([{"id": "3", "name": "sea.png", "bytes": 5, "kind": "picture", "path": "D:\\test\\sea.png", "run": false, "stays": false, "w": 768, "h": 448}]);
+        assert_eq!(for_device(&p), json!([{"id": "3", "name": "sea.png", "kind": "picture", "bytes": 5, "w": 768, "h": 448, "pic": true}]));
+        assert_eq!(for_device(&Value::Null), json!([]));
+    }
+}

@@ -1,0 +1,71 @@
+<p align="center"><img src=".github/pictures/logo.png" width="112" alt="Vabrik's logo: a V woven from threads"></p>
+
+# Vabrik
+
+One window for working with AI models: the ones on your own PC, the ones you have an account for, and the ones you pay by use.
+A model can answer alone, or several can work as a team on a folder of yours: one plans, one writes, others check.
+
+![The start page](.github/pictures/home.png)
+
+For Windows 10 and 11, with an app for Android. Free, under the Apache License 2.0.
+
+## Start
+
+1. Get `Vabrik-setup.exe` from the [releases](../../releases) and open it. Windows warns about new programs that no company has signed:
+   **More info**, then **Run anyway**.
+2. Pick a drive with room, or a folder.
+3. Say yes when it offers to show you around. That takes about 15 minutes, on the real pages, and costs nothing.
+
+A small model comes along and runs on the processor, so there is an answer before anything else is downloaded.
+
+## What it does
+
+**Any model, side by side.** Local ones with llama.cpp, Claude, Gemini and Codex with your own account, and DeepSeek, OpenRouter
+and other services with your own key and a monthly limit you set. You can change the model in the middle of a chat.
+
+**Models that fit your PC.** It looks at your graphics card, suggests what fits, tries out the settings and keeps the fastest. Your own model
+goes in as a link or a file. Models that make pictures work too.
+
+**Teams.** Give a folder an architect, a coder, a judge, or roles you make up, each on the model you choose. Writers work in their own copy of
+the folder. You see every change before it is applied.
+
+**Subagents of any kind.** Tell a chat which model may help. A strong one can think while a cheap or local one reads and reports back.
+
+**You decide.** Nothing is changed, run or sent without a question, unless you allow it, per chat or per rule. What goes to a company
+is searched for passwords and keys first. A folder can be set to stay on this PC.
+
+**It keeps going.** Work survives a closed window and a sleeping PC. Write the next message while a model is busy, or ask it on the side how
+far it is with `/btw`.
+
+**With files and voice.** PDFs, Office files, pictures, sound and film. It can look things up on the web, or offline in a copy of Wikipedia. It can listen and speak, all on your PC.
+
+**In a terminal.** `vabrik ask "what does this folder do?"` answers right there, also in scripts.
+
+**On your phone.** The same chats, projects and questions, encrypted from the phone to your PC, with no company between them.
+
+![A project with a team](.github/pictures/team.png)
+
+## Privacy
+
+Vabrik has no account, no server of its own, and sends nobody how you use it. What you write goes to the model you chose and nowhere else. What it guards and
+what it does not is written down in [docs/SECURITY.md](docs/SECURITY.md), with its gaps.
+
+## Build it
+
+On Windows, with Rust (stable, MSVC), the Visual Studio 2022 Build Tools for C++, CMake, LLVM (for libclang) and the Vulkan SDK.
+
+```
+cargo build --release
+cargo test
+```
+
+Vabrik works with other programs beside it (llama.cpp, Node, Pi). Install it once with the setup file, close it, and put your `target/release/vabrik.exe` in
+place of `desk/vabrik.exe` in its folder.
+
+`cargo build --no-default-features` leaves the voice out. The phone app is in `android/`, the maker of the setup file in `installer/`. How everything is
+tested: [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md).
+
+## Licence
+
+Apache 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The libraries it is built from: [installer/licences-libraries.txt](installer/licences-libraries.txt).
+What else comes in the setup file: [installer/LICENCES.txt](installer/LICENCES.txt).

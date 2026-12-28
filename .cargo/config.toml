@@ -1,0 +1,13 @@
+# voice chat build (src\voice): whisper-rs-sys builds whisper.cpp with CMake (Vulkan, VULKAN_SDK from the system), and
+# signalsmith-stretch / whisper-rs-sys run bindgen, which needs libclang. Both tools come with the VS 2022 Build Tools.
+[env]
+CMAKE = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe"
+LIBCLANG_PATH = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\Llvm\\x64\\bin"
+# The cmake crate replaces the Visual Studio generator's Release flags with its own (no /O2), which left whisper.cpp's
+# CPU code unoptimised (about 100x slower on the CPU). whisper-rs-sys passes CMAKE_* variables through as -D defines,
+# and the cmake crate keeps a flag variable that is already defined.
+CMAKE_C_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG /utf-8"
+CMAKE_CXX_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG /utf-8 /EHsc"
+# Speech recognition brings 53 MB of programs for the graphics card; this packs them to 6 (src\voice\speech-pack.hpp). After a change
+# there: cargo clean --release -p whisper-rs-sys
+CMAKE_PROJECT_INCLUDE = { value = "src/voice/speech-pack.cmake", relative = true }

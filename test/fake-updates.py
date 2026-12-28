@@ -1,0 +1,142 @@
+"""stands in for updates\\updates.py in Vabrik's own tests: the same words on stdout, no network, no downloads, no model"""
+import json, os, subprocess, sys, threading, time
+STATE = os.environ["UPD_STATE"]; P = os.path.join(STATE, "fake.json"); NOW = int(time.time() * 1000)
+GB = 10 ** 9
+def find(i, name, st, **k): return dict({"id": i, "name": name, "maker": i.split("/")[0], "status": st, "how": "card", "size": 16 * GB, "params": 35 * GB, "url": "https://huggingface.co/" + i, "why": "", "trusted": True}, **k)
+def eng(i, label, build, name): return {"id": i, "label": label, "build": build, "name": name, "here": True, "picked": False, "try": None}
+FIX = {"checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "monthGb": 44.2, "scores": {}, "ledger": [], "ignored": [],
+       "engine": {"current": "b100", "status": "available", "latest": {"tag": "b200", "here": True}, "why": ""},
+       "clis": {"claude": {"name": "Claude Code", "current": "2.1.353", "latest": "2.1.353", "status": "current", "why": ""}, "pi": {"name": "Pi", "current": "1.10.0", "latest": "1.11.0", "status": "waiting", "why": "In use now; it is replaced when nothing uses it."},
+                "codex": {"name": "Codex", "current": "", "latest": "0.180.0", "status": "absent", "why": "Not on this PC. It is put here only when you press Install."},
+                "agy": {"name": "Antigravity (Gemini)", "current": "1.6.2", "latest": "", "status": "reported", "why": "Updates itself through its own installer."}},
+       "mine": {"models\\one\\one-Q4.gguf": {"cards": ["fake-a"], "status": "current", "why": "", "eyes": {"status": "available", "path": "mmproj-one.gguf", "size": 900000000, "sha": "0" * 64, "cards": ["fake-a"]}}, "models\\two\\two-IQ3.gguf": {"cards": [], "status": "downloaded", "why": "A newer upload is on the disk."}},
+       "engines": {"scanned": True, "none": ["Processor only"], "options": [{"build": "llama.cpp-cuda-b100", "name": "NVIDIA CUDA, b100"}, {"build": "llama.cpp-cuda-b90", "name": "NVIDIA CUDA, b90"}, {"build": "llama.cpp-vulkan-b200", "name": "Vulkan, b200"}],
+                   "cards": [eng("one", "Glimmer 1.5", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100"), eng("two", "Qwen4", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100")]},
+       "newModels": [{"provider": "claude", "id": "claude-opus-9-1", "label": "Claude Opus 9.1", "status": "offered"}],
+       "finds": [find("Maker/Star-30B-GGUF", "Star-30B", "found"), find("Maker/Sun-95B-GGUF", "Sun-95B", "tested", how="split", size=44 * GB, dir="models\\sun", model="models\\sun\\a.gguf", suite={"passed": 33, "n": 40, "secs": 140}, measured={"python_tps": 61.5}, verdict="About as good as your best (Glimmer, 31 right) and faster."),
+                 find("Maker/Moon-8B-GGUF", "Moon-8B", "failed", why="Wrong checksum: thrown away.", size=8 * GB), find("Other/Rock-GGUF", "Rock", "listed", why="From a publisher that is not on your list."), find("Maker/Huge-GGUF", "Huge", "no-fit", why="Too big for this PC.", size=300 * GB)],
+       "history": [{"n": 1, "at": NOW - 86400000, "what": "engine", "text": "Engine b90 to b100 for 2 models.", "kind": "card"}, {"n": 2, "at": NOW - 3600000, "what": "failed", "text": "Moon-8B: wrong checksum."}]}
+def again(f):
+    # (Windows refuses to replace a file while the app reads it, and the other way round: the real tool tries again too)
+    for i in range(40):
+        try: return f()
+        except PermissionError: time.sleep(0.05)
+    return f()
+def rd():
+    try: return again(lambda: json.load(open(P, encoding="utf-8")))
+    except (OSError, ValueError): return FIX
+def wr(v):
+    for p in [P] + ([os.path.join(STATE, "state.json")] if "setup" in v or "library" in v else []):         # (the app reads a setup's state from the real tool's own file)
+        with open(p + ".t", "w", encoding="utf-8") as f: f.write(json.dumps(v))
+        again(lambda: os.replace(p + ".t", p))
+def say(ev, **k): print(json.dumps(dict(k, ev=ev)), flush=True)
+def note(l): open(os.path.join(STATE, "fake-log.jsonl"), "a", encoding="utf-8").write(json.dumps(l) + "\n")
+a = sys.argv[1:]
+if a[0] == "view": print(json.dumps(rd())); sys.exit(0)
+note({"args": a, "watch": os.environ.get("UPD_WATCH"), "cards": os.environ.get("UPD_CARDS"), "keys": [k for k in os.environ if "TOKEN" in k.upper() or "KEY" in k.upper()]})
+v = rd(); x = a[1] if len(a) > 1 else ""
+def forever(text, pct=37.5):
+    fd = os.dup(0); nul = os.open(os.devnull, os.O_RDONLY); os.dup2(nul, 0)
+    c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); note({"child": c.pid})
+    threading.Thread(target=lambda: (os.read(fd, 1), note({"closed": 1}), subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True)), daemon=True).start()
+    say("progress", text=text, pct=pct); time.sleep(600)
+if a[0] == "check": v["checked"] = {"engine": NOW}; wr(v); say("state"); say("done", did=True)
+elif a[0] == "download" and x.startswith("eyes:"): v["mine"][x[5:]]["eyes"].update(status="downloaded", file="models\\one\\mmproj-one.gguf"); wr(v); say("state"); say("done", did=True)
+elif a[0] == "trial": forever("Star-30B: test suite, 15 of 40 done, 12 right")
+elif a[0] == "auto" and "trial" in x: forever("Star-30B: test suite, 15 of 40 done, 12 right")
+elif a[0] == "auto": n = v.get("autos", 0) + 1; v["autos"] = n; wr(v); say("done", did=n == 1)
+elif a[0] == "scan":
+    v["pc"] = {"cards": [{"name": "GeForce RTX 4070", "vendor": "nvidia", "gb": 12.0, "driver": "581.10"}, {"name": "UHD Graphics 770", "vendor": "intel", "gb": 1.0, "driver": "32.0"}], "ramGb": 31.8, "ramFreeGb": 20.0, "cpu": "AMD Ryzen 7 7700", "cores": 8, "threads": 16, "drive": "D:", "diskFreeGb": 112, "kind": "cuda",
+               "engines": [{"kind": "cuda", "name": "NVIDIA (CUDA)", "why": "NVIDIA's own way in: the fastest for this card."}, {"kind": "vulkan", "name": "Any card (Vulkan)", "why": "Works on any graphics card, a little slower."}, {"kind": "cpu", "name": "Processor only", "why": "Uses the processor and main memory only: slow, but always works."}],
+               "later": [{"kind": "rocm", "name": "AMD (ROCm)", "why": "It needs AMD's ROCm libraries, and this PC does not have all of them (missing: hipblas.dll)."}]}
+    wr(v); say("state"); say("done", did=True)
+elif a[0] == "suggest" and x == "vulkan" and not v["setup"].get("noList"):
+    v["setup"]["noList"] = {"kind": x, "why": "huggingface.co asked us to wait (too many requests from this address); trying again later"}; wr(v); say("state"); say("wait", text=v["setup"]["noList"]["why"]); say("done", did=True)
+elif a[0] == "suggest":
+    v.setdefault("setup", {})["suggest"] = {"kind": x, "at": NOW, "list": [dict(find("Good/Comet-14B-GGUF", "Comet-14B", "found", size=9 * GB, params=14 * GB), licence="apache-2.0", note="Fits whole on the graphics card.", proof={"passed": 26, "n": 40, "on": "an RX 7900 XTX"}, best=True),
+        dict(find("Good/Spark-4B-GGUF", "Spark-4B", "found", size=3 * GB, params=4 * GB), licence="mit", note="Fits whole on the graphics card.", proof=""), dict(find("Good/Whale-90B-GGUF", "Whale-90B", "found", size=120 * GB, params=90 * GB), note="Bigger than the graphics card: part of it runs from main memory, which is slower.", proof="")]}
+    wr(v); say("state"); say("done", did=True)
+elif a[0] == "setup":
+    # the first one runs until it is stopped, the second has to wait, and goes on when asked
+    if x: o = json.loads(x); v["setups"] = v.get("setups", 0) + 1; v["setup"]["run"] = r = {"engine": o["engine"], "models": o["models"], "library": o.get("library", []), "at": NOW, "step": "measure", "done": False, "build": "llama.cpp-vulkan-b200", "results": {o["models"][0]: {"done": True, "ok": True, "measured": {"python_tps": 71.4, "prose_tps": 44.0, "prompt_reading_tps": 2100.0}, "ctx": 65536}}}
+    else: r = v["setup"]["run"]; o = r; r.update(why="", stopped=False)
+    if x and v["setups"] == 2: r["why"] = "a model is running"; wr(v); say("state"); say("wait", text=r["why"]); say("done", did=True); sys.exit(0)
+    wr(v); say("state"); say("progress", text="Spark-4B: measuring its speed", pct=42)
+    if v["setups"] == 1: forever("Spark-4B: measuring its speed", 42)
+    time.sleep(4)
+    for m in o["models"][1:]: r["results"][m] = {"done": True, "ok": False, "why": "It gave wrong answers on this card."}
+    r.update(done=True, step="done"); r["results"][o["models"][0]].update(card="fake-endpoint", tools=True); wr(v); say("done", did=True)
+elif a[0] == "own":
+    # a page of another kind, a page with six files, or a file on this PC
+    b = lambda n, gb, how, note, grain, best=False: {"name": n, "file": n, "size": gb * GB, "bits": 4.8, "how": how, "note": note, "grain": grain, "best": best, "parts": [{"path": n, "size": gb * GB, "sha": "0" * 64}] if "Comet" in n else []}
+    card, split, L = "Fits whole on the graphics card.", "Bigger than the graphics card, and of a kind that gets very slow then.", dict(kind="text", licence="apache-2.0", others=[], eyes=None)
+    if "Canvas" in x: look = dict(L, id="Painter/Canvas-GGUF", name="Canvas", maker="Painter", kind="picture", builds=[], why="This model makes pictures, but it is of a kind that Vabrik cannot set up yet. These work: Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion (1.5, 2.1, XL).")
+    elif "Z-Image" in x: look = dict(L, id="Painter/Z-Image-Turbo-GGUF", name="Z-Image-Turbo", maker="Painter", kind="picture", makes="pictures", family="z-image-turbo", familyName="Z-Image Turbo", extra=2.8 * GB, also="The parts it needs beside this file come with it (2.8 GB).",
+        builds=[dict(b("z-image-turbo-Q8_0.gguf", 7.2, "card", card, "", True), parts=[{"path": "z", "size": 7.2 * GB, "sha": "0" * 64}]), dict(b("z-image-turbo-Q4_K_M.gguf", 4.0, "card", card, ""), parts=[{"path": "y", "size": 4 * GB, "sha": "0" * 64}])])
+    elif "Comet" in x: look = dict(L, id="Good/Comet-14B-GGUF", name="Comet-14B", maker="Good", params=14 * GB, builds=[b("Comet-14B-BF16.gguf", 28, None, "Too big: this PC has room for a model of about 25 GB.", "full, as its makers have it"), b("Comet-14B-Q8_0.gguf", 15, "split", split, "very good"),
+        b("Comet-14B-Q5_K_M.gguf", 10.2, "card", card, "good"), b("Comet-14B-Q4_K_M.gguf", 8.6, "card", card, "good", True), b("Comet-14B-Q3_K_M.gguf", 7, "card", card, "fair"), b("Comet-14B-Q2_K.gguf", 5.4, "card", card, "fair")])
+    else: look = dict(L, id="file:my-7b-q4-k-m", name="My-7B-Q4_K_M", maker="", licence="", params=7 * GB, path=x, builds=[b("My-7B-Q4_K_M.gguf", 4.4, "card", card, "good", True)])
+    v.setdefault("own", {}).update(text=x, look=look); wr(v); say("state"); say("done", did=True)
+elif a[0] == "own-folder": v.setdefault("own", {}).update(folder="D:\\models", loose=[{"path": "D:\\models\\My-7B-Q4_K_M.gguf", "name": "My-7B-Q4_K_M", "size": 4.4 * GB}]); wr(v); say("state"); say("done", did=True)
+elif a[0] == "own-take" and v["own"]["look"].get("makes"):
+    # one that makes pictures: its trial picture is there to look at
+    import struct, zlib
+    i = v["own"]["look"]["id"]; f = os.path.join(STATE, "trial picture.png"); row = lambda y: b"\0" + b"".join(bytes((40 + y // 3, 60 + x // 4, 120)) for x in range(320)); c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    open(f, "wb").write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 320, 320, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(b"".join(map(row, range(320))))) + c(b"IEND", b""))
+    v["finds"].append(find(i, "Z-Image-Turbo", "added", makes="pictures")); say("progress", text="Making a trial picture with Z-Image-Turbo", pct=50)
+    v["setup"]["run"] = {"engine": "cuda", "models": [i], "at": NOW, "step": "done", "done": True, "results": {i: {"done": True, "ok": True, "card": "pic-z-image-turbo", "makes": "pictures", "measured": {"picture_s": 15.4, "size": [1024, 1024]}, "sample": f, "bytes": os.path.getsize(f)}}}; wr(v); say("state"); say("done", did=True)
+elif a[0] == "own-take":
+    i = v["own"]["look"]["id"]; v["finds"].append(find(i, v["own"]["look"]["name"], "added")); say("progress", text="My-7B: measuring its speed", pct=42)
+    v["setup"]["run"] = {"engine": "cuda", "models": [i], "at": NOW, "step": "done", "done": True, "build": "llama.cpp-cuda-b200", "results": {i: {"done": True, "ok": True, "card": "fake-endpoint", "tools": True}}}; wr(v); say("state"); say("done", did=True)
+elif a[0] == "library":
+    s = lambda i, name, what, size, first: {"id": i, "name": name, "what": what, "size": size, "first": first, "date": "2026-12", "have": False, "some": False, "files": [], "newer": False}
+    v["library"] = {"at": NOW, "want": [], "why": {}, "model": {"id": "Maker/Small-4B", "name": "Small researcher 4B", "size": 3.6 * GB, "have": False}, "list": [s("manuals", "Programming manuals", "Manuals of 18 languages and tools.", 30 * 10 ** 6, True),
+        s("wiki", "Wikipedia, the most read articles", "About 50,000 articles, without pictures.", 3.2 * GB, True), s("everything", "Stack Overflow, all of it", "Very big.", 90000 * GB, False)]}
+    say("progress", text="Looking at Kiwix's list: devdocs", pct=None); wr(v); say("state"); say("done", did=True)
+elif a[0] == "library-get":
+    # the first time the second set does not arrive; going on fetches it
+    L = v["library"]; ids = json.loads(x); sets = {s["id"]: s for s in L["list"]}; d = os.path.join(os.path.dirname(STATE), "library"); os.makedirs(d, exist_ok=True)
+    f = {"manuals": "devdocs_en_tower_2026-12.zim", "wiki": "wikipedia_en_top_nopic_2026-12.zim"}
+    go = [i for i in (ids or L["want"]) if i in f]
+    say("progress", text="Wikipedia, the most read articles: 1.3 of 3.2 GB", pct=40); time.sleep(4)
+    for i in go[:1] if ids else go: open(os.path.join(d, f[i]), "wb").write(b"x" * 5000); sets[i].update(have=True, some=True, files=[f[i]])
+    L["want"] = [i for i in go if not sets[i]["have"]]; L["why"] = {i: "Kiwix's server did not answer" for i in L["want"]}; wr(v); say("state"); say("done", did=True)
+elif a[0] == "library-show":
+    d = os.path.join(os.path.dirname(STATE), "library")
+    for s in v["library"]["list"]: s["files"] = [n for n in s["files"] if os.path.exists(os.path.join(d, n))]; s["some"] = s["have"] = bool(s["files"])
+    wr(v); say("done", did=True)
+elif a[0] == "setup-stop": v["setup"]["run"].update(stopped=True, why=""); wr(v); say("done", did=False)
+elif a[0] == "setup-end": v["setup"]["run"].update(done=True, ended=True, stopped=False); wr(v); say("done", did=False)
+elif a[0] == "engine":
+    c = next(c for c in v["engines"]["cards"] if c["id"] == x); n = next(o["name"] for o in v["engines"]["options"] if o["build"] == a[2]); c["try"] = t = {"status": "testing", "build": a[2], "name": n, "why": ""}
+    wr(v); say("state"); say("progress", text="Testing %s: speed on %s" % (c["label"], n), pct=55); time.sleep(4)
+    if a[2].endswith("b90"): t.update(status="bad", why="%s does not work on %s: the model did not start. It stays on %s." % (c["label"], n, c["name"]))
+    else: t.update(status="ready", lines=["%s: writes code at 143 tokens/s, text at 64, reads at 890, 19.0 GB on the graphics card, 2.1 GB of main memory" % c["name"], "%s: writes code at 71 tokens/s, text at 40, reads at 610, 18.2 GB on the graphics card, 2.0 GB of main memory" % n], verdict="%s writes 48%% slower and reads 31%% slower." % n, dropped=["GGML_CUDA_DISABLE_GRAPHS"], back=[])
+    wr(v); say("state"); say("done", did=True)
+elif a[0] == "engine-keep": next(c for c in v["engines"]["cards"] if c["id"] == x)["try"] = None; wr(v); say("done", did=True)
+elif a[0] == "engine-use":
+    c = next(c for c in v["engines"]["cards"] if c["id"] == x); t = c["try"]; n = len(v["history"]) + 1
+    v["history"].append({"n": n, "at": NOW, "what": "pick", "kind": "card", "text": "%s runs on %s from its next start (before: %s)." % (c["label"], t["name"], c["name"]), "card": x, "was": {"build": c["build"], "name": c["name"]}})
+    t.update(status="used", n=n); c.update(build=t["build"], name=t["name"], picked=True); wr(v); say("done", did=True)
+elif a[0] == "install" and x == "claude":
+    # a PC without the maker's program: the first press fails, the second puts the stand-in back where the window test took it away
+    n = v.get("gets", 0) + 1; v["gets"] = n; wr(v)
+    say("progress", text="Installing Claude Code 2.1.353", pct=None if n == 1 else 40); time.sleep(3)
+    if n == 1: say("error", text="npm could not install it: no answer from registry.npmjs.org"); sys.exit(1)
+    p = os.path.join(os.path.dirname(os.path.dirname(STATE)), "fake-bin", "claude.mjs"); os.replace(p + ".away", p); say("state"); say("done", did=True)
+elif a[0] == "install" and x == "pi": say("error", text="Pi 1.11.0 did not start with Vabrik's extensions, so 1.10.0 stays."); sys.exit(1)
+elif a[0] == "ignore":
+    for f in v["finds"]:
+        if f["id"] == x: f["status"] = "ignored"
+    wr(v); say("done", did=True)
+elif a[0] == "add":
+    for f in v["finds"]:
+        if f["id"] == x: f["status"] = "added"
+    wr(v); say("done", did=True)
+elif a[0] == "rollback":
+    for h in v["history"]:
+        if str(h["n"]) == x:
+            h["undone"] = True
+            if h["what"] == "pick": next(c for c in v["engines"]["cards"] if c["id"] == h["card"]).update(h["was"], picked=False, **{"try": None})
+    wr(v); say("done", did=True)
+else: say("done", did=True)

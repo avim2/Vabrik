@@ -1,0 +1,16 @@
+target/
+**/target/
+ship/
+shots/
+android/keys/
+android/out/
+out/
+state/
+*.log
+*.apk
+*.jks
+*.pem
+google-services.json
+*firebase-adminsdk*
+old-*/
+__pycache__/

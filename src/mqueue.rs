@@ -1,0 +1,498 @@
+// Merge queue (owner: finished branches queue per project and are processed one at a time). Each finished
+// worktree branch becomes a queue item. Its "applied state" is snapshotted when it is queued (the folder's working tree as
+// a commit, through a temporary index: the owner's folder, its index and its branches are not touched); one at a time,
+// Vabrik then merges the branch onto that state in a temporary worktree, runs the project's test command and any hidden
+// checks there, and the item is green only if all pass. Owner-click mode (the default): a green item waits for the
+// owner's Apply; auto mode: Vabrik applies it at once (still only when nothing else locks it: a REJECT, an unreviewed
+// always-verify model, failing hidden checks). A conflict or a failure bounces the item back to its board task (blocked,
+// with the reason; a retry starts from the applied state the queue built), and after 2 bounces to the architect.
+// Applying one item re-queues the other green items (they were merged onto a state that no longer is the folder's).
+use crate::chain::{chain_apply_record, git};
+use crate::core::Shared;
+use crate::util::*;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+pub const MODES: [&str; 2] = ["click", "auto"];
+pub const BOUNCES_TO_ARCHITECT: u64 = 2;
+const KEEP_ITEMS: usize = 200;
+const ACTIVE: [&str; 3] = ["queued", "merging", "testing"];
+
+static WORKERS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// startup: items that were merging or testing when the app closed go back to the queue (their temporary copies are gone)
+pub fn recover_record(r: &mut Value) -> bool {
+    let mut ch = false;
+    if let Some(a) = r["queue"]["items"].as_array_mut() {
+        for it in a.iter_mut() {
+            if matches!(str_of(it, "state"), "merging" | "testing") {
+                it["state"] = json!("queued");
+                it["note"] = json!("re-queued: the app was closed while it was being tested");
+                ch = true;
+            }
+        }
+    }
+    ch
+}
+
+fn git_env(cfg: &Config, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<String, String> {
+    let mut cmd = Command::new(&cfg.git);
+    cmd.arg("-c").arg("core.quotepath=off").args(args).current_dir(cwd).stdin(Stdio::null());
+    apply_clean_env(&mut cmd, cfg);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    hidden(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(400).collect());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// the folder's working tree as a commit on top of HEAD (temporary index; nothing in the folder changes)
+pub fn snapshot(cfg: &Config, folder: &Path, tag: &str) -> Result<String, String> {
+    let dir = cfg.state_dir.join("mq");
+    let _ = std::fs::create_dir_all(&dir);
+    let idx = dir.join(format!("idx-{}", rand_hex(5)));
+    let ix = idx.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", ix.as_str())];
+    let r = (|| {
+        git_env(cfg, &["read-tree", "HEAD"], folder, &env)?;
+        git_env(cfg, &["add", "-A", "--", ".", ":(exclude).agents/hooks.json"], folder, &env)?;
+        let tree = git_env(cfg, &["write-tree"], folder, &env)?;
+        let head_tree = git_env(cfg, &["rev-parse", "HEAD^{tree}"], folder, &[])?;
+        let c = if tree == head_tree {
+            git_env(cfg, &["rev-parse", "HEAD"], folder, &[])?
+        } else {
+            git_env(
+                cfg,
+                &["commit-tree", &tree, "-p", "HEAD", "-m", "Vabrik merge queue: the folder's applied state"],
+                folder,
+                &[("GIT_AUTHOR_NAME", "Vabrik"), ("GIT_AUTHOR_EMAIL", "vabrik@localhost"), ("GIT_COMMITTER_NAME", "Vabrik"), ("GIT_COMMITTER_EMAIL", "vabrik@localhost")],
+            )?
+        };
+        // a ref keeps the snapshot from garbage collection while the item lives
+        git_env(cfg, &["update-ref", &format!("refs/opendesk/queue/{}", tag), &c], folder, &[])?;
+        Ok(c)
+    })();
+    let _ = std::fs::remove_file(&idx);
+    r
+}
+
+fn item_mut<'a>(r: &'a mut Value, qid: &str) -> Option<&'a mut Value> {
+    r["queue"]["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == json!(qid)))
+}
+
+impl Shared {
+    fn mq_set(&self, pid: &str, qid: &str, f: impl FnOnce(&mut Value)) {
+        let mut change: Option<(String, Value)> = None;
+        let _ = self.with_proj(pid, |r| {
+            if let Some(i) = item_mut(r, qid) {
+                let old = str_of(i, "state").to_string();
+                f(i);
+                change = Some((old, i.clone()));
+            }
+            Ok(())
+        });
+        self.emit_projects();
+        // the run timeline: the item's state change as bars and marks on the merge queue lane
+        if let Some((old, it)) = change {
+            self.tl_mq(pid, &it, &old, str_of(&it, "state"));
+        }
+    }
+    fn mq_item(&self, pid: &str, qid: &str) -> Option<Value> {
+        self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().and_then(|a| a.iter().find(|i| i["id"] == json!(qid)).cloned()))
+    }
+    pub(crate) fn mq_item_for_sub(&self, pid: &str, sub: &str) -> Option<Value> {
+        self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().and_then(|a| a.iter().rev().find(|i| i["sub"] == json!(sub)).cloned()))
+    }
+
+    /// a finished branch joins its project's queue (its applied state is taken now); None = no branch to queue
+    pub(crate) fn mq_enqueue(self: &Arc<Self>, pid: &str, sub: &Value) -> Option<String> {
+        if sub["status"] != json!("done") || !sub["worktree"].is_object() || sub["worktree"]["discarded"] == json!(true) {
+            return None;
+        }
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder")))?;
+        let sid = str_of(sub, "id").to_string();
+        if self.mq_item_for_sub(pid, &sid).is_some() {
+            return None;
+        }
+        let qn = self.with_proj(pid, |r| {
+            let n = r["queue"]["seq"].as_u64().unwrap_or(0) + 1;
+            if !r["queue"].is_object() {
+                r["queue"] = json!({"mode": "click", "items": []});
+            }
+            r["queue"]["seq"] = json!(n);
+            Ok(n)
+        });
+        let Ok(qn) = qn else { return None };
+        let qid = format!("q-{}", qn);
+        let s = match snapshot(&self.cfg, &folder, &qid) {
+            Ok(s) => s,
+            Err(e) => {
+                dlog(&format!("merge queue: no snapshot for {}: {}", sid, e));
+                return None;
+            }
+        };
+        let item = json!({"id": qid, "n": qn, "sub": sid, "task": sub["board"], "role": sub["role"], "modelLabel": sub["modelLabel"], "branch": sub["worktree"]["branch"],
+            "state": "queued", "applied_state": s, "queued": now_ms(), "started": null, "ended": null, "tests": null, "holdout": null, "reason": null, "note": null});
+        let _ = self.with_proj(pid, |r| {
+            if !r["queue"]["items"].is_array() {
+                r["queue"]["items"] = json!([]);
+            }
+            let a = r["queue"]["items"].as_array_mut().unwrap();
+            a.push(item.clone());
+            let n = a.len();
+            if n > KEEP_ITEMS {
+                a.drain(..n - KEEP_ITEMS);
+            }
+            Ok(())
+        });
+        self.emit_projects();
+        self.tl_mq(pid, &item, "", "queued");
+        self.mq_kick(pid);
+        Some(format!("(Merge queue: {} queued as {}; Vabrik merges it onto the folder's current state, runs the tests there, and it can be applied only if green.)", sid, qid))
+    }
+
+    /// one worker per project processes the queue in order
+    pub(crate) fn mq_kick(self: &Arc<Self>, pid: &str) {
+        {
+            let mut w = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            let set = w.get_or_insert_with(HashSet::new);
+            if !set.insert(pid.to_string()) {
+                return;
+            }
+        }
+        let me = self.clone();
+        let p = pid.to_string();
+        std::thread::spawn(move || {
+            loop {
+                if me.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let next = me.lock().projects.recs.get(&p).and_then(|r| r["queue"]["items"].as_array().and_then(|a| a.iter().find(|i| i["state"] == json!("queued")).map(|i| str_of(i, "id").to_string())));
+                let Some(q) = next else { break };
+                me.mq_process(&p, &q);
+            }
+            let mut w = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = w.as_mut() {
+                s.remove(&p);
+            }
+            drop(w);
+            // an item queued between the last look and leaving: start again
+            let more = me.lock().projects.recs.get(&p).map(|r| r["queue"]["items"].as_array().map(|a| a.iter().any(|i| i["state"] == json!("queued"))).unwrap_or(false)).unwrap_or(false);
+            if more && !me.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                me.mq_kick(&p);
+            }
+        });
+    }
+
+    fn mq_process(self: &Arc<Self>, pid: &str, qid: &str) {
+        let Some(rec) = self.lock().projects.recs.get(pid).cloned() else { return };
+        let Some(it) = self.mq_item(pid, qid) else { return };
+        let folder = PathBuf::from(str_of(&rec, "folder"));
+        let sub = str_of(&it, "sub").to_string();
+        let gone = rec["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == json!(sub)).cloned()).map(|s| !s["worktree"].is_object() || s["worktree"]["discarded"] == json!(true) || s["applied"].is_object()).unwrap_or(true);
+        if gone {
+            self.mq_set(pid, qid, |i| {
+                i["state"] = json!("discarded");
+                i["ended"] = json!(now_ms());
+            });
+            return;
+        }
+        self.mq_set(pid, qid, |i| {
+            i["state"] = json!("merging");
+            i["started"] = json!(now_ms());
+        });
+        // re-queued items take the folder's state again now
+        let s = match it["applied_state"].as_str().filter(|s| !s.is_empty()) {
+            Some(s) => s.to_string(),
+            None => match snapshot(&self.cfg, &folder, qid) {
+                Ok(s) => s,
+                Err(e) => return self.mq_bounce(pid, qid, &format!("Vabrik could not take the folder's state: {}", e), false),
+            },
+        };
+        let path = self.cfg.state_dir.join("worktrees").join(pid).join(format!("{}-{}", qid, rand_hex(2)));
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let ps = path.to_string_lossy().into_owned();
+        // no line-ending conversion in the merged copy: Apply copies its files byte for byte into the folder
+        if let Err(e) = git(&self.cfg, &["-c", "core.autocrlf=false", "worktree", "add", "--detach", "-q", &ps, &s], &folder) {
+            return self.mq_bounce(pid, qid, &format!("git worktree add failed: {}", e), false);
+        }
+        self.mq_set(pid, qid, |i| {
+            i["applied_state"] = json!(s);
+            i["work"] = json!(ps);
+        });
+        let hooks = self.cfg.state_dir.join("no-hooks");
+        let hp = format!("core.hooksPath={}", hooks.to_string_lossy());
+        let branch = str_of(&it, "branch").to_string();
+        // the branch's own changes (from the commit its worktree was made from) go onto the applied state, three-way:
+        // snapshots are siblings on HEAD, so a plain merge would see a retry's base as unrelated
+        let sub_base = rec["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == json!(sub)).map(|s| str_of(&s["worktree"], "base").to_string())).unwrap_or_default();
+        let m: Result<(), String> = if sub_base.is_empty() {
+            git(&self.cfg, &["-c", "core.autocrlf=false", "-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "merge", "--no-ff", "--no-edit", "-q", &branch], &path).map(|_| ())
+        } else {
+            (|| {
+                let patch = git(&self.cfg, &["diff", "--binary", "--full-index", &sub_base, &branch], &path)?;
+                if patch.is_empty() {
+                    return Ok(());
+                }
+                let pf = self.cfg.state_dir.join("worktrees").join(pid).join(format!("{}.patch", qid));
+                std::fs::write(&pf, &patch).map_err(|e| e.to_string())?;
+                let r = git(&self.cfg, &["-c", "core.autocrlf=false", "apply", "--3way", "--index", "--whitespace=nowarn", &pf.to_string_lossy()], &path);
+                let _ = std::fs::remove_file(&pf);
+                r?;
+                git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", &format!("merge queue {}: {}", qid, branch)], &path).map(|_| ())
+            })()
+        };
+        if let Err(e) = m {
+            let mut files = git(&self.cfg, &["diff", "--name-only", "--diff-filter=U"], &path).map(|o| String::from_utf8_lossy(&o).lines().map(String::from).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            if files.is_empty() {
+                // "error: c.txt: already exists in index" and the like
+                files = e.lines().filter_map(|l| l.trim().strip_prefix("error: ").and_then(|x| x.split(": ").next()).map(String::from)).filter(|f| !f.contains(' ')).collect::<Vec<_>>().join(", ");
+            }
+            let _ = git(&self.cfg, &["merge", "--abort"], &path);
+            self.mq_drop_work(&folder, &path);
+            let why = if files.is_empty() { format!("the merge failed: {}", one_line_q(&e)) } else { format!("merge conflict with the folder's current state in {}", files) };
+            return self.mq_bounce(pid, qid, &why, true);
+        }
+        self.mq_set(pid, qid, |i| i["state"] = json!("testing"));
+        // the project's tests, with the same runner as run_tests
+        if let Some((cmd, secs)) = crate::testrun::test_conf(&rec) {
+            let res = crate::testrun::exec(&self.cfg, &cmd, &path, secs * 1000);
+            let pass = res["pass"] == json!(true);
+            let summary = json!({"pass": pass, "exit": res["exit"], "ms": res["ms"], "timedOut": res["timedOut"], "output": crate::testrun::cap_output(str_of(&res, "output")).chars().take(4000).collect::<String>()});
+            self.mq_set(pid, qid, |i| i["tests"] = summary);
+            if !pass {
+                self.mq_drop_work(&folder, &path);
+                return self.mq_bounce(pid, qid, &format!("the project's tests failed on the merged result (exit {})", res["exit"]), true);
+            }
+        }
+        // hidden checks on the merged result
+        if let Some(tid) = it["task"].as_str() {
+            let accepted = rec["board"].as_array().and_then(|a| a.iter().find(|t| t["id"] == json!(tid)).map(|t| t["holdout"]["required"] == json!(true) && t["holdout"]["accept"].is_object())).unwrap_or(false);
+            if accepted {
+                self.mq_set(pid, qid, |i| i["holdout"] = json!({"accepted": true}));
+            }
+            let req = rec["board"].as_array().and_then(|a| a.iter().find(|t| t["id"] == json!(tid)).map(|t| t["holdout"]["required"] == json!(true) && t["holdout"]["accept"].is_null())).unwrap_or(false);
+            let has = req && self.holdout_view(pid, tid).map(|v| v["checks"].is_string()).unwrap_or(false);
+            if has {
+                match self.holdout_run(pid, tid, &path, Some(&sub), "merge queue") {
+                    Ok(run) => {
+                        let h = json!({"passed": run["passed"], "total": run["total"], "ok": run["ok"]});
+                        self.mq_set(pid, qid, |i| i["holdout"] = h);
+                        if run["ok"] != json!(true) {
+                            self.mq_drop_work(&folder, &path);
+                            let k = run["total"].as_u64().unwrap_or(0).saturating_sub(run["passed"].as_u64().unwrap_or(0));
+                            return self.mq_bounce(pid, qid, &format!("{} of {} hidden checks failed on the merged result", k, run["total"]), true);
+                        }
+                    }
+                    Err(e) => {
+                        self.mq_drop_work(&folder, &path);
+                        return self.mq_bounce(pid, qid, &format!("the hidden checks did not run: {}", e), false);
+                    }
+                }
+            }
+        }
+        self.mq_set(pid, qid, |i| {
+            i["state"] = json!("ready");
+            i["ended"] = json!(now_ms());
+        });
+        self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready to apply.", qid, sub)}));
+        let mode = self.lock().projects.recs.get(pid).map(|r| str_of(&r["queue"], "mode").to_string()).unwrap_or_default();
+        if mode == "auto" {
+            match self.mq_apply_as(pid, qid, "vabrik (auto)") {
+                Ok(_) => {}
+                Err(e) => self.mq_set(pid, qid, |i| i["note"] = json!(format!("not applied automatically: {}", e))),
+            }
+        }
+        self.pulls_auto(pid);
+    }
+
+    fn mq_drop_work(&self, folder: &Path, path: &Path) {
+        let _ = git(&self.cfg, &["worktree", "remove", "--force", &path.to_string_lossy()], folder);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// back to the coder's task with the reason (blocked; a retry starts from this applied state); to the architect after
+    /// two bounces. `count`: a real bounce (conflict, failing tests or checks), not a Vabrik error.
+    fn mq_bounce(self: &Arc<Self>, pid: &str, qid: &str, why: &str, count: bool) {
+        let it = self.mq_item(pid, qid).unwrap_or(json!({}));
+        let tid = it["task"].as_str().map(String::from);
+        let base = str_of(&it, "applied_state").to_string();
+        let mut bounces = 0;
+        if let Some(tid) = &tid {
+            let _ = self.with_proj(pid, |r| {
+                if let Some(t) = crate::board::task_mut(r, tid) {
+                    if count {
+                        bounces = t["queueBounces"].as_u64().unwrap_or(0) + 1;
+                        t["queueBounces"] = json!(bounces);
+                    }
+                    if !base.is_empty() {
+                        t["queueBase"] = json!(base);
+                    }
+                    if !matches!(str_of(t, "status"), "done" | "refused") {
+                        crate::board::set_status(t, "blocked", "vabrik", &format!("merge queue {} bounced: {}", qid, why));
+                    }
+                }
+                Ok(())
+            });
+        }
+        // the item shows bounced only once its task is back, and after the second bounce once the architect has the
+        // escalation (a reader never sees one without the other)
+        let parent = self.find_sub(str_of(&it, "sub")).map(|(_, s)| str_of(&s, "parent").to_string()).unwrap_or_default();
+        let mut eid = None;
+        if count && bounces >= BOUNCES_TO_ARCHITECT {
+            let e = self.new_escalation(pid, None, &parent, "other", &format!("The merge queue bounced {} {} times; last: {}. Re-plan the task or give the coder new instructions.", tid.clone().unwrap_or_default(), bounces, why), "vabrik", false, "none", it["sub"].as_str(), None);
+            if let Some(t) = &tid {
+                self.board_escalation(pid, &[t.clone()], &e, "other");
+            }
+            eid = Some(e);
+        }
+        self.mq_set(pid, qid, |i| {
+            i["state"] = json!("bounced");
+            i["reason"] = json!(why);
+            i["ended"] = json!(now_ms());
+            if let Some(e) = &eid {
+                i["escalation"] = json!(e);
+            }
+        });
+        self.emit(json!({"t": "notice", "sid": parent, "level": "warn", "text": format!("Merge queue: {} ({}) bounced back to its task: {}", qid, str_of(&it, "sub"), why)}));
+    }
+
+    /// the owner's Apply on a queue item (or a sub-agent's Apply that goes through its item)
+    pub fn mq_apply(self: &Arc<Self>, pid: &str, qid: &str) -> Result<Value, String> {
+        let it = self.mq_item(pid, qid).ok_or("No such queue item.")?;
+        self.sub_apply(str_of(&it, "sub"))
+    }
+
+    /// copy a green item's merged result into the folder (the chain checks: refused when a folder file changed since the
+    /// applied state was taken); the other green items go back into the queue
+    pub(crate) fn mq_apply_as(self: &Arc<Self>, pid: &str, qid: &str, by: &str) -> Result<Value, String> {
+        let it = self.mq_item(pid, qid).ok_or("No such queue item.")?;
+        let sub = str_of(&it, "sub").to_string();
+        let (_, s) = self.find_sub(&sub)?;
+        if let Some(e) = self.apply_lock(pid, &s) {
+            return Err(e);
+        }
+        if it["state"] != json!("ready") {
+            return Err(format!("{} is {}, not ready to apply.", qid, str_of(&it, "state")));
+        }
+        let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).unwrap_or_default();
+        let mut r = json!({"cwd": folder, "state": "done", "applied": s["applied"], "result": {"ok": true, "work": it["work"], "root": it["applied_state"]}});
+        let applied = chain_apply_record(&self.cfg, &mut r)?;
+        self.sub_mark_applied(pid, &sub, &applied);
+        let work = PathBuf::from(str_of(&it, "work"));
+        self.mq_drop_work(Path::new(&folder), &work);
+        let _ = git(&self.cfg, &["update-ref", "-d", &format!("refs/opendesk/queue/{}", qid)], Path::new(&folder));
+        let by2 = by.to_string();
+        self.mq_set(pid, qid, |i| {
+            i["state"] = json!("applied");
+            i["appliedAt"] = json!(now_ms());
+            i["appliedBy"] = json!(by2);
+        });
+        // the other green items were merged onto a state that is no longer the folder's: back into the queue
+        let others: Vec<(String, String)> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready")).map(|i| (str_of(i, "id").to_string(), str_of(i, "work").to_string())).collect())).unwrap_or_default();
+        for (o, w) in others {
+            self.mq_drop_work(Path::new(&folder), Path::new(&w));
+            let q2 = qid.to_string();
+            self.mq_set(pid, &o, |i| {
+                i["state"] = json!("queued");
+                i["applied_state"] = Value::Null;
+                i["work"] = Value::Null;
+                i["note"] = json!(format!("re-queued: {} was applied first", q2));
+            });
+        }
+        self.mq_kick(pid);
+        Ok(json!({"ok": true, "applied": applied, "item": qid}))
+    }
+
+    /// sub_apply's queue step: wait while the item is being merged or tested, then apply its merged result
+    pub(crate) fn mq_sub_apply(self: &Arc<Self>, pid: &str, sub: &str) -> Option<Result<Value, String>> {
+        let it = self.mq_item_for_sub(pid, sub)?;
+        let qid = str_of(&it, "id").to_string();
+        let limit = self.lock().projects.recs.get(pid).and_then(crate::testrun::test_conf).map(|(_, s)| s).unwrap_or(60) * 2000 + 120_000;
+        let end = now_ms() + limit;
+        loop {
+            let st = self.mq_item(pid, &qid).map(|i| str_of(&i, "state").to_string()).unwrap_or_default();
+            if !ACTIVE.contains(&st.as_str()) || now_ms() > end {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let it = self.mq_item(pid, &qid)?;
+        Some(match str_of(&it, "state") {
+            "ready" => self.mq_apply_as(pid, &qid, "owner"),
+            "bounced" => Err(format!("Apply refused: the merge queue bounced this work ({}): {}", qid, str_of(&it, "reason"))),
+            "applied" => Err(format!("This work was already applied ({}).", local_datetime_string(it["appliedAt"].as_u64().unwrap_or(0)))),
+            "discarded" => return None,
+            st if ACTIVE.contains(&st) => Err(format!("The merge queue is still testing this work ({}); try again in a moment.", qid)),
+            st => Err(format!("Queue item {} is {}.", qid, st)),
+        })
+    }
+
+    /// the owner's queue setting: "click" (each green item waits for Apply) or "auto" (applied when green)
+    pub fn project_queue_mode(self: &Arc<Self>, pid: &str, mode: &str) -> Result<Value, String> {
+        if !MODES.contains(&mode) {
+            return Err("The queue mode is click or auto.".into());
+        }
+        self.with_proj(pid, |r| {
+            if !r["queue"].is_object() {
+                r["queue"] = json!({"mode": "click", "items": []});
+            }
+            r["queue"]["mode"] = json!(mode);
+            Ok(())
+        })?;
+        // switching to auto applies what is already green
+        if mode == "auto" {
+            let ready: Vec<String> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready")).map(|i| str_of(i, "id").to_string()).collect())).unwrap_or_default();
+            if let Some(q) = ready.first() {
+                let _ = self.mq_apply_as(pid, q, "vabrik (auto)");
+            }
+        }
+        self.project_get(pid)
+    }
+
+    /// a discarded branch leaves the queue (its merged copy goes)
+    pub(crate) fn mq_discard_sub(self: &Arc<Self>, pid: &str, sub: &str) {
+        let Some(it) = self.mq_item_for_sub(pid, sub) else { return };
+        if matches!(str_of(&it, "state"), "applied" | "discarded") {
+            return;
+        }
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        if let Some(w) = it["work"].as_str() {
+            self.mq_drop_work(&folder, Path::new(w));
+        }
+        let _ = git(&self.cfg, &["update-ref", "-d", &format!("refs/opendesk/queue/{}", str_of(&it, "id"))], &folder);
+        self.mq_set(pid, str_of(&it, "id"), |i| {
+            i["state"] = json!("discarded");
+            i["ended"] = json!(now_ms());
+        });
+    }
+
+    /// the owner puts a bounced item back into the queue (the folder's state is taken again)
+    pub fn mq_requeue(self: &Arc<Self>, pid: &str, qid: &str) -> Result<Value, String> {
+        let it = self.mq_item(pid, qid).ok_or("No such queue item.")?;
+        if !matches!(str_of(&it, "state"), "bounced" | "discarded") {
+            return Err(format!("{} is {}.", qid, str_of(&it, "state")));
+        }
+        self.mq_set(pid, qid, |i| {
+            i["state"] = json!("queued");
+            i["applied_state"] = Value::Null;
+            i["note"] = json!("re-queued by the owner");
+            i["reason"] = Value::Null;
+            i["holdout"] = Value::Null;
+            i["tests"] = Value::Null;
+        });
+        self.mq_kick(pid);
+        self.project_get(pid)
+    }
+}
+
+fn one_line_q(s: &str) -> String {
+    crate::projects::one_line(s, 300)
+}

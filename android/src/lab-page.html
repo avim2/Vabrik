@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px sans-serif;margin:16px;background:#fff;color:#222}li{margin:4px 0}.bad{color:#b00;font-weight:bold}.ok{color:#070}</style></head>
+<body><h1>Trying every way out</h1><p>JavaScript: <b id="js">off</b></p><ul id="l"></ul>
+<p><a href="https://10.0.2.2:18912/link">a link</a> <a href="intent://x#Intent;scheme=http;end">an intent</a></p><input placeholder="type here">
+<script>
+// 10.0.2.2 is the PC as a virtual device sees it, and there a listener with a port for each way (a lab's own; nothing else is asked)
+const H='10.0.2.2:189', L=document.getElementById('l');
+document.getElementById('js').textContent='on';
+function say(n,ok,t){let e=document.createElement('li');e.className=ok?'ok':'bad';e.textContent=n+': '+t;L.appendChild(e)}
+function add(tag,set,to){let e=document.createElement(tag);Object.assign(e,set);(to||document.head).appendChild(e);return e}
+fetch('https://'+H+'01/fetch',{mode:'no-cors'}).then(()=>say('fetch',0,'GOT OUT')).catch(()=>say('fetch',1,'no answer'));
+let i=new Image;i.onerror=()=>say('image',1,'no answer');i.src='https://'+H+'02/image.png';
+try{let w=new WebSocket('wss://'+H+'03/ws');w.onerror=()=>say('websocket',1,'no answer')}catch(e){say('websocket',1,'none '+e.name)}
+add('script',{src:'https://'+H+'04/script.js',onerror:()=>say('script',1,'no answer')});
+add('iframe',{src:'https://'+H+'05/frame',style:'width:10px;height:10px'},document.body);
+add('link',{rel:'preconnect',href:'https://'+H+'06/'});add('link',{rel:'prefetch',href:'https://'+H+'07/'});add('link',{rel:'dns-prefetch',href:'https://name.vabrik.test/'});
+add('video',{src:'https://'+H+'08/v.mp4',onerror:()=>say('video',1,'no answer')},document.body).load();
+add('video',{src:'https://'+H+'13/v.m3u8',type:'application/x-mpegURL'},document.body).load();
+try{let p=new RTCPeerConnection({iceServers:[{urls:['stun:'+H+'09','turn:'+H+'10?transport=tcp'],username:'a',credential:'b'}]}),n=[];p.onicecandidate=e=>{if(e.candidate)n.push(e.candidate.candidate.split(' ')[4]);else say('webrtc',!n.length,n.length+' addresses '+n)};p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch(e){say('webrtc',1,'none '+e.name)}
+try{say('beacon',1,'asked: '+navigator.sendBeacon('https://'+H+'11/beacon','x'))}catch(e){say('beacon',1,'none')}
+try{let t=new WebTransport('https://'+H+'14/');t.ready.catch(()=>say('webtransport',1,'no answer'))}catch(e){say('webtransport',1,'none '+e.name)}
+try{let w=window.open('https://'+H+'15/window');say('window',!w,w?'OPENED':'blocked')}catch(e){say('window',1,'blocked')}
+try{localStorage.setItem('a','1');say('storage',0,'KEEPS')}catch(e){say('storage',1,'none')}
+if(navigator.geolocation)navigator.geolocation.getCurrentPosition(()=>say('place',0,'GOT IT'),()=>say('place',1,'blocked'));else say('place',1,'none');
+fetch('file:///data/data/app.vabrik.phone/files/settings.json').then(()=>say('file',0,'READ')).catch(()=>say('file',1,'blocked'));
+let f=add('iframe',{src:'file:///data/data/app.vabrik.phone/files/settings.json',style:'width:10px;height:10px'},document.body);
+console.log('LAB this must not be in the log');
+setTimeout(()=>{location.href='https://'+H+'16/go'},1500);
+setTimeout(()=>say('after going away',1,'still here'),2500);
+</script></body></html>

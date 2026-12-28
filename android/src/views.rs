@@ -1,0 +1,575 @@
+// Pairing, what waits for the owner, the board, the timeline, and the PC itself. The frame around them is in home.rs.
+use super::home::list;
+use super::*;
+use crate::platform::Kind;
+use crate::rich;
+use crate::theme::*;
+use eframe::egui::{self, pos2, vec2, Align2, Button, Color32, Frame, Margin, Rect, RichText, Sense, Stroke, Ui};
+
+fn file_name(p: &str) -> &str {
+    p.rsplit(['\\', '/']).next().unwrap_or(p)
+}
+/// the question a card asks
+fn card_title(c: &Value) -> String {
+    let path = ["path", "file_path"].iter().find_map(|k| c["input"][*k].as_str()).map(file_name).unwrap_or("");
+    match (s(c, "tool").to_lowercase().as_str(), path) {
+        ("edit" | "multiedit", p) if !p.is_empty() => format!("Change {}?", p),
+        ("write", p) if !p.is_empty() => format!("Write {}?", p),
+        ("read", p) if !p.is_empty() => format!("Read {}?", p),
+        ("bash" | "powershell" | "shell", _) => "Run this command?".into(),
+        ("research", _) => "Ask the web this question?".into(),
+        (t, _) => format!("Allow {}?", t),
+    }
+}
+/// the lines an edit takes out and puts in
+fn edit_lines(input: &Value) -> Vec<(char, String)> {
+    let one = |e: &Value, ks: [&str; 2]| ks.iter().find_map(|k| e[*k].as_str()).unwrap_or("").to_string();
+    let edits = input["edits"].as_array().cloned().unwrap_or_else(|| vec![input.clone()]);
+    let mut v = vec![];
+    for e in &edits {
+        v.extend(one(e, ["oldText", "old_string"]).lines().map(|l| ('-', l.to_string())));
+        v.extend(one(e, ["newText", "new_string"]).lines().map(|l| ('+', l.to_string())));
+    }
+    v
+}
+
+impl PhoneApp {
+    // ---------------------------------------------------------------- pairing
+    pub(super) fn pair_page(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.compare.clone() {
+            ui.add_space(GAP);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("Paired with {}", p.name)).font(display(21.0)).color(TEXT()));
+                muted(ui, "One look to be safe: is this the key the PC shows on its My PCs page, under \"This PC\"?", 15.0);
+                ui.add_space(TIGHT);
+                heading(ui, "The PC's key");
+                code_text(ui, &p.fp(), TEXT());
+                heading(ui, &format!("This {}'s key (under Devices that control this desk, on the PC)", self.plat.this()));
+                code_text(ui, &odlink::fingerprint(&self.keys.public), MUTED());
+                ui.add_space(GAP);
+                buttons(ui, |ui| {
+                    if primary(ui, true, "They match").clicked() {
+                        self.compare = None;
+                        self.go_root(Screen::Home);
+                    }
+                    if fit(ui, true, danger_b("They differ: forget it")).clicked() {
+                        self.compare = None;
+                        self.forget();
+                    }
+                });
+                muted(ui, format!("If they differ, also remove this {} on the PC.", self.plat.this()), 13.0);
+            });
+            return;
+        }
+        ui.add_space(TIGHT);
+        if let Some(i) = segments(ui, self.pair_relay as usize, &["On my network", "Through my relay"]) {
+            self.pair_relay = i == 1;
+            self.pair_err = None;
+        }
+        ui.add_space(HAIR);
+        muted(
+            ui,
+            if self.pair_relay {
+                "On the PC, open My PCs and show a code for \"A phone or controlling PC\". Type your relay's address and that code here."
+            } else {
+                "On the PC, open My PCs, press Listen, and show a code for \"A phone or controlling PC\". Type the address and the code you see there."
+            },
+            15.0,
+        );
+        ui.add_space(GAP);
+        heading(ui, if self.pair_relay { "Relay address" } else { "PC address" });
+        let (id, hint) = (egui::Id::unique("pair address"), if self.pair_relay { "relay.example.com:443" } else { "192.168.1.20:47610" });
+        self.plat.text_field(ui, id, &mut self.pair_addr, Kind::Address, |ui, t| ui.add(field(hint, t, mono(16.0)).id(id)));
+        ui.add_space(TIGHT);
+        heading(ui, "Pairing code");
+        let id = egui::Id::unique("pair code");
+        self.plat.text_field(ui, id, &mut self.pair_code, Kind::Code, |ui, t| ui.add(field("ABCD-EF23", t, mono(24.0)).id(id)));
+        self.pair_code.make_ascii_uppercase();
+        at_most(&mut self.pair_code, 9);
+        ui.add_space(TIGHT);
+        heading(ui, &format!("What the PC calls this {}", self.plat.this()));
+        let id = egui::Id::unique("pair name");
+        self.plat.text_field(ui, id, &mut self.name_edit, Kind::Line, |ui, t| ui.add(field("My phone", t, sans(16.0)).id(id)));
+        at_most(&mut self.name_edit, 40);
+        ui.add_space(STEP);
+        let ok = !self.pair_addr.trim().is_empty() && self.pair_code.trim().len() >= 8 && !self.pair_busy;
+        if primary(ui, ok, if self.pair_busy { "Pairing" } else { "Pair" }).clicked() {
+            self.pair();
+        }
+        if let Some(e) = &self.pair_err {
+            ui.add(egui::Label::new(RichText::new(e).color(BAD())).wrap());
+        }
+        ui.add_space(STEP);
+        muted(ui, format!("The code works once, for 5 minutes. What this {} and the PC say to each other is encrypted from end to end.", self.plat.this()), 13.5);
+        muted(ui, format!("This {}'s key: {}", self.plat.this(), odlink::fingerprint(&self.keys.public)), 12.5);
+    }
+
+    /// who is at work, as the PC draws it: the architect, and a line to every sub-agent that is busy or waits
+    pub(super) fn crew(&self, ui: &mut Ui, architect: &str, subs: &[Value]) {
+        let h = 56.0 + 64.0 * subs.len() as f32;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let p = ui.painter().with_clip_rect(r);
+        let node = |b: Rect, name: &str, under: &str, col: Option<Color32>| {
+            p.rect_filled(b, BOX, col.map(|c| over(BG2(), c, 0.10)).unwrap_or(BG2()));
+            let g = galley(&p, name, strong(15.5), TEXT(), b.width() - 32.0);
+            p.galley(pos2(b.left() + EDGE, b.center().y - g.size().y), g, TEXT());
+            let g = galley(&p, under, sans(13.0), MUTED(), b.width() - 32.0);
+            p.galley(pos2(b.left() + EDGE, b.center().y + 1.0), g, MUTED());
+        };
+        let a = Rect::from_min_size(r.min, vec2(r.width(), 56.0));
+        let trunk = a.left() + EDGE;
+        // waiting last, so the amber line lies on top
+        for pass in [false, true] {
+            for (i, sub) in subs.iter().enumerate() {
+                let wait = s(sub, "status") == "waiting";
+                if wait != pass {
+                    continue;
+                }
+                let y = a.bottom() + GAP + 64.0 * i as f32 + 28.0;
+                let c = if wait { WAIT() } else { LINE() };
+                p.line(vec![pos2(trunk, a.bottom()), pos2(trunk, y), pos2(a.left() + 40.0, y)], Stroke::new(1.6, c));
+            }
+        }
+        node(a, "Architect", architect, None);
+        for (i, sub) in subs.iter().enumerate() {
+            let b = Rect::from_min_max(pos2(a.left() + 40.0, a.bottom() + GAP + 64.0 * i as f32), pos2(r.right(), a.bottom() + 64.0 + 64.0 * i as f32));
+            let wait = s(sub, "status") == "waiting";
+            node(b, &capital(s(sub, "role")), &if wait { "waits for you".to_string() } else { short_model(s(sub, "model")).to_string() }, wait.then_some(WAIT()));
+            if wait {
+                icon(&p, Ic::Flag, pos2(b.right() - 20.0, b.center().y), 17.0, WAIT());
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- what waits for the owner
+    pub(super) fn needs_page(&mut self, ui: &mut Ui) {
+        let Some(n) = self.needs.clone() else {
+            self.loading(ui, "needs");
+            return;
+        };
+        let (cards, escs) = self.waiting_list();
+        if cards.is_empty() && escs.is_empty() {
+            ui.add_space(ui.clip_rect().height() * 0.24);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 36.0, BG2());
+                icon(ui.painter(), Ic::Check, r.center(), 34.0, OK());
+                ui.add_space(TIGHT);
+                ui.label(RichText::new("Nothing needs you").font(display(21.0)).color(TEXT()));
+                muted(ui, "Questions and approvals show here, and as a notification.", 14.5);
+            });
+        }
+        for c in &cards {
+            self.card_view(ui, c);
+            ui.add_space(TIGHT);
+        }
+        for e in &escs {
+            self.escalation_view(ui, e);
+            ui.add_space(TIGHT);
+        }
+        if let Some(h) = n["hidden"].as_u64().filter(|h| *h > 0) {
+            muted(ui, format!("{} more in projects hidden here: answer on the PC (or turn on \"Show on my other devices\" there).", h), 13.5);
+        }
+    }
+    pub(super) fn card_view(&mut self, ui: &mut Ui, c: &Value) {
+        let req = s(c, "reqId").to_string();
+        let sid = s(c, "sid").to_string();
+        card_wait(WAIT()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.add(egui::Label::new(RichText::new(card_title(c)).font(display(19.0)).color(WAIT())).wrap());
+            muted(ui, format!("{}{}{}", c["projectName"].as_str().unwrap_or("A chat"), c["role"].as_str().map(|r| format!(", {}", r)).unwrap_or_default(), c["node"].as_str().map(|n| format!(", runs on {}", n)).unwrap_or_default()), 14.0);
+            if c["secrets"] == json!(true) {
+                chip(ui, "secrets check", Some(BAD()));
+            }
+            let what = if s(c, "what").is_empty() { js(&c["input"]) } else { s(c, "what").to_string() };
+            let mut lines = edit_lines(&c["input"]);
+            let content = c["input"]["content"].as_str().unwrap_or("");
+            lines.extend(content.lines().map(|l| ('+', l.to_string())));
+            code_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = HAIR;
+                // (a command has its colours, in the light of the card)
+                let what = one_line(&what, 400);
+                if matches!(s(c, "tool"), "bash" | "powershell") {
+                    ui.add(egui::Label::new(crate::rich::coloured(s(c, "tool"), &what, 13.0)).wrap());
+                } else {
+                    ui.add(egui::Label::new(RichText::new(what).font(mono(13.0)).color(TEXT())).wrap());
+                }
+                if !lines.is_empty() {
+                    ui.add_space(GAP);
+                }
+                for (k, l) in lines.iter().take(12) {
+                    let col = if *k == '-' { BAD() } else { OK() };
+                    Frame::new().fill(over(CODE_BG(), col, 0.14)).corner_radius(TIGHT).inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(format!("{} {}", k, l)).font(mono(12.5)).color(over(col, TEXT(), 0.55))).wrap());
+                    });
+                }
+                if lines.len() > 12 {
+                    muted(ui, format!("and {} more lines: see them on the PC", lines.len() - 12), 13.0);
+                }
+            });
+            for w in list(&c["warn"]) {
+                ui.add(egui::Label::new(RichText::new(js(&w)).font(sans(14.0)).color(WARN())).wrap());
+            }
+            let busy = self.busy.contains(&req);
+            buttons(ui, |ui| {
+                if primary(ui, !busy, "Allow once").clicked() {
+                    self.answer(&sid, &req, "once");
+                }
+                let t = if self.wide { "Always allow in this project" } else { "Always allow" };
+                if c["always"].is_object() && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
+                    self.answer(&sid, &req, "always");
+                }
+                if fit(ui, !busy, danger_b("Deny")).clicked() {
+                    self.answer(&sid, &req, "deny");
+                }
+            });
+            if let Some(w) = c["why"].as_str() {
+                muted(ui, format!("Auto asks here: {}.", w.trim_end_matches('.')), 13.0);
+            }
+            if c["always"].is_object() {
+                muted(ui, format!("\"Always\" adds the rule: {}", s(&c["always"], "label")), 13.0);
+            } else if let (Some(nv), None) = (c["never"].as_str(), c["why"].as_str()) {
+                muted(ui, format!("Never automatic: {}", nv), 13.0);
+            }
+        });
+    }
+    fn answer(&mut self, sid: &str, req: &str, choice: &str) {
+        self.busy.insert(req.to_string());
+        self.answered.insert(req.to_string());
+        self.net.call(&format!("act:{}", req), "answer", json!({"sid": sid, "reqId": req, "choice": choice}));
+    }
+    pub(super) fn escalation_view(&mut self, ui: &mut Ui, e: &Value) {
+        let eid = s(e, "id").to_string();
+        let pid = s(e, "pid").to_string();
+        let mine = e["ownerMay"] == json!(true);
+        card_wait(if mine { WAIT() } else { ACCENT2() }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.horizontal_wrapped(|ui| {
+                chip(ui, s(e, "kind"), Some(if matches!(s(e, "kind"), "refusal" | "disagreement" | "third-failure") { BAD() } else { WARN() }));
+                muted(ui, format!("{}{}", s(e, "projectName"), e["step"].as_u64().map(|x| format!(", step {}", x)).unwrap_or_default()), 14.0);
+            });
+            ui.add(egui::Label::new(RichText::new(one_line(s(e, "text"), 600)).font(sans(16.0)).color(TEXT())).wrap());
+            if mine {
+                let t = self.esc_text.entry(eid.clone()).or_default();
+                let id = egui::Id::unique(("answer", &eid));
+                self.plat.text_field(ui, id, t, Kind::Message, |ui, t| {
+                    rich::edit(ui, t, sans(16.0), true, |e| e.id(id).hint_text("Your answer, in place of the architect's").desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(16, 12)))
+                });
+                let ok = !t.trim().is_empty() && !self.busy.contains(&eid);
+                if primary(ui, ok, "Send answer").clicked() {
+                    // kept until the PC has it (on_reply): a failed send does not lose it
+                    let text = self.esc_text.get(&eid).cloned().unwrap_or_default();
+                    self.busy.insert(eid.clone());
+                    self.net.call(&format!("act:{}", eid), "escalation_answer", json!({"pid": pid, "eid": eid, "text": text.trim()}));
+                }
+            } else {
+                muted(ui, "\"done\" is signed off by the architect only: tell it in the architect's session.", 13.5);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- board and timeline
+    pub(super) fn board_page(&mut self, ui: &mut Ui, pid: &str) {
+        let Some(b) = self.boards.get(pid).cloned() else {
+            self.loading(ui, &format!("board:{}", pid));
+            return;
+        };
+        let tasks = list(&b["tasks"]);
+        if tasks.is_empty() {
+            muted(ui, "Nothing on the board yet.", 15.5);
+            return;
+        }
+        // where the work stands, as one bar
+        let states = ["done", "running", "review", "blocked", "failed", "refused", "queued", "planned"];
+        let count = |st: &str| b["counts"][st].as_u64().unwrap_or(0);
+        let total: u64 = states.iter().map(|x| count(x)).sum::<u64>().max(1);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        let mut x = r.left();
+        for st in states {
+            let w = r.width() * count(st) as f32 / total as f32;
+            if w > 0.0 {
+                let c = if matches!(st, "queued" | "planned") { BG3() } else { status_color(st) };
+                ui.painter().rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2((w - HAIR).max(2.0), 12.0)), TIGHT, c);
+                x += w;
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for st in states {
+                if count(st) > 0 {
+                    chip(ui, &format!("{} {}", count(st), st), Some(status_color(st)));
+                }
+            }
+        });
+        ui.add_space(TIGHT);
+        for t in &tasks {
+            let st = s(t, "status");
+            let owner = match &t["owner"] {
+                Value::Object(o) => o.get("role").map(js).unwrap_or_default(),
+                x => js(x),
+            };
+            let w = ui.available_width();
+            let p = ui.painter().clone();
+            let title = rich::block(&p, s(t, "title"), strong(16.0), if st == "done" { PRE_TEXT() } else { TEXT() }, w - 32.0);
+            let report = (!s(t, "report").is_empty()).then(|| rich::block(&p, &one_line(s(t, "report"), 220), sans(14.0), PRE_TEXT(), w - 32.0));
+            let note = t["note"].as_str().filter(|n| !n.is_empty()).map(|n| rich::block(&p, &format!("Your note: {}", n), sans(14.0), ACCENT(), w - 32.0));
+            let h = title.size().y + 50.0 + [&report, &note].into_iter().flatten().map(|l| l.size().y + 6.0).sum::<f32>();
+            // a press on one: a note for whoever does it
+            let (r, resp) = row(ui, h, BG2());
+            title.paint(&p, r.min + vec2(16.0, 13.0));
+            let mut y = r.top() + 13.0 + title.size().y + 15.0;
+            let c = status_color(st);
+            p.circle_filled(pos2(r.left() + 21.0, y), 4.0, c);
+            let g = galley(&p, st, strong(13.5), c, 120.0);
+            p.galley(pos2(r.left() + 32.0, y - g.size().y / 2.0), g.clone(), c);
+            if !owner.is_empty() {
+                p.text(pos2(r.left() + 42.0 + g.size().x, y), Align2::LEFT_CENTER, owner, sans(13.5), MUTED());
+            }
+            y += 14.0;
+            for l in [&report, &note].into_iter().flatten() {
+                l.paint(&p, pos2(r.left() + 16.0, y));
+                y += l.size().y + 6.0;
+            }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", s(t, "title"), st)));
+            if resp.clicked() && self.can("settings") {
+                self.go(Screen::Set(format!("p:task:{}", js(&t["id"])), pid.into()));
+            } else if resp.clicked() && self.can("work") {
+                self.field = t["note"].as_str().unwrap_or("").to_string();
+                self.open_sheet(Sheet::Note(pid.into(), js(&t["id"]), s(t, "title").into()));
+            }
+        }
+    }
+
+    pub(super) fn timeline_page(&mut self, ui: &mut Ui, pid: &str) {
+        let Some(t) = self.timelines.get(pid).cloned() else {
+            self.loading(ui, &format!("timeline:{}", pid));
+            return;
+        };
+        let lanes = list(&t["lanes"]);
+        if lanes.is_empty() {
+            muted(ui, "No run recorded yet.", 15.0);
+            return;
+        }
+        let tend = t["tEnd"].as_f64().unwrap_or(1.0).max(1.0);
+        let clock = |x: f64| if tend < 90.0 { format!("{:.0} s", x) } else { format!("{}:{:02}", (x / 60.0) as u64, (x % 60.0) as u64) };
+        let runs = t["runs"].as_u64().unwrap_or(1);
+        let nth = t["nth"].as_u64().unwrap_or(runs);
+        ui.horizontal(|ui| {
+            let when = t["origin"].as_u64().filter(|_| nth < runs).map(|o| format!(", {}", ago(o))).unwrap_or_default();
+            muted(ui, format!("{}, {}{}", if nth >= runs { "Latest run".to_string() } else { format!("Run {} of {}", nth, runs) }, clock(tend), when), 14.0);
+            if t["live"] == json!(true) {
+                chip(ui, "live", Some(OK()));
+            }
+        });
+        // (a PC with an older Vabrik only knows the latest)
+        if runs > 1 && t["nth"].is_u64() {
+            buttons(ui, |ui| {
+                for (t, to, on) in [("Earlier run", nth.saturating_sub(1), nth > 1), ("Later run", nth + 1, nth < runs)] {
+                    if on && soft(ui, None, t, "", TEXT()).clicked() {
+                        // (the latest one is followed: it may still grow, and a new one may come)
+                        self.nth = if to >= runs { 0 } else { to };
+                        self.net.call(&format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth}));
+                    }
+                }
+            });
+        }
+        Frame::new().fill(DESK()).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = HAIR;
+            for l in &lanes {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(s(l, "role")).font(strong(14.0)).color(TEXT()));
+                    ui.add(egui::Label::new(RichText::new(s(l, "model")).font(sans(12.5)).color(if l["cloud"] == json!(true) { ACCENT() } else { MUTED() })).truncate());
+                });
+                let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                let p = ui.painter();
+                p.line_segment([r.left_center(), r.right_center()], Stroke::new(1.0, LINE()));
+                let x = |t: f64| r.left() + (t / tend).clamp(0.0, 1.0) as f32 * r.width();
+                for sp in list(&l["spans"]) {
+                    let (t0, t1) = (sp[0].as_f64().unwrap_or(0.0), sp[1].as_f64().unwrap_or(0.0));
+                    let col = match sp[2].as_str().unwrap_or("") {
+                        "work" => ACCENT2(),
+                        "wait" => WAIT(),
+                        "queue" | "mqqueue" => over(DESK(), MUTED(), 0.5),
+                        "swap" => over(DESK(), WARN(), 0.8),
+                        "loaded" => over(DESK(), WARN(), 0.28),
+                        _ => over(DESK(), OK(), 0.7),
+                    };
+                    let rr = Rect::from_min_max(pos2(x(t0), r.top() + 4.0), pos2(x(t1).max(x(t0) + 2.0), r.bottom() - 4.0));
+                    p.rect_filled(rr, TIGHT, col);
+                }
+                for m in list(&l["marks"]) {
+                    let k = m[1].as_str().unwrap_or("");
+                    let col = if k.contains("denied") || k.contains("failed") || k.contains("reject") {
+                        BAD()
+                    } else if k.contains("approval (you)") {
+                        WAIT()
+                    } else if k.contains("passed") || k.contains("merged") || k.contains("sign") || k.contains("approve") {
+                        OK()
+                    } else {
+                        TEXT()
+                    };
+                    let c = pos2(x(m[0].as_f64().unwrap_or(0.0)), r.center().y);
+                    if k == "tool call" {
+                        p.circle_filled(c, 1.8, alpha(col, 0.8));
+                    } else {
+                        p.circle_filled(c, 5.0, DESK());
+                        p.circle_filled(c, 3.6, col);
+                    }
+                }
+                ui.add_space(TIGHT);
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+            for (k, a) in [(0.0, Align2::LEFT_CENTER), (0.5, Align2::CENTER_CENTER), (1.0, Align2::RIGHT_CENTER)] {
+                ui.painter().text(pos2(r.left() + r.width() * k as f32, r.center().y), a, clock(tend * k), sans(12.0), MUTED());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = HAIR;
+            for (c, n) in [(ACCENT2(), "working"), (WAIT(), "waiting for you"), (over(DESK(), MUTED(), 0.5), "queued"), (over(DESK(), WARN(), 0.8), "model swap"), (over(DESK(), WARN(), 0.28), "model loaded")] {
+                let g = galley(ui.painter(), n, sans(13.0), MUTED(), 200.0);
+                let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 22.0), Sense::hover());
+                ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 6.0, r.center().y), vec2(12.0, 12.0)), TIGHT, c);
+                ui.painter().galley(pos2(r.left() + 17.0, r.center().y - g.size().y / 2.0), g, MUTED());
+            }
+        });
+        muted(ui, "Dots: tool calls, approvals, tests, merges.", 13.0);
+        ui.add_space(TIGHT);
+        ui.horizontal_wrapped(|ui| {
+            for c in list(&t["counts"]) {
+                chip(ui, &format!("{} {}", c[1], c[0].as_str().unwrap_or("")), None);
+            }
+        });
+    }
+
+    /// Android asks about notices only once, and a tap beside its question counts as no: here is the way back
+    fn notices_card(&mut self, ui: &mut Ui) {
+        if !self.plat.muted() {
+            return;
+        }
+        // (seen again when the owner comes back from Android's settings)
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        ui.add_space(TIGHT);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Notices are off").font(strong(16.0)).color(TEXT()));
+            muted(ui, "While you use another app, this phone does not tell you when an answer is ready or when something waits for you.", 14.0);
+            ui.add_space(HAIR);
+            buttons(ui, |ui| {
+                if fit(ui, true, Button::new(RichText::new("Turn on").font(strong(15.0)))).clicked() {
+                    self.plat.open_notices();
+                }
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- the PC
+    pub(super) fn pc_page(&mut self, ui: &mut Ui) {
+        let Some(p) = self.pc.clone() else {
+            self.go_root(Screen::Pair);
+            return;
+        };
+        let (ic, t, c) = match &self.conn {
+            Conn::Up { relay: true, .. } => (Ic::Relay, "Connected through your relay. It passes on encrypted data it cannot read.".to_string(), OK()),
+            Conn::Up { .. } => (Ic::Home, "Connected directly, encrypted end to end.".to_string(), OK()),
+            Conn::Connecting => (Ic::Pc, "Connecting".to_string(), WARN()),
+            Conn::Down(e) => (Ic::Pc, format!("Not connected: {}", e), BAD()),
+            Conn::NoPc => (Ic::Pc, "Not paired".to_string(), MUTED()),
+        };
+        // the PCs this device may control, one of them open
+        if self.pcs.len() > 1 {
+            heading(ui, "Your PCs");
+            for q in self.pcs.clone() {
+                let on = q.public == p.public;
+                let (r, resp) = row(ui, 54.0, if on { BG3() } else { BG2() });
+                icon(ui.painter(), Ic::Pc, pos2(r.left() + 26.0, r.center().y), 21.0, if on { ACCENT() } else { MUTED() });
+                let g = galley(ui.painter(), &q.name, strong(16.0), TEXT(), r.width() - 130.0);
+                ui.painter().galley(pos2(r.left() + 48.0, r.center().y - g.size().y / 2.0), g, TEXT());
+                ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, if on { "open" } else { "Open" }, strong(13.5), if on { MUTED() } else { ACCENT() });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, q.name.clone()));
+                if resp.clicked() && !on {
+                    self.open_pc(Some(q));
+                    return;
+                }
+            }
+            ui.add_space(GAP);
+        }
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 23.0, over(BG2(), c, 0.16));
+                icon(ui.painter(), ic, r.center(), 24.0, c);
+                ui.add_space(TIGHT);
+                ui.add(egui::Label::new(RichText::new(t).font(sans(15.5)).color(TEXT())).wrap());
+            });
+            ui.add_space(HAIR);
+            buttons(ui, |ui| {
+                if fit(ui, true, Button::new(RichText::new("Reconnect").font(strong(15.0)))).clicked() {
+                    self.net.send(Cmd::Reconnect);
+                }
+                // two taps: pairing again needs the PC
+                let now = ui.input(|i| i.time);
+                let sure = self.forget_at.is_some_and(|t| now - t < 4.0);
+                if sure {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                if fit(ui, true, danger_b(if sure { "Tap again to forget" } else { "Forget this PC" })).clicked() {
+                    if sure {
+                        self.forget_at = None;
+                        self.forget();
+                    } else {
+                        self.forget_at = Some(now);
+                    }
+                }
+                if fit(ui, true, Button::new(RichText::new("Add a PC").font(strong(15.0)))).clicked() {
+                    self.pair_err = None;
+                    self.go(Screen::Pair);
+                }
+            });
+            muted(ui, format!("Lost this {}? Press Remove for it on the PC (My PCs, Devices that control this desk): that cuts its link and refuses its key.", self.plat.this()), 13.5);
+        });
+        self.fit_card(ui);
+        self.notices_card(ui);
+        if let Some(h) = self.projects.as_ref().and_then(|p| p["hidden"].as_u64()).filter(|h| *h > 0) {
+            muted(ui, format!("{} only shown on the PC.", if h == 1 { "One project is".to_string() } else { format!("{} projects are", h) }), 13.5);
+        }
+        ui.add_space(GAP);
+        heading(ui, "Address on your network");
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 82.0).min(320.0);
+            let id = egui::Id::unique("addr-field");
+            self.plat.text_field(ui, id, &mut self.addr_edit, Kind::Address, |ui, t| ui.add_sized([w, 46.0], field("192.168.1.20:47610", t, mono(15.5)).id(id)));
+            if button(ui, self.addr_edit.trim() != p.addr && !self.addr_edit.trim().is_empty(), "Use").clicked() {
+                self.store.set_addr(self.addr_edit.trim());
+                self.pc = self.store.pc();
+                self.net.send(Cmd::Use(self.pc.clone()));
+            }
+        });
+        ui.add_space(TIGHT);
+        heading(ui, "Away from home");
+        match &p.relay {
+            Some(r) => {
+                muted(ui, format!("Through your relay {} (key {}).", r.addr, r.fp()), 14.0);
+            }
+            None => {
+                muted(ui, "Only on your network for now. Set up your relay on the PC (My PCs, Your relay) and this device learns it the next time it connects.", 14.0);
+            }
+        }
+        ui.add_space(GAP);
+        heading(ui, "Keys");
+        muted(ui, "The PC's", 13.0);
+        code_text(ui, &p.fp(), TEXT());
+        muted(ui, format!("This {}'s", self.plat.this()), 13.0);
+        code_text(ui, &odlink::fingerprint(&self.keys.public), PRE_TEXT());
+        ui.add_space(GAP);
+        heading(ui, &format!("What this {} may do", self.plat.this()));
+        muted(ui, "Read your projects, chats, pages, changes, the board and the timeline. Chat, send files, choose models, choose how much a chat asks, start and stop work. Answer what waits for you, take over finished work or throw it away (that is asked twice), commit, push and make pull requests. Make projects and delete chats. Change settings: colours, models and model mode, updates, and a project's team, rules, policies and memory.", 14.0);
+        muted(ui, format!("Whoever holds it unlocked can do the same. Folders, sign-ins, keys and pairing stay on the PC, and it writes down everything this {} does there.", self.plat.this()), 14.0);
+    }
+}

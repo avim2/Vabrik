@@ -1,0 +1,936 @@
+// The message box, and what slides up from it: one button for who answers and how hard it thinks, one for what goes along,
+// one that sends or stops. Everything else about the next message is behind these.
+use super::*;
+use super::files::Origin;
+use crate::platform::Kind;
+use crate::rich;
+use crate::theme::*;
+use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke, Ui};
+
+/// the models of the PC's list under their headings
+fn groups(c: &Value) -> Vec<(String, Vec<Value>)> {
+    let mut l: Vec<(String, Vec<Value>)> = vec![];
+    for m in c["list"].as_array().into_iter().flatten() {
+        let g = s(m, "group").to_string();
+        match l.iter_mut().find(|(n, _)| *n == g) {
+            Some((_, v)) => v.push(m.clone()),
+            None => l.push((g, vec![m.clone()])),
+        }
+    }
+    l
+}
+fn words(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// what the box says when a model that makes pictures reads it
+const PICTURE: &str = "What should be in the picture?";
+/// how much a chat may do without asking (the PC's freedom.rs): its word, its name, what it means
+const FREE: &[(&str, &str, &str)] = &[
+    ("manual", "Manual", "Every change and every command asks you first."),
+    ("edits", "Edits", "Changes in its folder go ahead. Commands ask."),
+    ("auto", "Auto", "Commands in its folder go ahead too. Git, the internet, deleting and other folders still ask."),
+];
+
+impl PhoneApp {
+    // ---------------------------------------------------------------- who answers
+    /// a model of the PC's list as a choice; it thinks as hard as the last one did, if it can
+    fn as_pick(&self, m: &Value, was: Option<&Pick>) -> Pick {
+        let levels = words(&m["levels"]);
+        let think = was.map(|p| p.thinking.clone()).filter(|t| levels.contains(t)).or_else(|| m["def"].as_str().map(String::from).filter(|t| levels.contains(t))).or_else(|| levels.first().cloned()).unwrap_or_default();
+        Pick { model: Model::of(m).unwrap_or_default(), thinking: think, levels, free: was.map(|p| p.free.clone()).unwrap_or_default() }
+    }
+    /// who answers what is typed on this page
+    pub(super) fn pick(&self) -> Option<Pick> {
+        if let Screen::Session(sid) = &self.screen {
+            let t = self.tx.as_ref().filter(|t| t.sid == *sid)?;
+            return Some(Pick { model: t.model.clone()?, thinking: t.thinking.clone(), levels: t.levels.clone(), free: t.free.clone() });
+        }
+        let place = self.place()?;
+        if let Some(p) = self.picks.get(&place) {
+            return Some(p.clone());
+        }
+        // a project's own choice
+        if let Some(pid) = place.strip_prefix("pid:") {
+            if let Some(a) = self.teams.get(pid).map(|t| &t["architect"]).filter(|a| a.is_object()) {
+                return Some(Pick { model: Model::of(a)?, thinking: s(a, "thinking").into(), levels: words(&a["levels"]), free: String::new() });
+            }
+            let label = self.project(pid).map(|p| s(&p, "model").to_string()).filter(|l| !l.is_empty())?;
+            return Some(Pick { model: Model { label, ..Default::default() }, ..Default::default() });
+        }
+        // the last one that was used, or the first that is ready
+        let c = self.catalog.as_ref()?;
+        let l = c["list"].as_array()?;
+        let last = &c["last"];
+        let m = l.iter().find(|m| s(m, "id") == s(last, "id") && s(m, "provider") == s(last, "provider")).or_else(|| l.iter().find(|m| m["ready"] == json!(true) && m["draws"] != json!(true)))?;
+        let mut p = self.as_pick(m, None);
+        if let Some(t) = last["thinking"].as_str().filter(|t| p.levels.iter().any(|x| x == t)) {
+            p.thinking = t.into();
+        }
+        Some(p)
+    }
+    /// the owner chose: for the open chat it counts from the next message on
+    fn choose(&mut self, p: Pick, role: Option<&(String, String)>) {
+        if let Some((pid, role)) = role {
+            let mut a = json!({"pid": pid, "model": {"provider": p.model.provider, "id": p.model.id}, "thinking": p.thinking});
+            if role.is_empty() { a["architect"] = json!(true) } else { a["role"] = json!(role) }
+            return self.act(&format!("team@{}", pid), "team_set", a);
+        }
+        if let Screen::Session(sid) = self.screen.clone() {
+            let Some(t) = self.tx.as_mut() else { return };
+            let mut a = json!({"sid": sid});
+            if t.model.as_ref() != Some(&p.model) {
+                a["model"] = json!({"provider": p.model.provider, "id": p.model.id});
+            }
+            if t.thinking != p.thinking {
+                a["thinking"] = json!(p.thinking);
+            }
+            if t.free != p.free {
+                a["free"] = json!(p.free);
+                a["auto"] = json!(p.free != "manual");
+            }
+            (t.model, t.thinking, t.levels, t.free) = (Some(p.model), p.thinking, p.levels, p.free);
+            self.net.call(&format!("set:{}", sid), "chat_set", a);
+        } else if let Some(place) = self.place() {
+            self.picks.insert(place.clone(), p);
+            self.files_ask(&place);
+        }
+    }
+    fn picked_for(&self, role: Option<&(String, String)>) -> Option<Pick> {
+        let Some((pid, role)) = role else { return self.pick() };
+        let t = self.teams.get(pid)?;
+        let r = if role.is_empty() { &t["architect"] } else { t["roles"].as_array()?.iter().find(|r| s(r, "role") == role)? };
+        let m = if r["model"].is_object() { &r["model"] } else { r };
+        Some(Pick { model: Model::of(m)?, thinking: s(r, "thinking").into(), levels: words(&r["levels"]), free: String::new() })
+    }
+
+    /// what is written goes to a model that makes pictures
+    fn draws(&self) -> bool {
+        let Some(m) = self.pick().map(|p| p.model) else { return false };
+        self.catalog.as_ref().and_then(|c| c["list"].as_array()).into_iter().flatten().any(|r| r["draws"] == json!(true) && s(r, "id") == m.id && s(r, "provider") == m.provider)
+    }
+
+    // ---------------------------------------------------------------- the box
+    /// is there something to write on this page: what the box says, and where the words are kept
+    fn box_of(&self) -> Option<(String, String)> {
+        match &self.screen {
+            Screen::Home if self.mode == Mode::Web => Some(("new:chat".into(), "What do you want to know?".into())),
+            Screen::Home => self.place().map(|p| (p, if self.mode == Mode::Plan { "What should it plan?".into() } else if self.draws() { PICTURE.into() } else { "Ask or tell it anything".into() })),
+            Screen::Project(pid) => Some((format!("pid:{}", pid), if self.mode == Mode::Plan { "What should it plan?".into() } else { "What should it do?".into() })),
+            Screen::Session(sid) => {
+                let next = self.tx.as_ref().is_some_and(|t| t.sid == *sid && t.working);
+                Some((format!("sid:{}", sid), if next { "The next message".into() } else if self.draws() { PICTURE.into() } else { "Message".into() }))
+            }
+            Screen::Board(pid) if self.can("work") => Some((format!("board:{}", pid), "Add something to do".into())),
+            _ => None,
+        }
+    }
+    pub(super) fn place_now(&self) -> Option<String> {
+        self.box_of().map(|b| b.0)
+    }
+    /// what the button that sends is known by while the PC is at it
+    pub(super) fn send_key(place: &str) -> String {
+        format!("{}@{}", if place.starts_with("sid:") { "send" } else if place.starts_with("board:") { "add" } else { "new" }, place)
+    }
+    pub(super) fn has_box(&self) -> bool {
+        self.pc.is_some() && self.compare.is_none() && self.box_of().is_some()
+    }
+    pub(super) fn composer(&mut self, ui: &mut Ui) {
+        let Some((place, hint)) = self.box_of() else { return };
+        let board = place.starts_with("board:");
+        let working = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working);
+        let send_key = Self::send_key(&place);
+        let chats = self.can("chats");
+        ui.spacing_mut().item_spacing.y = GAP;
+        // where a new chat goes, and what the message is meant to be: quiet words above the box
+        if self.screen == Screen::Home || self.mode != Mode::Say {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TIGHT;
+                if self.screen == Screen::Home && self.mode != Mode::Web {
+                    let t = match &self.at {
+                        Some(pid) => self.project_name(pid),
+                        None if chats => "Just a chat".into(),
+                        None => "Choose a project".into(),
+                    };
+                    let r = word(ui, if self.at.is_some() { Ic::Folder } else { Ic::Chat }, &t, Ic::Down);
+                    self.spots.borrow_mut().insert("where".into(), r.rect);
+                    if r.clicked() {
+                        self.open_sheet(Sheet::Where);
+                    }
+                }
+                let m = match self.mode {
+                    Mode::Say => None,
+                    Mode::Plan => Some((Ic::Plan, "Plan it first")),
+                    Mode::Web => Some((Ic::Globe, "Look it up on the web")),
+                };
+                if let Some((ic, t)) = m {
+                    if word(ui, ic, t, Ic::Close).clicked() {
+                        self.mode = Mode::Say;
+                    }
+                }
+            });
+        }
+        if self.is_reading() && word(ui, Ic::Sound, "Reading aloud", Ic::Close).clicked() {
+            self.hush();
+        }
+        self.queue_rows(ui, &place);
+        let id = egui::Id::unique(format!("box {}", place));
+        // (only from here down: what lies above would be covered, and never feel a press)
+        let whole = ui.interact(ui.available_rect_before_wrap(), id.with("tap"), Sense::click());
+        let mut focus = whole.clicked();
+        if std::mem::take(&mut self.focus) {
+            focus = true;
+        }
+        let lit = ui.ctx().animate_bool_with_time(id.with("lit"), ui.memory(|m| m.has_focus(id)), 0.15);
+        Frame::new().fill(BG2()).stroke(Stroke::new(1.0, over(LINE(), MUTED(), lit * 0.35))).corner_radius(LARGE).inner_margin(Margin::same(8)).show(ui, |ui| {
+            if !board {
+                self.files_view(ui, &place);
+            }
+            if self.speech_box(ui, &place) {
+                return;
+            }
+            let mut text = self.drafts.remove(&place).unwrap_or_default();
+            if let Some((t, now)) = self.commands_view(ui, &place, &text) {
+                text = t;
+                focus = true;
+                if now {
+                    let t = std::mem::take(&mut text);
+                    self.command(&place, &t);
+                }
+            }
+            let w = ui.available_width();
+            // as high as the words, up to six lines or so; then they scroll
+            let r = ScrollArea::vertical()
+                .id_salt(("box", &place))
+                .min_scrolled_height(150.0)
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    self.plat.text_field(ui, id, &mut text, Kind::Message, |ui, t| {
+                        rich::edit(ui, t, sans(17.0), true, |e| e.id(id).hint_text(egui::RichText::new(&hint).line_height(Some(17.0 * rich::LEAD)).color(alpha(MUTED(), 0.85))).desired_rows(1).desired_width(w - 16.0).frame(Frame::new().inner_margin(Margin::symmetric(8, 8))))
+                    })
+                })
+                .inner;
+            if focus {
+                r.request_focus();
+            }
+            self.spots.borrow_mut().insert("box".into(), r.rect);
+            // on a PC Enter sends and Shift+Enter begins a line; on a phone Enter begins a line
+            let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                if !board {
+                    let add = round(ui, Ic::Plus, 40.0, BG3(), TEXT(), true, "Add a photo, a file, or a plan");
+                    self.spots.borrow_mut().insert("attach".into(), add.rect);
+                    if add.clicked() {
+                        self.open_sheet(Sheet::Plus);
+                    }
+                    if let Some(p) = self.pick().filter(|_| chats && self.mode != Mode::Web) {
+                        // (one that makes pictures does nothing that needs a yes)
+                        let free = (self.can("free") && !self.draws()).then(|| self.free_now().1);
+                        let side = free.map_or(0.0, |t| galley(ui.painter(), t, sans(14.5), MUTED(), 90.0).size().x + 2.0 * STEP + GAP);
+                        let r = ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - 48.0 - side).max(80.0));
+                            soft(ui, None, short_model(&p.model.label), &level(&p.thinking), TEXT())
+                        }).inner;
+                        self.spots.borrow_mut().insert("model".into(), r.rect);
+                        if r.clicked() {
+                            self.net.call("catalog", "catalog", json!({}));
+                            self.open_sheet(Sheet::Model(None));
+                        }
+                        // how much it asks: only its name, so that the model beside it keeps its room
+                        if let Some(t) = free {
+                            let g = galley(ui.painter(), t, sans(14.5), MUTED(), 90.0);
+                            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 2.0 * STEP, 40.0), Sense::click());
+                            if resp.is_pointer_button_down_on() {
+                                ui.painter().rect_filled(r, half(r), BG3());
+                            }
+                            ui.painter().galley(pos2(r.left() + STEP, r.center().y - g.size().y / 2.0), g, MUTED());
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Permissions: {}", t)));
+                            self.spots.borrow_mut().insert("free".into(), r);
+                            if resp.clicked() {
+                                self.open_sheet(Sheet::Free);
+                            }
+                        }
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let files = !board && self.files.of(&place).next().is_some();
+                    let some = !text.trim().is_empty() || files;
+                    let ok = some && (board || self.files.whole(&place)) && !self.busy.contains(&send_key) && matches!(self.conn, Conn::Up { .. });
+                    if working && !some {
+                        let on = !self.busy.contains(&format!("stop@{}", place));
+                        let b = round(ui, Ic::Stop, 40.0, PAPER(), INK(), on, "Stop");
+                        self.spots.borrow_mut().insert("Stop".into(), b.rect);
+                        if b.clicked() && on {
+                            let sid = place.trim_start_matches("sid:").to_string();
+                            self.act(&format!("stop@{}", place), "stop", json!({"sid": sid}));
+                        }
+                        return;
+                    }
+                    // nothing to send yet: it can be said
+                    if !some && self.can_talk() && !self.busy.contains(&send_key) {
+                        let b = round(ui, Ic::Mic, 40.0, BG3(), TEXT(), true, "Speak");
+                        self.spots.borrow_mut().insert("Speak".into(), b.rect);
+                        if b.clicked() {
+                            self.mic_on(&place);
+                        }
+                        return;
+                    }
+                    let b = round(ui, Ic::Up, 40.0, PAPER(), INK(), ok, "Send");
+                    self.spots.borrow_mut().insert("Send".into(), b.rect);
+                    if (b.clicked() || enter) && ok {
+                        let t = std::mem::take(&mut text).trim().to_string();
+                        if let Err(back) = self.send(&place, &send_key, t) {
+                            text = back;
+                        }
+                    }
+                });
+            });
+            if !text.is_empty() {
+                self.drafts.insert(place.clone(), text);
+            }
+        });
+    }
+    /// what goes when the model is done, over the box: one row each
+    fn queue_rows(&mut self, ui: &mut Ui, place: &str) {
+        let Some(t) = self.tx.as_ref().filter(|t| place == format!("sid:{}", t.sid)) else { return };
+        let (l, stops, working, sid) = (t.queue.clone(), t.queue_stops, t.working, t.sid.clone());
+        if l.is_empty() {
+            return;
+        }
+        // (its words begin where those of the rows do)
+        ui.horizontal(|ui| {
+            ui.add_space(STEP);
+            muted(ui, if working { "Goes when this is done" } else { "Stopped, so this waits for you" }, 13.0);
+        });
+        let mut act: Option<(usize, &str)> = None;
+        ScrollArea::vertical().id_salt("queue").max_height(3.0 * 52.0).min_scrolled_height(3.0 * 52.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = TIGHT;
+            for (n, q) in l.iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+                ui.painter().rect_filled(r, BOX, BG2());
+                let live = !self.busy.contains(&format!("queue@{}", q.id));
+                let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("queue", n)).max_rect(r).layout(Layout::right_to_left(Align::Center)));
+                let ui = &mut ui;
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if q.now {
+                    ui.add_space(STEP);
+                    muted(ui, if stops { "goes when it has stopped" } else { "goes in at the next step" }, 13.0);
+                } else {
+                    let b = quiet(ui, Ic::Close, 18.0, "Take it away");
+                    self.spots.borrow_mut().insert(format!("queue away {}", n), b.rect);
+                    if b.clicked() && live {
+                        act = Some((n, "away"));
+                    }
+                    // (its files are on the PC already: only words can come back into the box)
+                    if q.files.is_empty() {
+                        let b = quiet(ui, Ic::Pencil, 18.0, "Change it");
+                        self.spots.borrow_mut().insert(format!("queue edit {}", n), b.rect);
+                        if b.clicked() && live {
+                            act = Some((n, "edit"));
+                        }
+                    }
+                    let t = if !working { "Send" } else if stops { "Stop and send" } else { "Send now" };
+                    let g = galley(ui.painter(), t, sans(14.0), ACCENT2(), 120.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 44.0), Sense::click());
+                    if resp.is_pointer_button_down_on() {
+                        ui.painter().rect_filled(r, half(r), BG3());
+                    }
+                    ui.painter().galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, ACCENT2());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+                    self.spots.borrow_mut().insert(format!("queue now {}", n), r);
+                    if resp.clicked() && live {
+                        act = Some((n, "now"));
+                    }
+                }
+                let words = if q.text.trim().is_empty() { q.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ") } else { q.text.split_whitespace().collect::<Vec<_>>().join(" ") };
+                let g = galley(ui.painter(), &words, sans(15.0), TEXT(), (ui.available_width() - STEP - 8.0).max(20.0));
+                ui.painter().galley(pos2(r.left() + STEP, r.center().y - g.size().y / 2.0), g, TEXT());
+            }
+        });
+        if let Some((n, what)) = act {
+            let q = &l[n];
+            if what == "edit" {
+                // (at once: the words are here)
+                let d = self.drafts.entry(place.to_string()).or_default();
+                *d = [q.text.trim(), d.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
+                self.focus = true;
+            }
+            self.act(&format!("queue@{}", q.id), "queue", json!({"sid": sid, "id": q.id, "do": if what == "now" { "now" } else { "take" }}));
+        }
+    }
+    /// the words leave the box. Err: they stay in it, something has to be chosen first
+    pub(super) fn send(&mut self, place: &str, key: &str, text: String) -> Result<(), String> {
+        // what the owner gives as a command is for Vabrik first (ask.rs)
+        if self.can("ask") && !place.starts_with("board:") && super::ask::is_command(&text) && self.files.of(place).next().is_none() {
+            self.command(place, &text);
+            return Ok(());
+        }
+        self.send_words(place, key, text)
+    }
+    pub(super) fn send_words(&mut self, place: &str, key: &str, text: String) -> Result<(), String> {
+        let (kind, id) = place.split_once(':').unwrap_or(("new", place));
+        if kind == "board" {
+            self.act(key, "board_add", json!({"pid": id, "title": text}));
+            return Ok(());
+        }
+        if self.mode == Mode::Web && kind == "new" {
+            self.act(key, "research_ask", json!({"q": text}));
+            return Ok(());
+        }
+        // (a Vabrik from before has chats in projects only)
+        if kind == "new" && (self.mode == Mode::Plan || !self.can("chats")) {
+            self.open_sheet(Sheet::Where);
+            self.toast("Choose the project it belongs to", true);
+            return Err(text);
+        }
+        let atts: Vec<Att> = self.files.of(place).map(|c| Att { id: String::new(), name: c.name.clone(), kind: files::kind_of(&c.name).into(), bytes: c.bytes.unwrap_or(0), pic: false, size: (0, 0) }).collect();
+        let files = self.file_ids(key, place, &text);
+        let mut a = json!({"text": text});
+        // (a Vabrik from before files is sent nothing it does not know)
+        if !files.is_empty() {
+            a["files"] = json!(files);
+        }
+        match kind {
+            "sid" => {
+                a["sid"] = json!(id);
+                if let Some(t) = self.tx.as_mut().filter(|t| t.sid == id) {
+                    t.say(&text, atts);
+                }
+                self.to_end = true;
+                self.act(key, "send", a);
+            }
+            "pid" if self.mode == Mode::Plan => {
+                a["pid"] = json!(id);
+                self.act(key, "plan_new", a);
+            }
+            _ => {
+                if kind == "pid" {
+                    a["pid"] = json!(id);
+                }
+                if !self.can("chats") {
+                    self.act(key, "new_session", a);
+                    return Ok(());
+                }
+                // (in a project only what the owner changed: the rest is the project's own choice)
+                let p = if kind == "pid" { self.picks.get(place).cloned() } else { self.pick() };
+                if let Some(p) = p.filter(|p| !p.model.id.is_empty()) {
+                    a["model"] = json!({"provider": p.model.provider, "id": p.model.id});
+                    if !p.thinking.is_empty() {
+                        a["thinking"] = json!(p.thinking);
+                    }
+                    if !p.free.is_empty() {
+                        a["free"] = json!(p.free);
+                        a["auto"] = json!(p.free != "manual");
+                    }
+                }
+                self.act(key, "chat_new", a);
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- what slides up
+    pub(super) fn sheet_layer(&mut self, ctx: &egui::Context) {
+        let Some(sh) = self.sheet.clone() else { return };
+        let t = ctx.animate_bool_with_time_and_easing(egui::Id::NULL.with("sheet"), !self.sheet_off, 0.18, egui::emath::easing::cubic_out);
+        if self.sheet_off && t <= 0.001 {
+            self.sheet = None;
+            return;
+        }
+        let screen = ctx.content_rect();
+        let (top, bottom) = self.plat.insets();
+        let k = ctx.pixels_per_point();
+        let (top, bottom) = (top / k, bottom / k);
+        let photo = matches!(sh, Sheet::Photo(..));
+        egui::Area::new(egui::Id::NULL.with("veil")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            let r = ui.allocate_rect(screen, Sense::click());
+            ui.painter().rect_filled(screen, 0.0, if photo { Color32::from_black_alpha((t * 245.0) as u8) } else { dim((t * 150.0) as u8) });
+            if r.clicked() {
+                self.sheet_off = true;
+            }
+        });
+        if let Sheet::Photo(of, id) = &sh {
+            return self.photo(ctx, screen, t, of, id);
+        }
+        let w = if self.wide { 440.0 } else { screen.width() };
+        let hid = egui::Id::NULL.with(("sheet high", std::mem::discriminant(&sh)));
+        let high: f32 = ctx.data(|d| d.get_temp(hid)).unwrap_or(screen.height() * 0.5);
+        let most = screen.height() - top - bottom - if self.wide { 80.0 } else { 40.0 };
+        let y = screen.bottom() - bottom.max(if self.wide { 24.0 } else { 0.0 }) - high * t + if self.wide { (1.0 - t) * 10.0 - high * (1.0 - t) } else { 0.0 };
+        let r = egui::Area::new(egui::Id::NULL.with("sheet body")).order(egui::Order::Foreground).fade_in(false).constrain(false).fixed_pos(pos2(screen.center().x - w / 2.0, y)).show(ctx, |ui| {
+            if self.wide {
+                ui.set_opacity(t);
+            }
+            // (an area offers no more room than it had before: a sheet whose content grew would stay cut off)
+            ui.set_max_height(most + 10.0);
+            let round = if self.wide { egui::CornerRadius::same(LARGE as u8) } else { egui::CornerRadius { nw: LARGE as u8, ne: LARGE as u8, sw: 0, se: 0 } };
+            // (over the phone's own bar as well, so that nothing shines through below it)
+            Frame::new().fill(BG2()).corner_radius(round).inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 16 }).show(ui, |ui| {
+                ui.set_width(w - 32.0);
+                let (g, grip) = ui.allocate_exact_size(vec2(w - 32.0, 20.0), Sense::click_and_drag());
+                ui.painter().rect_filled(Rect::from_center_size(g.center() - vec2(0.0, 2.0), vec2(40.0, 4.0)), HAIR, LINE());
+                if grip.clicked() || (grip.dragged() && grip.interact_pointer_pos().is_some_and(|p| p.y > g.bottom() + 50.0)) {
+                    self.sheet_off = true;
+                }
+                let out = crate::flick::list(ui, "sheet", ScrollArea::vertical().id_salt("sheet").max_height(most - 40.0), |ui| {
+                    ui.set_width(w - 32.0);
+                    ui.spacing_mut().item_spacing.y = TIGHT;
+                    self.sheet_body(ui, &sh);
+                });
+                // (the grip, the margins and the gap below the grip)
+                out.content_size.y + 20.0 + 20.0 + ui.spacing().item_spacing.y
+            }).inner
+        });
+        let h = r.inner.min(most);
+        if (h - high).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(hid, h));
+            ctx.request_repaint();
+        }
+    }
+    fn sheet_body(&mut self, ui: &mut Ui, sh: &Sheet) {
+        match sh {
+            Sheet::Model(role) => self.model_sheet(ui, role.as_ref()),
+            Sheet::Free => self.free_sheet(ui),
+            Sheet::Plus => self.plus_sheet(ui),
+            Sheet::Where => self.where_sheet(ui),
+            Sheet::Chat(sid, title) => self.chat_sheet(ui, sid, title),
+            Sheet::Subagents(sid) => self.subagents_sheet(ui, sid),
+            Sheet::Rename(sid) => {
+                if self.ask_line(ui, "Rename this chat", "Its new name", "Save", false) {
+                    let t = std::mem::take(&mut self.field);
+                    if let Some(x) = self.tx.as_mut().filter(|x| x.sid == *sid) {
+                        x.title = t.clone();
+                    }
+                    self.act(&format!("rename@{}", sid), "chat_rename", json!({"sid": sid, "title": t}));
+                    self.lists();
+                }
+            }
+            Sheet::NewProject => {
+                if self.ask_line(ui, "New project", "What is it called?", "Create", false) {
+                    let t = std::mem::take(&mut self.field);
+                    self.act("project", "project_new", json!({"name": t}));
+                }
+                muted(ui, format!("A new empty folder of that name is made on {}, and everything in the project stays in it.", self.pc_name()), 14.0);
+            }
+            Sheet::Note(pid, id, title) => {
+                if self.ask_line(ui, title, "Your note", "Save the note", true) {
+                    let t = std::mem::take(&mut self.field);
+                    self.act(&format!("note@{}", pid), "board_note", json!({"pid": pid, "id": id, "text": t}));
+                }
+            }
+            Sheet::Ask(say, op, a, key, yes) => {
+                ui.add_space(GAP);
+                rich::Text::new(say, sans(17.0), TEXT()).show(ui, say);
+                ui.add_space(STEP);
+                buttons(ui, |ui| {
+                    if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() {
+                        self.act(key, op, a.clone());
+                        self.sheet_off = true;
+                    }
+                    if fit(ui, true, egui::Button::new(egui::RichText::new("No").font(strong(15.5)))).clicked() {
+                        self.sheet_off = true;
+                    }
+                });
+            }
+            Sheet::Needs => {
+                let (cards, escs) = self.waiting_list();
+                for c in &cards {
+                    self.card_view(ui, c);
+                    ui.add_space(GAP);
+                }
+                for e in &escs {
+                    self.escalation_view(ui, e);
+                    ui.add_space(GAP);
+                }
+                if cards.is_empty() && escs.is_empty() {
+                    self.sheet_off = true;
+                }
+            }
+            Sheet::Pick(page, pid, key) => self.pick_sheet(ui, page, pid, key),
+            Sheet::Words(page, pid, key) => self.words_sheet(ui, page, pid, key),
+            Sheet::Photo(..) => {}
+        }
+    }
+    /// one line (or a few) to write, and one button; true when it was pressed with something in it
+    fn ask_line(&mut self, ui: &mut Ui, title: &str, hint: &str, go: &str, long: bool) -> bool {
+        ui.add_space(TIGHT);
+        rich::Text::new(title, display(20.0), TEXT()).show(ui, title);
+        ui.add_space(GAP);
+        let id = egui::Id::NULL.with("sheet field");
+        let r = self.plat.text_field(ui, id, &mut self.field, if long { Kind::Message } else { Kind::Line }, |ui, t| {
+            rich::edit(ui, t, sans(17.0), long, |e| if long { e.desired_rows(3) } else { e }.id(id).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(16, 13)))
+        });
+        if !ui.memory(|m| m.focused().is_some()) && !self.sheet_off {
+            r.request_focus();
+        }
+        let ok = !self.field.trim().is_empty();
+        let enter = !long && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(GAP);
+        let hit = (primary(ui, ok, go).clicked() || enter) && ok;
+        if hit {
+            self.field = self.field.trim().to_string();
+            self.sheet_off = true;
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        hit
+    }
+
+    fn model_sheet(&mut self, ui: &mut Ui, role: Option<&(String, String)>) {
+        let now = self.picked_for(role);
+        let team = role.is_some() || match &self.screen {
+            Screen::Session(sid) => self.tx.as_ref().is_some_and(|t| t.sid == *sid && t.project.is_some()),
+            _ => self.place().is_some_and(|p| p.starts_with("pid:")),
+        };
+        if let Some(p) = now.as_ref().filter(|p| p.levels.len() > 1) {
+            let names: Vec<String> = p.levels.iter().map(|l| level(l)).collect();
+            let on = p.levels.iter().position(|l| *l == p.thinking).unwrap_or(usize::MAX);
+            if let Some(i) = segments(ui, on, &names.iter().map(String::as_str).collect::<Vec<_>>()) {
+                let mut q = p.clone();
+                q.thinking = p.levels[i].clone();
+                self.choose(q, role);
+            }
+            ui.add_space(TIGHT);
+        }
+        match self.catalog.clone() {
+            None => self.loading(ui, "catalog"),
+            Some(c) => {
+                for (g, mut l) in groups(&c) {
+                    // (one that makes pictures answers in chats of its own, not in a project)
+                    l.retain(|m| !team || m["draws"] != json!(true));
+                    if l.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(GAP);
+                    heading(ui, &g);
+                    for m in &l {
+                        let mine = now.as_ref().is_some_and(|p| p.model.id == s(m, "id") && p.model.provider == s(m, "provider"));
+                        let ready = m["ready"] != json!(false);
+                        let say = s(m, "say");
+                        let (r, resp) = row(ui, if say.is_empty() { 46.0 } else { 60.0 }, BG2());
+                        let p = ui.painter().clone();
+                        let right = if mine {
+                            icon(&p, Ic::Check, pos2(r.right() - 12.0, r.center().y), 21.0, ACCENT());
+                            r.right() - 30.0
+                        } else {
+                            let g = galley(&p, s(m, "note"), sans(13.5), MUTED(), r.width() * 0.45);
+                            let x = r.right() - g.size().x;
+                            p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, MUTED());
+                            x - 10.0
+                        };
+                        let n = rich::line(&p, short_model(s(m, "label")), strong(16.5), if ready { TEXT() } else { MUTED() }, right - r.left());
+                        let y = if say.is_empty() { r.center().y - n.size().y / 2.0 } else { r.top() + 9.0 };
+                        n.paint(&p, pos2(r.left(), y));
+                        if !say.is_empty() {
+                            rich::line(&p, say, sans(13.5), MUTED(), right - r.left()).paint(&p, pos2(r.left(), r.top() + 32.0));
+                        }
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ready, mine, s(m, "label")));
+                        if resp.clicked() {
+                            if ready {
+                                let q = self.as_pick(m, now.as_ref());
+                                self.choose(q, role);
+                                // (one more look at the effort, then it goes by itself: a press beside it closes it too)
+                                if self.picked_for(role).is_none_or(|p| p.levels.len() < 2) {
+                                    self.sheet_off = true;
+                                }
+                            } else {
+                                self.toast(format!("{}: {}", s(m, "label"), s(m, "note")), false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // (a Vabrik from before has these two only)
+        if let (Some(p), None, false) = (now, role, self.can("free")) {
+            ui.add_space(GAP);
+            heading(ui, "While it works");
+            let on = p.free == "edits";
+            if switch(ui, on, "Edit files without asking") {
+                self.choose(Pick { free: if on { "manual" } else { "edits" }.into(), ..p }, None);
+            }
+        }
+    }
+    /// any model that is ready may do pieces of the work for the one of this chat, or none
+    fn subagents_sheet(&mut self, ui: &mut Ui, sid: &str) {
+        heading(ui, "Subagents");
+        ui.add(egui::Label::new(egui::RichText::new("The model of this chat can hand pieces of its work to them. They report back to it.").font(sans(15.0)).color(MUTED())).wrap());
+        ui.add_space(TIGHT);
+        let now = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid).and_then(|x| x["subagents"].as_str().map(String::from));
+        let Some(c) = self.catalog.clone() else { return self.loading(ui, "catalog") };
+        let mut put = None;
+        if one_of(ui, now.is_none(), true, "None", "") {
+            put = Some(Value::Null);
+        }
+        for (g, l) in groups(&c) {
+            let l: Vec<&Value> = l.iter().filter(|m| m["ready"] != json!(false) && m["draws"] != json!(true)).collect();
+            if l.is_empty() {
+                continue;
+            }
+            ui.add_space(GAP);
+            heading(ui, &g);
+            for m in l {
+                if one_of(ui, now.as_deref().map(short_model) == Some(short_model(s(m, "label"))), true, short_model(s(m, "label")), "") {
+                    put = Some(json!({"provider": m["provider"], "id": m["id"]}));
+                }
+            }
+        }
+        if let Some(m) = put {
+            self.act("gone@", "chat_set", json!({"sid": sid, "subagents": m}));
+            self.sheet_off = true;
+        }
+    }
+    /// how much what is typed on this page may do without asking: its own, else what holds for every chat
+    fn free_now(&self) -> &'static (&'static str, &'static str, &'static str) {
+        let own = self.pick().map(|p| p.free).filter(|f| !f.is_empty());
+        let f = own.unwrap_or_else(|| self.catalog.as_ref().map(|c| s(c, "free").to_string()).unwrap_or_default());
+        FREE.iter().find(|x| x.0 == f).unwrap_or(&FREE[0])
+    }
+    fn free_sheet(&mut self, ui: &mut Ui) {
+        let now = self.free_now().0;
+        let no = if let Screen::Session(_) = self.screen { self.tx.as_ref().and_then(|t| t.no_auto.clone()) } else { None };
+        heading(ui, "Permissions");
+        for (f, name, say) in FREE {
+            let off = no.as_deref().filter(|_| *f == "auto");
+            if one_of(ui, *f == now, off.is_none(), name, off.unwrap_or(say)) {
+                if let Some(p) = self.pick() {
+                    self.choose(Pick { free: f.to_string(), ..p }, None);
+                }
+                self.sheet_off = true;
+            }
+        }
+    }
+    fn plus_sheet(&mut self, ui: &mut Ui) {
+        let place = self.place().unwrap_or_default();
+        let chat = matches!(self.screen, Screen::Session(_));
+        let (plan, web) = (!chat && self.can("plan"), self.screen == Screen::Home && self.can("research"));
+        let l = [(Ic::Camera, "Camera", Origin::Camera), (Ic::Photo, "Photos", Origin::Photos), (Ic::File, "Files", Origin::Files)];
+        let l = if self.plat.has_camera() { &l[..] } else { &l[1..] };
+        let w = (ui.available_width() - 10.0 * (l.len() - 1) as f32) / l.len() as f32;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = STEP;
+            for (ic, t, from) in l.iter().copied() {
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 92.0), Sense::click());
+                ui.painter().rect_filled(r, BOX, if resp.is_pointer_button_down_on() { LINE() } else { BG3() });
+                icon(ui.painter(), ic, r.center() - vec2(0.0, 13.0), 27.0, TEXT());
+                ui.painter().text(r.center() + vec2(0.0, 21.0), egui::Align2::CENTER_CENTER, t, strong(15.0), TEXT());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+                self.spots.borrow_mut().insert(t.into(), r);
+                if resp.clicked() {
+                    self.sheet_off = true;
+                    self.attach(&place, from);
+                }
+            }
+        });
+        ui.add_space(GAP);
+        let mut line = |ic: Ic, t: &str, m: Mode| {
+            if big_row(ui, ic, t).clicked() {
+                self.mode = m;
+                self.sheet_off = true;
+                self.focus = true;
+            }
+        };
+        if plan {
+            line(Ic::Plan, "Plan it first", Mode::Plan);
+        }
+        if web {
+            line(Ic::Globe, "Look it up on the web", Mode::Web);
+        }
+    }
+    fn where_sheet(&mut self, ui: &mut Ui) {
+        let all = self.projects.as_ref().and_then(|p| p["list"].as_array().cloned()).unwrap_or_default();
+        let mut hit: Option<Option<String>> = None;
+        if self.mode != Mode::Plan && self.can("chats") && choice(ui, Ic::Chat, "Just a chat", self.at.is_none()).clicked() {
+            hit = Some(None);
+        }
+        for p in &all {
+            if choice(ui, Ic::Folder, s(p, "name"), self.at.as_deref() == Some(s(p, "id"))).clicked() {
+                hit = Some(Some(s(p, "id").to_string()));
+            }
+        }
+        if self.can("chats") && choice(ui, Ic::Plus, "New project", false).clicked() {
+            self.field.clear();
+            self.open_sheet(Sheet::NewProject);
+            return;
+        }
+        if let Some(w) = hit {
+            self.set_where(w);
+            self.sheet_off = true;
+            self.focus = true;
+        }
+    }
+    fn chat_sheet(&mut self, ui: &mut Ui, sid: &str, title: &str) {
+        ui.add_space(HAIR);
+        rich::Text::new(title, strong(17.0), TEXT()).show(ui, title);
+        ui.add_space(TIGHT);
+        let row_of = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid).cloned().unwrap_or(json!({}));
+        let pid = row_of["project"].as_str().map(String::from).or_else(|| self.tx.as_ref().filter(|t| t.sid == sid).and_then(|t| t.project.clone()));
+        if let Some(pid) = pid.filter(|_| !matches!(self.screen, Screen::Project(_))) {
+            if choice(ui, Ic::Folder, &format!("Go to {}", self.project_name(&pid)), false).clicked() {
+                self.go(Screen::Project(pid));
+                return;
+            }
+        }
+        if !self.can("chats") {
+            return;
+        }
+        if self.can("ask") && choice(ui, Ic::Page, "What fills its memory", false).clicked() {
+            self.sheet_off = true;
+            return self.go(Screen::Set(format!("room:{}", sid), String::new()));
+        }
+        if self.can("subagents") && row_of["research"] != json!(true) {
+            let who = row_of["subagents"].as_str().map_or("Subagents".to_string(), |n| format!("Subagents: {}", short_model(n)));
+            if choice(ui, Ic::Chat, &who, false).clicked() {
+                return self.open_sheet(Sheet::Subagents(sid.into()));
+            }
+        }
+        if choice(ui, Ic::Pencil, "Rename", false).clicked() {
+            self.field = title.to_string();
+            return self.open_sheet(Sheet::Rename(sid.into()));
+        }
+        let away = row_of["archived"] == json!(true);
+        let pin = row_of["pinned"] == json!(true);
+        if self.can("settings") && !away && choice(ui, Ic::Pin, if pin { "Do not keep it at the top" } else { "Keep it at the top" }, false).clicked() {
+            self.act("gone@", "chat_pin", json!({"sid": sid, "on": !pin}));
+            self.sheet_off = true;
+        }
+        if choice(ui, Ic::Archive, if away { "Take it out of the archive" } else { "Archive" }, false).clicked() {
+            self.act(&format!("gone@{}", if away { "" } else { sid }), "chat_archive", json!({"sid": sid, "on": !away}));
+            self.sheet_off = true;
+        }
+        if choice(ui, Ic::Trash, "Delete", false).clicked() {
+            self.open_sheet(Sheet::Ask(format!("Delete \"{}\"? It cannot be brought back.", title), "chat_delete".into(), json!({"sid": sid}), format!("gone@{}", sid), String::new()));
+        }
+    }
+    /// a picture as large as the screen
+    fn photo(&mut self, ctx: &egui::Context, screen: Rect, t: f32, of: &str, id: &str) {
+        let small = match self.pic(of, id, pics::SMALL) {
+            Some(pics::Pic::Here(x)) => Some((x.id(), x.resolution_vec2())),
+            _ => None,
+        };
+        let (large, why) = match self.pic(of, id, pics::LARGE) {
+            Some(pics::Pic::Here(x)) => (Some((x.id(), x.resolution_vec2())), None),
+            Some(pics::Pic::None(e)) => (None, Some(e.clone())),
+            _ => (None, None),
+        };
+        // what can be saved is the file itself, not the picture the PC made of it
+        let (made, sid) = (of.starts_with("made:"), of.split_once(':').map_or("", |x| x.1));
+        let talk = self.tx.as_ref().filter(|t| t.sid == sid && self.saves.known);
+        let file = talk.and_then(|t| if made { t.made_file(id) } else { t.file(id) }).map(|f| (sid, f));
+        egui::Area::new(egui::Id::NULL.with("photo")).order(egui::Order::Foreground).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
+            let r = ui.allocate_rect(screen, Sense::click());
+            ui.set_opacity(t);
+            if let Some((tex, z)) = large.or(small) {
+                let room = screen.shrink2(vec2(8.0, if file.is_some() { 112.0 } else { 60.0 }));
+                let k = (room.width() / z.x).min(room.height() / z.y) * (0.94 + 0.06 * t);
+                let b = Rect::from_center_size(screen.center(), z * k);
+                egui::Image::new((tex, b.size())).corner_radius(SMALL).paint_at(ui, b);
+            }
+            let below = pos2(screen.center().x, screen.bottom() - if file.is_some() { 100.0 } else { 40.0 });
+            match why {
+                Some(e) => _ = ui.painter().text(below, egui::Align2::CENTER_CENTER, e, sans(14.0), MUTED()),
+                // (the sharp one is on its way)
+                None if large.is_none() && self.can("pics") => {
+                    ui.painter().circle_filled(below, 4.0, alpha(ACCENT(), chat::breath(ui)));
+                }
+                None => {}
+            }
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close the picture"));
+            if r.clicked() {
+                self.sheet_off = true;
+            }
+            if let Some((sid, f)) = &file {
+                self.photo_row(ui, pos2(screen.center().x, screen.bottom() - 58.0), sid, made, f);
+            }
+        });
+    }
+}
+
+/// a round button; while it cannot be pressed it is only a shape
+pub fn round(ui: &mut Ui, ic: Ic, d: f32, fill: Color32, col: Color32, on: bool, name: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(d, d), if on { Sense::click() } else { Sense::hover() });
+    let a = ui.ctx().animate_bool_with_time(egui::Id::NULL.with(("round", name)), on, 0.12);
+    let press = if resp.is_pointer_button_down_on() { 0.94 } else { 1.0 };
+    let f = over(BG3(), fill, a);
+    ui.painter().circle_filled(r.center(), d / 2.0 * press, if resp.hovered() && on { over(f, MUTED(), 0.12) } else { f });
+    icon(ui.painter(), ic, r.center(), 21.0, over(IDLE_DOT(), col, a));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
+    resp
+}
+/// a quiet word with an icon before and a small one behind it
+fn word(ui: &mut Ui, ic: Ic, t: &str, end: Ic) -> egui::Response {
+    let p = ui.painter().clone();
+    let l = rich::line(&p, t, strong(14.0), MUTED(), ui.available_width() - 70.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(l.size().x + 68.0, 34.0), Sense::click());
+    let on = resp.is_pointer_button_down_on() || resp.hovered();
+    if on {
+        p.rect_filled(r, half(r), BG2());
+    }
+    icon(&p, ic, pos2(r.left() + 24.0, r.center().y), 16.0, MUTED());
+    l.paint(&p, pos2(r.left() + 40.0, r.center().y - l.size().y / 2.0));
+    icon(&p, end, pos2(r.right() - 14.0, r.center().y + 0.5), 13.0, MUTED());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+    resp
+}
+/// a line of a sheet: an icon, a word, and a tick if it is the one
+pub fn choice(ui: &mut Ui, ic: Ic, t: &str, on: bool) -> egui::Response {
+    let (r, resp) = row(ui, 50.0, BG2());
+    let p = ui.painter();
+    icon(p, ic, pos2(r.left() + 12.0, r.center().y), 21.0, if on { ACCENT() } else { MUTED() });
+    let l = rich::line(p, t, sans(16.5), TEXT(), r.width() - 74.0);
+    l.paint(p, pos2(r.left() + 36.0, r.center().y - l.size().y / 2.0));
+    if on {
+        icon(p, Ic::Check, pos2(r.right() - 12.0, r.center().y), 21.0, ACCENT());
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t));
+    resp
+}
+fn big_row(ui: &mut Ui, ic: Ic, t: &str) -> egui::Response {
+    let (r, resp) = row(ui, 52.0, BG2());
+    let p = ui.painter();
+    icon(p, ic, pos2(r.left() + 14.0, r.center().y), 23.0, TEXT());
+    p.text(pos2(r.left() + 42.0, r.center().y), egui::Align2::LEFT_CENTER, t, strong(16.0), TEXT());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the words above the message box are buttons, and the box behind them takes no press of theirs
+    #[test]
+    fn the_words_above_the_box_can_be_pressed() {
+        let dir = std::env::temp_dir().join(format!("od-phone-words-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let _turn = crate::theme::turn();
+        crate::theme::setup(&ctx, true);
+        let mut app = PhoneApp::new(ctx.clone(), crate::platform::Platform::desktop(dir.clone()), None);
+        (app.screen, app.mode, app.at) = (Screen::Home, Mode::Plan, Some("p1".into()));
+        let frame = |app: &mut PhoneApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(412.0, 200.0))), events, ..Default::default() };
+            let _ = ctx.run_ui(raw, |ui| app.composer(ui));
+        };
+        let press = |app: &mut PhoneApp, at: egui::Pos2| {
+            let e = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for l in [vec![], vec![egui::Event::PointerMoved(at)], vec![e(true)], vec![e(false)], vec![]] {
+                frame(app, l);
+            }
+        };
+        press(&mut app, pos2(5.0, 199.0));
+        let place = app.spots.borrow()["where"];
+        press(&mut app, place.center());
+        assert!(matches!(app.sheet, Some(Sheet::Where)), "where a new chat goes can be chosen");
+        app.sheet = None;
+        press(&mut app, pos2(place.right() + 40.0, place.center().y));
+        assert!(app.mode == Mode::Say, "\"Plan it first\" goes away again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn models_stand_under_their_headings() {
+        let c = json!({"list": [{"id": "a", "group": "Claude"}, {"id": "b", "group": "Claude"}, {"id": "q", "group": "On this PC"}]});
+        let g = groups(&c);
+        assert_eq!(g.iter().map(|(n, l)| (n.as_str(), l.len())).collect::<Vec<_>>(), [("Claude", 2), ("On this PC", 1)]);
+    }
+}

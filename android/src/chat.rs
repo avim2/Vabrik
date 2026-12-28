@@ -1,0 +1,563 @@
+// A chat. What people say is in view; what the model did in between is one quiet line that opens; pictures are pictures,
+// a page has a button that opens it, and words come out evenly while they are written (flow.rs).
+use super::*;
+use crate::flow::settled;
+use crate::rich::{self, markdown, Text};
+use crate::steps::{self, Did};
+use crate::theme::*;
+use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2};
+
+/// how strongly something that lives is drawn now: it breathes
+pub fn breath(ui: &Ui) -> f32 {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    let t = ui.input(|i| i.time);
+    0.62 + 0.38 * (0.5 + 0.5 * (t * 3.4).sin()) as f32
+}
+/// a quiet line that says what goes on at this moment
+pub fn alive(ui: &mut Ui, t: &str) {
+    let b = breath(ui);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let p = ui.painter();
+    let l = rich::line(p, t, sans(15.0), over(BG(), ACCENT(), b), r.width());
+    l.paint(p, pos2(r.left(), r.center().y - l.size().y / 2.0));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t));
+}
+/// the shape of what is being fetched, if it takes long enough to be seen
+pub fn shimmer(ui: &mut Ui, since: f64, rows: usize, h: f32) {
+    let t = ui.input(|i| i.time) - since;
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    let a = ((t - 0.25) / 0.3).clamp(0.0, 1.0) as f32 * breath(ui);
+    for i in 0..rows {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let w = r.width() * [0.86, 0.62, 0.74][i % 3];
+        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0.0, 6.0), vec2(w, h - 12.0)), (h - 12.0) / 2.0, over(BG(), BG3(), a));
+    }
+}
+fn host(u: &str) -> &str {
+    let u = u.split_once("://").map_or(u, |(_, r)| r);
+    u.split(['/', '?', '#']).next().unwrap_or(u).trim_start_matches("www.")
+}
+
+/// asked and answered beside the work: behind a line of its own, so that it is no part of it
+fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str) {
+    let r = Frame::new().inner_margin(Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = TIGHT;
+        muted(ui, "You, on the side", 13.0);
+        Text::new(q, sans(16.0), TEXT()).show(ui, q);
+        if a.is_empty() {
+            alive(ui, "Answering beside the work");
+        } else if bad {
+            Text::new(a, sans(15.0), MUTED()).show(ui, a);
+        } else {
+            markdown(ui, a, TEXT());
+        }
+        let t = match then {
+            "in" => "It got your message at its next step.",
+            "later" => "Your message goes to it when this is done.",
+            "stop" => "This changes the work. Your message waits: press \"Stop and send\" if it should not finish first.",
+            _ => "",
+        };
+        if !t.is_empty() {
+            muted(ui, t, 13.0);
+        }
+    }).response.rect;
+    ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT2(), 0.6));
+}
+
+impl PhoneApp {
+    /// nothing is here yet: why
+    pub(super) fn loading(&mut self, ui: &mut Ui, tag: &str) {
+        ui.add_space(STEP);
+        if let Some(e) = self.errors.get(tag) {
+            muted(ui, e, 15.5);
+        } else if !matches!(self.conn, Conn::Up { .. }) {
+            self.told_off = matches!(self.conn, Conn::Down(_));
+            muted(ui, if self.told_off { format!("{} is not connected. Is it on, with Vabrik open?", self.pc_name()) } else { format!("Connecting to {}", self.pc_name()) }, 15.5);
+        } else {
+            shimmer(ui, self.turned, 5, 34.0);
+        }
+    }
+
+    pub(super) fn session_page(&mut self, ui: &mut Ui, sid: &str) {
+        let Some(mut t) = self.tx.take() else {
+            return self.loading(ui, &format!("transcript:{}", sid));
+        };
+        if t.sid != sid {
+            self.tx = Some(t);
+            return self.loading(ui, &format!("transcript:{}", sid));
+        }
+        self.talk(ui, sid, &mut t);
+        self.tx = Some(t);
+    }
+
+    fn talk(&mut self, ui: &mut Ui, sid: &str, t: &mut Talk) {
+        ui.spacing_mut().item_spacing.y = STEP;
+        let now = self.now();
+        if t.total as usize > t.items.len() && t.total > 120 {
+            ui.vertical_centered(|ui| muted(ui, "What was said before is on the PC", 13.5));
+        }
+        let n = t.items.len();
+        let mut i = 0;
+        // words that still come out hold back what follows them, so that nothing jumps
+        let mut flowing = false;
+        let mut busy_line = false;
+        // the answer whose copy button is still to come: it stands under the cards that belong to the answer
+        let mut whole: Option<String> = None;
+        while i < n && !flowing {
+            if matches!(t.items[i], Item::Step { .. }) {
+                let mut j = i;
+                while j < n && matches!(t.items[j], Item::Step { .. }) {
+                    j += 1;
+                }
+                let live = t.working && j == n && t.items[i..j].iter().any(|x| matches!(x, Item::Step { done: false, .. }));
+                let l: Vec<(Did, String)> = t.items[i..j].iter().filter_map(|x| if let Item::Step { did, out, .. } = x { Some((did.clone(), out.clone())) } else { None }).collect();
+                self.steps(ui, &format!("{}/{}", sid, i), &l, live);
+                busy_line = live;
+                i = j;
+                continue;
+            }
+            // is this the last thing the model said before it was done?
+            let last = !t.working && t.items[i + 1..].iter().all(|x| matches!(x, Item::Notice { .. } | Item::Stopped | Item::Source { .. } | Item::Page { .. } | Item::Made(_)));
+            let card_next = matches!(t.items.get(i + 1), Some(Item::Made(_) | Item::Page { .. }));
+            match &mut t.items[i] {
+                Item::User { text, files } => {
+                    if i > 0 {
+                        ui.add_space(GAP);
+                    }
+                    self.bubble(ui, sid, text, files, 1.0);
+                    ui.add_space(TIGHT);
+                }
+                Item::Text { text, flow, done } => {
+                    let shown = flow.show(text, now, !*done);
+                    flowing = flow.going();
+                    if flowing || !*done {
+                        markdown(ui, &settled(shown), TEXT());
+                    } else {
+                        markdown(ui, text.trim(), TEXT());
+                        if last {
+                            whole = Some(text.clone());
+                        }
+                    }
+                }
+                Item::Page { id, title, n, kind } => {
+                    let (id, title, n, kind) = (id.clone(), title.clone(), *n, kind.clone());
+                    self.page_card(ui, &format!("sid:{}", sid), &id, &title, n, &kind);
+                }
+                Item::Made(l) => {
+                    let (l, w) = (l.clone(), ui.available_width().min(560.0));
+                    for f in &l {
+                        if f.pic {
+                            self.made_pic(ui, sid, f);
+                        }
+                        self.file_card(ui, sid, true, f, w);
+                    }
+                }
+                Item::By(m) => {
+                    let m = m.clone();
+                    ui.vertical_centered(|ui| muted(ui, format!("{} goes on from here", short_model(&m)), 13.5));
+                }
+                Item::Notice { text, bad: true } => {
+                    Frame::new().fill(over(BG(), BAD(), 0.09)).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        Text::new(text, sans(15.0), over(BAD(), TEXT(), 0.55)).show(ui, text);
+                    });
+                }
+                Item::Notice { text, .. } => {
+                    Text::new(text, sans(13.5), MUTED()).show(ui, text);
+                }
+                Item::Aside { q, a, bad, then, .. } => {
+                    let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
+                    aside(ui, &q, &a, bad, &then);
+                }
+                Item::Stopped => {
+                    Text::new("You stopped this", sans(13.5), MUTED()).show(ui, "You stopped this");
+                }
+                Item::Source { .. } => {
+                    let l: Vec<(String, String, String)> = t.items[i..].iter().map_while(|x| if let Item::Source { title, url, words } = x { Some((title.clone(), url.clone(), words.clone())) } else { None }).collect();
+                    i += l.len();
+                    sources(ui, &l);
+                    continue;
+                }
+                Item::Step { .. } => {}
+            }
+            if let Some(text) = whole.take_if(|_| !card_next) {
+                self.under(ui, &text);
+            }
+            i += 1;
+        }
+        if flowing {
+            ui.ctx().request_repaint();
+        }
+        // on their way to the PC, or to a model that is not ready yet
+        if let Some((text, files)) = &t.sent {
+            self.bubble(ui, sid, text, files, 0.7);
+        }
+        if let Some(w) = &t.waiting {
+            self.bubble(ui, sid, &w.text, &w.files, 0.8);
+            if w.failed {
+                Text::new(&w.why, sans(15.0), BAD()).show(ui, &w.why);
+                if primary(ui, !self.busy.contains(&format!("send@sid:{}", sid)), "Send again").clicked() {
+                    let ids: Vec<&str> = w.files.iter().map(|f| f.id.as_str()).filter(|x| !x.is_empty()).collect();
+                    let mut a = json!({"sid": sid, "text": w.text});
+                    if !ids.is_empty() {
+                        a["files"] = json!(ids);
+                    }
+                    self.act(&format!("send@sid:{}", sid), "send", a);
+                }
+            } else {
+                alive(ui, &w.why);
+            }
+            busy_line = true;
+        }
+        // what this chat (or one of its helpers) waits for is answered here too
+        let subs: Vec<String> = self.sessions.values().flat_map(|v| v["list"].as_array().cloned().unwrap_or_default()).filter(|x| s(x, "id") == sid).flat_map(|x| x["subs"].as_array().cloned().unwrap_or_default()).map(|x| s(&x, "sid").to_string()).collect();
+        let cards: Vec<Value> = self.needs.iter().flat_map(|n| n["cards"].as_array().cloned().unwrap_or_default()).filter(|c| (s(c, "sid") == sid || subs.iter().any(|x| x == s(c, "sid"))) && !self.answered.contains(s(c, "reqId"))).collect();
+        for c in &cards {
+            self.card_view(ui, c);
+        }
+        if t.working && !flowing && !busy_line && cards.is_empty() && !matches!(t.items.last(), Some(Item::Text { done: false, .. })) {
+            alive(ui, "Working");
+        }
+    }
+
+    /// what the owner said: as wide as its words, its pictures above them
+    fn bubble(&mut self, ui: &mut Ui, sid: &str, text: &str, files: &[Att], strength: f32) {
+        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+            ui.set_opacity(strength);
+            ui.spacing_mut().item_spacing.y = GAP;
+            let most = ui.available_width() * 0.84;
+            if !files.is_empty() {
+                self.tiles(ui, sid, files, most);
+            }
+            if text.trim().is_empty() {
+                return;
+            }
+            let l = rich::block(ui.painter(), text.trim_end(), sans(16.0), TEXT(), most - 32.0);
+            let (r, resp) = ui.allocate_exact_size(l.size() + vec2(32.0, 22.0), Sense::click());
+            ui.painter().rect_filled(r, ONE_LINE, BG3());
+            l.paint(ui.painter(), r.min + vec2(16.0, 11.0));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+            if resp.long_touched() || resp.secondary_clicked() {
+                rich::copy(ui.ctx(), text);
+            }
+        });
+    }
+    /// the files of a message: one picture large, several side by side, anything else by name
+    fn tiles(&mut self, ui: &mut Ui, sid: &str, files: &[Att], most: f32) {
+        let of = format!("sid:{}", sid);
+        let (pics, rest): (Vec<&Att>, Vec<&Att>) = files.iter().partition(|f| f.pic && (self.can("pics") || self.pics.here(&of, &f.id, pics::SMALL)));
+        let one = pics.len() == 1;
+        let side = if one { most.min(260.0) } else { ((most - 8.0) / 2.0).min(150.0) };
+        for row in pics.chunks(2) {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), side), Layout::right_to_left(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for f in row.iter().rev() {
+                    let (tex, why) = match self.pic(&of, &f.id, pics::SMALL) {
+                        Some(pics::Pic::Here(t)) => (Some((t.id(), t.resolution_vec2())), None),
+                        Some(pics::Pic::None(e)) => (None, Some(e.clone())),
+                        _ => (None, None),
+                    };
+                    // (one picture keeps its own shape; as long as it is not here a square stands for it)
+                    let size = match tex.filter(|_| one) {
+                        Some((_, z)) => z * (side / z.x.max(1.0)).min(side / z.y.max(1.0)),
+                        None => Vec2::splat(side),
+                    };
+                    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Picture {}", f.name)));
+                    match tex {
+                        Some(t) => {
+                            files::cover(ui, r, t, 18.0);
+                            if f.kind != "picture" {
+                                // the first page of a PDF, a still of a video: say which
+                                let l = rich::line(ui.painter(), &f.name, strong(12.5), TEXT(), r.width() - 24.0);
+                                let b = Rect::from_min_size(pos2(r.left() + 6.0, r.bottom() - 30.0), vec2(l.size().x + 14.0, 24.0));
+                                ui.painter().rect_filled(b, half(b), egui::Color32::from_black_alpha(170));
+                                l.paint(ui.painter(), pos2(b.left() + 7.0, b.center().y - l.size().y / 2.0));
+                            }
+                        }
+                        None => {
+                            let a = if why.is_none() { breath(ui) } else { 1.0 };
+                            ui.painter().rect_filled(r, BOX, over(BG(), BG3(), a));
+                            icon(ui.painter(), Ic::Photo, r.center(), 28.0, MUTED());
+                        }
+                    }
+                    self.spots.borrow_mut().insert("picture".into(), r);
+                    if resp.clicked() {
+                        match why {
+                            Some(e) => self.toast(format!("{}: {}", f.name, e), false),
+                            None => self.open_sheet(Sheet::Photo(of.clone(), f.id.clone())),
+                        }
+                    }
+                }
+            });
+        }
+        for f in rest {
+            if self.saves.known && !f.id.is_empty() {
+                self.file_card(ui, sid, false, f, most);
+                continue;
+            }
+            let p = ui.painter().clone();
+            let l = rich::line(&p, &f.name, strong(14.0), TEXT(), most - 64.0);
+            let more = if f.bytes > 0 { files::size(f.bytes) } else { String::new() };
+            let h = if more.is_empty() { 42.0 } else { 54.0 };
+            let (r, _) = ui.allocate_exact_size(vec2(l.size().x.max(90.0) + 60.0, h), Sense::hover());
+            p.rect_filled(r, BOX, BG3());
+            icon(&p, if files::kind_of(&f.name) == "picture" { Ic::Photo } else { Ic::File }, pos2(r.left() + 25.0, r.center().y), 21.0, MUTED());
+            let y = if more.is_empty() { r.center().y - l.size().y / 2.0 } else { r.top() + 9.0 };
+            l.paint(&p, pos2(r.left() + 46.0, y));
+            if !more.is_empty() {
+                p.text(pos2(r.left() + 46.0, r.bottom() - 10.0), Align2::LEFT_BOTTOM, more, sans(12.5), MUTED());
+            }
+        }
+    }
+
+    /// a stretch of work as one line; pressed, all of it
+    fn steps(&mut self, ui: &mut Ui, key: &str, l: &[(Did, String)], live: bool) {
+        let dids: Vec<Did> = l.iter().map(|(d, _)| d.clone()).collect();
+        let on = self.open.contains(key);
+        let turn = ui.ctx().animate_bool_with_time(egui::Id::NULL.with(key), on, 0.14);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+        let p = ui.painter().clone();
+        let a = if live { breath(ui) } else { 1.0 };
+        let col = over(BG(), if resp.is_pointer_button_down_on() || resp.hovered() { TEXT() } else if live { ACCENT() } else { MUTED() }, a);
+        let c = pos2(r.left() + 7.0, r.center().y);
+        let d = |x: f32, y: f32| c + rot(vec2(x, y), turn * std::f32::consts::FRAC_PI_2);
+        p.line(vec![d(-2.5, -5.0), d(2.5, 0.0), d(-2.5, 5.0)], Stroke::new(1.6, col));
+        // (as much as has room, in whole words)
+        let t = (1..=3).rev().map(|n| steps::say_up_to(&dids, live, n)).find(|t| galley(&p, t, sans(15.0), col, f32::INFINITY).size().x <= r.width() - 26.0).unwrap_or_else(|| steps::say_up_to(&dids, live, 1));
+        let line = rich::line(&p, &t, sans(15.0), col, r.width() - 26.0);
+        line.paint(&p, pos2(r.left() + 22.0, r.center().y - line.size().y / 2.0));
+        let bad = dids.iter().filter(|d| d.failed).count();
+        if bad > 0 && !live {
+            let g = galley(&p, &format!("{} did not work", if bad == 1 { "one".to_string() } else { bad.to_string() }), sans(14.0), over(BG(), WARN(), 0.85), 140.0);
+            let x = r.left() + 34.0 + line.size().x;
+            if x + g.size().x < r.right() {
+                p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, WARN());
+            }
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &t));
+        self.spots.borrow_mut().insert("steps".into(), r);
+        if resp.clicked() {
+            if on { self.open.remove(key) } else { self.open.insert(key.to_string()) };
+        }
+        if turn == 0.0 {
+            return;
+        }
+        ui.scope(|ui| {
+            ui.set_opacity(turn);
+            ui.spacing_mut().item_spacing.y = TIGHT;
+            ui.horizontal_top(|ui| {
+                ui.add_space(WIDE);
+                ui.vertical(|ui| {
+                    let top = ui.cursor().top();
+                    for (i, (d, out)) in l.iter().enumerate() {
+                        self.step(ui, &format!("{}/{}", key, i), d, out);
+                    }
+                    let x = ui.min_rect().left() - 15.0;
+                    ui.painter().line_segment([pos2(x, top), pos2(x, ui.min_rect().bottom())], Stroke::new(1.5, LINE()));
+                });
+            });
+        });
+    }
+    fn step(&mut self, ui: &mut Ui, key: &str, d: &Did, out: &str) {
+        if d.tool.is_empty() {
+            rich::thought(ui, out);
+            ui.add_space(TIGHT);
+            return;
+        }
+        let w = ui.available_width();
+        let g = rich::block(ui.painter(), &steps::one(d), sans(14.5), if d.failed { WARN() } else { PRE_TEXT() }, w);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 10.0), Sense::click());
+        g.paint(ui.painter(), r.min + vec2(0.0, 5.0));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, steps::one(d)));
+        if resp.clicked() && !out.trim().is_empty() {
+            if self.open.contains(key) { self.open.remove(key) } else { self.open.insert(key.to_string()) };
+        }
+        if self.open.contains(key) {
+            let l: Vec<&str> = out.lines().take(80).collect();
+            rich::code_block(ui, "What came back", &l.join("\n"));
+        }
+    }
+    /// under the last answer
+    fn under(&mut self, ui: &mut Ui, text: &str) {
+        // (its icon stands where the text begins)
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+        let on = resp.is_pointer_button_down_on() || resp.hovered();
+        icon(ui.painter(), Ic::Copy, pos2(r.left() + 9.0, r.center().y), 18.0, if on { TEXT() } else { MUTED() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy this answer"));
+        if resp.clicked() {
+            rich::copy(ui.ctx(), text);
+        }
+        if self.can_read() {
+            let r = r.translate(vec2(38.0, 0.0));
+            let b = ui.interact(r, ui.scope_id().with(("read", text.len())), Sense::click());
+            let on = b.is_pointer_button_down_on() || b.hovered();
+            icon(ui.painter(), Ic::Sound, r.center(), 19.0, if on { TEXT() } else { MUTED() });
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Read this answer aloud"));
+            self.spots.borrow_mut().insert("read".into(), b.rect);
+            if b.clicked() {
+                self.read_out(text);
+            }
+        }
+    }
+    /// a page a model made, with the button that opens it
+    pub(super) fn page_card(&mut self, ui: &mut Ui, whose: &str, id: &str, title: &str, n: u64, kind: &str) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::click());
+        let p = ui.painter().clone();
+        p.rect_filled(r, BOX, if resp.is_pointer_button_down_on() { BG3() } else { BG2() });
+        let b = Rect::from_min_size(r.min + vec2(12.0, 12.0), Vec2::splat(50.0));
+        p.rect_filled(b, SMALL, over(BG2(), ACCENT(), 0.16));
+        icon(&p, if kind == "html" || kind == "svg" { Ic::Page } else { Ic::File }, b.center(), 25.0, ACCENT());
+        let key = format!("{}|{}|{}", whose, id, n);
+        let coming = self.read.get(&key).is_some_and(|(whole, _)| !whole);
+        let t = galley(&p, if coming { "Opening" } else { "Open" }, strong(15.0), TEXT(), 90.0);
+        let o = Rect::from_min_size(pos2(r.right() - STEP - t.size().x - 36.0, r.center().y - 20.0), vec2(t.size().x + 36.0, 40.0));
+        p.rect_filled(o, half(o), if resp.is_pointer_button_down_on() { LINE() } else { BG3() });
+        p.galley(o.center() - t.size() / 2.0, t, if coming { MUTED() } else { TEXT() });
+        let w = o.left() - b.right() - 24.0;
+        let l = rich::line(&p, title, strong(16.0), TEXT(), w);
+        l.paint(&p, pos2(b.right() + 12.0, r.center().y - 2.0 - l.size().y));
+        let l = rich::line(&p, "Page", sans(13.5), MUTED(), w);
+        l.paint(&p, pos2(b.right() + 12.0, r.center().y + 2.0));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the page {}", title)));
+        self.spots.borrow_mut().insert("open page".into(), o);
+        if resp.clicked() && !coming {
+            self.open_page(whose, id, n, title);
+        }
+    }
+
+    // ---------------------------------------------------------------- opening a page
+    /// `whose`: "sid:<chat>" or "pid:<project>"; `n`: which version, 0 = the newest
+    pub(super) fn open_page(&mut self, whose: &str, id: &str, n: u64, title: &str) {
+        let key = format!("{}|{}|{}", whose, id, n);
+        if n > 0 && self.read.get(&key).is_some_and(|(whole, _)| *whole) {
+            return self.show_page(&key);
+        }
+        if self.read.len() >= 6 {
+            let here = if let Screen::Read(k) = &self.screen { k.clone() } else { String::new() };
+            self.read.retain(|k, _| *k == here);
+        }
+        self.read.insert(key.clone(), (false, Coming { text: String::new(), title: title.into(), html: false }));
+        self.page_ask(&key, 0);
+    }
+    fn page_ask(&self, key: &str, at: usize) {
+        let l: Vec<&str> = key.splitn(3, '|').collect();
+        let [whose, id, n] = l[..] else { return };
+        let mut a = files::target(whose);
+        a["id"] = json!(id);
+        a["n"] = json!(n.parse::<u64>().unwrap_or(0));
+        a["at"] = json!(at);
+        self.net.call(&format!("page:{}", key), "page", a);
+    }
+    pub(super) fn on_page(&mut self, key: &str, r: Result<Value, String>) {
+        let Some((whole, c)) = self.read.get_mut(key) else { return };
+        if *whole {
+            return;
+        }
+        let fail = |me: &mut PhoneApp, e: String| {
+            me.read.remove(key);
+            me.toast(e, false);
+        };
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => return fail(self, e),
+        };
+        if !s(&v, "title").is_empty() {
+            c.title = s(&v, "title").into();
+        }
+        c.html = s(&v, "kind") == "html";
+        if !c.html {
+            c.text = s(&v, "text").into();
+            if v["more"] == json!(true) {
+                c.text.push_str("\n\n(The rest of this page is on the PC.)");
+            }
+            *whole = true;
+            return self.show_page(key);
+        }
+        let (at, of) = (v["at"].as_u64().unwrap_or(0) as usize, v["of"].as_u64().unwrap_or(0) as usize);
+        let piece = s(&v, "text");
+        if at != c.text.len() || piece.is_empty() || c.text.len() + piece.len() > of || of > 64_000_000 {
+            return fail(self, "The page did not get here whole. Open it once more.".into());
+        }
+        c.text.push_str(piece);
+        if c.text.len() < of {
+            let n = c.text.len();
+            return self.page_ask(key, n);
+        }
+        if sum(&c.text) != s(&v, "sum") {
+            return fail(self, "The page did not get here whole. Open it once more.".into());
+        }
+        *whole = true;
+        self.show_page(key);
+    }
+    fn show_page(&mut self, key: &str) {
+        let Some((_, c)) = self.read.get(key) else { return };
+        if !c.html {
+            return self.go(Screen::Read(key.into()));
+        }
+        // its own window, shut off from the internet (platform.rs)
+        if let Err(e) = self.plat.open_page(&c.title, &c.text) {
+            self.toast(e, false);
+        }
+        // (the newest version may be another one the next time)
+        if key.ends_with("|0") {
+            self.read.remove(key);
+        }
+        // a page that was opened is not new any more
+        self.net.call("projects", "projects", json!({}));
+        if matches!(self.screen, Screen::Pages(_)) {
+            self.load();
+        }
+    }
+    pub(super) fn read_page(&mut self, ui: &mut Ui, key: &str) {
+        match self.read.get(key) {
+            Some((true, c)) => markdown(ui, &c.text, TEXT()),
+            _ => self.loading(ui, &format!("page:{}", key)),
+        }
+    }
+}
+
+fn rot(v: Vec2, a: f32) -> Vec2 {
+    vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos())
+}
+/// the first 16 letters of a text's sha256, as the PC writes it
+fn sum(t: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(t.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect()
+}
+/// where an answer from the web has its facts
+fn sources(ui: &mut Ui, l: &[(String, String, String)]) {
+    ui.add_space(TIGHT);
+    heading(ui, "Sources");
+    for (i, (title, url, words)) in l.iter().enumerate() {
+        let w = ui.available_width();
+        let p = ui.painter().clone();
+        let q = (!words.is_empty()).then(|| rich::block(&p, &one_line(words, 180), sans(14.0), MUTED(), w - 32.0));
+        let h = 54.0 + q.as_ref().map_or(0.0, |q| q.size().y + 4.0);
+        let (r, resp) = row(ui, h, BG2());
+        let g = rich::line(&p, &format!("{}. {}", i + 1, if title.is_empty() { host(url) } else { title }), strong(15.0), ACCENT(), w - 32.0);
+        g.paint(&p, r.min + vec2(16.0, 9.0));
+        rich::line(&p, host(url), sans(13.0), MUTED(), w - 32.0).paint(&p, r.min + vec2(16.0, 29.0));
+        if let Some(q) = q {
+            q.paint(&p, r.min + vec2(16.0, 49.0));
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, title));
+        if resp.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sums_and_hosts() {
+        // (sha256 of "abc", as every book on it has it)
+        assert_eq!(sum("abc"), "ba7816bf8f01cfea");
+        assert_eq!(host("https://www.example.com/a/b?c"), "example.com");
+        assert_eq!((level("xhigh").as_str(), level("low").as_str(), short_model("Claude Opus 5.6")), ("Extra", "Low", "Opus 5.6"));
+    }
+}

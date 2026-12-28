@@ -1,0 +1,23 @@
+/* .fake { } */
+@import url("x;y{.css");
+:root { /* @@ rule :root +3 */
+  --main-color: #fff; /* @@ variable --main-color +0 */
+  --shadow: 0 0 3px rgba(0, 0, 0, .5); /* @@ variable --shadow +0 */
+}
+.card > a:hover, /* @@ rule .card > a:hover, #main +3 */
+#main {
+  background: url(data:image/png;base64,iVBOR//w0KGgo=);
+}
+@media (max-width: 600px) { /* @@ at-rule @media (max-width: 600px) +2 */
+  .card::before { content: "}"; } /* @@ rule .card::before +0 */
+}
+@keyframes spin { from { top: 0 } to { top: 1px } } /* @@ animation spin +0 */
+$gap: 4px; /* @@ variable $gap +0 */
+@mixin round($r) { border-radius: $r; } /* @@ mixin round +0 */
+.menu { /* @@ rule .menu +5 */
+  // .fake2 { }
+  &:hover { color: red; } /* @@ rule &:hover +0 */
+  .item-#{$n} { top: 0; } /* @@ rule .item-#{$n} +0 */
+  @include round(3px);
+}
+@font-face { font-family: "X"; } /* @@ at-rule @font-face +0 */

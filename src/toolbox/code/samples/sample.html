@@ -1,0 +1,12 @@
+<!doctype html>
+<style>
+.a { color: red } /* @@ rule .a +0 */
+</style>
+<p>function fake() {}</p>
+<script type="application/json">{"function fake() {}": 1}</script>
+<script lang="ts">
+function real(a: number) { // @@ function real +2
+  return a
+}
+const x = 1 // @@ const x +0
+</script>

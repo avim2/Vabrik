@@ -1,0 +1,55 @@
+Made-up pages for check_page. After === the name, then what must be found at 1280 and at 390 wide ("kind place", several with ";", "-" for nothing at all).
+=== clean page | - | -
+<header style="display:flex;gap:16px;padding:16px;position:sticky;top:0;background:#fff"><b>Garden club</b><nav><a href="#plan" style="padding:8px;display:inline-block">Plan</a></nav></header>
+<main style="max-width:700px;margin:auto;padding:16px"><h1 id="plan">The plan for spring</h1><p>We meet on Tuesday. Read <a href="#plan">the plan</a> first, then come.</p>
+<label>Your name <input name="n"></label> <label><input type="checkbox"> I bring seeds</label> <button style="min-height:32px">Send it</button>
+<table><tr><th>Day</th><th>Work</th></tr><tr><td>Monday</td><td>Dig</td></tr></table></main>
+=== clean dark cards | - | -
+<style>body{background:#101418;color:#e8e8e8;font:16px sans-serif;margin:0}.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;padding:16px}.c{background:#1d242b;border-radius:12px;padding:16px;overflow:hidden}.b{display:inline-block;background:#2b6cb0;color:#fff;padding:2px 8px;border-radius:9px;font-size:12px}</style>
+<div class="g"><div class="c"><span class="b">new</span><h2>One</h2><p>Some words that are long enough to need more than one line in a card.</p></div><div class="c"><h2>Two</h2><p>More words.</p></div><div class="c"><h2>Three</h2><p>Even more words.</p></div></div>
+=== clean things that hide on purpose | - | -
+<style>.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}.shut{height:0;overflow:hidden}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:120px}.roll{display:flex;overflow-x:auto;gap:8px}.roll div{flex:0 0 300px}.menu{position:absolute;left:-9999px}</style>
+<a class="menu" href="#m" id="m">Skip to the text</a><span class="sr">Only for those who listen</span><h1>Pictures of the year</h1><div class="shut"><p>The answer that opens with a press</p></div><p class="one">A very long name of a file that ends in dots.txt</p><div class="roll"><div>First slide</div><div>Second slide</div><div>Third slide</div><div>Fourth slide</div><div>Fifth slide</div></div><details><summary>More</summary><p>Hidden till opened</p></details>
+=== clean picture under letters | - | -
+<div style="background:linear-gradient(90deg,#123,#345);color:#fff;padding:40px"><h1>Words on a gradient</h1></div><svg width="200" height="60" role="img" aria-label="chart"><rect width="200" height="60" fill="#eee"/><text x="10" y="30">12 %</text></svg>
+=== clean list that scrolls, and panes of which one is shown | - | -
+<style>.l{height:90px;overflow:auto;background:#fff}.l div{height:34px;display:flex;justify-content:space-between}.l b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:90px}.f{background:#ddd;padding:12px;position:relative}.s{position:relative;height:120px}.s div{position:absolute;inset:0;background:#fff}</style>
+<h1>Chats</h1><div class="l"><div><b>A long name of a chat about the sky</b><i>1 h</i></div><div><b>Second</b><i>2 h</i></div><div><b>Third</b><i>3 h</i></div><div><b>Fourth</b><i>4 h</i></div><div><b>Fifth</b><i>5 h</i></div></div><div class="f">Write here</div><div class="s"><div><p>The first pane</p></div><div><p>The second pane</p></div></div>
+=== clean header that stays, long page | - | -
+<header style="position:fixed;top:0;left:0;right:0;background:#134;color:#fff;padding:16px;z-index:9">Always on top</header><main style="padding-top:70px"><h1>One</h1><p style="height:900px">Text at the top</p><h2>Two</h2><p style="height:900px">Text further down</p><h2>Three</h2><p>The end</p></main>
+=== clean closed menu at the side, and addresses with odd signs | - | -
+<style>body{overflow-x:hidden}.m{position:fixed;top:0;right:0;width:260px;height:100%;background:#fff;transform:translateX(100%)}.p{position:absolute;left:100%;top:0;width:200px}</style><h1>Sale</h1><p id="50%-off">Half price today. See <a href="#50%-off">what is left</a> or <a href="#50%25-off">the same</a>.</p><nav class="m"><p>Home and garden</p><a href="#50%-off" style="display:block;padding:12px">Offers</a></nav><div class="p"><p>A pane for later</p></div>
+=== clean fixed menu outside, on a page that may scroll | - | -
+<h1>Sale</h1><p>Half price today.</p><nav style="position:fixed;top:0;left:100%;width:260px;background:#fff"><p>Home and garden</p></nav>
+=== a pane outside that makes the page wider | wide div#w | wide div#w
+<h1>Sale</h1><p>Half price today.</p><div id="w" style="position:absolute;left:100%;top:0;width:200px;height:60px;background:#eee"></div>
+=== a button cut off | cut button#save | cut button#save
+<div style="width:200px;overflow:hidden;white-space:nowrap"><button id="save" style="margin-left:120px;width:160px;height:32px">Save the changes</button></div>
+=== a title cut off at the bottom | cut h2#t | cut h2#t
+<div style="height:30px;overflow:hidden"><h2 id="t" style="margin:0;font:32px/40px sans-serif;padding-top:12px">Summary of the year</h2></div>
+=== wider than a phone | - | wide div#box
+<h1>Prices</h1><div id="box" style="width:700px;background:#eee">A box that keeps its width</div>
+=== a table too wide for a phone | - | wide td
+<h1>Hours</h1><table style="white-space:nowrap"><tr><td>Monday from nine to five</td><td>Tuesday from nine to five</td><td>Wednesday</td></tr></table>
+=== the end is hidden, not to be scrolled to | - | outside p#far
+<style>body{overflow-x:hidden}</style><h1>Hello</h1><p id="far" style="margin-left:300px;width:300px">Words that go on past the edge of a phone</p>
+=== out at the left | left p#l | left p#l
+<h1>Hello</h1><p id="l" style="position:relative;left:-60px">These words begin outside</p>
+=== letters over letters | over h1#a | over h1#a
+<h1 id="a" style="margin:0">A large title</h1><p id="b" style="margin:-34px 0 0;font-size:24px">Words that slid up under it</p>
+=== covered by a bar | under div#bar | under div#bar
+<div style="position:relative;height:80px"><p id="p" style="padding:20px;margin:0">Read this before you go on</p><div id="bar" style="position:absolute;inset:0;background:#246"></div></div>
+=== too pale | pale p#p | pale p#p
+<h1>Hello</h1><p id="p" style="color:#b5b5b5">Grey words on white that nobody can read</p>
+=== pale through a layer that lets light through | pale p#p | pale p#p
+<div style="background:#222;padding:20px"><div style="background:rgba(255,255,255,.1);padding:10px"><p id="p" style="color:#666">Dark on dark</p></div></div>
+=== too small to press | small button#x | small button#x
+<h1>Hello</h1><p>Close it here.</p><button id="x" style="width:14px;height:14px;padding:0;font-size:10px;border:0" aria-label="Close">x</button>
+=== a picture that is not there | picture img#i | picture img#i
+<h1>Hello</h1><img id="i" src="none.png" alt="a cat" width="100" height="80">
+=== a picture out of shape and without words | bent img#i;alt img#i | bent img#i;alt img#i
+<h1>Hello</h1><img id="i" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect width='100' height='100' fill='red'/%3E%3C/svg%3E" width="300" height="60">
+=== a field and a button without a name | field input#f;mute button#g | field input#f;mute button#g
+<h1>Hello</h1><input id="f" placeholder="Your mail"> <button id="g" style="width:32px;height:32px"><svg width="16" height="16"><circle cx="8" cy="8" r="7"/></svg></button>
+=== a link that leads nowhere | nowhere a#n | nowhere a#n
+<h1>Hello</h1><p>See <a id="n" href="#prices">the prices</a> below.</p>

@@ -1,0 +1,41 @@
+{
+  "format": "vabrik-playbook",
+  "version": 1,
+  "name": "Mixed cloud (Claude architect, Gemini designer, local coder)",
+  "description": "Claude Opus at the helm, Gemini Neon designs the approach (read only), a local Qwen writes the code and Glimmer reviews it.",
+  "architect": {"provider": "claude", "id": "claude-opus-5-6", "thinking": "high"},
+  "dispatcher": null,
+  "boundary": {"mode": "cloud-ok", "providers": ["claude", "gemini"]},
+  "roster": [
+    {"name": "designer", "model": {"provider": "gemini", "id": "gemini-4-neon-high"}, "maxCopies": 1, "permission": "read", "thinking": "high",
+     "job": "designs the approach, interfaces and data shapes for a change; writes no code"},
+    {"name": "coder", "model": {"provider": "local", "id": "ista-131k", "match": ["ista", "qwen"]}, "maxCopies": 1, "permission": "write", "thinking": "high",
+     "job": "implements the design in its own worktree; runs run_tests before it reports"},
+    {"name": "judge", "model": {"provider": "local", "id": "glimmer15-131k", "match": ["glimmer"]}, "maxCopies": 1, "permission": "read", "thinking": "high",
+     "job": "reviews the coder's diff against the design and the tests; ends with VERDICT: APPROVE or VERDICT: REJECT"}
+  ],
+  "contracts": {
+    "designer": {"done": "The design names every file and interface it touches and the order to build them in.",
+                 "parts": ["Design", "Files touched", "Risks", "Open questions"]},
+    "coder": {"done": "It builds in the real build (the project's own build command, not a stand-alone compile of one file).\nEvery new file is listed in the build.\nNo code is commented out (and no test disabled) to make tests pass.\nEvery place the task names is wired in, not only shown.",
+              "parts": ["Files changed", "Tests run", "What I did NOT do", "Open questions"]},
+    "judge": {"done": "The verdict names the lines it is based on; every REJECT says what would make it an APPROVE.",
+              "parts": ["Checked", "Problems", "Verdict reasons"]}
+  },
+  "rules": [
+    {"role": "*", "kind": "edit-own-worktree", "default": true},
+    {"role": "*", "kind": "test-command", "default": true}
+  ],
+  "policies": {},
+  "tests": null,
+  "holdoutCmd": "python {checks_file}",
+  "queueMode": "click",
+  "notesRefs": ["claude/claude-opus-5-6", "gemini/gemini-4-neon-high", "local/ista-131k", "local/glimmer15-131k"],
+  "flow": [
+    "ask designer for the approach before any code; log the chosen design with decision_log.",
+    "coder implements one board task at a time in its own worktree and runs run_tests.",
+    "judge reviews each diff against the design and ends with a VERDICT line.",
+    "Sign off after a passing test run; the owner presses Apply."
+  ],
+  "notes": "Starter playbook shipped with Vabrik. Needs Claude (claude-signin.cmd) and Gemini (agy login) signed in. On a folder under a local-only root the cloud roles are left out and the architect falls back to a local model."
+}

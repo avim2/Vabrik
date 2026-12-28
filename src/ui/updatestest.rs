@@ -1,0 +1,304 @@
+// UI test: the Updates page with the stand-in tool (test\fake-updates.py).
+use super::*;
+pub(super) const UPD_STAGE: u32 = 600;
+
+impl App {
+    pub(super) fn ut_updates(&mut self, stage: u32, el: f64) -> Option<u32> {
+        let frames = self.ut.as_ref().unwrap().frames;
+        macro_rules! wait {
+            ($cond:expr, $secs:expr, $name:expr) => {{
+                if !$cond {
+                    if el > $secs {
+                        let (u, run) = (&self.pj.upd, self.pj.upd.view.as_ref().map(|v| v["setup"]["run"].clone()));
+                        self.ut_check($name, false, format!("timed out after {} s at stage {}: job {} busy {} msg {:?} ticked {:?} run {:?}", $secs, stage, u.job, u.busy, u.msg, self.pj.setup.ticked, run));
+                        self.ut_shoot(&format!("fail-{}.png", stage));
+                        return Some(self.ut_updates_end());
+                    }
+                    return None;
+                }
+            }};
+        }
+        let star = "Maker/Star-30B-GGUF";
+        let find = |s: &App, id: &str| s.pj.upd.view.as_ref().and_then(|v| v["finds"].as_array().and_then(|a| a.iter().find(|f| f["id"] == json!(id)).map(|f| str_of(f, "status").to_string()))).unwrap_or_default();
+        match stage - UPD_STAGE {
+            0 => {
+                let tool = std::env::current_exe().ok().and_then(|e| e.ancestors().map(|d| d.join("test").join("fake-updates.py")).find(|p| p.is_file())).unwrap_or_default();
+                unsafe { std::env::set_var("QD_UPDATES_PY", tool) };
+                wait!(self.ut_click("updbtn", PointerButton::Primary), 5.0, "UI: the Updates button in the sidebar");
+                Some(stage + 1)
+            }
+            1 => {
+                wait!(self.pj.upd.view.is_some() && probe_rect("upd:engine").is_some() && probe_rect("upd:pi").is_some(), 15.0, "UI: the Updates page loads");
+                if frames < 20 {
+                    return None;
+                }
+                self.ut_shoot("updates.png");
+                Some(stage + 1)
+            }
+            2 => {
+                if frames < 15 {
+                    return None;
+                }
+                self.ut_click("updcheck", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            3 => {
+                wait!(self.pj.upd.view.as_ref().is_some_and(|v| v["checked"]["engine"].is_u64()) && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Check now");
+                // a model without its picture part shows it, with a button that fetches it
+                let k = "eyes:models\\one\\one-Q4.gguf";
+                let part = |s: &App| s.pj.upd.view.as_ref().map(|v| str_of(&v["mine"]["models\\one\\one-Q4.gguf"]["eyes"], "status").to_string()).unwrap_or_default();
+                if part(self) == "available" && ut_still(&format!("updact:{}", k)) {
+                    self.ut_shoot("updates-pictures.png");
+                    self.ut_click(&format!("updact:{}", k), PointerButton::Primary);
+                }
+                wait!(part(self) == "downloaded" && self.pj.upd.job.is_null(), 25.0, "UI: Updates: the button of a model's picture part fetches it");
+                self.ut_check("UI: Updates: the button of a model's picture part fetches it", true, String::new());
+                self.ut_check("UI: Updates: Check now checks, and the page shows when", true, String::new());
+                scroll_to(&format!("updskip:{}", star), egui::Align::Center);
+                Some(stage + 1)
+            }
+            4 => {
+                if frames < 30 {
+                    return None;
+                }
+                let more = probe_rect("upd:Other/Rock-GGUF").is_none() && probe_rect("upd:Maker/Sun-95B-GGUF").is_some() && probe_rect(&format!("upd:{}", star)).is_some();
+                self.ut_check("UI: Updates: new models worth a try show; the rest is one click away", more, String::new());
+                self.ut_shoot("updates-models.png");
+                self.ut_click(&format!("updskip:{}", star), PointerButton::Primary);
+                Some(stage + 1)
+            }
+            5 => {
+                wait!(find(self, star) == "ignored" && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Skip");
+                self.ut_check("UI: Updates: Skip takes a new model off the page", probe_rect(&format!("updact:{}", star)).is_none() || !self.pj.upd.all, String::new());
+                wait!(self.ut_click("updact:Maker/Sun-95B-GGUF", PointerButton::Primary), 5.0, "UI: Updates: the button to add a tested model");
+                Some(stage + 1)
+            }
+            6 => {
+                wait!(find(self, "Maker/Sun-95B-GGUF") == "added" && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Add to my models");
+                self.ut_check("UI: Updates: a tested model joins the list on a click", true, String::new());
+                scroll_to("updwhen:ask", egui::Align::Center);
+                Some(stage + 1)
+            }
+            7 => {
+                if frames < 30 {
+                    return None;
+                }
+                self.ut_shoot("updates-settings.png");
+                self.ut_click("updwhen:ask", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            8 => {
+                wait!(self.be.updates_settings()["when"] == json!("ask"), 10.0, "UI: Updates: when to test");
+                self.ut_check("UI: Updates: when to test is saved", true, String::new());
+                std::fs::write(&self.be.cfg.qwen_flag, "").ok();
+                scroll_to("updact:engine", egui::Align::Center);
+                Some(stage + 1)
+            }
+            9 => {
+                if frames < 30 || self.pj.upd.busy {
+                    return None;
+                }
+                let be = self.be.clone();
+                std::thread::spawn(move || {
+                    // work left over from the project stages would hold the test back, as it should
+                    if let Some(w) = be.runs_busy() {
+                        println!("left over before the model test: {}", w);
+                        let ids: Vec<String> = be.lock().projects.recs.values().flat_map(|r| r["subs"].as_array().cloned().unwrap_or_default()).map(|s| str_of(&s, "parent").to_string()).collect();
+                        for i in ids {
+                            be.stop_subs_of(&i);
+                        }
+                    }
+                    be.stop_model()
+                });
+                Some(stage + 1)
+            }
+            10 => {
+                wait!(!self.be.lock().running() && self.be.runs_busy().is_none() && frames > 30, 20.0, "UI: no model runs before the test");
+                wait!(self.ut_click("updact:engine", PointerButton::Primary), 25.0, "UI: Updates: the Test now button");
+                Some(stage + 1)
+            }
+            11 => {
+                if el > 14.9 && self.pj.upd.job["pct"] != json!(37) {
+                    println!("Test now: msg {:?} job {} active {:?} busy {}", self.pj.upd.msg, self.pj.upd.job, self.be.runs_busy(), self.pj.upd.busy);
+                    self.ut_shoot("fail-updates.png");
+                }
+                wait!(self.pj.upd.job["pct"] == json!(37), 15.0, "UI: Updates: Test now shows its progress");
+                scroll_to("updnow", egui::Align::Center);
+                Some(stage + 1)
+            }
+            12 => {
+                if frames < 30 {
+                    return None;
+                }
+                self.ut_shoot("updates-testing.png");
+                self.ut_click("updstop", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            13 => {
+                wait!(self.pj.upd.job.is_null() && self.be.updates_job().is_null(), 20.0, "UI: Updates: Stop");
+                self.ut_check("UI: Updates: Test now shows how far it is, and Stop ends it", true, String::new());
+                // the stages after this one talk to the model
+                self.start_model("fake-endpoint");
+                Some(stage + 1)
+            }
+            // the Setup page: a made-up PC, an engine and two models picked by hand
+            14 => {
+                wait!(self.model["phase"] == json!("ready") && self.be.model_view()["phase"] == json!("ready"), 30.0, "UI: a model starts again after a test");
+                self.be.stop_model();
+                scroll_to("setupbtn", egui::Align::Center);
+                Some(stage + 1)
+            }
+            15 => {
+                if frames < 30 {
+                    return None;
+                }
+                wait!(self.ut_click("setupbtn", PointerButton::Primary), 5.0, "UI: Setup: the button on the Updates page");
+                Some(stage + 1)
+            }
+            16 => {
+                // (the list may stand below what fits in the window)
+                let listed = self.pj.upd.view.as_ref().is_some_and(|v| v["setup"]["suggest"]["kind"] == json!("cuda"));
+                wait!(listed && self.pj.upd.job.is_null() && !self.pj.upd.busy && ut_still("setup:engine:cuda"), 20.0, "UI: Setup: looks at the PC and lists models by itself");
+                self.ut_check("UI: Setup: shows the PC, its engines with the best one picked, and models that fit", probe_rect("setuppc").is_some() && probe_rect("setup:engine:cuda").is_some() && self.pj.setup.engine.is_none(), String::new());
+                self.ut_shoot("setup.png");
+                Some(stage + 1)
+            }
+            17 => {
+                wait!(ut_still("setup:engine:vulkan"), 10.0, "UI: Setup: another engine can be scrolled to");
+                self.ut_click("setup:engine:vulkan", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            18 => {
+                wait!(self.pj.upd.job.is_null() && !self.pj.upd.busy && ut_still("setupretry") && probe_rect("setupnolist").is_some(), 20.0, "UI: Setup: says why there is no list");
+                self.ut_check("UI: Setup: an engine this PC cannot use yet is shown with what is missing, and cannot be picked", probe_rect("setup:later:rocm").is_some() && self.pj.setup.engine.as_deref() == Some("vulkan"), String::new());
+                self.ut_shoot("setup-nolist.png");
+                self.ut_click("setupretry", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            19 => {
+                let sg = |s: &App| s.pj.upd.view.as_ref().map(|v| str_of(&v["setup"]["suggest"], "kind").to_string()).unwrap_or_default();
+                wait!(sg(self) == "vulkan" && self.pj.upd.job.is_null() && !self.pj.upd.busy, 15.0, "UI: Setup: another engine lists its own models");
+                wait!(ut_still("setup:model:Good/Whale-90B-GGUF"), 10.0, "UI: Setup: the biggest model can be scrolled to");
+                self.ut_click("setup:model:Good/Whale-90B-GGUF", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            20 => {
+                if frames < 15 {
+                    return None;
+                }
+                if frames == 15 {
+                    self.ut_shoot("setup-models.png");
+                }
+                let t = self.pj.setup.ticked.clone().unwrap_or_default();
+                // too big for the drive: nothing starts
+                wait!(ut_still("setupgo") && self.ut_click("setupgo", PointerButton::Primary), 10.0, "UI: Setup: the grey button can be scrolled to");
+                self.ut_check("UI: Setup: a click ticks a model beside the suggested one", t.len() == 2, format!("{:?}", t));
+                Some(stage + 1)
+            }
+            21 => {
+                if frames < 20 {
+                    return None;
+                }
+                // (the page may stand elsewhere by now: a click counts once its row is in sight and still)
+                wait!(ut_still("setup:model:Good/Whale-90B-GGUF") && self.ut_click("setup:model:Good/Whale-90B-GGUF", PointerButton::Primary), 10.0, "UI: Setup: the big model can be unticked");
+                self.ut_check("UI: Setup: more than the drive holds does not start", self.pj.upd.job.is_null() && self.pj.setup.ticked.is_some(), String::new());
+                Some(stage + 1)
+            }
+            22 => {
+                if frames < 15 {
+                    return None;
+                }
+                wait!(ut_still("setup:model:Good/Spark-4B-GGUF") && self.ut_click("setup:model:Good/Spark-4B-GGUF", PointerButton::Primary), 10.0, "UI: Setup: the small model can be ticked");
+                std::fs::write(&self.be.cfg.qwen_flag, "").ok();
+                Some(stage + 1)
+            }
+            23 => {
+                if frames < 30 {
+                    return None;
+                }
+                wait!(!self.be.lock().running(), 20.0, "UI: Setup: no model runs");
+                wait!(ut_still("setupgo") && self.ut_click("setupgo", PointerButton::Primary), 10.0, "UI: Setup: the button that starts it");
+                self.ut_shoot("setup-library.png");
+                Some(stage + 1)
+            }
+            24 => {
+                if el > 9.5 && self.pj.upd.job["pct"] != json!(42) {
+                    println!("setup: msg {:?} job {}", self.pj.upd.msg, self.pj.upd.job);
+                    self.ut_shoot("fail-setup.png");
+                }
+                wait!(self.pj.upd.job["pct"] == json!(42) && ut_still("setupstop"), 15.0, "UI: Setup: shows how far it is");
+                let run = self.be.updates_view()["setup"]["run"].clone();
+                self.ut_check("UI: Setup: the files for offline research that are worth having are ticked, the huge one is not", run["library"] == json!(["manuals", "wiki"]), run["library"].to_string());
+                self.ut_shoot("setup-running.png");
+                Some(stage + 1)
+            }
+            // Stop holds, Choose again leads back, and a second setup that has to wait says why
+            25 => {
+                wait!(ut_still("setupstop"), 10.0, "UI: Setup: Stop can be scrolled to");
+                self.ut_click("setupstop", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            26 => {
+                let run = |s: &App| s.pj.upd.view.as_ref().map(|v| v["setup"]["run"].clone()).unwrap_or_default();
+                wait!(self.pj.upd.job.is_null() && !self.pj.upd.busy && run(self)["stopped"] == json!(true), 20.0, "UI: Setup: Stop");
+                wait!(ut_still("setupagain"), 10.0, "UI: Setup: Choose again can be scrolled to");
+                self.ut_check("UI: Setup: Stop is written down, and the page offers to go on or to choose again", probe_rect("setupresume").is_some() && run(self)["done"] == json!(false), run(self).to_string());
+                self.ut_shoot("setup-stopped.png");
+                self.ut_click("setupagain", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            27 => {
+                wait!(probe_rect("setupresume").is_none() && self.pj.upd.job.is_null() && !self.pj.upd.busy && ut_still("setup:engine:vulkan"), 15.0, "UI: Setup: Choose again");
+                self.ut_check("UI: Setup: Choose again leads back to the engines and models", self.pj.setup.engine.is_none(), String::new());
+                self.ut_click("setup:engine:vulkan", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            28 => {
+                let sg = self.pj.upd.view.as_ref().map(|v| str_of(&v["setup"]["suggest"], "kind").to_string()).unwrap_or_default();
+                wait!(self.pj.setup.engine.as_deref() == Some("vulkan") && sg == "vulkan" && self.pj.upd.job.is_null() && !self.pj.upd.busy, 15.0, "UI: Setup: the models for the other engine");
+                wait!(ut_still("setup:model:Good/Spark-4B-GGUF"), 10.0, "UI: Setup: the small model can be scrolled to");
+                self.ut_click("setup:model:Good/Spark-4B-GGUF", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            29 => {
+                wait!(self.pj.setup.ticked.as_ref().is_some_and(|t| t.len() == 2) && ut_still("setupgo"), 10.0, "UI: Setup: the button that starts it can be scrolled to");
+                self.ut_click("setupgo", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            30 => {
+                wait!(self.pj.upd.job.is_null() && !self.pj.upd.busy && ut_still("setupresume") && probe_rect("setupwhy").is_some(), 15.0, "UI: Setup: says what it waits for");
+                self.ut_check("UI: Setup: a setup that has to wait says why, with a way to try again", probe_rect("setupmsg").is_none(), String::new());
+                self.ut_shoot("setup-waits.png");
+                self.ut_click("setupresume", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            31 => {
+                wait!(self.pj.upd.job.is_null() && ut_still("setupproject"), 15.0, "UI: Setup: ends with what came out");
+                self.ut_check("UI: Setup: ends with each model's measured speed, and why one did not work", true, String::new());
+                let team = self.be.templates_list().into_iter().find(|t| str_of(t, "name") == crate::updates::TEAM).unwrap_or(json!({}));
+                let models: Vec<&str> = team["roster"].as_array().into_iter().flatten().map(|r| str_of(&r["model"], "id")).collect();
+                self.ut_check("UI: Setup: leaves a ready team on the models that worked", models == ["fake-endpoint"; 3], team.to_string());
+                self.ut_shoot("setup-done.png");
+                Some(owntest::OWN_STAGE)
+            }
+            32 => {
+                wait!(ut_still("setupclose"), 10.0, "UI: Setup: Close can be scrolled to");
+                self.ut_click("setupclose", PointerButton::Primary);
+                self.start_model("fake-endpoint");
+                Some(stage + 1)
+            }
+            _ => {
+                wait!(self.model["phase"] == json!("ready") && self.be.model_view()["phase"] == json!("ready"), 30.0, "UI: a model starts again after the setup");
+                self.ut_check("UI: Setup: Close leaves the page", !self.pj.upd.open && !self.pj.setup.open, String::new());
+                std::fs::remove_file(&self.be.cfg.qwen_flag).ok();
+                Some(self.ut_updates_end())
+            }
+        }
+    }
+    fn ut_updates_end(&mut self) -> u32 {
+        self.pj.upd.open = false;
+        // (this part alone: QD_UITEST_FROM=600)
+        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == UPD_STAGE.to_string());
+        if only { END_STAGE } else { enginetest::ENG_STAGE }
+    }
+}

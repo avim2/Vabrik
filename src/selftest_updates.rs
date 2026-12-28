@@ -1,0 +1,177 @@
+// Updates (updates.rs) with a stand-in tool (test\fake-updates.py): no network, no download, no model. What is checked is
+// Vabrik's side: what may run by itself and when, one thing at a time, a model start comes first, stopping ends every
+// process of the run, and the CLI models the owner adds. The real tool has its own test (updates\updates_test.py).
+use super::T;
+use crate::core::{Backend, Shared};
+use crate::util::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+fn until(ms: u64, f: impl Fn() -> bool) -> bool {
+    let end = now_ms() + ms;
+    while !f() {
+        if now_ms() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+fn alive(pid: u64) -> bool {
+    exec_out("tasklist", &["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"], 10000).contains(&format!("\"{}\"", pid))
+}
+pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
+    let root = base.join("updates-t");
+    let _ = std::fs::create_dir_all(root.join("state"));
+    let tool = std::env::current_exe().ok().and_then(|e| e.ancestors().map(|d| d.join("test").join("fake-updates.py")).find(|p| p.is_file())).unwrap_or_default();
+    let mut over: HashMap<&str, String> = HashMap::new();
+    for (k, v) in [("QD_TEST", "1".to_string()), ("QD_GUARD_IMAGE", "no-such-llama-server.exe".into()), ("QD_CLAUDE_AUTOCHECK", "0".into())] {
+        over.insert(k, v);
+    }
+    for (k, p) in [("QD_CARDS", base.join("cards")), ("QD_SESSIONS", root.join("sessions")), ("QD_STATE", root.join("state")), ("QD_WORKSPACE", root.join("ws")), ("QD_QWEN_FLAG", root.join("qwen-mode.on")), ("QD_AGENT_DIR", llm.join(r"app\test\agent-dir"))] {
+        over.insert(k, p.to_string_lossy().into());
+    }
+    let cfg = Config::load(&|k| over.get(k).cloned());
+    let (be, _rx): (Backend, _) = Shared::new(cfg.clone());
+    let flag = root.join("qwen-mode.on");
+    let log = || -> Vec<Value> { std::fs::read_to_string(root.join(r"state\updates\fake-log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() };
+    let free = || be.updates_job().is_null();
+
+    t.check("updates: without its tool nothing runs and the page says so", be.updates_view()["missing"] == json!(true) && be.updates_run(&["check"], false, false, "x").is_err(), "");
+    unsafe { std::env::set_var("QD_UPDATES_PY", &tool) };
+    let r = be.updates_run(&["check"], false, false, "Checking");
+    let ok = r.is_ok() && until(20000, free);
+    let v = be.updates_view();
+    let l = log();
+    t.check("updates: a check runs and its result shows", ok && v["checked"]["engine"].is_u64() && v["engine"]["latest"]["tag"] == json!("b200"), format!("{:?} {}", r, v["checked"]));
+    t.check("updates: the tool gets Vabrik's cards, a pipe to watch, and no keys or tokens", l.first().is_some_and(|x| x["watch"] == json!("1") && str_of(x, "cards").ends_with("cards") && x["keys"] == json!([])), format!("{:?}", l.first()));
+    t.check("updates: the models already offered are written down for the check", crate::util::read_json(&root.join(r"state\updates\known.json")).is_some_and(|k| k.to_string().contains("claude-opus")), "");
+
+    // settings
+    let bad = be.updates_set("when", &json!("now")).is_err() && be.updates_set("publishers", &json!([])).is_err();
+    let s = be.updates_set("monthlyGb", &json!(100)).map(|v| v["settings"].clone());
+    t.check("updates: settings are checked and kept; only what the owner set is written", bad && s.as_ref().is_ok_and(|s| s["monthlyGb"] == json!(100) && s["when"] == json!("away")) && read_json(&root.join(r"state\updates\settings.json")) == Some(json!({"monthlyGb": 100})), format!("{:?}", s));
+
+    // a failure is shown
+    let _ = be.updates_run(&["install", "pi"], false, false, "Updating Pi");
+    until(20000, free);
+    t.check("updates: a failed update says why", be.updates_view()["error"].as_str().unwrap_or("").contains("1.10.0 stays"), be.updates_view()["error"].to_string());
+
+    // a model the owner found, from the phone: by a link and nothing else, and only what the page shows can be taken
+    let who = crate::phonefiles::Who { fp: "test", key: "test", cid: 0 };
+    let page = || be.set_page("own", "").unwrap_or_default();
+    let press = |k: &str, v: Value| be.set_do(&who, "own", "", k, &v, None).map(|_| ());
+    let places = [r"D:\models\My-7B-Q4_K_M.gguf", "D:/models/x.gguf", r"\\pc\share\x.gguf", "//pc/share/x.gguf", "file:///D:/x.gguf", "\"D:/models/x.gguf\"", "../x.gguf", "x"];
+    let n0 = log().len();
+    let shut: Vec<&str> = places.into_iter().filter(|p| press("link", json!(p)).is_ok()).collect();
+    t.check("updates: a phone cannot ask about a file or a place on this PC", shut.is_empty() && log().len() == n0, format!("let through {:?}", shut));
+    let r = press("link", json!("https://huggingface.co/Good/Comet-14B-GGUF"));
+    let p = (r.is_ok() && until(20000, free)).then(page).unwrap_or_default();
+    t.check("updates: a link from the phone is looked at, and each file says how it would run", p.to_string().contains("take:3") && p.to_string().contains("Suits this PC best") && !p.to_string().contains("take:0"), format!("{:?} {}", r, p));
+    t.check("updates: what is not on the page cannot be taken", press("take:9", Value::Null).is_err() && press("see:0", Value::Null).is_err() && press("own-folder", Value::Null).is_err(), "");
+    let r = press("link", json!("huggingface.co/Painter/Z-Image-Turbo-GGUF"));
+    let p = (r.is_ok() && until(20000, free)).then(page).unwrap_or_default().to_string();
+    t.check("updates: one that makes pictures can be set up from the phone too, and it says what comes with it", p.contains("take:0") && p.contains("makes pictures (Z-Image Turbo)") && p.contains("come with it (2.8 GB)"), format!("{:?} {}", r, p));
+    let _ = be.updates_run(&["own", r"D:\models\My-7B-Q4_K_M.gguf"], false, false, "Looking");
+    until(20000, free);
+    let _ = be.updates_run(&["own-folder"], false, false, "Looking");
+    until(20000, free);
+    let (v, p) = (be.updates_view(), page());
+    t.check("updates: a file of this PC and its place never show on the phone", v["own"]["look"]["path"].is_string() && v["own"]["loose"].is_array() && !p.to_string().contains("My-7B") && !p.to_string().contains("models\\") && press("take:0", Value::Null).is_err(), p.to_string());
+
+    // what may happen by itself
+    let set = |k: &str, v: Value| be.updates_set(k, &v).map(|v| v["settings"].clone()).unwrap_or(json!({}));
+    let s = set("when", json!("always"));
+    t.check("updates: model mode off, so no test, by itself or by hand", be.updates_allow(&s) == "check,download,install" && be.updates_run(&["trial", "engine"], false, true, "x").is_err_and(|e| e.contains("model mode")), be.updates_allow(&s));
+    std::fs::write(&flag, "").ok();
+    be.refresh_guard();
+    let a1 = be.updates_allow(&s);
+    let s = set("when", json!("ask"));
+    let a2 = be.updates_allow(&s);
+    let s = set("when", json!("away"));
+    let s2 = { let mut x = s.clone(); x["awayMinutes"] = json!(600000); x };
+    let a3 = be.updates_allow(&s2);
+    be.runs_force_active(true);
+    let s = set("when", json!("always"));
+    let a4 = be.updates_allow(&s);
+    be.runs_force_active(false);
+    let s = set("check", json!(false));
+    let a5 = be.updates_allow(&s);
+    set("check", json!(true));
+    t.check(
+        "updates: tests by themselves only as the owner set; nothing is replaced while roles work; off is off",
+        a1 == "check,download,install,trial" && a2 == "check,download,install" && a3 == "check,download,install" && a4 == "check,download" && a5.is_empty(),
+        format!("{} | {} | {} | {} | {}", a1, a2, a3, a4, a5),
+    );
+
+    // by itself: one thing after another, then it waits
+    std::fs::remove_file(&flag).ok();
+    let n0 = log().len();
+    be.updates_tick();
+    until(20000, free);
+    std::thread::sleep(Duration::from_millis(3200));
+    be.updates_tick();
+    until(20000, free);
+    std::thread::sleep(Duration::from_millis(3200));
+    be.updates_tick();
+    std::thread::sleep(Duration::from_millis(300));
+    let l = log();
+    t.check("updates: by itself it goes on while there is something to do, then leaves it for a while", l.len() == n0 + 2 && l[n0]["args"] == json!(["auto", "check,download,install"]), format!("{} {:?}", n0, &l[n0.min(l.len())..]));
+
+    // work that only waits for the owner does not hold updates back; running work does
+    let put = |st: &str, kind: &str| {
+        be.lock().projects.recs.insert("p-upd".into(), json!({"id": "p-upd", "name": "Shop", "subs": [{"id": "x", "role": "coder", "kind": kind, "status": st}]}));
+        be.runs_busy()
+    };
+    let (idle, signoff, busy) = (put("waiting", ""), put("working", "dispatch"), put("working", ""));
+    be.lock().projects.recs.remove("p-upd");
+    t.check("updates: only running work holds a test back, and it is named", idle.is_none() && signoff.is_none() && busy.as_deref() == Some("coder is working in Shop"), format!("{:?} {:?} {:?}", idle, signoff, busy));
+
+    // a test holds the card; the owner's model start comes first
+    std::fs::write(&flag, "").ok();
+    be.updates_tick();
+    let on = until(20000, || be.updates_job()["pct"] == json!(37)) && be.updates_testing();
+    let child = log().iter().rev().find_map(|x| x["child"].as_u64()).unwrap_or(0);
+    let was = alive(child);
+    be.refresh_guard();
+    let can = be.model_view()["canStart"] == json!(true);
+    let st = be.start_model("no-such-card");
+    let gone = until(10000, || !alive(child));
+    t.check("updates: starting a model ends a running test and every process it started", on && was && can && free() && gone && st.is_err_and(|e| e == "unknown card"), format!("on={} was={} can={} gone={}", on, was, can, gone));
+    t.check("updates: that was a clean stop, not a kill", log().iter().any(|x| x["closed"] == json!(1)), "");
+
+    // the owner's click comes before what runs by itself; two clicks do not
+    be.updates_tick(); // still held back after the model start
+    let held = free();
+    let _ = be.updates_run(&["trial", "engine"], false, true, "Testing");
+    until(20000, || be.updates_job()["pct"] == json!(37));
+    let two = be.updates_run(&["check"], false, false, "Checking");
+    be.updates_stop();
+    let _ = be.updates_run(&["auto", "trial"], true, true, "x");
+    until(20000, || be.updates_job()["pct"] == json!(37));
+    let over_auto = be.updates_run(&["check"], false, false, "Checking");
+    until(20000, free);
+    t.check("updates: one thing at a time, and a click goes before what runs by itself", held && two.is_err_and(|e| e.contains("One thing at a time")) && over_auto.is_ok() && free(), "");
+
+    // newer CLI models
+    let bad = be.updates_model("claude", "claude-made-up-1", true).is_err();
+    let v = be.updates_model("claude", "claude-opus-9-1", true).unwrap_or(json!({}));
+    let listed = |be: &Backend| be.catalogue().iter().any(|m| m["id"] == json!("claude-opus-9-1") && m["provider"] == json!("claude"));
+    let l1 = listed(&be);
+    let card = crate::claude::card("claude-opus-9-1").is_some();
+    be.updates_load_models();
+    let l2 = listed(&be);
+    let _ = be.updates_model("claude", "claude-opus-9-1", false);
+    t.check("updates: a newer Claude model joins the list only when the owner adds it, and leaves it again", bad && v["newModels"][0]["status"] == json!("added") && l1 && card && l2 && !listed(&be), format!("{} {} {} {}", bad, l1, card, l2));
+
+    // the app closes: nothing of it stays
+    let _ = be.updates_run(&["trial", "engine"], false, true, "Testing");
+    until(20000, || be.updates_job()["pct"] == json!(37));
+    let child = log().iter().rev().find_map(|x| x["child"].as_u64()).unwrap_or(0);
+    let was = alive(child);
+    be.shutdown();
+    t.check("updates: closing the app ends a running test", was && until(15000, || !alive(child)), "");
+    unsafe { std::env::remove_var("QD_UPDATES_PY") };
+}

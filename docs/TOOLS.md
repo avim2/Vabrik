@@ -1,0 +1,141 @@
+# Vabrik's own tools for models: how right they are
+
+What was measured, and against what. Do not claim more than this table: a language that was only tried on samples written for the
+test is not proven on real code.
+
+## code_map (`src/toolbox/code.rs`), 25 Dec 2026
+
+It finds definitions with a reader of its own. "Found" counts what it found of what the other column says is there; "wrong" what it
+named that is not there.
+
+| Language | Checked against | Definitions | Found | Wrong |
+|---|---|---|---|---|
+| Rust, this repo | the parser `syn` | 5,087 | 5,087 | 0 (2 statics inside a macro, which `syn` does not read) |
+| Rust, 18,827 files of other people | the parser `syn` | 2,232,305 | 2,232,264 | not counted: 201,099 more, looked at in samples nearly all real ones inside macros |
+| Python, this repo | Python's own `ast` | 757 | 757 | 0 |
+| Python, its 2,775 library files | Python's own `ast` | 122,706 | 122,705 | 0 |
+| JavaScript and TypeScript, this repo | the parser `acorn`, which leaves out interfaces and types | 696 | 696 | 0 |
+| JavaScript, 1,136 files of packages | the parser `acorn` | 18,872 | 18,840 | 88, most of them real ones that the count leaves out |
+| C and C++, 686 files | only a rough search for functions and types at a line's beginning | 6,758 | 6,749 | not checked |
+| TypeScript's interfaces and types, C#, Java, Kotlin, Go, PHP, Ruby, Lua, GDScript, SQL, CSS, pages | **only samples written for the test** (`src/toolbox/code/samples`) | all | all | 0 |
+
+It goes by names, not by types, and says so when several things have one name. Fields, values of an enum and variables inside a function
+are not counted as definitions. 2.8 million randomly damaged files: no crash, none took longer than 25 ms.
+What it saves, on this repo: the outline of a file is 10 to 17 times shorter than the file (5 files). An answer about a name has a tenth to
+four fifths of the letters of the bare lines that hold the name, and at most a twentieth of the files they stand in (7 names).
+
+## open_document and look_closer (`src/toolbox/docs.rs`, `papers.rs`, `layout.rs`, `look.rs`)
+
+A model believes the number it is given, so a wrong one counts like a crash. A review of 25 Dec 2026 found 25 ways to get one; each is
+a test now. What is read, and what is not:
+
+| File | Read | Not read, or only told |
+|---|---|---|
+| Word | text by pages where Word left its marks, tables with empty and wide cells in their columns, notes, remarks, the words of diagrams (SmartArt), formulas on one line, raised digits as `10^6` | what was deleted or moved away (left out); hidden words (marked); pictures and charts (counted); the numbers Word sets by itself, as in "2.3" before a clause (told) |
+| Excel | what the cells show: dates, times, durations as `38:30`, percent; formulas only by their last result, or as `=SUM(...)` when there is none | number formats of money and thousands (the plain number stands there); comments, pictures, charts (told); hidden rows, columns and sheets (read and told); .xlsb |
+| PowerPoint | slides in their order, speaker's notes, tables, the words of diagrams (SmartArt); hidden slides are told | pictures and charts (counted) |
+| OpenDocument | the same as the three above | as above |
+| PDF | its text laid out in lines, two and three columns one after the other, Hebrew and Arabic in reading order; a page that is a picture by text recognition | raised digits: they stand like all others beside the number before them (told each time); a table of long texts whose cells run over several lines can be taken for two columns |
+| Picture | its words by Windows' text recognition | of several pictures in one file (TIFF, GIF) only the first (told) |
+| RTF, saved mail, e-book, page | text, tables, notes; the alphabets of the West, Eastern Europe, Russia, Greece, Turkey, Israel, the Arab world, China, Japan, Korea | the files that came with a mail (named); a book locked by a shop; Outlook's .msg, Office before 2007 |
+
+Not tried: files of real length from many different programs. The samples are written for the tests, most as the program itself writes them.
+1,500 PDFs and pictures with random damage: none broke the reading process, none took longer than its time.
+
+What the process of its own costs (`src/toolbox/apart.rs`, optimised build): a new one 15 to 18 ms, closed room included, one that waits for the next file 0.4 ms,
+for a letter of 3,000 letters that takes 0.3 ms to read. It waits 3 s for the next file, so a folder of documents needs one start.
+
+## ask_table (`src/toolbox/table.py`)
+
+The sums are exact; what goes wrong is which rows are in them. So whatever makes a sum doubtful stands beside the number, not only in the overview, and what does
+not fit there is said to be missing. Known answers for all of this are in `test/table_test.py`; files of real life were not tried.
+
+| In the file | What happens |
+|---|---|
+| a line that adds up the ones above (Total, Summe, All regions), or holds their average, maximum, minimum, median or number | left out and told; if it does not add up it stays, and is told with the condition that leaves it out |
+| a first or last line under any other name that is as much as all others together (Germany) | stays and is told |
+| two tables below each other, an empty line between them | two tables, told. Without an empty line, or side by side: not taken apart |
+| names in two rows (2023 over Q1 and Q2) | read; what stands above a name is told. Three rows of names: not read rightly |
+| fewer names than cells in every line (1,50 without quotes in a file with commas) | the names are not used, and it is told; the parts are not put together |
+| rows hidden in Excel, by a filter or by hand | in the sum and told; the column `hidden_in_excel` leaves them out |
+
+A line called Max or Min may be a person: it is left out only where other such lines stand beside it, or more than one column says so.
+
+## remember (`src/toolbox/known.rs`)
+
+Off until the owner switches it on ("Project memory" on the project's Memory page). Measured on 25 Dec 2026 with Qwen (the card `ista-131k`), three pairs of questions about
+one made-up file each, three times with it and three times without: 9 of 9 right both times, but 90,000 tokens against 52,000 and 28 s against 11 s. While it is off nothing of it is paid for: no words at the start of a chat, no tool in the list, no search.
+
+The program looks at the proof, it does not understand it: the line stands there, the numbers are the same, there is a word in common, one does
+not say the opposite of the other. 42 pairs of fact and line as models might word them are in the test `do_fact_and_proof_agree`. A false
+fact that keeps to all of that gets through (`port = 8123` in a file that nothing uses). A true one that is worded too freely is kept as a guess.
+
+What is told unasked rests on code, settings, a command that works here, or the user's words; the rest is only found. In this repo and in 400 files of Python's own
+library (247,000 lines without the comments) the lines that are taken for words alone are strings, texts of help and here-documents; of real code only a few
+were among them in the samples looked at (`for never in [...]`). Left out with intent: a script's or a program's own output, `git log`, `git show`, a table, a page;
+and every command with a flag that is not on its list, or beside one that shows a file (`git status; cat a.toml` proves nothing of git). What such a
+command showed is kept and found, only not told unasked.
+
+What changes: "no longer 40117, from today on 52630" proves the new number, not the old one. That works for numbers and days of the week only; with a
+condition in the sentence (if, unless, until) or a "not" that comes after the fact it stays a guess. A fact that differs from a proven one only in such a
+value is not written down at once: the model is told of the other one and says whether it takes its place or both hold.
+
+## find_passages (`src/toolbox/find.rs`), 25 Dec 2026
+
+By words and their forms, not by meaning. Measured on this repo (285 files): how often the file that is meant stands first, among the first three, or
+anywhere in the answer of at most 6,000 letters.
+
+| Questions | First | First three | At all |
+|---|---|---|---|
+| 200 of four words out of one comment, mixed up (used to choose the numbers in the ranking) | 158 | 188 | 195 |
+| 200 more of the same kind, not used for that | 156 | 185 | 192 |
+| 200 of three words out of one comment (used) | 112 | 154 | 181 |
+| 24 written by hand, in other words here and there (used) | 13 | 18 | 20 |
+
+A made-up folder of 5,000 texts, 65 MB: the first answer took 1.6 s in an optimised build, the next ones about 0.3 s, with 108 MB kept in memory. Documents
+(PDF, Word) take longer the first time: after 30 s it answers with what it has and says how many it did not look at yet.
+Not measured: earlier chats of real length, languages other than English.
+
+## subagents (`src/subagents.rs`), 27 Dec 2026
+
+Offered only while the owner has chosen a model for them in this chat, and run by the chat itself, not on a thread of the toolbox. One call has up to 12 briefs. Four of a
+company's model are at work at once, or one of this PC: a second start of the same local model would need its memory twice. When both models are on this PC and do not fit together
+they take turns: the chat's model gives the card up while it waits, as an architect does for its team. A report longer than 12,000 characters is cut for the chat's model and
+stands whole on the subagent's own page.
+
+In a chat without a project they work in its folder itself, those that may change files one after the other. In a project they work like a role: in a copy, and the owner applies it.
+
+## check_page (`src/toolbox/page.rs`, `page/look.js`), 25 Dec 2026
+
+A page is opened in the browser of the PC without a window, at 1280 and 390 px, and a script of ours says what a visitor would trip over. Tried with
+
+| What | Result |
+|---|---|
+| 24 made-up pages (`page/samples.txt`), each with one known fault or with none, at both widths, in Edge (21 of them also in Chrome) | 48 of 48 as they should be |
+| three real pages of ours (a sketch of a window, a small web app, the tour with 744 texts) | the faults it told were looked up in the picture: real ones, such as a button over a text and a row that is wider than a phone; no false one was left |
+
+The rules were tuned on these same pages, so the numbers say that it does what it is meant to, not how often it is right on pages of others. What it cost: about
+0.5 s until the browser answers, 2 to 3 s for both widths; the script itself 5 to 20 ms, 80 ms on the page with 744 texts.
+On a page with more than 700 texts only the first 700 are looked at for colours and covers, and more than 1,500 are not looked at; the answer says so.
+What it does not judge: whether a page looks good, letters over pictures and gradients, what only shows while the mouse is over it, films.
+Not measured yet: how much better the pages get that a model builds with it.
+
+## make_file (`src/toolbox/make.rs`, `make/`), 25 Dec 2026
+
+Word, Excel, PowerPoint and PDF files from Markdown, written here without another program. Tried with
+
+| What | Result |
+|---|---|
+| a letter with everything in it once (headings, nested lists, tables, code, a picture, letters of other scripts), opened in Word 16 | opens without a word of complaint; headings, 4 lists with their numbers, table, links and picture are what they should be |
+| two sheets with 29 formulas, opened in Excel 16 and worked out by it | opens without a complaint; the 25 that are worked out here as well have the same results |
+| 111 more formulas chosen to go wrong (0.1+0.2=0.3, 0.1+0.2-0.3, conditions with percent, days and empty cells, roundings, mistakes in cells), worked out here and by Excel 16 | 109 the same; the other 2 are left to Excel, because the answer depends on its language |
+| 26,000 formulas put together at random over cells with numbers, words, days, shares and nothing (`D:\Vabrik\lab\make\fuzzf.py`), worked out here and by Excel 16 | about 20,000 are worked out here, the rest is left to Excel; 13 differed, for four reasons, each corrected; none differs since |
+| 9,000 texts put together at random (`fuzz.py`) as Word, Excel, PowerPoint and page | no crash, every file whole, and no word of the text gone but what Markdown hides (notes, the name of a code's language) |
+| every function that is let in (334), each with its least and its most values, in Excel 16 | the file is whole; Excel 2021 knows all but TEXTBEFORE and TEXTAFTER, which came later (the answer says that older ones do not know them) |
+| 17 slides of every kind, opened in PowerPoint 16 | opens without a complaint; nothing goes over the edge of a slide |
+| 6 charts (bars, lying bars, lines with a gap, two pies, one with a value below zero) in Word, Excel and PowerPoint 16, and printed | each is a chart of that program with its numbers behind it, none is only a picture; the printed ones look alike |
+| the same files read by `open_document` and `ask_table` | every word is there |
+
+These are samples of our own. LibreOffice, Google Docs and older versions of Office were not tried. A formula with another function, with a sheet that is not in the file, or with a range where one value belongs
+stays text, and the answer says why. Limits: 200 sheets, 16,384 columns, 1,000,000 cells; 200,000 cells on pages; 500 slides; 300 pictures. What it does not do: change a file that is there, headers and
+footers in Word, notes to slides, a design of the owner's own. Not measured yet: how well models use it.

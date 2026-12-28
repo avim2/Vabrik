@@ -1,0 +1,124 @@
+// UI test: a chat with a model that makes pictures (picui.rs, pictures.rs) on the stand-in picture server: the progress, the picture in
+// the chat, large, and again after the chat was loaded anew. What such a model cannot do is not on offer.
+use super::super::pickui::Fly;
+use super::*;
+use crate::util::write_json;
+pub(super) const PIC_STAGE: u32 = 1030;
+const PROMPT: &str = "SLOW a lighthouse at dusk, wide";
+
+impl App {
+    pub(super) fn ut_pic(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
+        let frames = self.ut.as_ref().unwrap().frames;
+        const END: u32 = PIC_STAGE + 8;
+        let was = egui::Id::unique("ut-pic-was");
+        let file = self.be.cfg.cards.join("painter.json");
+        let key = "made-pic:slow a lighthouse at dusk.png";
+        macro_rules! wait {
+            ($cond:expr, $name:expr) => {{
+                if !$cond {
+                    if el > 40.0 {
+                        let what = format!("timed out at stage {}: model {}, alert {:?}, words {:?}", stage, self.model, self.alert, cleantest::words(ctx));
+                        self.ut_check($name, false, what);
+                        self.ut_shoot(&format!("fail-pic-{}.png", stage));
+                        return Some(END);
+                    }
+                    ctx.request_repaint();
+                    return None;
+                }
+            }};
+        }
+        let next = Some(stage + 1);
+        match stage - PIC_STAGE {
+            0 => {
+                let card = crate::selftest::pictures_t::card(&self.be.cfg, "painter", "Painter", 8135, &[]);
+                let there = write_json(&file, &card).is_ok();
+                self.ut_check("UI: pictures: (setup) a card of such a model", there, file.to_string_lossy().into_owned());
+                ctx.data_mut(|d| d.insert_temp(was, self.be.lock().model.card_id.clone().filter(|_| self.model_up()).unwrap_or_default()));
+                // (this part alone begins with model mode off; it is left as it was found)
+                ctx.data_mut(|d| d.insert_temp(was.with("mode"), self.be.cfg.qwen_flag.exists()));
+                std::fs::write(&self.be.cfg.qwen_flag, "").ok();
+                self.be.refresh_guard();
+                self.start_page();
+                self.cat_load();
+                next
+            }
+            1 => {
+                let made = self.be.chat_new(None, None, Some(&json!({"provider": "local", "id": "painter"})), None, None);
+                match made {
+                    Ok(sid) => self.select(&sid),
+                    Err(e) => {
+                        self.ut_check("UI: pictures: (setup) a chat with it", false, e);
+                        return Some(END);
+                    }
+                }
+                next
+            }
+            2 => {
+                wait!(self.cur_session().is_some() && self.chosen().id == "painter" && ut_still("composer") && frames > 25, "UI: pictures: the chat is open");
+                self.ut_check("UI: pictures: a model that was just added has its name in the chat, not its file's", self.chosen().label == "Painter", self.chosen().label);
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: pictures: such a chat has no permission to choose, because nothing is asked there", probe_rect("free").is_none(), format!("{:?}", said));
+                let sid = self.cur_session().unwrap_or_default();
+                let r = self.be.chat_send(&sid, PROMPT, &[]);
+                self.ut_check("UI: pictures: (setup) words go in", r.is_ok(), format!("{:?}", r));
+                next
+            }
+            3 => {
+                wait!(cleantest::words(ctx).iter().any(|w| w.contains("step ") && w.contains(" of 4")), "UI: pictures: the chat says how far it is");
+                self.ut_check("UI: pictures: the chat says how far it is", true, String::new());
+                self.ut_shoot("pic-making.png");
+                next
+            }
+            4 => {
+                wait!(ut_still(key) && cur_conv(self).is_some_and(|c| !c.working) && frames > 40, "UI: pictures: the picture stands in the chat");
+                let r = probe_rect(key).unwrap_or(Rect::NOTHING);
+                self.ut_check("UI: pictures: the picture stands in the chat, whole and in its own form", ctx.content_rect().contains_rect(r) && (r.width() / r.height() - 768.0 / 448.0).abs() < 0.03 && r.width() > 200.0, format!("{:?}", r));
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pictures: nothing of it is cut off", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pic-chat.png");
+                self.ut_click(key, PointerButton::Primary);
+                next
+            }
+            5 => {
+                wait!(probe_rect("picture").is_some() && ut_still("picture:close"), "UI: pictures: a press shows it large");
+                self.ut_check("UI: pictures: a press shows it large, with the way to its file", probe_rect("picture:show").is_some(), String::new());
+                self.ut_shoot("pic-large.png");
+                self.ut_click("picture:close", PointerButton::Primary);
+                next
+            }
+            6 => {
+                wait!(self.large.is_none(), "UI: pictures: and closes again");
+                if let Some(id) = self.cur.clone() {
+                    self.convs.remove(&id);
+                    self.start_page();
+                    self.select(&id);
+                }
+                next
+            }
+            7 => {
+                wait!(ut_still(key) && frames > 30, "UI: pictures: it is there again when the chat is loaded");
+                self.ut_check("UI: pictures: it is there again when the chat is loaded", true, String::new());
+                self.start_page();
+                self.pick.open = Some(Fly::Model);
+                next
+            }
+            _ => {
+                // the model that ran before runs again: the parts that follow are used to it
+                (self.alert, self.pick.open, self.large) = (None, None, None);
+                self.start_page();
+                let _ = std::fs::remove_file(&file);
+                match ctx.data(|d| d.get_temp::<String>(was)).filter(|s| !s.is_empty()) {
+                    Some(id) => self.swap_model(&id),
+                    None => _ = self.be.stop_model(),
+                }
+                if ctx.data(|d| d.get_temp::<bool>(was.with("mode"))) == Some(false) {
+                    std::fs::remove_file(&self.be.cfg.qwen_flag).ok();
+                }
+                self.cat_load();
+                // (this part alone: QD_UITEST_FROM=1030)
+                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PIC_STAGE.to_string());
+                Some(if only { END_STAGE } else { bringtest::BRING_STAGE })
+            }
+        }
+    }
+}

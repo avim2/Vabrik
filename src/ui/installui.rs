@@ -1,0 +1,269 @@
+// The setup program's window (install.rs): where, how far, done. Same look as Vabrik itself.
+use super::look::{Look, LookUi, window_icon};
+use super::theme::*;
+use crate::install::{self, Payload, Progress, gb};
+use eframe::egui::{self, RichText};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+struct Inst {
+    pay: Result<Payload, String>,
+    dir: String,
+    drives: Vec<(String, u64)>,
+    shortcut: bool,
+    pr: Option<Arc<Mutex<Progress>>>,
+    msg: Option<String>,
+    look: LookUi,
+    /// Windows' own window for a folder is open; what was picked there
+    pick: Option<Arc<Mutex<Option<Option<PathBuf>>>>>,
+    /// the last answer about the folder, and what it was asked about
+    seen: (String, f64, Result<bool, String>),
+    shots: Option<(PathBuf, u32, usize)>,
+}
+
+pub fn run(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>) -> i32 {
+    let drives = install::drives();
+    let first = drives.first().map(|d| d.0.clone()).unwrap_or_else(|| "C:\\".into());
+    let look = Look::default();
+    let title = if pay.as_ref().is_ok_and(|p| p.update) { "Vabrik update" } else { "Vabrik setup" };
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title(title).with_icon(window_icon(look.palette)).with_inner_size([620.0, 430.0]).with_resizable(false),
+        ..Default::default()
+    };
+    let r = eframe::run_native(
+        title,
+        opts,
+        Box::new(move |cc| {
+            setup(&cc.egui_ctx);
+            look.apply();
+            restyle(&cc.egui_ctx, look.light);
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            let dir = dir.unwrap_or(format!("{}Vabrik", first));
+            Ok(Box::new(Inst { pay, dir, drives, shortcut, pr: None, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)) }))
+        }),
+    );
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("window error: {}", e);
+            1
+        }
+    }
+}
+
+impl Inst {
+    fn go(&mut self, ctx: &egui::Context) {
+        let Ok(p) = &self.pay else { return };
+        let pr = Arc::new(Mutex::new(Progress::default()));
+        self.pr = Some(pr.clone());
+        self.msg = None;
+        let c = ctx.clone();
+        install::start(p.clone(), PathBuf::from(self.dir.trim()), self.shortcut, pr, move || c.request_repaint());
+    }
+    /// the folder as text, and beside it the button that opens Windows' own window for one
+    fn folder(&mut self, ui: &mut egui::Ui, small: bool) {
+        if let Some(p) = self.pick.clone()
+            && let Some(got) = p.lock().unwrap().take()
+        {
+            self.pick = None;
+            if let Some(d) = got {
+                self.dir = install::placed(&d, small).to_string_lossy().into_owned();
+            }
+        }
+        let idle = self.pick.is_none();
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                // (a long path leaves the button its place)
+                ui.set_max_width(ui.available_width() - 130.0);
+                ui.add(fit_field(ui, &mut self.dir, "D:\\Programs\\Vabrik with its models and records", ""));
+            });
+            if button(ui, idle, "Choose folder").clicked() {
+                let (to, c, from) = (Arc::new(Mutex::new(None)), ui.ctx().clone(), PathBuf::from(self.dir.trim()));
+                self.pick = Some(to.clone());
+                let owner = super::outside::front_window() as isize;
+                std::thread::spawn(move || {
+                    let got = crate::media::pick_folder(owner, "Where Vabrik goes", &from);
+                    *to.lock().unwrap() = Some(got);
+                    c.request_repaint();
+                });
+            }
+        });
+    }
+    fn head(&mut self, ui: &mut egui::Ui, title: &str, sub: &str) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+            self.look.logo(ui, r.center(), 40.0);
+            ui.add_space(TIGHT);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).font(display(21.0)).color(TEXT()));
+                muted(ui, sub, 13.0);
+            });
+        });
+        ui.add_space(WIDE);
+    }
+    fn page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let (need, small) = match &self.pay {
+            Ok(p) => (p.unpacked, p.update),
+            Err(e) => {
+                let e = e.clone();
+                self.head(ui, "Vabrik", "This setup cannot run");
+                notice(ui, "error", None, &e, &[]);
+                return;
+            }
+        };
+        let (part, done, what, swap) = self.pr.as_ref().map(|p| p.lock().unwrap()).map(|p| (Some(p.part), p.done.clone(), p.what, p.swap)).unwrap_or((None, None, "", false));
+        match (part, done) {
+            (Some(_), Some(Ok(note))) => {
+                if small {
+                    self.head(ui, "Vabrik is up to date", "Chats, models and settings are as they were.");
+                } else {
+                    self.head(ui, "Vabrik is installed", "It opens on its Setup page, which finds an engine and models for this PC.");
+                }
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(self.dir.trim()).font(sans(14.0)).color(TEXT()));
+                    if !small {
+                        muted(ui, "Everything is in this folder, models too. To remove Vabrik later, use Windows' own list of installed apps.", 12.5);
+                    }
+                    if let Some(n) = &note {
+                        ui.label(RichText::new(n).font(sans(12.5)).color(WARN()));
+                    }
+                });
+                ui.add_space(WIDE);
+                ui.horizontal(|ui| {
+                    if primary(ui, true, "Open it").clicked() {
+                        match install::begin(std::path::Path::new(self.dir.trim())) {
+                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.msg = Some(e),
+                        }
+                    }
+                    if button(ui, true, "Close").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            }
+            (Some(p), None) => {
+                if small {
+                    self.head(ui, "Updating Vabrik", "Less than a minute");
+                } else {
+                    self.head(ui, "Installing Vabrik", "A minute or two");
+                }
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    muted(ui, format!("{}: {}", what, self.dir.trim()), 13.0);
+                    ui.add_space(TIGHT);
+                    ui.horizontal(|ui| {
+                        gauge(ui, ui.available_width() - 48.0, p, ACCENT());
+                        muted(ui, format!("{:.0}%", p * 100.0), 12.5);
+                    });
+                });
+                ui.add_space(WIDE);
+                // the exchange of the files takes a moment and is not left half done, not by closing the window either
+                if button(ui, !swap, "Stop").clicked() {
+                    self.pr.as_ref().unwrap().lock().unwrap().stop = true;
+                }
+                if swap && ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            (_, end) => {
+                if let Some(Err(e)) = end {
+                    self.msg = Some(e);
+                    self.pr = None;
+                }
+                if small {
+                    self.head(ui, "Update Vabrik", "The program is renewed. Chats, models and settings stay as they are.");
+                    section(ui, "Folder", "Where Vabrik is on this PC. This small file only renews one that is there.");
+                } else {
+                    self.head(ui, "Install Vabrik", "Local models, Claude, Gemini and Codex working on your projects together.");
+                    section(ui, "Folder", "Program, models and projects' records all live here. Models are large: pick the drive with the most room.");
+                }
+                self.folder(ui, small);
+                ui.add_space(TIGHT);
+                if !small {
+                    ui.horizontal_wrapped(|ui| {
+                        for (d, f) in &self.drives {
+                            let on = self.dir.to_lowercase().starts_with(&d.to_lowercase());
+                            if seg_btn(ui, on, &format!("{} {} free", &d[..2], gb(*f)), None).clicked() && !on {
+                                self.dir = format!("{}Vabrik", d);
+                            }
+                        }
+                    });
+                    ui.add_space(TIGHT);
+                    ui.horizontal(|ui| {
+                        if switch(ui, true, self.shortcut, "Entry in the Start menu").clicked() {
+                            self.shortcut = !self.shortcut;
+                        }
+                        muted(ui, "Entry in the Start menu", 13.0);
+                    });
+                    ui.add_space(TIGHT);
+                }
+                // the folder is looked at again when it changes, and every two seconds
+                let now = ui.input(|i| i.time);
+                if self.seen.0 != self.dir || now - self.seen.1 > 2.0 {
+                    self.seen = (self.dir.clone(), now, self.pay.as_ref().map_err(|e| e.clone()).and_then(|p| install::may(p, std::path::Path::new(self.dir.trim()))));
+                }
+                let can = self.seen.2.clone();
+                let idle = self.pick.is_none();
+                ui.horizontal(|ui| {
+                    if primary(ui, idle && can.is_ok(), if small || can == Ok(true) { "Update" } else { "Install" }).clicked() {
+                        self.go(&ctx);
+                    }
+                    match &can {
+                        Ok(_) if small => muted(ui, "Takes less than a minute.", 12.5),
+                        Ok(true) => muted(ui, format!("Vabrik is there already: only its program files are replaced. The new ones need {} beside them for a moment.", gb(need)), 12.5),
+                        Ok(false) => muted(ui, format!("{} for the program. Models are chosen afterwards.", gb(need)), 12.5),
+                        Err(e) => ui.label(RichText::new(e).font(sans(12.5)).color(WARN())),
+                    };
+                });
+            }
+        }
+        if let Some(m) = self.msg.clone() {
+            ui.add_space(GAP);
+            notice(ui, "error", None, &m, &[]);
+        }
+    }
+    /// the window's own test: a picture of each step, then it closes
+    fn shots(&mut self, ctx: &egui::Context) {
+        let done = self.pr.as_ref().map(|p| p.lock().unwrap().done.clone());
+        let Some((dir, frames, step)) = self.shots.as_mut() else { return };
+        *frames += 1;
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        let ready = match *step {
+            0 => *frames > 20,
+            1 => *frames > 22,
+            2 => matches!(done, Some(Some(_))) && *frames > 12,
+            _ => *frames > 25,
+        };
+        if *step == 1 && *frames == 8 {
+            self.go(ctx);
+            return;
+        }
+        if !ready {
+            return;
+        }
+        if *step == 3 {
+            println!("{:?}", done.flatten());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.shots = None;
+            return;
+        }
+        let file = dir.join(["install.png", "install-running.png", "install-done.png"][*step]);
+        ctx.request_screenshot(move |img| {
+            let _ = super::save_png(&file, &img);
+        });
+        *step += 1;
+        *frames = 0;
+    }
+}
+
+impl eframe::App for Inst {
+    fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        ui.painter().rect_filled(ui.max_rect(), 0.0, BG());
+        egui::Frame::new().inner_margin(pad(APART, APART)).show(ui, |ui| self.page(ui));
+        self.shots(&ctx);
+    }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "vabrik-phone"
+version = "0.14.0"
+edition = "2024"
+description = "Vabrik on the owner's phone: a controller for the PC (projects, transcripts, cards, escalations, board, timeline)"
+
+[lib]
+name = "vabrik_phone"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+# the same app in a phone-sized window on the PC (the "phone simulator"), for tests and screenshots
+name = "vabrik-phone-sim"
+path = "src/main.rs"
+
+[features]
+# a screen for trying what the phone does (src\lab.rs) in place of the app: build-apk.ps1 -Lab
+lab = []
+
+[dependencies]
+odlink = { path = "../odlink" }
+png = "0.18"
+sha2 = "0.10"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+winit = { version = "0.30.13", default-features = false, features = ["android-native-activity", "rwh_06"] }
+jni-sys = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,641 @@
+// A chat as the phone keeps it: what the PC said is in it, and what came live since. No drawing here (chat.rs draws it).
+// The PC numbers what it sends (`seq`), so what is already in the picture is not added to it a second time.
+use crate::flow::Flow;
+use crate::steps::{self, Did};
+use serde_json::{json, Value};
+
+/// a file of a message
+#[derive(Clone, Debug, PartialEq)]
+pub struct Att {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub bytes: u64,
+    /// the PC has a picture of it
+    pub pic: bool,
+    /// how wide and high it is, of a picture a model made
+    pub size: (u32, u32),
+}
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Model {
+    pub provider: String,
+    pub id: String,
+    pub label: String,
+}
+impl Model {
+    pub fn of(v: &Value) -> Option<Model> {
+        let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let m = Model { provider: g("provider"), id: g("id"), label: g("label") };
+        (!m.id.is_empty() || !m.label.is_empty()).then(|| Model { label: if m.label.is_empty() { m.id.clone() } else { m.label.clone() }, ..m })
+    }
+}
+pub enum Item {
+    User { text: String, files: Vec<Att> },
+    /// what a model says. `done`: no more words come
+    Text { text: String, flow: Flow, done: bool },
+    /// what it does between two things it says. `out`: its thoughts, or what the tool answered
+    Step { id: String, did: Did, out: String, done: bool },
+    Page { id: String, title: String, n: u64, kind: String },
+    /// files the model made, under the answer that names them
+    Made(Vec<Att>),
+    /// another model goes on from here
+    By(String),
+    Source { title: String, url: String, words: String },
+    Notice { text: String, bad: bool },
+    /// asked and answered beside the work. `then`: what becomes of the message ("in", "stop", "later", or nothing)
+    Aside { id: String, q: String, a: String, bad: bool, then: String },
+    /// the owner stopped the answer here
+    Stopped,
+}
+/// a message on its way: the model it is for is not ready yet, or could not be started
+pub struct Waiting {
+    pub text: String,
+    pub files: Vec<Att>,
+    pub why: String,
+    pub failed: bool,
+}
+#[derive(Default)]
+pub struct Talk {
+    pub sid: String,
+    pub title: String,
+    pub items: Vec<Item>,
+    pub working: bool,
+    /// lines the PC has, of which these may be the last
+    pub total: u64,
+    pub model: Option<Model>,
+    pub thinking: String,
+    pub levels: Vec<String>,
+    /// how much it may do without asking (compose.rs FREE), and why it cannot have Auto
+    pub free: String,
+    pub no_auto: Option<String>,
+    pub project: Option<String>,
+    pub project_name: String,
+    pub waiting: Option<Waiting>,
+    /// messages that go when the model is done, and whether "now" means that it is stopped for them
+    pub queue: Vec<Queued>,
+    pub queue_stops: bool,
+    /// sent from here a moment ago, and not yet heard back from the PC
+    pub sent: Option<(String, Vec<Att>)>,
+    /// up to which event this picture goes. 0: the PC is from before they had numbers
+    seq: u64,
+    by: String,
+}
+
+fn g<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn atts(v: &Value) -> Vec<Att> {
+    listed(&v["files"])
+}
+fn listed(v: &Value) -> Vec<Att> {
+    let l = v.as_array().cloned().unwrap_or_default();
+    l.iter()
+        .map(|f| match f {
+            // (a PC from before previews names them only)
+            Value::String(n) => Att { id: String::new(), name: n.clone(), kind: "other".into(), bytes: 0, pic: false, size: (0, 0) },
+            f => Att { id: g(f, "id").into(), name: g(f, "name").into(), kind: g(f, "kind").into(), bytes: f["bytes"].as_u64().unwrap_or(0), pic: f["pic"] == json!(true), size: (f["w"].as_u64().unwrap_or(0) as u32, f["h"].as_u64().unwrap_or(0) as u32) },
+        })
+        .collect()
+}
+/// a message in the queue of a chat
+#[derive(Clone, Debug, PartialEq)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    pub files: Vec<Att>,
+    /// it is on its way: nothing can be done with it any more
+    pub now: bool,
+}
+fn queued(v: &Value) -> Vec<Queued> {
+    v["list"].as_array().into_iter().flatten().map(|m| Queued { id: g(m, "id").into(), text: g(m, "text").into(), files: atts(m), now: m["now"] == json!(true) }).collect()
+}
+fn waiting(v: &Value) -> Option<Waiting> {
+    v.is_object().then(|| Waiting { text: g(v, "text").into(), files: atts(v), why: g(v, "why").into(), failed: v["failed"] == json!(true) })
+}
+
+impl Talk {
+    /// the PC's picture of a chat
+    pub fn of(v: &Value) -> Talk {
+        let mut t = Talk {
+            sid: g(v, "sid").into(),
+            title: v["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Chat").into(),
+            total: v["total"].as_u64().unwrap_or(0),
+            seq: v["seq"].as_u64().unwrap_or(0),
+            waiting: waiting(&v["waiting"]),
+            queue: queued(&v["queue"]),
+            queue_stops: g(&v["queue"], "how") == "stop",
+            ..Default::default()
+        };
+        t.set(v);
+        for h in v["history"].as_array().into_iter().flatten() {
+            match g(h, "role") {
+                "user" => t.items.push(said(h)),
+                "assistant" => {
+                    t.told_by(&h["by"]);
+                    let partial = h["partial"] == json!(true);
+                    for b in h["blocks"].as_array().into_iter().flatten() {
+                        match g(b, "type") {
+                            "thinking" => t.think(g(b, "text")),
+                            "toolCall" => t.step(g(b, "id"), g(b, "name"), &b["args"]),
+                            _ => {
+                                let x = g(b, "text");
+                                if !x.trim().is_empty() {
+                                    t.items.push(Item::Text { text: x.into(), flow: Flow::whole(x), done: true });
+                                }
+                            }
+                        }
+                    }
+                    if partial {
+                        match t.items.last_mut() {
+                            Some(Item::Text { done, .. }) => *done = false,
+                            Some(Item::Step { done, did, .. }) if did.tool.is_empty() => *done = false,
+                            _ => {}
+                        }
+                    } else {
+                        t.end_thought();
+                    }
+                    t.made(h);
+                    t.ended(h);
+                }
+                "toolResult" => t.result(h),
+                "aside" => t.aside(h),
+                "notice" => t.items.push(Item::Notice { text: g(h, "text").into(), bad: g(h, "level") == "error" }),
+                _ => {}
+            }
+        }
+        for x in v["sources"].as_array().into_iter().flatten() {
+            t.items.push(Item::Source { title: g(x, "title").into(), url: g(x, "url").into(), words: g(x, "words").into() });
+        }
+        t.working = v["streaming"] == json!(true);
+        if !t.working {
+            t.rest();
+        }
+        t
+    }
+    /// what the next message goes to (a transcript, or the answer to chat_set)
+    pub fn set(&mut self, v: &Value) {
+        if let Some(m) = Model::of(&v["model"]) {
+            self.model = Some(m);
+        }
+        if let Some(x) = v["thinking"].as_str() {
+            self.thinking = x.into();
+        }
+        if let Some(l) = v["levels"].as_array() {
+            self.levels = l.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        }
+        if let Some(x) = v["free"].as_str() {
+            self.free = x.into();
+            self.no_auto = v["noAuto"].as_str().map(String::from);
+        } else if let Some(x) = v["auto"].as_bool() {
+            // (a Vabrik from before)
+            self.free = if x { "edits" } else { "manual" }.into();
+        }
+        if let Some(x) = v["project"].as_str() {
+            self.project = Some(x.into());
+            self.project_name = g(v, "projectName").into();
+        }
+    }
+    /// a file of one of its messages
+    pub fn file(&self, id: &str) -> Option<Att> {
+        self.items.iter().rev().find_map(|i| if let Item::User { files, .. } = i { files.iter().find(|f| !id.is_empty() && f.id == id).cloned() } else { None })
+    }
+    /// a file that a model made in this chat
+    pub fn made_file(&self, id: &str) -> Option<Att> {
+        self.items.iter().rev().find_map(|i| if let Item::Made(l) = i { l.iter().find(|f| !id.is_empty() && f.id == id).cloned() } else { None })
+    }
+    /// a message left this device: it shows at once, and stays until the PC says it is in the chat
+    pub fn say(&mut self, text: &str, files: Vec<Att>) {
+        self.sent = Some((text.into(), files));
+    }
+    /// this picture takes the place of `old` (the link was gone, or the app was away)
+    pub fn after(mut self, old: Option<Talk>) -> Talk {
+        let old = old.filter(|o| o.sid == self.sid);
+        // (not every model's program writes down that it was stopped)
+        let last = |t: &Talk| t.items.iter().rev().find_map(|i| if let Item::User { text, .. } = i { Some(text.clone()) } else { None });
+        if !self.working && old.as_ref().is_some_and(|o| o.is_stopped() && last(o) == last(&self)) {
+            self.stopped();
+        }
+        if let Some((text, files)) = old.and_then(|o| o.sent) {
+            let there = self.items.iter().rev().take(12).any(|i| matches!(i, Item::User { text: x, .. } if x.trim() == text.trim()))
+                || self.waiting.as_ref().is_some_and(|w| w.text.trim() == text.trim())
+                || self.queue.iter().any(|q| q.text.trim() == text.trim());
+            if !there {
+                self.sent = Some((text, files));
+            }
+        }
+        self
+    }
+    /// how a model's words ended. "aborted" is the owner's own Stop, here or on the PC: no error, whatever the model's program
+    /// calls it. (The PC itself stops only helpers, whose chats do not open here)
+    fn ended(&mut self, v: &Value) {
+        if g(v, "stopReason") == "aborted" {
+            self.stopped();
+        } else if let Some(x) = v["error"].as_str().filter(|x| !x.is_empty()) {
+            self.items.push(Item::Notice { text: x.into(), bad: true });
+        }
+    }
+    /// said once for each message of the owner
+    fn stopped(&mut self) {
+        if !self.is_stopped() {
+            self.items.push(Item::Stopped);
+        }
+    }
+    fn is_stopped(&self) -> bool {
+        self.items.iter().rev().take_while(|i| !matches!(i, Item::User { .. })).any(|i| matches!(i, Item::Stopped))
+    }
+
+    fn told_by(&mut self, v: &Value) {
+        let Some(m) = Model::of(v) else { return };
+        if !self.by.is_empty() && self.by != m.label {
+            self.items.push(Item::By(m.label.clone()));
+        }
+        self.by = m.label;
+    }
+    fn think(&mut self, x: &str) {
+        if x.trim().is_empty() {
+            return;
+        }
+        self.items.push(Item::Step { id: String::new(), did: Did { tool: String::new(), on: String::new(), failed: false }, out: x.into(), done: false });
+    }
+    fn step(&mut self, id: &str, name: &str, args: &Value) {
+        self.end_thought();
+        self.items.push(Item::Step { id: id.into(), did: Did { tool: name.into(), on: steps::on(name, args), failed: false }, out: String::new(), done: false });
+    }
+    /// the answer finds the line that its question began
+    fn aside(&mut self, v: &Value) {
+        let bad = v["error"].is_string();
+        let new = Item::Aside { id: g(v, "id").into(), q: g(v, "q").into(), a: g(v, if bad { "error" } else { "a" }).into(), bad, then: g(v, "then").into() };
+        match self.items.iter().rposition(|i| matches!(i, Item::Aside { id, .. } if id == g(v, "id"))) {
+            Some(n) => self.items[n] = new,
+            // (words that still come belong to the work: they go on under it as a piece of their own)
+            None => {
+                self.rest();
+                self.items.push(new);
+            }
+        }
+    }
+    fn end_thought(&mut self) {
+        for i in self.items.iter_mut().rev().take(3) {
+            match i {
+                Item::Step { did, done, .. } if did.tool.is_empty() => *done = true,
+                Item::Text { done, .. } => *done = true,
+                _ => {}
+            }
+        }
+    }
+    /// a tool answered
+    fn result(&mut self, v: &Value) {
+        let (id, name) = (g(v, "id"), g(v, "name"));
+        let bad = v["isError"] == json!(true);
+        let mine = |i: &Item| matches!(i, Item::Step { id: x, did, done: false, .. } if !did.tool.is_empty() && if id.is_empty() { did.tool == name } else { x == id });
+        match self.items.iter().position(mine) {
+            Some(i) => {
+                if let Item::Step { did, out, done, .. } = &mut self.items[i] {
+                    (*out, *done, did.failed) = (g(v, "text").into(), true, bad);
+                }
+            }
+            None => self.items.push(Item::Step { id: id.into(), did: Did { tool: name.into(), on: String::new(), failed: bad }, out: g(v, "text").into(), done: true }),
+        }
+        let p = &v["page"];
+        if p.is_object() && !bad {
+            self.items.push(Item::Page { id: g(p, "id").into(), title: g(p, "title").into(), n: p["n"].as_u64().unwrap_or(1), kind: g(p, "kind").into() });
+        }
+    }
+    /// the files an answer names: under the last words of it. A file that an earlier answer to the same message has named moves here
+    fn made(&mut self, v: &Value) {
+        let l: Vec<Att> = listed(&v["made"]).into_iter().filter(|f| !f.id.is_empty()).collect();
+        if l.is_empty() {
+            return;
+        }
+        let from = self.items.iter().rposition(|i| matches!(i, Item::User { .. })).map_or(0, |i| i + 1);
+        for i in &mut self.items[from..] {
+            if let Item::Made(m) = i {
+                m.retain(|f| !l.iter().any(|x| x.id == f.id));
+            }
+        }
+        let at = self.items[from..].iter().rposition(|i| matches!(i, Item::Text { .. })).map_or(self.items.len(), |i| from + i + 1);
+        self.items.insert(at, Item::Made(l));
+        self.items.retain(|i| !matches!(i, Item::Made(m) if m.is_empty()));
+    }
+    /// nothing is under way any more
+    fn rest(&mut self) {
+        for i in self.items.iter_mut() {
+            if let Item::Step { done, .. } | Item::Text { done, .. } = i {
+                *done = true;
+            }
+        }
+    }
+
+    /// a live event of this chat
+    pub fn on(&mut self, e: &Value) {
+        if g(e, "sid") != self.sid {
+            return;
+        }
+        if let Some(n) = e["seq"].as_u64() {
+            if n <= self.seq {
+                return;
+            }
+            self.seq = n;
+        }
+        match g(e, "t") {
+            "user" => {
+                let text = g(e, "text");
+                self.sent = None;
+                self.waiting = None;
+                // (a PC without numbers: the picture it sent a moment ago may have it already)
+                let twice = e["seq"].is_null() && matches!(self.items.last(), Some(Item::User { text: x, .. }) if x == text);
+                if !twice {
+                    self.rest();
+                    self.items.push(said(e));
+                    self.total += 1;
+                }
+            }
+            "queue" => {
+                self.queue = queued(&e["queue"]);
+                self.queue_stops = g(&e["queue"], "how") == "stop";
+                let there = |t: &str| self.queue.iter().any(|q| q.text.trim() == t.trim());
+                if self.sent.as_ref().is_some_and(|x| there(&x.0)) {
+                    self.sent = None;
+                }
+            }
+            "waiting" => {
+                self.waiting = waiting(&e["waiting"]);
+                if self.waiting.is_some() {
+                    self.sent = None;
+                }
+            }
+            "msg_start" => {
+                self.end_thought();
+                self.told_by(&e["by"]);
+            }
+            "delta" => {
+                let x = g(e, "delta");
+                let thought = e["kind"] == json!("thinking");
+                match self.items.last_mut() {
+                    Some(Item::Text { text, done: false, .. }) if !thought => text.push_str(x),
+                    Some(Item::Step { did, out, done: false, .. }) if thought && did.tool.is_empty() => out.push_str(x),
+                    _ if x.trim().is_empty() => {}
+                    _ => {
+                        self.end_thought();
+                        if thought {
+                            self.think(x);
+                        } else {
+                            self.items.push(Item::Text { text: x.trim_start().into(), flow: Flow::default(), done: false });
+                        }
+                    }
+                }
+            }
+            "toolcall" => self.step(g(e, "id"), g(e, "name"), &e["args"]),
+            "msg_end" => {
+                self.end_thought();
+                self.ended(e);
+            }
+            "tool_now" => {
+                let id = g(e, "id");
+                if let Some(Item::Step { did, .. }) = self.items.iter_mut().rev().find(|i| matches!(i, Item::Step { id: x, done: false, .. } if x == id && !id.is_empty())) {
+                    did.on = steps::at(&did.on, g(e, "text"));
+                }
+            }
+            "tool_end" => self.result(e),
+            "aside" => self.aside(e),
+            "made" => self.made(e),
+            "working" => {
+                self.working = e["on"] == json!(true);
+                if !self.working {
+                    self.rest();
+                    // (a model whose program is ended says nothing about it itself)
+                    if e["aborted"] == json!(true) {
+                        self.stopped();
+                    }
+                }
+            }
+            "notice" | "error" => self.items.push(Item::Notice { text: g(e, "text").into(), bad: g(e, "t") == "error" || e["level"] == json!("error") }),
+            _ => {}
+        }
+        if self.items.len() > 600 {
+            self.items.drain(..150);
+        }
+    }
+}
+
+/// what the owner said. For a device that shows no files the PC names them in the words too: here they are in view already
+fn said(e: &Value) -> Item {
+    let (mut text, files) = (g(e, "text"), atts(e));
+    if !files.is_empty() {
+        if let Some(i) = text.rfind("Attached: ").filter(|i| *i == 0 || text[..*i].ends_with("\n\n")) {
+            if text[i + 10..] == files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ") {
+                text = text[..i].trim_end();
+            }
+        }
+    }
+    Item::User { text: text.into(), files }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(seq: u64, t: &str, more: Value) -> Value {
+        let mut e = json!({"t": t, "sid": "s-1"});
+        if seq > 0 {
+            e["seq"] = json!(seq);
+        }
+        for (k, v) in more.as_object().into_iter().flatten() {
+            e[k] = v.clone();
+        }
+        e
+    }
+    fn users(t: &Talk) -> usize {
+        t.items.iter().filter(|i| matches!(i, Item::User { .. })).count()
+    }
+
+    /// the card of a file stands once for each message, under the last words that name it, live as in the history
+    #[test]
+    fn a_made_file_has_one_card() {
+        let f = json!([{"id": "m1", "name": "a.apk", "kind": "other", "bytes": 5}]);
+        let names = |t: &Talk| -> Vec<String> {
+            t.items.iter().map(|i| match i { Item::User { .. } => "user".into(), Item::Text { text, .. } => text.clone(), Item::Step { .. } => "step".into(), Item::Made(l) => l.iter().map(|f| f.id.clone()).collect::<Vec<_>>().join(","), _ => "?".into() }).collect()
+        };
+        let mut t = Talk::of(&json!({"sid": "s-1", "seq": 1, "history": [{"role": "user", "text": "make it"},
+            {"role": "assistant", "blocks": [{"type": "text", "text": "first"}, {"type": "toolCall", "id": "t1", "name": "bash", "args": {}}], "made": f}]}));
+        assert_eq!(names(&t), ["user", "first", "m1", "step"]);
+        t.on(&ev(2, "delta", json!({"kind": "text", "delta": "second"})));
+        t.on(&ev(3, "msg_end", json!({})));
+        t.on(&ev(4, "made", json!({"made": f})));
+        assert_eq!(names(&t), ["user", "first", "step", "second", "m1"]);
+        // the next message's answer has its own
+        t.on(&ev(5, "user", json!({"text": "again"})));
+        t.on(&ev(6, "delta", json!({"kind": "text", "delta": "third"})));
+        t.on(&ev(7, "made", json!({"made": f})));
+        assert_eq!(names(&t), ["user", "first", "step", "second", "m1", "user", "third", "m1"]);
+    }
+    /// the picture of the chat has the message already when its event comes: it must not show twice
+    #[test]
+    fn a_side_answer_takes_the_place_of_its_question() {
+        let mut t = Talk::of(&json!({"sid": "s-1", "streaming": true, "history": [{"role": "aside", "id": "a0", "q": "How far?", "a": "Half.", "then": ""}]}));
+        t.on(&ev(1, "aside", json!({"id": "a1", "q": "And now?"})));
+        t.on(&ev(2, "delta", json!({"kind": "text", "delta": "the work goes on"})));
+        t.on(&ev(3, "aside", json!({"id": "a1", "q": "And now?", "a": "Nearly done.", "then": "later"})));
+        let l: Vec<(&str, &str)> = t.items.iter().filter_map(|i| if let Item::Aside { q, a, .. } = i { Some((q.as_str(), a.as_str())) } else { None }).collect();
+        assert_eq!(l, [("How far?", "Half."), ("And now?", "Nearly done.")]);
+        assert!(matches!(t.items.last(), Some(Item::Text { .. })));
+        t.on(&ev(4, "aside", json!({"id": "a2", "q": "x", "error": "It gave no answer."})));
+        assert!(matches!(t.items.last(), Some(Item::Aside { bad: true, .. })));
+    }
+    #[test]
+    fn a_message_shows_once() {
+        let pic = json!({"sid": "s-1", "seq": 7, "streaming": true, "history": [{"role": "user", "text": "hello"}]});
+        let mut t = Talk::of(&pic);
+        t.on(&ev(6, "working", json!({"on": true})));
+        t.on(&ev(7, "user", json!({"text": "hello"})));
+        assert_eq!(users(&t), 1);
+        // the same words said again are another message
+        t.on(&ev(8, "user", json!({"text": "hello"})));
+        assert_eq!(users(&t), 2);
+        // a PC without numbers
+        let mut t = Talk::of(&json!({"sid": "s-1", "history": [{"role": "user", "text": "hello"}]}));
+        t.on(&ev(0, "user", json!({"text": "hello"})));
+        assert_eq!(users(&t), 1);
+        // another chat's event
+        t.on(&json!({"t": "user", "sid": "s-2", "text": "not here"}));
+        assert_eq!(users(&t), 1);
+    }
+    /// what was sent stays in view until the PC has it, and not a moment longer
+    #[test]
+    fn a_sent_message_waits_in_view() {
+        let mut t = Talk::of(&json!({"sid": "s-1", "seq": 1, "history": []}));
+        t.say("make a page", vec![]);
+        t.on(&ev(0, "waiting", json!({"waiting": {"text": "make a page", "files": [], "why": "Loading Qwen4 35B, about 20 seconds"}})));
+        assert!(t.sent.is_none() && t.waiting.as_ref().is_some_and(|w| w.why.starts_with("Loading") && !w.failed));
+        t.on(&ev(2, "user", json!({"text": "make a page"})));
+        assert!(t.waiting.is_none() && users(&t) == 1);
+        // while the model works the next one stands in the queue, and the pale bubble goes
+        t.sent = Some(("and the garden".into(), vec![]));
+        t.on(&ev(0, "queue", json!({"queue": {"list": [{"id": "q1", "text": "and the garden", "files": [], "at": 5}], "how": "stop"}})));
+        assert!(t.sent.is_none() && t.queue_stops && t.queue.len() == 1 && !t.queue[0].now && t.queue[0].id == "q1");
+        t.on(&ev(0, "queue", json!({"queue": null})));
+        assert!(t.queue.is_empty() && !t.queue_stops && users(&t) == 1);
+        t.say("and a second", vec![]);
+        // the link was gone: the PC's new picture has it, or does not
+        let new = Talk::of(&json!({"sid": "s-1", "seq": 9, "history": [{"role": "user", "text": "make a page"}]})).after(Some(t));
+        assert!(new.sent.is_some());
+        let new = Talk::of(&json!({"sid": "s-1", "seq": 9, "history": [{"role": "user", "text": "and a second"}]})).after(Some(new));
+        assert!(new.sent.is_none());
+    }
+    #[test]
+    fn an_answer_is_put_together_from_its_pieces() {
+        let mut t = Talk::of(&json!({"sid": "s-1", "seq": 1, "history": [], "model": {"provider": "claude", "id": "claude-opus-5-6", "label": "Opus 5.6"}, "thinking": "high", "levels": ["low", "high"]}));
+        assert_eq!((t.model.as_ref().map(|m| m.label.as_str()), t.thinking.as_str(), t.levels.len()), (Some("Opus 5.6"), "high", 2));
+        for (i, (k, v)) in [
+            ("working", json!({"on": true})),
+            ("msg_start", json!({"by": {"provider": "claude", "id": "x", "label": "Opus 5.6"}})),
+            ("delta", json!({"kind": "thinking", "delta": "I should "})),
+            ("delta", json!({"kind": "thinking", "delta": "read it."})),
+            ("delta", json!({"kind": "text", "delta": "\n\nLet me "})),
+            ("delta", json!({"kind": "text", "delta": "look."})),
+            ("toolcall", json!({"id": "c1", "name": "read", "args": {"path": "a.rs"}})),
+            ("toolcall", json!({"id": "c2", "name": "read", "args": {"path": "b.rs"}})),
+            ("msg_end", json!({})),
+            ("tool_end", json!({"id": "c2", "name": "read", "text": "two", "isError": false})),
+            ("tool_end", json!({"id": "c1", "name": "read", "text": "one", "isError": true})),
+            ("msg_start", json!({"by": {"provider": "local", "id": "q", "label": "Qwen4 35B"}})),
+            ("toolcall", json!({"id": "c3", "name": "publish_page", "args": {"title": "Plan"}})),
+            ("tool_end", json!({"id": "c3", "name": "publish_page", "text": "ok", "page": {"id": "p1", "title": "Plan", "n": 2, "kind": "html"}})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.on(&ev(i as u64 + 2, k, v));
+        }
+        let what: Vec<String> = t
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::User { text, .. } => format!("user {}", text),
+                Item::Text { text, done, .. } => format!("text {} {}", text, done),
+                Item::Step { did, out, done, .. } => format!("step {} {} {} {} {}", did.tool, did.on, out, done, did.failed),
+                Item::Page { title, n, .. } => format!("page {} {}", title, n),
+                Item::By(m) => format!("by {}", m),
+                Item::Notice { text, .. } => text.clone(),
+                Item::Made(l) => format!("made {}", l.len()),
+                Item::Stopped => "stopped".into(),
+                Item::Aside { a, .. } => format!("aside {}", a),
+                Item::Source { url, .. } => url.clone(),
+            })
+            .collect();
+        assert_eq!(
+            what,
+            [
+                "step   I should read it. true false",
+                "text Let me look. true",
+                "step read a.rs one true true",
+                "step read b.rs two true false",
+                "by Qwen4 35B",
+                "step publish_page Plan ok true false",
+                "page Plan 2",
+            ]
+        );
+        assert!(t.working);
+        t.on(&ev(40, "working", json!({"on": false})));
+        assert!(!t.working);
+    }
+    /// an answer that is being written when the chat is opened goes on where the picture ends
+    #[test]
+    fn a_half_answer_goes_on() {
+        let mut t = Talk::of(&json!({"sid": "s-1", "seq": 5, "streaming": true, "history": [{"role": "assistant", "partial": true, "blocks": [{"type": "text", "text": "Once upon"}]}]}));
+        t.on(&ev(6, "delta", json!({"kind": "text", "delta": " a time"})));
+        assert!(matches!(&t.items[..], [Item::Text { text, done: false, .. }] if text == "Once upon a time"));
+        t.on(&ev(7, "msg_end", json!({"error": "the link broke"})));
+        assert!(matches!(&t.items[..], [Item::Text { done: true, .. }, Item::Notice { bad: true, .. }]));
+    }
+    /// the owner's Stop is said once and is no error, whichever words the model's program has for it, or none; other ends keep theirs
+    #[test]
+    fn a_stop_is_no_error() {
+        let hi = json!({"role": "user", "text": "Hi"});
+        let half = |stop: &str, error: &str| json!({"role": "assistant", "blocks": [{"type": "text", "text": "Once"}], "stopReason": stop, "error": error});
+        let open = |l: Vec<Value>| Talk::of(&json!({"sid": "s-1", "seq": 1, "streaming": false, "history": l}));
+        let bad = |t: &Talk| t.items.iter().filter(|i| matches!(i, Item::Notice { .. })).count();
+        let said = |t: &Talk| t.items.iter().filter(|i| matches!(i, Item::Stopped)).count();
+        // a chat that is opened
+        let t = open(vec![hi.clone(), half("aborted", "Request was aborted")]);
+        assert_eq!((said(&t), bad(&t)), (1, 0));
+        assert!(matches!(t.items.last(), Some(Item::Stopped)));
+        let t = open(vec![hi.clone(), half("error", "Request was aborted")]);
+        assert_eq!((said(&t), bad(&t)), (0, 1));
+        // one that is open: the model's own words for it and the end of its work are one stop
+        let mut t = open(vec![hi.clone()]);
+        t.on(&ev(2, "msg_end", json!({"stopReason": "aborted", "error": "Request was aborted"})));
+        t.on(&ev(3, "working", json!({"on": false, "aborted": true})));
+        assert_eq!((said(&t), bad(&t)), (1, 0));
+        // a model that says nothing itself
+        let quiet = || {
+            let mut t = open(vec![hi.clone()]);
+            t.on(&ev(2, "working", json!({"on": true, "aborted": false})));
+            t.on(&ev(3, "working", json!({"on": false, "aborted": true})));
+            t
+        };
+        assert_eq!(said(&quiet()), 1);
+        // the next message can be stopped as well
+        let mut t = quiet();
+        t.on(&ev(4, "user", json!({"text": "Again"})));
+        t.on(&ev(5, "working", json!({"on": false, "aborted": true})));
+        assert_eq!(said(&t), 2);
+        // read again from a PC that did not write it down: still there; not after the next message, and not while it works
+        assert_eq!(said(&open(vec![hi.clone()]).after(Some(quiet()))), 1);
+        assert_eq!(said(&open(vec![hi.clone(), json!({"role": "user", "text": "And now?"})]).after(Some(quiet()))), 0);
+        let works = Talk::of(&json!({"sid": "s-1", "seq": 9, "streaming": true, "history": [hi]}));
+        assert_eq!(said(&works.after(Some(quiet()))), 0);
+        // an answer that ends by itself
+        let mut t = open(vec![]);
+        t.on(&ev(2, "working", json!({"on": false, "aborted": false})));
+        assert!(t.items.is_empty());
+    }
+    #[test]
+    fn files_are_named_once() {
+        let f = json!([{"id": "a", "name": "x.png"}, {"id": "b", "name": "y.pdf"}]);
+        let text = |t: &str| if let Item::User { text, .. } = said(&json!({"text": t, "files": f})) { text } else { String::new() };
+        assert_eq!(text("look\n\nAttached: x.png, y.pdf"), "look");
+        assert_eq!(text("Attached: x.png, y.pdf"), "");
+        assert_eq!(text("look\n\nAttached: something else"), "look\n\nAttached: something else");
+    }
+}

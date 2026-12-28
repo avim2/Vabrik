@@ -1,0 +1,1089 @@
+// The phone app: what it knows, where it is, and what it asks the PC for. Everything that talks to the PC goes through net.rs
+// (off the UI thread); the last answer to each question is kept, and the picture is drawn again only when something
+// arrives, moves or is touched. The screens: home.rs (start, lists, drawer), chat.rs (a chat), compose.rs (the message box
+// and the sheets that open from it), views.rs (pairing, cards, board, timeline, the PC), work.rs (pages, changes, team, plans),
+// settings.rs (the PC's and a project's settings, and the colours).
+use crate::net::{Cmd, Conn, Ears, Greeted, Msg, Net};
+use crate::platform::{self, Platform};
+use crate::store::Store;
+use crate::talk::{Att, Item, Model, Talk};
+use eframe::egui;
+use odlink::{Keys, PcPin};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+#[path = "views.rs"]
+mod views;
+#[path = "files.rs"]
+mod files;
+#[path = "home.rs"]
+mod home;
+#[path = "chat.rs"]
+mod chat;
+#[path = "ask.rs"]
+mod ask;
+#[path = "fit.rs"]
+pub mod fit;
+use fit::AppFit;
+#[path = "compose.rs"]
+mod compose;
+#[path = "work.rs"]
+mod work;
+#[path = "pics.rs"]
+mod pics;
+#[path = "saves.rs"]
+mod saves;
+#[path = "settings.rs"]
+mod settings;
+#[path = "speech.rs"]
+mod speech;
+#[path = "shots.rs"]
+mod shots;
+#[path = "bell.rs"]
+mod bell;
+pub(crate) use bell::name as notice_name;
+#[cfg(not(target_os = "android"))]
+#[path = "show.rs"]
+mod show;
+pub use shots::Shots;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Screen {
+    Pair,
+    Home,
+    Chats,
+    Search,
+    Project(String),
+    Session(String),
+    Needs,
+    Board(String),
+    Timeline(String),
+    Pages(String),
+    /// a page of words (one that moves opens in its own window): "<project>|<page>|<version>"
+    Read(String),
+    Changes(String),
+    /// one change: project, number
+    Change(String, String),
+    Team(String),
+    Plan(String),
+    Pc,
+    /// settings: which page of the PC's, and the project it is of ("" for none)
+    Set(String, String),
+    Colours,
+}
+impl Screen {
+    /// a page that belongs to another one: it has a way back in place of the menu
+    fn under(&self) -> bool {
+        !matches!(self, Screen::Home | Screen::Session(_) | Screen::Project(_) | Screen::Chats | Screen::Needs)
+    }
+}
+
+/// who answers, and how hard it thinks
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Pick {
+    model: Model,
+    thinking: String,
+    levels: Vec<String>,
+    /// how much it may do without asking: "manual", "edits", "auto"; "": as every chat
+    free: String,
+}
+/// what the next message is meant to be
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Say,
+    Plan,
+    Web,
+}
+/// what slides up from below, over the page
+#[derive(Clone, PartialEq, Debug)]
+enum Sheet {
+    /// models and effort: for the message box, or for a role of a project's team ("" = its architect)
+    Model(Option<(String, String)>),
+    /// how much the chat may do without asking
+    Free,
+    Plus,
+    Where,
+    /// what can be done with a chat: its number, its title
+    Chat(String, String),
+    Rename(String),
+    /// who the model of this chat hands pieces of its work to
+    Subagents(String),
+    NewProject,
+    /// a yes is wanted first: what is asked, the request, its answer's name, and what the button for yes says ("": just yes)
+    Ask(String, String, Value, String, String),
+    Note(String, String, String),
+    Needs,
+    /// a picture as large as the screen: whose, which
+    Photo(String, String),
+    /// one of several, and words to change, on a page of the settings: page, project, which line
+    Pick(String, String, String),
+    Words(String, String, String),
+}
+/// a page on its way here, piece by piece
+struct Coming {
+    text: String,
+    title: String,
+    /// it moves: it is shown in a window of its own
+    html: bool,
+}
+
+pub struct PhoneApp {
+    ctx: egui::Context,
+    plat: Platform,
+    store: Store,
+    keys: Keys,
+    net: Net,
+    pc: Option<PcPin>,
+    /// every PC this device may control (`pc` is the open one)
+    pcs: Vec<PcPin>,
+    name_edit: String,
+    /// there is room for the lists beside the page (a PC's window, a tablet)
+    wide: bool,
+    conn: Conn,
+    screen: Screen,
+    back: Vec<Screen>,
+    /// when the screen last changed (it fades in)
+    turned: f64,
+    drawer: bool,
+    sheet: Option<Sheet>,
+    /// whether the phone's own signs at the top were last asked to be dark
+    signs: Option<bool>,
+    /// the sheet is on its way down
+    sheet_off: bool,
+    // pairing
+    pair_addr: String,
+    pair_code: String,
+    /// pair through the owner's relay (the address is the relay's)
+    pair_relay: bool,
+    pair_busy: bool,
+    pair_err: Option<String>,
+    compare: Option<PcPin>,
+    // what the PC sent last, per question
+    projects: Option<Value>,
+    sessions: HashMap<String, Value>,
+    /// the archived chats are shown below the others
+    archive: bool,
+    needs: Option<Value>,
+    catalog: Option<Value>,
+    boards: HashMap<String, Value>,
+    timelines: HashMap<String, Value>,
+    /// which run the timeline shows, counted from the first; 0: the latest
+    nth: u64,
+    pages: HashMap<String, Value>,
+    works: HashMap<String, Value>,
+    diffs: HashMap<String, Value>,
+    teams: HashMap<String, Value>,
+    plans: HashMap<String, Value>,
+    /// pages of the settings ("<page>|<project>")
+    sets: HashMap<String, Value>,
+    /// when the open one was last asked for: one that moves is asked for again
+    set_asked: f64,
+    /// a button of theirs that was tapped once, and when
+    set_sure: Option<(String, f64)>,
+    /// the look before one that was chosen here, until the PC has it
+    look_was: Option<crate::palette::Look>,
+    swatches: settings::Swatches,
+    found: Option<Value>,
+    tx: Option<Talk>,
+    /// events of a chat whose picture is still on its way
+    early: Vec<Value>,
+    errors: HashMap<String, String>,
+    /// pages that were opened, whole or on their way: (whole, its words)
+    read: HashMap<String, (bool, Coming)>,
+    pics: pics::Pics,
+    saves: saves::Saves,
+    speech: speech::Speech,
+    // inputs
+    /// what is typed in the box, per place ("sid:..", "pid:..", "new:chat", "board:..")
+    drafts: HashMap<String, String>,
+    /// who answers in a chat that does not exist yet, per place
+    picks: HashMap<String, Pick>,
+    /// the project the next new chat belongs to
+    at: Option<String>,
+    mode: Mode,
+    esc_text: HashMap<String, String>,
+    addr_edit: String,
+    /// the field of a sheet (a new name, a note)
+    field: String,
+    query: String,
+    query_at: f64,
+    /// files for the next message, of every place (files.rs)
+    files: files::Files,
+    /// opened stretches of work in the chat
+    open: HashSet<String>,
+    /// the view goes to the end of the chat, wherever it was
+    to_end: bool,
+    at_top: bool,
+    at_end: bool,
+    /// the page itself says that the PC is not connected
+    told_off: bool,
+    /// the box gets the cursor with the next picture
+    focus: bool,
+    /// where the last frame drew what the screenshot run presses
+    spots: std::cell::RefCell<HashMap<String, egui::Rect>>,
+    // feedback
+    toast: Option<(String, bool, f64)>,
+    /// something new waits: what, and since when
+    banner: Option<(String, f64)>,
+    /// when "Forget this PC" was tapped once
+    forget_at: Option<f64>,
+    /// the PC is in max mode: the flame is lit
+    max: bool,
+    /// does this app fit the open PC's Vabrik (fit.rs)
+    app_fit: AppFit,
+    /// the / commands of a place, as the PC told them, and the one on its way (ask.rs)
+    cmds: Option<(String, Vec<Value>)>,
+    cmd_text: String,
+    answered: HashSet<String>,
+    busy: HashSet<String>,
+    shots: Option<Shots>,
+    /// the show-room's state that is on the screen
+    #[cfg(not(target_os = "android"))]
+    last_scene: Option<usize>,
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+/// an answer failed: its card is shown again, unless the PC says it is no longer open (true: someone else was first)
+fn unanswer(answered: &mut HashSet<String>, req: &str, e: &str) -> bool {
+    let gone = e == "no such approval";
+    if !gone {
+        answered.remove(req);
+    }
+    gone
+}
+pub(crate) fn one_line(t: &str, n: usize) -> String {
+    let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() > n { format!("{}...", t.chars().take(n).collect::<String>()) } else { t }
+}
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+fn ago(ms: u64) -> String {
+    let d = now_ms().saturating_sub(ms) / 1000;
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86399 => format!("{} h ago", d / 3600),
+        _ => format!("{} d ago", d / 86400),
+    }
+}
+fn js(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        x => x.to_string(),
+    }
+}
+
+/// what a push from the PC says to an owner who put the phone away: that their message is answered, or that something waits
+pub(crate) fn away(e: &Value) -> Option<(String, String)> {
+    if s(e, "ev") != "answered" {
+        return notice(e);
+    }
+    let about = if s(e, "about").is_empty() { "Your files".to_string() } else { s(e, "about").to_string() };
+    Some((if e["failed"] == json!(true) { "No answer this time" } else { "Your answer is ready" }.into(), about))
+}
+/// what a push from the PC says to the owner, if it is one that waits for them: title and text
+fn notice(e: &Value) -> Option<(String, String)> {
+    match s(e, "ev") {
+        "card" => {
+            let c = &e["card"];
+            let who = if s(c, "projectName").is_empty() { "A chat" } else { s(c, "projectName") };
+            let what = one_line(s(c, "what"), 80);
+            let does = match s(c, "tool").to_lowercase().as_str() {
+                // (through Google comes no more than what it is about, and of a folder that stays on the PC not even that)
+                "" if what.is_empty() => return Some((who.into(), "waits for your yes or no".into())),
+                "" => "asks:".to_string(),
+                "bash" | "run" | "shell" => "wants to run".to_string(),
+                "write" | "edit" | "multiedit" => "wants to change".to_string(),
+                "read" => "wants to read".to_string(),
+                t => format!("asks to use {}:", t),
+            };
+            Some((who.into(), format!("{} {}", does, what)))
+        }
+        "hidden_card" => Some(("A project".into(), "that is only shown on the PC waits for you there".into())),
+        "escalation" => {
+            let x = &e["escalation"];
+            let what = one_line(s(x, "text"), 90);
+            // (of a folder that stays on the PC there are no words)
+            let text = if what.is_empty() { "waits for your answer".into() } else { format!("asks: {}", what) };
+            Some((if s(x, "projectName").is_empty() { "A chat" } else { s(x, "projectName") }.into(), text))
+        }
+        _ => None,
+    }
+}
+
+/// the name of a level of effort
+fn level(l: &str) -> String {
+    match l {
+        "off" | "none" => "Off".into(),
+        "minimal" => "Least".into(),
+        "low" => "Low".into(),
+        "medium" => "Medium".into(),
+        "high" => "High".into(),
+        "xhigh" => "Extra".into(),
+        "max" => "Max".into(),
+        "" => String::new(),
+        x => x[..1].to_uppercase() + &x[1..],
+    }
+}
+/// a role's name as a heading
+fn capital(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+/// a model's name where its maker is clear anyway
+fn short_model(l: &str) -> &str {
+    l.strip_prefix("Claude ").unwrap_or(l)
+}
+
+impl PhoneApp {
+    pub fn new(ctx: egui::Context, plat: Platform, shots: Option<Shots>) -> PhoneApp {
+        plat.look_for_motion();
+        let store = Store::new(plat.data.clone());
+        let keys = store.keys();
+        let pc = store.pc();
+        crate::theme::wear(&ctx, store.look());
+        let c2 = ctx.clone();
+        let p2 = plat.clone();
+        let heard = move |pc: &str, e: &Value| bell::heard(&p2, pc, e);
+        let p3 = plat.clone();
+        let greeted: Greeted = Arc::new(move |pc, hello, call| {
+            if let Some(g) = &p3.google {
+                crate::push::greeted(&p3.book(), &**g, pc, hello, now_ms(), call);
+            }
+        });
+        let p4 = plat.clone();
+        let net = Net::start(keys.clone(), pc.clone(), Ears { heard: Arc::new(heard), greeted }, Box::new(move || p4.in_back()), Arc::new(move || c2.request_repaint()));
+        let screen = if pc.is_some() && shots.is_none() { Screen::Home } else { Screen::Pair };
+        let (pair_addr, pair_code) = shots.as_ref().map(Shots::pairs_with).unwrap_or_default();
+        let addr_edit = pc.as_ref().map(|p| p.addr.clone()).unwrap_or_default();
+        let (pcs, name_edit) = (store.pcs(), store.name());
+        let saves = saves::Saves::new(&plat.data);
+        let mut app = PhoneApp {
+            ctx,
+            plat,
+            store,
+            keys,
+            net,
+            pc,
+            pcs,
+            name_edit,
+            wide: false,
+            conn: Conn::Connecting,
+            screen,
+            back: vec![],
+            turned: 0.0,
+            drawer: false,
+            sheet: None,
+            signs: None,
+            sheet_off: false,
+            pair_addr,
+            pair_code,
+            pair_relay: false,
+            pair_busy: false,
+            pair_err: None,
+            compare: None,
+            projects: None,
+            sessions: HashMap::new(),
+            needs: None,
+            catalog: None,
+            boards: HashMap::new(),
+            timelines: HashMap::new(),
+            nth: 0,
+            pages: HashMap::new(),
+            works: HashMap::new(),
+            diffs: HashMap::new(),
+            teams: HashMap::new(),
+            plans: HashMap::new(),
+            sets: HashMap::new(),
+            archive: false,
+            set_asked: 0.0,
+            set_sure: None,
+            look_was: None,
+            swatches: Default::default(),
+            found: None,
+            tx: None,
+            early: vec![],
+            errors: HashMap::new(),
+            read: HashMap::new(),
+            pics: Default::default(),
+            saves,
+            speech: Default::default(),
+            drafts: HashMap::new(),
+            picks: HashMap::new(),
+            at: None,
+            mode: Mode::Say,
+            esc_text: HashMap::new(),
+            addr_edit,
+            field: String::new(),
+            query: String::new(),
+            query_at: 0.0,
+            files: Default::default(),
+            open: HashSet::new(),
+            to_end: false,
+            at_top: false,
+            at_end: true,
+            told_off: false,
+            focus: false,
+            spots: Default::default(),
+            toast: None,
+            banner: None,
+            forget_at: None,
+            max: false,
+            app_fit: AppFit::default(),
+            cmds: None,
+            cmd_text: String::new(),
+            answered: HashSet::new(),
+            busy: HashSet::new(),
+            shots,
+            #[cfg(not(target_os = "android"))]
+            last_scene: None,
+        };
+        #[cfg(not(target_os = "android"))]
+        if app.shots.as_ref().is_some_and(|x| x.show) {
+            app.net.send(Cmd::Use(None));
+            app.show_open();
+            return app;
+        }
+        if app.shots.is_some() {
+            // the screenshot run always pairs afresh
+            app.net.send(Cmd::Use(None));
+            app.pc = None;
+            app.pcs.clear();
+        }
+        app
+    }
+    fn now(&self) -> f64 {
+        self.ctx.input(|i| i.time)
+    }
+    /// does the open PC's Vabrik know this? (one from before it does not)
+    fn can(&self, what: &str) -> bool {
+        matches!(&self.conn, Conn::Up { can, .. } if can.iter().any(|x| x == what))
+    }
+
+    // ---------------------------------------------------------------- navigation and loading
+    fn turn(&mut self, s: Screen) {
+        if self.screen != s {
+            if self.screen == Screen::Colours {
+                self.swatches.clear();
+            }
+            self.turned = self.now();
+            self.mode = Mode::Say;
+            self.at_end = true;
+            // the keyboard goes with the page it was for
+            self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+        }
+        self.screen = s;
+        self.drawer = false;
+        self.sheet_off = true;
+    }
+    fn go(&mut self, s: Screen) {
+        if self.screen != s {
+            let old = self.screen.clone();
+            if matches!(s, Screen::Timeline(_)) {
+                self.nth = 0;
+            }
+            self.turn(s);
+            if old != Screen::Pair {
+                self.back.push(old);
+            }
+            if self.back.len() > 20 {
+                self.back.remove(0);
+            }
+        }
+        self.drawer = false;
+        self.load();
+    }
+    /// from the menu: back leads home from there
+    fn go_root(&mut self, s: Screen) {
+        self.back.clear();
+        if !matches!(s, Screen::Home | Screen::Pair) && self.pc.is_some() {
+            self.back.push(Screen::Home);
+        }
+        self.turn(s);
+        self.load();
+    }
+    fn go_back(&mut self) {
+        if let Some(s) = self.back.pop() {
+            self.turn(s);
+            self.load();
+        }
+    }
+    /// a new chat: the start page, with nothing chosen and the cursor in the box
+    fn new_chat(&mut self) {
+        self.at = None;
+        self.go_root(Screen::Home);
+        self.focus = true;
+    }
+    /// ask the PC for what the current screen shows
+    fn load(&mut self) {
+        if !matches!(self.conn, Conn::Up { .. }) {
+            return;
+        }
+        let ask = |tag: String, op: &str, a: Value| self.net.call(&tag, op, a);
+        match self.screen.clone() {
+            Screen::Home | Screen::Chats => {
+                ask("projects".into(), "projects", json!({}));
+                ask("sessions:".into(), "sessions", json!({}));
+                ask("needs".into(), "needs", json!({}));
+            }
+            Screen::Project(pid) => {
+                ask(format!("sessions:{}", pid), "sessions", json!({"pid": pid}));
+                ask("projects".into(), "projects", json!({}));
+                if self.can("team") {
+                    ask(format!("team:{}", pid), "team", json!({"pid": pid}));
+                }
+            }
+            Screen::Session(sid) => {
+                if self.tx.as_ref().is_none_or(|t| t.sid != sid) {
+                    self.tx = None;
+                }
+                self.early.clear();
+                ask(format!("transcript:{}", sid), "transcript", json!({"sid": sid, "watch": true}));
+            }
+            Screen::Needs => ask("needs".into(), "needs", json!({})),
+            Screen::Board(pid) => ask(format!("board:{}", pid), "board", json!({"pid": pid})),
+            Screen::Timeline(pid) => ask(format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth})),
+            Screen::Pages(pid) => ask(format!("pages:{}", pid), "pages", json!({"pid": pid})),
+            Screen::Changes(pid) => ask(format!("work:{}", pid), "work", json!({"pid": pid})),
+            Screen::Change(pid, id) => ask(format!("diff:{}|{}", pid, id), "work_diff", json!({"pid": pid, "id": id})),
+            Screen::Team(pid) => ask(format!("team:{}", pid), "team", json!({"pid": pid})),
+            Screen::Plan(id) => ask(format!("plan:{}", id), "plan", json!({"id": id})),
+            Screen::Set(page, pid) => {
+                self.set_asked = self.now();
+                self.net.call(&format!("setp:{}", settings::place(&page, &pid)), "set_page", json!({"page": page, "pid": pid}));
+            }
+            Screen::Pc | Screen::Pair | Screen::Search | Screen::Read(_) | Screen::Colours => {}
+        }
+        if let Some(p) = self.place() {
+            self.files_ask(&p);
+        }
+        // the lists beside the page
+        if self.wide && !matches!(self.screen, Screen::Home | Screen::Chats) {
+            self.lists();
+        }
+        if !matches!(self.screen, Screen::Session(_)) {
+            self.net.call("-", "unwatch", json!({}));
+        }
+    }
+    fn lists(&self) {
+        if self.archive {
+            self.net.call("sessions:archived", "sessions", json!({"archived": true}));
+        }
+        self.net.call("projects", "projects", json!({}));
+        self.net.call("sessions:", "sessions", json!({}));
+    }
+    fn toast(&mut self, t: impl Into<String>, ok: bool) {
+        self.toast = Some((t.into(), ok, self.now()));
+    }
+    fn open_sheet(&mut self, s: Sheet) {
+        self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+        self.sheet = Some(s);
+        self.sheet_off = false;
+    }
+    /// ask for something to be done; its answer comes back under `key`
+    fn act(&mut self, key: &str, op: &str, a: Value) {
+        self.busy.insert(key.to_string());
+        self.net.call(&format!("act:{}", key), op, a);
+    }
+
+    // ---------------------------------------------------------------- messages from the link
+    fn on_msg(&mut self, m: Msg) {
+        match m {
+            Msg::Paired(r) => {
+                self.pair_busy = false;
+                match r {
+                    Ok(p) => {
+                        self.store.save_pc(&p);
+                        self.clear();
+                        self.net.send(Cmd::Use(Some(p.clone())));
+                        self.addr_edit = p.addr.clone();
+                        self.compare = Some(p.clone());
+                        self.pc = Some(p);
+                        self.pcs = self.store.pcs();
+                        self.pair_code.clear();
+                        self.pair_err = None;
+                    }
+                    Err(e) => self.pair_err = Some(e),
+                }
+            }
+            // from a PC that is not the open one any more
+            Msg::Learned(p) if self.pc.as_ref().is_none_or(|x| x.public != p.public) => {}
+            Msg::Reply { of, .. } | Msg::Ev(_, of) | Msg::File { of, .. } if of != self.net.turn() => {}
+            Msg::Learned(p) => {
+                self.store.save_pc(&p);
+                self.addr_edit = p.addr.clone();
+                self.pc = Some(p);
+                self.pcs = self.store.pcs();
+            }
+            Msg::State(c) => {
+                let up = matches!(c, Conn::Up { .. }) && !matches!(self.conn, Conn::Up { .. });
+                self.conn = c;
+                if up {
+                    self.pics.again();
+                    self.saves_back();
+                    self.load();
+                    self.files_back();
+                    self.net.call("needs", "needs", json!({}));
+                    if self.can("chats") {
+                        self.net.call("catalog", "catalog", json!({}));
+                    }
+                }
+            }
+            Msg::Reply { tag, r, .. } => self.on_reply(tag, r),
+            Msg::File { n, r, .. } => self.on_step(n, r),
+            Msg::Ev(e, _) => self.on_event(e),
+            Msg::Look(v) => self.wear(&v),
+            Msg::App(v) => self.on_app(&v),
+        }
+    }
+    fn on_reply(&mut self, tag: String, r: Result<Value, String>) {
+        let (kind, key) = tag.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((tag.clone(), String::new()));
+        match kind.as_str() {
+            "hello" => return,
+            "files" => return self.on_files(&key, r),
+            "pic" => return self.on_pic(&key, r),
+            "save" => return self.on_save(&key, r),
+            "page" => return self.on_page(&key, r),
+            "hear" => return self.on_heard(&key, r),
+            "speak" => return self.on_spoken(&key, r),
+            _ => {}
+        }
+        if kind == "act" {
+            let ok = r.is_ok();
+            if let Some(text) = self.files_sent(&key, ok) {
+                // it did not go: the words are back in the box, before what was typed since
+                let place = key.split_once('@').map(|(_, p)| p.to_string()).unwrap_or_default();
+                let d = self.drafts.entry(place).or_default();
+                *d = [text.as_str(), d.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
+                if let Some(t) = self.tx.as_mut() {
+                    t.sent = None;
+                }
+            }
+        }
+        let v = match r {
+            Ok(v) => {
+                self.errors.remove(&tag);
+                v
+            }
+            Err(e) => {
+                if kind == "act" || kind == "set" {
+                    self.busy.remove(&key);
+                    if let Some(p) = key.strip_prefix("command@") {
+                        self.command_back(p);
+                    }
+                    let gone = unanswer(&mut self.answered, &key, &e);
+                    self.toast(if gone { "That was already answered.".into() } else { e }, false);
+                    self.net.call("needs", "needs", json!({}));
+                    // what was changed here before the PC agreed is as it was
+                    if kind == "set" || key.starts_with("team@") || key.starts_with("setdo@") {
+                        self.load();
+                    }
+                    if let Some(l) = self.look_was.take().filter(|_| key == "look") {
+                        self.wear(&l.json());
+                    }
+                } else if kind != "-" {
+                    self.errors.insert(tag, e);
+                }
+                return;
+            }
+        };
+        match kind.as_str() {
+            "projects" => self.projects = Some(v),
+            "needs" => {
+                self.notices_left(&v);
+                self.needs = Some(v);
+                if self.needs_count() == 0 && self.sheet == Some(Sheet::Needs) {
+                    self.sheet_off = true;
+                }
+            }
+            "catalog" => self.catalog = Some(v),
+            "search" => {
+                if key == self.query {
+                    self.found = Some(v);
+                }
+            }
+            "transcript" => self.set_talk(&v),
+            "set" => {
+                if let Some(t) = self.tx.as_mut().filter(|t| t.sid == key) {
+                    t.set(&v);
+                }
+            }
+            "sessions" => _ = self.sessions.insert(key, v),
+            "board" => _ = self.boards.insert(key, v),
+            "timeline" => _ = self.timelines.insert(key, v),
+            "pages" => _ = self.pages.insert(key, v),
+            "work" => _ = self.works.insert(key, v),
+            "diff" => _ = self.diffs.insert(key, v),
+            "team" => _ = self.teams.insert(key, v),
+            "plan" => _ = self.plans.insert(key, v),
+            "setp" => _ = self.sets.insert(key, v),
+            "commands" => {
+                if let Some(c) = self.cmds.as_mut().filter(|c| c.0 == key) {
+                    c.1 = v["list"].as_array().cloned().unwrap_or_default();
+                }
+            }
+            "act" => self.on_done(&key, &v),
+            _ => {}
+        }
+    }
+    /// the PC did what it was asked to
+    fn on_done(&mut self, key: &str, v: &Value) {
+        self.busy.remove(key);
+        self.esc_text.remove(key);
+        // the page as it is now, also while a yes is waited for
+        if let Some(at) = key.strip_prefix("setdo@") {
+            self.set_done(at, v);
+        }
+        // it wants a yes first
+        if let Some(say) = v["ask"].as_str().filter(|_| v["yes"] != json!(true)) {
+            let mut a = v["again"].clone();
+            if a.is_object() {
+                a["yes"] = json!(true);
+                let op = if s(v, "op").is_empty() { "work_do" } else { s(v, "op") };
+                self.open_sheet(Sheet::Ask(say.into(), op.into(), a, key.into(), s(v, "button").into()));
+            }
+            return;
+        }
+        if let Some(t) = v["toast"].as_str().filter(|t| !t.is_empty()) {
+            self.toast(t.to_string(), true);
+        }
+        let what = key.split_once('@').map(|(a, _)| a).unwrap_or(key);
+        // (after the first message, when the owner can see what a notice would be for)
+        if matches!(what, "new" | "send") && self.store.first("notices") {
+            self.plat.ask_notices();
+        }
+        match what {
+            "new" => {
+                self.mode = Mode::Say;
+                if let Some(sid) = v["sid"].as_str() {
+                    let sid = sid.to_string();
+                    self.aloud_in(&sid);
+                    // (home stays behind it, whichever page the box was on)
+                    self.go(Screen::Session(sid));
+                } else if let Some(id) = v["id"].as_str() {
+                    let id = id.to_string();
+                    self.go(Screen::Plan(id));
+                }
+            }
+            "setdo" => {}
+            "look" => self.look_was = None,
+            // the chat hears of it by itself; loading it again would show the message twice on a PC without numbers
+            "send" | "stop" | "queue" => {}
+            "command" => {
+                let place = key.strip_prefix("command@").unwrap_or("").to_string();
+                self.command_done(&place, v);
+            }
+            "project" => {
+                if let Some(pid) = v["pid"].as_str() {
+                    let pid = pid.to_string();
+                    self.net.call("projects", "projects", json!({}));
+                    if self.screen == Screen::Home {
+                        self.set_where(Some(pid));
+                    } else {
+                        self.go(Screen::Project(pid));
+                    }
+                }
+            }
+            "gone" => {
+                self.lists();
+                if matches!(&self.screen, Screen::Session(x) if key.ends_with(x.as_str())) {
+                    self.go_root(Screen::Home);
+                }
+            }
+            "team" => {
+                if let Some((_, pid)) = key.split_once('@') {
+                    self.teams.insert(pid.into(), v.clone());
+                }
+            }
+            _ => {
+                self.net.call("needs", "needs", json!({}));
+                if matches!(self.screen, Screen::Session(_)) {
+                    self.lists();
+                } else {
+                    self.load();
+                }
+            }
+        }
+    }
+    /// the PC's look, on the phone as well; one that says nothing new changes nothing
+    fn wear(&mut self, v: &Value) {
+        if v["max"].is_boolean() {
+            self.max = v["max"] == json!(true);
+        }
+        let l = crate::palette::Look::from_json(v);
+        if v.is_object() && l != crate::theme::look() {
+            self.store.set_look(&l);
+            crate::theme::wear(&self.ctx, l);
+        }
+    }
+    fn on_event(&mut self, e: Value) {
+        if let (Some((title, text)), false) = (notice(&e), e["told"] == json!(true)) {
+            // not where the card itself is already in view
+            let seen = match &self.screen {
+                Screen::Needs | Screen::Home => true,
+                Screen::Session(sid) => s(&e["card"], "sid") == sid,
+                _ => self.sheet == Some(Sheet::Needs) && !self.sheet_off,
+            };
+            if !seen {
+                self.banner = Some((format!("{} {}", title, text), self.now()));
+            }
+        }
+        match s(&e, "ev") {
+            "look" => self.wear(&e["look"]),
+            "card" | "hidden_card" | "card_done" | "escalation" => self.net.call("needs", "needs", json!({})),
+            "sessions" => {
+                // lists changed on the PC: refresh what is on screen (not the chat: it streams)
+                if !matches!(self.screen, Screen::Session(_)) {
+                    self.load();
+                } else {
+                    self.net.call("needs", "needs", json!({}));
+                    self.lists();
+                }
+            }
+            "pages" | "work" | "team" | "plan" | "settings" | "model" if !matches!(self.screen, Screen::Session(_)) => self.load(),
+            "tx" => {
+                let x = &e["e"];
+                if let Some(t) = self.tx.as_mut() {
+                    t.on(x);
+                }
+                // (numbered events that overtook the picture they belong to)
+                if x["seq"].is_u64() && self.early.len() < 4000 {
+                    self.early.push(x.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    fn set_talk(&mut self, v: &Value) {
+        let mut t = Talk::of(v).after(self.tx.take());
+        for e in std::mem::take(&mut self.early) {
+            t.on(&e);
+        }
+        self.tx = Some(t);
+    }
+
+    // ---------------------------------------------------------------- what is known
+    fn needs_count(&self) -> usize {
+        let n = |k: &str| self.needs.as_ref().and_then(|n| n[k].as_array()).cloned().unwrap_or_default();
+        n("cards").iter().filter(|c| !self.answered.contains(s(c, "reqId"))).count() + n("escalations").len()
+    }
+    fn title(&self) -> String {
+        match &self.screen {
+            Screen::Pair if self.plat.pc => "Control another PC".into(),
+            Screen::Pair => "Pair with your PC".into(),
+            Screen::Home => String::new(),
+            Screen::Chats => "Chats".into(),
+            Screen::Search => "Search".into(),
+            Screen::Project(pid) => self.project_name(pid),
+            Screen::Session(_) => self.tx.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+            Screen::Needs => "Needs you".into(),
+            Screen::Board(_) => "Board".into(),
+            Screen::Timeline(_) => "Timeline".into(),
+            Screen::Pages(_) => "Pages".into(),
+            Screen::Read(k) => self.read.get(k).map(|(_, c)| c.title.clone()).unwrap_or_default(),
+            Screen::Changes(_) => "Changes".into(),
+            Screen::Change(pid, id) => self.works.get(pid).and_then(|w| w["list"].as_array()?.iter().find(|x| s(x, "id") == id).map(|x| s(x, "title").to_string())).unwrap_or_else(|| "Change".into()),
+            Screen::Team(_) => "Team".into(),
+            Screen::Plan(_) => "Plan".into(),
+            Screen::Pc => self.pc.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "PC".into()),
+            Screen::Set(page, pid) => self.sets.get(&settings::place(page, pid)).map(|v| s(v, "title").to_string()).unwrap_or_else(|| "Settings".into()),
+            Screen::Colours => "Colours".into(),
+        }
+    }
+    fn project(&self, pid: &str) -> Option<Value> {
+        self.projects.as_ref()?["list"].as_array()?.iter().find(|x| s(x, "id") == pid).cloned()
+    }
+    fn project_name(&self, pid: &str) -> String {
+        self.project(pid).map(|x| s(&x, "name").to_string()).unwrap_or_else(|| "Project".into())
+    }
+    fn pc_name(&self) -> String {
+        self.pc.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "your PC".into())
+    }
+    fn pair(&mut self) {
+        self.pair_busy = true;
+        self.pair_err = None;
+        if !self.name_edit.trim().is_empty() && self.shots.is_none() {
+            self.store.set_name(&self.name_edit);
+        }
+        let mut addr = self.pair_addr.trim().to_string();
+        if !self.pair_relay && !addr.contains(':') {
+            addr = format!("{}:{}", addr, odlink::DEFAULT_PORT);
+        }
+        self.net.send(Cmd::Pair { addr, code: self.pair_code.clone(), name: self.store.name(), form: if self.plat.pc { "pc" } else { "phone" }, relay: self.pair_relay });
+    }
+    fn forget(&mut self) {
+        self.saves.forget();
+        self.notices_forget();
+        self.store.forget_pc();
+        self.pcs = self.store.pcs();
+        let next = self.store.pc();
+        self.open_pc(next);
+    }
+    /// open another paired PC's desk
+    fn open_pc(&mut self, p: Option<PcPin>) {
+        if let Some(p) = &p {
+            self.store.save_pc(p);
+            self.addr_edit = p.addr.clone();
+        }
+        self.clear();
+        self.pc = p.clone();
+        self.conn = if p.is_some() { Conn::Connecting } else { Conn::NoPc };
+        self.net.send(Cmd::Use(p));
+        self.go_root(if self.pc.is_some() { Screen::Home } else { Screen::Pair });
+    }
+    /// nothing one PC sent may show under another
+    fn clear(&mut self) {
+        self.projects = None;
+        self.needs = None;
+        self.catalog = None;
+        self.found = None;
+        for m in [&mut self.sessions, &mut self.boards, &mut self.timelines, &mut self.pages, &mut self.works, &mut self.diffs, &mut self.teams, &mut self.plans, &mut self.sets] {
+            m.clear();
+        }
+        self.tx = None;
+        self.max = false;
+        self.app_fit = AppFit::default();
+        self.cmds = None;
+        self.cmd_text.clear();
+        self.early.clear();
+        self.read.clear();
+        self.pics.clear();
+        self.saves.clear();
+        self.errors.clear();
+        self.busy.clear();
+        self.answered.clear();
+        self.banner = None;
+        self.sheet = None;
+        self.drawer = false;
+        self.esc_text.clear();
+        self.drafts.clear();
+        self.picks.clear();
+        self.at = None;
+        self.mode = Mode::Say;
+        self.query.clear();
+        self.files_clear();
+    }
+    /// what the pieces of the picture asked for: words for the clipboard, an address to open
+    fn wishes(&mut self, ctx: &egui::Context) {
+        let copied = egui::Id::NULL.with("copied");
+        if ctx.data(|d| d.get_temp::<bool>(copied)).unwrap_or(false) {
+            ctx.data_mut(|d| d.remove::<bool>(copied));
+            self.toast("Copied", true);
+        }
+        #[cfg(target_os = "android")]
+        {
+            let l = ctx.output_mut(|o| std::mem::take(&mut o.commands));
+            for c in l {
+                let r = match c {
+                    egui::OutputCommand::CopyText(t) => self.plat.copy(&t),
+                    egui::OutputCommand::OpenUrl(u) => self.plat.open_url(&u.url),
+                    _ => Ok(()),
+                };
+                if let Err(e) = r {
+                    self.toast(e, false);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn save_png(file: &PathBuf, img: &egui::ColorImage) -> Result<(), String> {
+    let [w, h] = img.resolution();
+    let mut data = Vec::with_capacity(w * h * 4);
+    for p in img.pixels().iter() {
+        data.extend_from_slice(&p.to_srgba_unmultiplied());
+    }
+    if let Some(d) = file.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let f = std::fs::File::create(file).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+    wr.write_image_data(&data).map_err(|e| e.to_string())
+}
+#[cfg(target_os = "android")]
+fn save_png(_file: &PathBuf, _img: &egui::ColorImage) -> Result<(), String> {
+    Err("no screenshots on the phone".into())
+}
+
+impl eframe::App for PhoneApp {
+    /// the screenshot run presses what it shows, as a finger would
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(sh) = self.shots.as_mut() {
+            sh.input(ctx, raw);
+        }
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let show = self.shots.as_ref().is_some_and(|x| x.show);
+        while let Ok(m) = self.net.rx.try_recv() {
+            // (the show-room has no PC: what it shows comes from show.rs)
+            if !show {
+                self.on_msg(m);
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack) || (i.key_pressed(egui::Key::Escape) && (self.sheet.is_some() || self.drawer))) {
+            // what lies on top goes first
+            if self.sheet.is_some() && !self.sheet_off {
+                self.sheet_off = true;
+            } else if self.drawer {
+                self.drawer = false;
+            } else if self.back.is_empty() {
+                self.plat.leave();
+            } else {
+                self.go_back();
+            }
+        }
+        if self.pc.is_none() && self.screen != Screen::Pair {
+            self.screen = Screen::Pair;
+        }
+        // a picture is opened on black, in every look
+        let dark = crate::palette::light() && !matches!(self.sheet, Some(Sheet::Photo(..)));
+        if self.signs.replace(dark) != Some(dark) {
+            self.plat.light_look(dark);
+        }
+        self.files_tick(&ctx);
+        self.saves_tick();
+        self.speech_tick();
+        self.frame(ui);
+        self.wishes(&ctx);
+        if self.shots.is_some() {
+            self.shots_tick(&ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a card vanishes when it is answered; if the answer did not get through it comes back, unless it is gone on the PC
+    #[test]
+    fn what_a_phone_that_was_put_away_says() {
+        let a = |v: Value| away(&v);
+        assert_eq!(a(json!({"ev": "answered", "sid": "s", "about": "Make a page", "failed": false})), Some(("Your answer is ready".into(), "Make a page".into())));
+        assert_eq!(a(json!({"ev": "answered", "sid": "s", "about": "", "failed": true})), Some(("No answer this time".into(), "Your files".into())));
+        // (in the app itself no banner: the chat's row shows it)
+        assert_eq!(notice(&json!({"ev": "answered", "sid": "s", "about": "x"})), None);
+        assert!(a(json!({"ev": "hidden_card"})).is_some() && a(json!({"ev": "sessions"})).is_none());
+    }
+    #[test]
+    fn a_failed_answer_shows_the_card_again() {
+        let mut a: HashSet<String> = ["r1".to_string(), "r2".to_string()].into();
+        assert!(!unanswer(&mut a, "r1", "no answer from the PC in time"));
+        assert!(!a.contains("r1") && a.contains("r2"));
+        assert!(unanswer(&mut a, "r2", "no such approval"));
+        assert!(a.contains("r2"));
+        assert!(!unanswer(&mut a, "r2", "This card is being answered on another device now."));
+        assert!(a.is_empty());
+    }
+}

@@ -1,0 +1,38 @@
+{
+ "id": "lfm3-1.7b",
+ "label": "LFM3 1.7B",
+ "description": "A small model that came with Vabrik. It runs on the processor, so it works on any PC and leaves the graphics card free. Good for short questions and simple texts; for real work pick a bigger one.",
+ "kind": "llama-server",
+ "device": "cpu",
+ "packed": true,
+ "server": {
+  "build": "llama.cpp-cpu-b13614",
+  "model": "models\\lfm3-1.7b\\LFM3-1.7B-QAD-Q4_0.gguf",
+  "args": [
+   "-c",
+   "32768",
+   "-ngl",
+   "0",
+   "-np",
+   "1"
+  ],
+  "env": {},
+  "port": 8113
+ },
+ "api": {
+  "modelId": "lfm3-1.7b",
+  "contextWindow": 32768,
+  "maxTokens": 4096,
+  "reasoning": true,
+  "thinkingLevels": [
+   "off",
+   "high"
+  ],
+  "effortDefault": "off"
+ },
+ "guard": {
+  "budgetChars": 12000
+ },
+ "measured": {},
+ "notes": "Made by LiquidAI. LFM Open License v1.0: free to use, except for companies with a yearly revenue of 10 million dollars or more. The text lies beside the model."
+}

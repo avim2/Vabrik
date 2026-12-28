@@ -1,0 +1,21 @@
+[package]
+name = "vabrik-cli"
+version = "0.1.0"
+edition = "2024"
+
+# the program for a terminal: bin\vabrik.exe beside desk\vabrik.exe. It holds nothing of Vabrik itself and asks the running one
+[[bin]]
+name = "vabrik"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

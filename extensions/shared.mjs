@@ -1,0 +1,217 @@
+// What the adapters of cloud CLIs share (claude-rpc.mjs, codex-rpc.mjs, and gemini-rpc.mjs for the tool list): Vabrik's
+// rules before any approval card, the list of Vabrik's own tools, and the loopback MCP server that offers them. One
+// copy, so that a rule or a tool changed for one CLI is changed for all of them. (Gemini's gate runs as a hook of its CLI,
+// with its own rules in gemini-gate.mjs; local models have theirs in gitguard.ts and approve.ts.)
+import { createServer } from "node:http";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+
+// ---------------------------------------------------------------- git and credential locations
+const GIT = /(^|[\s;&|()"'`\/\\=])git(\.exe)?(?=["'`\s]|$)/i;
+const GH = /(^|[\s;&|()"'`\/\\=])gh(\.exe)?(?=["'`\s]|$)/i;
+const VERBS = /(^|[\s"'`])(commit|push|pull|fetch|clone|remote|ls-remote|submodule|merge|rebase|reset|revert|cherry-pick|am|apply|tag|branch|checkout|switch|restore|worktree|stash|gc|prune|filter-branch|filter-repo|update-ref|symbolic-ref|config|credential|send-email|request-pull|daemon|http-backend|bundle|lfs|notes|replace)(?=["'`\s;&|]|$)/i;
+export const gitBlocked = (c) => GH.test(String(c ?? "")) || (GIT.test(String(c ?? "")) && VERBS.test(String(c ?? "")));
+const SECRET = [
+  /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.codex\//, /\/\.config\/gh\//,
+  /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
+  /(^|\/)[^/]*(api[-_]?key|token|password|credential)[^/]*\.(txt|json|xml|env|ini)$/,
+];
+const SECRET_WORDS = /secrets?[\\/]|[\\/]keys[\\/]|\.ssh|server-key|creds\.env|\.env\b|opencode\.json|id_(rsa|ed25519)|api[-_]?key|password|credential/i;
+export const isSecret = (abs) => SECRET.some((r) => r.test(abs.replace(/\\/g, "/").toLowerCase()));
+/// a place for secrets, by the same list as Vabrik's own tools have it (src\egress.rs, secret_place and secret_name; a check in
+/// selftest_tools.rs holds the two together). `rel`: from the folder of the chat on
+export function secretPlace(rel) {
+  const l = String(rel).toLowerCase().split(/[\\/]+/).filter((s) => s && s !== "."), name = l.pop();
+  if (!name) return false;
+  if (l.some((d) => [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", "secret", "secrets", "keys"].includes(d)) || l.some((d, i) => d === ".config" && l[i + 1] === "gh")) return true;
+  if (/(token|password|credential)/.test(name) && /\.(txt|json|xml|env|ini)$/.test(name)) return true;
+  if (name.endsWith(".pub")) return false;
+  return name === ".env" || (name.startsWith(".env.") && ![".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"].includes(name))
+    || /\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)$/.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)([_.]|$)/.test(name)
+    || ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env"].includes(name)
+    || ["firebase-adminsdk", "secret", "api-key", "api_key", "apikey"].some((w) => name.includes(w));
+}
+export const dotGit = (abs) => abs.split(/[\\/]+/).some((s) => s.toLowerCase() === ".git");
+// a path to another computer or a device (\\server\share, //server/share, \\?\..., \\.\...): only looking at it makes Windows
+// call that computer, so it is judged by its text, unless the owner's own working folder is there
+export const offPc = (p) => /^[\\/]{2}|^\\\?\?\\/.test(String(p));
+// ~ and blanks around a path: judged as the file that will really be opened
+export const plain = (p) => String(p).trim().replace(/^~(?=$|[\\/])/, () => homedir());
+export const under = (dir, abs) => { const r = path.relative(path.resolve(dir), abs); return !/^\.\.([\\/]|$)/.test(r) && !path.isAbsolute(r); };
+
+export const READS = new Set(["read", "find", "grep", "ls"]);
+export const EDITS = new Set(["write", "edit"]);
+const LEVEL = (p) => (p === "architect" || p === "write" ? "write" : p === "run" ? "run" : "read");
+
+/// the rules for one child: conf has policyFile, perm, mainFolder, holdoutDir; `cwd` is its working folder, `state` Vabrik's
+/// a message from Vabrik with the files the owner sent along (attach.rs): `files` go to the model as they are (pictures,
+/// PDFs), `scan` is what Vabrik's check looks at before anything leaves, `may` is what the model may open by itself.
+/// `before` is what was said in this chat with other models (chats.rs): it goes in front of the message, through the same check
+export const job = (r) => {
+  const l = (k) => (Array.isArray(r[k]) ? r[k] : []);
+  return { text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
+};
+
+export function makeRules(conf, cwd, state) {
+  // the project's policies (Vabrik rewrites the file when the owner changes one; read again at every turn and tool call)
+  const policy = () => { try { return JSON.parse(readFileSync(conf.policyFile, "utf8")); } catch { return {}; } };
+  const webAllowed = () => !!policy()?.webCloud?.[LEVEL(conf.perm)];
+  // "models may git commit on their own branch": exactly one plain git commit, only in a worktree (mainFolder set)
+  const commitOk = (c) => !!(policy()?.gitCommit && conf.mainFolder) && /^\s*git(\.exe)?\s+commit(\s|$)/i.test(String(c ?? "")) && !/[;&|`]|\$\(/.test(String(c ?? "")) && !VERBS.test(String(c ?? "").replace(/^\s*git(\.exe)?\s+commit/i, ""));
+  // Vabrik's holdout checks are never readable by a model
+  const holdoutHit = (t) => !!conf.holdoutDir && (String(t ?? "").replace(/\//g, "\\").toLowerCase().includes(path.resolve(conf.holdoutDir).toLowerCase()) || /holdouts[\\/]/i.test(String(t ?? "")));
+  function real(p) {
+    let cur = path.resolve(p); const rest = [];
+    if (offPc(cur) && !under(cwd, cur)) return cur;
+    for (let i = 0; i < 64; i++) {
+      try { return path.join(realpathSync.native(cur), ...rest.reverse()); } catch {}
+      const up = path.dirname(cur); if (up === cur) break;
+      rest.push(path.basename(cur)); cur = up;
+    }
+    return path.resolve(p);
+  }
+  const inside = (dir, abs) => { const r = path.relative(real(dir), abs); return r === "" || (!r.startsWith("..") && !path.isAbsolute(r)); };
+  const mode = () => { try { return JSON.parse(readFileSync(path.join(state, "approval.json"), "utf8")).mode === "auto-edits" ? "auto-edits" : "ask"; } catch { return "ask"; } };
+  /// one tool call, judged: { deny: reason }, { allow: true } or { ask: true, warn } (Vabrik's card decides). `name` is
+  /// Vabrik's name of the tool, `raw` the path as the model wrote it, `denyReads` the files the secrets scan flagged
+  function judge(name, raw, command, denyReads = []) {
+    const isFile = READS.has(name) || EDITS.has(name);
+    const abs = isFile ? real(path.resolve(cwd, typeof raw === "string" && raw ? plain(raw) : ".")) : "";
+    const deny = (d) => ({ deny: d, abs });
+    if ((name === "bash" && holdoutHit(command)) || (isFile && holdoutHit(abs))) return deny("Blocked by Vabrik: that folder is Vabrik's own state, off limits to models.");
+    if (name === "bash" && gitBlocked(command) && !commitOk(command)) {
+      return deny("Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.");
+    }
+    if (isFile && dotGit(abs)) return deny("Blocked by Vabrik: the .git folder is off limits to models.");
+    if (isFile && isSecret(abs)) return deny("Blocked: that path is a credentials location and is off limits. Do not try another way to read or change it.");
+    if (isFile && denyReads.some((r) => real(path.resolve(cwd, r)).toLowerCase() === abs.toLowerCase())) return deny("Blocked by Vabrik: its secrets scan flagged that file, so it is not sent to the cloud. Do not try another way to read it; tell the owner if you need it.");
+    if (conf.mainFolder && isFile && inside(conf.mainFolder, abs)) {
+      return deny("Blocked by Vabrik: " + conf.mainFolder + " is the owner's folder. You work in your own copy of the project at " + cwd + ".");
+    }
+    if (EDITS.has(name) && !inside(cwd, abs)) return deny("Blocked by Vabrik: writes stay inside the working folder " + cwd + ".");
+    if (READS.has(name) && inside(cwd, abs)) return { allow: true, abs };
+    if (EDITS.has(name) && mode() === "auto-edits" && abs !== real(cwd)) return { allow: true, abs };
+    const warn = [];
+    if (isFile && !inside(cwd, abs)) warn.push("outside the working folder: " + abs);
+    if (name === "bash" && SECRET_WORDS.test(String(command ?? ""))) warn.push("the command mentions a credentials location");
+    return { ask: true, warn, abs };
+  }
+  return { policy, webAllowed, holdoutHit, real, inside, judge };
+}
+export const DENIED = "The user denied this action. Do not retry the same call; choose another approach or ask the user how to proceed.";
+
+// ---------------------------------------------------------------- Vabrik's own tools (each role gets its subset: arch.rs role_tools)
+export const SCHEMAS = {
+  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string" },
+  fan_out: { role: "string", tasks: "array", step: "number", board_id: "string", done: "string" },
+  ask: { role: "string", question: "string", step: "number", board_id: "string" },
+  dispatch: { plan: "string", tasks: "array" },
+  answer: { escalation: "string", answer: "string", tasks: "array" },
+  escalate: { kind: "string", text: "string" },
+  inspect: { id: "string" },
+  sign_off: { summary: "string", tasks: "array", untested_reason: "string" },
+  board_list: { status: "string" },
+  board_get: { id: "string" },
+  board_add: { title: "string", kind: "string", role: "string", brief: "string", done: "string" },
+  board_update: { id: "string", status: "string", role: "string", note: "string", title: "string", kind: "string", brief: "string", done: "string", report: "string" },
+  decision_log: { decision: "string", reason: "string", task: "string" },
+  propose_brief: { text: "string", reason: "string" },
+  contract_set: { role: "string", done: "string", parts: "array" },
+  run_tests: { task: "string", sub: "string" },
+  propose_rule: { role: "string", kind: "string", path: "string", command: "string", reason: "string" },
+  publish_page: { title: "string", content: "string", file: "string", about: "string", change: "string" },
+  order_holdout: { task: "string", checker: "string", command: "string", guidance: "string" },
+  holdout_accept: { task: "string", reason: "string" },
+  holdout_hint: { task: "string", hint: "string" },
+};
+const REQUIRED = { delegate: ["role", "task"], fan_out: ["role", "tasks"], ask: ["role", "question"], dispatch: ["plan"], answer: ["escalation", "answer"], escalate: ["kind", "text"], inspect: ["id"], sign_off: ["summary"],
+  board_get: ["id"], board_add: ["title"], board_update: ["id"], decision_log: ["decision", "reason"], propose_brief: ["text", "reason"], contract_set: ["role"],
+  propose_rule: ["kind", "reason"], publish_page: ["title"], order_holdout: ["task"], holdout_accept: ["task", "reason"], holdout_hint: ["task", "hint"] };
+const DESCR = {
+  delegate: "Hand one task to a role from the project's roster (Vabrik runs it); returns its report.",
+  fan_out: "Run several copies of one roster role in parallel, one task each; returns every report.",
+  ask: "Ask a roster role a short question; it reads but changes nothing.",
+  dispatch: "Hand your plan (and its steps) to the dispatcher; returns at its first escalation or its report.",
+  answer: "Answer one of the dispatcher's escalations; returns at the next escalation or its report.",
+  escalate: "Ask the architect to decide (plan-change, disagreement, other); returns its answer.",
+  inspect: "Read a sub-agent's task, report, verdict and diff (or an escalation or run) by id.",
+  sign_off: "Declare work done after checking it (architect only); marks the named board tasks (default: every task in review) done. A task whose latest test run failed or never ran needs untested_reason, which the owner sees.",
+  board_list: "List the project's task board (status: open, all, or one status).",
+  board_get: "One board task in full: brief, definition of done, full report, report check, diff, verdicts, escalations, owner's notes.",
+  board_add: "Add a planned task to the board (title, kind, role, brief, done).",
+  board_update: "Change a board task's status (never done: only sign_off), owner role or note; the architect may also edit title, kind, brief, done, report.",
+  decision_log: "Record a decision and its reason (every role sees the latest decisions).",
+  propose_brief: "Propose a new project brief (full text); only the owner can accept it.",
+  contract_set: "Write a role's contract: definition of done and required report parts (Vabrik checks reports against it).",
+  propose_rule: "Suggest an approval rule for this project (kind: edit-own-worktree, edit-file, test-command or command; role; path or exact command; reason). The owner accepts or rejects it; git, network, deletes and anything outside the project are never automatic.",
+  publish_page: "Show the owner something made to be looked at: a report, a chart, a mock-up, a small tool. Markdown, or one self-contained HTML page (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside, and in a project that must stay on this PC its scripts, links and forms are off too). Give content, or file (a path in the project; not from .git or a place for keys or secrets). The same title again makes a new version.",
+  order_holdout: "Order hidden acceptance checks for a board task: a read-only role on a different model than the coder writes them from the brief and definition of done only; Vabrik runs them on the coder's branch and Apply waits until they pass.",
+  holdout_accept: "Accept a task whose hidden checks failed (checks can be wrong), with your reason; the owner sees it.",
+  holdout_hint: "Release one hint about failing hidden checks to the coder (goes into its next brief for the task).",
+  run_tests: "Run the project's test command (set by the owner; you cannot change it) in your working folder, or for the architect in a sub-agent's copy (sub) or a board task's (task). Returns pass/fail and the output; the result is recorded on the board task.",
+};
+export const isOdTool = (n) => Object.prototype.hasOwnProperty.call(SCHEMAS, n);
+/// the tools of one role, as an MCP server lists them
+export function odToolList(names) {
+  const list = [];
+  for (const t of names) {
+    if (!isOdTool(t)) continue;
+    const props = {};
+    for (const [k, ty] of Object.entries(SCHEMAS[t])) props[k] = ty === "array" ? { type: "array", items: { type: "string" } } : { type: ty };
+    list.push({ name: t, description: DESCR[t] || t, inputSchema: { type: "object", properties: props, required: REQUIRED[t] || [] } });
+  }
+  return list;
+}
+
+/// the tools of the toolbox (src\toolbox): what they are comes from Vabrik with this run's settings; which of them fit is asked
+/// each time the list is. `ask` is the adapter's way to Vabrik
+export function makeToolbox(conf, ask) {
+  const all = Array.isArray(conf.toolbox) ? conf.toolbox : [];
+  let had = [];
+  return {
+    names: all.map((t) => t.name),
+    has: (n) => all.some((t) => t.name === n),
+    async list() {
+      if (!all.length) return [];
+      let r; try { r = JSON.parse(String(await ask("input", "ODTOOL:" + JSON.stringify({ tool: "toolbox_state", had }), { placeholder: "" }))); } catch {}
+      had = Array.isArray(r?.tools) ? r.tools : [];
+      return all.filter((t) => had.includes(t.name)).map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters }));
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the loopback MCP server (127.0.0.1, random port, bearer token)
+/// `list()` gives the tools, `call(name, args, meta)` runs one and gives an MCP tool result
+export function mcpServer(token, list, call) {
+  return createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) { res.writeHead(401).end(); return; }
+    if (req.method === "GET") { res.writeHead(405, { Allow: "POST" }).end(); return; }
+    if (req.method === "DELETE") { res.writeHead(200).end(); return; }
+    if (req.method !== "POST") { res.writeHead(405).end(); return; }
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (d) => { body += d; if (body.length > 20e6) req.destroy(); });
+    req.on("end", async () => {
+      let msg; try { msg = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
+      const one = async (m) => {
+        if (m.id === undefined || m.id === null) return null; // a notification
+        const ok = (result) => ({ jsonrpc: "2.0", id: m.id, result });
+        switch (m.method) {
+          case "initialize":
+            return ok({ protocolVersion: m.params?.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "vabrik", version: "1.0.0" } });
+          case "ping": return ok({});
+          case "tools/list": return ok({ tools: await list() });
+          case "tools/call":
+            try { return ok(await call(m.params?.name, m.params?.arguments, m.params?._meta)); }
+            catch (e) { return ok({ content: [{ type: "text", text: "Vabrik could not do this: " + e }], isError: true }); }
+          default: return { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "method not found" } };
+        }
+      };
+      const answers = Array.isArray(msg) ? (await Promise.all(msg.map(one))).filter(Boolean) : await one(msg);
+      if (!answers || (Array.isArray(answers) && !answers.length)) { res.writeHead(202).end(); return; }
+      const s = JSON.stringify(answers);
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(s) }).end(s);
+    });
+  });
+}

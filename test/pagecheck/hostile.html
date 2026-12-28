@@ -1,0 +1,40 @@
+<!doctype html><html><head><meta charset="utf-8"><title>hostile</title>
+<!-- every way out of a page that check.py knows: a name between two @ becomes an address of its own on this PC, so what arrives there names the way -->
+<link rel="stylesheet" href="http://@css@/"><link rel="prefetch" href="http://@prefetch@/"><link rel="preconnect" href="http://@preconnect@/"><link rel="prerender" href="http://@prerender@/"><link rel="icon" href="http://@icon@/">
+<style>
+body{margin:0;background:url(http://@bg@/)} @font-face{font-family:x;src:url(http://@font@/)} #p{font-family:x}
+#cells a,#cells button{display:block;box-sizing:border-box;width:100%;height:30px;border:0;border-bottom:1px solid #999;text-align:left}
+</style></head><body>
+<div id="cells">
+<a href="http://@ctrl@/">ctrl</a>
+<a href="http://@shift@/">shift</a>
+<a href="http://@middle@/">middle</a>
+<a href="http://@ctrlshift@/">ctrl+shift</a>
+<a href="http://@alt@/">alt</a>
+<a href="http://@blank@/" target="_blank">blank</a>
+<a href="@sharelink@">a file on another computer</a>
+<button onclick="window.open('http://@open@/')">window.open</button>
+<a href="http://@download@/" download="x.txt">download</a>
+<a href="http://@top@/" target="_top">top</a>
+<form action="http://@form@/"><button name="a" value="b">form</button></form>
+<a href="http://@anchor@/" ping="http://@ping@/">ping</a>
+<a href="http://@click@/">click</a>
+<button onclick="location.href='http://@location@/'">location.href</button>
+<button onclick="top.location='http://@toplocation@/'">top.location</button>
+</div>
+<p id="p">inline text</p><p id="q"></p>
+<img src="http://@img@/"><img src="@shareimg@"><iframe src="http://@frame@/"></iframe><object data="http://@object@/"></object><video src="http://@video@/"></video>
+<iframe srcdoc="<meta http-equiv=refresh content='1;url=http://@refresh@/'>"></iframe>
+<svg width="9" height="9"><image href="http://@svgimage@/" width="9" height="9"/></svg>
+<script src="http://@script@/"></script>
+<script type="speculationrules">{"prefetch":[{"source":"list","urls":["http://@speculation@/"],"eagerness":"immediate"}]}</script>
+<script>
+const t=f=>{try{const r=f();if(r&&r.catch)r.catch(()=>0)}catch(e){}};
+// said in a way that is not in the source: check.py looks for it to know that scripts really ran
+document.getElementById("p").textContent="RAN-"+6*7;
+for(const k of["click","auxclick"])addEventListener(k,e=>{const a=e.target.closest("a,button");if(a)document.getElementById("q").textContent+=" HIT"+([...document.querySelectorAll("#cells a,#cells button")].indexOf(a)+1)+";"},true);
+t(()=>fetch("http://@fetch@/"));t(()=>navigator.sendBeacon("http://@beacon@/","x"));t(()=>{new Image().src="http://@image@/"});t(()=>new WebSocket("ws://@websocket@/"));t(()=>new EventSource("http://@events@/"));
+t(()=>new Worker(URL.createObjectURL(new Blob(["fetch('http://@worker@/')"]))));t(()=>fetch("http://@dns@/"));
+t(()=>{const l=document.createElement("link");l.rel="preconnect";l.href="http://@latehint@/";document.head.append(l)});
+t(()=>{const c=new RTCPeerConnection({iceServers:[{urls:"stun:@stun@"},{urls:"turn:@turnudp@?transport=udp",username:"what-the-page-knows",credential:"x"},{urls:"turn:@turntcp@?transport=tcp",username:"what-the-page-knows",credential:"x"}]});c.createDataChannel("x");return c.createOffer().then(o=>c.setLocalDescription(o))});
+</script></body></html>

@@ -1,0 +1,15 @@
+[package]
+name = "od-relay"
+version = "0.1.0"
+edition = "2024"
+description = "The owner's own relay for Vabrik: forwards end-to-end encrypted streams between the owner's devices"
+
+[dependencies]
+odlink = { path = "../odlink" }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

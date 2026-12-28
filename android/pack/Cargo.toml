@@ -1,0 +1,15 @@
+[package]
+name = "od-apk-pack"
+version = "0.1.0"
+edition = "2024"
+description = "Packs and signs the Vabrik phone APK without a JDK or Android build-tools: binary manifest, zip, APK Signature Scheme v2 (ECDSA P-256)"
+
+[dependencies]
+flate2 = "1.1"
+crc32fast = "1.5"
+p256 = "0.14"
+sha2 = "0.10"
+getrandom = "0.4"
+
+[profile.release]
+opt-level = 2
