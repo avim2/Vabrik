@@ -1843,6 +1843,13 @@ fn card_body(ui: &mut Ui, a: &Approval, path: &str, max_h: f32) {
                 code_block(ui, body, max_h, &[]);
             }
         }
+        crate::screen::NAME => {
+            let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalpc:{}", a.req_id), &r);
+            egui::ScrollArea::vertical().id_salt(("pcsteps", &a.req_id)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(str_of(&a.input, "body")).font(sans(14.0)).color(TEXT())).wrap());
+            });
+        }
         "research" if a.input["question"].is_string() => {
             let r = ui.add(egui::Label::new(RichText::new(crate::util::str_of(&a.input, "question")).font(sans(15.0)).color(TEXT())).wrap());
             super::uitest::probe(&format!("approvalquestion:{}", a.req_id), &r);
@@ -1962,6 +1969,11 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 "research" => "Ask the web this question?".to_string(),
                 crate::timed::NAME => "Plan this for later?".to_string(),
                 crate::connect::NAME => format!("Let it do this in {}?", str_of(&a.input, "app")),
+                crate::screen::NAME => match str_of(&a.input, "kind") {
+                    "steps" => "Let it do these steps?".to_string(),
+                    "program" => format!("Let it work in {}?", str_of(&a.input, "app")),
+                    _ => format!("Let it do this in {}?", str_of(&a.input, "app")),
+                },
                 crate::skills::NAME if a.input["changes"] == json!(true) => "Change this skill?".to_string(),
                 crate::skills::NAME => "Save this as a skill?".to_string(),
                 t => format!("Allow {}?", t),

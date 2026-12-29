@@ -196,7 +196,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let cloud = |p: &str| cat.iter().filter(|m| m["provider"] == json!(p)).filter(|m| m["enabled"] == json!(true) && m["badge"] == json!("cloud")).count();
     t.check(
         "model list: Gemini (Antigravity CLI) and Codex (Codex CLI) enabled with a cloud badge, nothing greyed out",
-        cloud("gemini") == 2 && cloud("codex") == 4 && cat.iter().all(|m| m["enabled"] == json!(true)),
+        cloud("gemini") == 1 && cloud("codex") == 4 && cat.iter().all(|m| m["enabled"] == json!(true)),
         format!("{:?}", cat),
     );
     let cl: Vec<&Value> = cat.iter().filter(|m| m["provider"] == json!("claude")).collect();

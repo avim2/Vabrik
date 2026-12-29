@@ -1581,7 +1581,7 @@ impl App {
             // ---- input on the lanes: hover, click (select), drag (pan), wheel (zoom), double-click (fit a bar)
             let body = Rect::from_min_max(Pos2::new(fr.left() + 1.0, lanes_top - 4.0), Pos2::new(fr.right() - 1.0, fr.bottom() - 2.0));
             let fresp = ui.interact(body, ui.scope_id().with(("tlfocus", pid)), Sense::click_and_drag());
-            let rresp = ui.interact(ruler_r, ui.scope_id().with(("tlruler", pid)), Sense::click_and_drag());
+            let rresp = ui.interact(ruler_r, ui.scope_id().with(("tlruler", pid)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let near = |pp: Pos2| -> Option<usize> {
                 hit_marks.iter().filter(|(c, _)| (c.x - pp.x).abs() <= 9.0 && (c.y - pp.y).abs() <= 11.0).min_by(|a, b| (a.0.x - pp.x).abs().partial_cmp(&(b.0.x - pp.x).abs()).unwrap_or(std::cmp::Ordering::Equal)).map(|x| x.1)
             };

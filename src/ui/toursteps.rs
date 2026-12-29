@@ -33,6 +33,7 @@ pub enum Go {
     Connect,
     Plug,
     Weaves,
+    Screen,
     Pcs,
     Look,
     NewProject,
@@ -225,6 +226,8 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
 ]), ("2026-12-29 b", &[
     look(Go::Notes, "notes:nocode", "I don't write code", "New: switch this on and models ask what you want to make, decide how, and show no code. For one chat: /nocode."),
     look(Go::Weaves, "page", "All weaves", "New: the reports, charts and small tools of every project and chat are in one list. It is under More, or write /weaves."),
+]), ("2026-12-29 c", &[
+    look(Go::Screen, "page", "Use this PC", "New: models can work in the programs on this PC, such as Word or your mail. Switch it on here. Esc twice stops it."),
 ])];
 
 /// a card holds two short sentences, not more

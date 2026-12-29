@@ -339,6 +339,34 @@ pub fn jpeg(p: &Pix) -> Result<Vec<u8>, String> {
 
 /// the words in a picture, line by line (Windows' own text recognition, in the languages of this Windows)
 pub fn words(p: &Pix) -> Result<String, String> {
+    Ok(in_rows(lines(p)?.into_iter().map(|l| Seen { at: l.iter().map(|w| w.at).reduce(over).unwrap_or_default(), text: l.into_iter().map(|w| w.text).collect::<Vec<_>>().join(" ") }).collect()))
+}
+/// the same for a window: words that stand close together are one piece ("New letter"), a menu's words are several
+pub fn pieces(p: &Pix) -> Result<Vec<(String, [f32; 4])>, String> {
+    let mut out: Vec<(String, [f32; 4])> = vec![];
+    for l in lines(p)? {
+        let mut last: Option<[f32; 4]> = None;
+        for w in l {
+            let near = last.is_some_and(|b| w.at[0] - b[2] < (b[3] - b[1]).max(w.at[3] - w.at[1]) * 0.7);
+            last = Some(w.at);
+            match out.last_mut().filter(|_| near) {
+                Some(o) => {
+                    o.0 += " ";
+                    o.0 += &w.text;
+                    o.1 = over(o.1, w.at);
+                }
+                None => out.push((w.text, w.at)),
+            }
+        }
+    }
+    out.retain(|o| o.0.chars().any(char::is_alphanumeric));
+    Ok(out)
+}
+fn over(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+/// every line, word by word
+fn lines(p: &Pix) -> Result<Vec<Vec<Seen>>, String> {
     com();
     let no = "Windows could not look for text in the picture";
     let e = OcrEngine::TryCreateFromUserProfileLanguages().map_err(say("Windows has no text recognition for its language"))?;
@@ -352,14 +380,13 @@ pub fn words(p: &Pix) -> Result<String, String> {
     let r = e.RecognizeAsync(&b).and_then(|r| r.join()).map_err(say(no))?;
     let mut l = vec![];
     for line in r.Lines().map_err(say(no))? {
-        let mut at: Option<[f32; 4]> = None;
-        for r in line.Words().map_err(say(no))?.into_iter().filter_map(|w| w.BoundingRect().ok()) {
-            let b = [r.X, r.Y, r.X + r.Width, r.Y + r.Height];
-            at = Some(at.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
-        }
-        l.push(Seen { text: line.Text().map(|t| t.to_string()).unwrap_or_default(), at: at.unwrap_or_default() });
+        l.push(line.Words().map_err(say(no))?.into_iter().filter_map(|w| {
+            let r = w.BoundingRect().ok()?;
+            Some(Seen { text: w.Text().ok()?.to_string(), at: [r.X, r.Y, r.X + r.Width, r.Y + r.Height] })
+        }).collect::<Vec<_>>());
     }
-    Ok(in_rows(l))
+    l.retain(|l| !l.is_empty());
+    Ok(l)
 }
 /// a line as text recognition found it, and where: left, top, right, bottom
 struct Seen {

@@ -346,8 +346,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
     let cat = be.catalogue();
     let gc: Vec<&Value> = cat.iter().filter(|m| m["provider"] == json!("gemini")).collect();
     t.check(
-        "Gemini: not signed in is detected (agy login --status exit code) and shown on both Gemini models",
-        gs["state"] == json!("not-signed-in") && str_of(&gs, "text") == crate::gemini::NOT_SIGNED_IN && gc.len() == 2 && gc.iter().all(|m| m["signin"] == json!("not-signed-in") && m["badge"] == json!("cloud")),
+        "Gemini: not signed in is detected (agy login --status exit code) and shown on the Gemini model",
+        gs["state"] == json!("not-signed-in") && str_of(&gs, "text") == crate::gemini::NOT_SIGNED_IN && gc.len() == 1 && gc.iter().all(|m| m["signin"] == json!("not-signed-in") && m["badge"] == json!("cloud")),
         format!("{} {:?}", gs, gc.first()),
     );
     let checks = lines_of(&agy_log);

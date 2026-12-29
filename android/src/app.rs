@@ -312,6 +312,7 @@ fn notice(e: &Value) -> Option<(String, String)> {
                 "ask_owner" => "asks:".to_string(),
                 "schedule" => "wants to plan for later:".to_string(),
                 "apps" => "wants to do this:".to_string(),
+                "screen" => "wants to use this PC:".to_string(),
                 "skill" => "wants to save a skill:".to_string(),
                 t => format!("asks to use {}:", t),
             };

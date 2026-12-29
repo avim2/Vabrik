@@ -46,6 +46,9 @@ mod back_t;
 pub(crate) mod connect_t;
 #[path = "selftest_nocode.rs"]
 mod nocode_t;
+#[cfg(windows)]
+#[path = "selftest_screen.rs"]
+pub(crate) mod screen_t;
 #[path = "selftest_skills.rs"]
 mod skills_t;
 #[path = "selftest_renew.rs"]
@@ -381,6 +384,14 @@ pub fn run() -> i32 {
             t.check("the mode without code end-to-end ran without a panic", false, "panic");
         }
     }
+    // the programs on this PC
+    #[cfg(windows)]
+    if want("SCREEN") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| screen_t::screen_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("using this PC end-to-end ran without a panic", false, "panic");
+        }
+    }
     // connected services
     if want("LINKS") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connect_t::connect_e2e(&mut t, &llm, &base, &mut pids_started)));
@@ -676,7 +687,7 @@ fn e2e(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path, pids: &mut
         st["model"]["blocked"] == json!("Model mode is off: the graphics card is kept for other work on this PC. Switch model mode on to start a model.") && st["model"]["canStart"] == json!(false),
         st["model"].to_string(),
     );
-    t.check("approval.json defaults to ask, guard on", st["settings"] == json!({"approvalMode": "ask", "guardEnabled": true}), st["settings"].to_string());
+    t.check("approval.json defaults to ask, guard on", st["settings"] == json!({"approvalMode": "ask", "guardEnabled": true, "nocode": false}), st["settings"].to_string());
     let bad = be.start_model("bad-nonlocal");
     t.check("invalid card start refused", bad.as_ref().err().map(|e| e.starts_with("card \"bad-nonlocal\" is invalid:")).unwrap_or(false), format!("{:?}", bad));
     t.check("unknown card refused", be.start_model("nope").err().as_deref() == Some("unknown card"), "");

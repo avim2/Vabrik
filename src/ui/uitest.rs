@@ -31,7 +31,7 @@ fn behind(key: &str) -> Option<&'static str> {
         Some("plus")
     } else if of(&["folder", "place:", "where:"]) {
         Some("where")
-    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "weavesbtn", "lookbtn", "archive"]) {
+    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "weavesbtn", "pcusebtn", "lookbtn", "archive"]) {
         Some("foot")
     } else if of(&["cloneproject"]) {
         Some("pbnew")
@@ -127,6 +127,11 @@ pub(super) fn probes_past(x: f32) -> Vec<String> {
     l.truncate(8);
     l
 }
+/// the smallest named thing at `p`
+pub(super) fn probe_name(p: Pos2) -> String {
+    let l = PROBES.lock().unwrap();
+    l.iter().filter(|x| x.1.contains(p)).min_by(|a, b| a.1.area().total_cmp(&b.1.area())).map(|x| x.0.clone()).unwrap_or_else(|| "(no name)".into())
+}
 /// the UI test is recording probes (the timeline skips naming its marks otherwise)
 pub fn probes_on() -> bool {
     PROBE_ON.load(Ordering::Relaxed)
@@ -167,6 +172,10 @@ pub struct UiTest {
     look: usize,
     /// what the walk over all pages found (cleantest.rs)
     notes: Vec<String>,
+    /// what the pointer goes over on this page (cleantest.rs), and what is on its way
+    hands: Option<(std::collections::VecDeque<Rect>, std::collections::VecDeque<Option<Rect>>, Vec<Rect>)>,
+    handed: usize,
+    hands_n: usize,
     s1: String,
     s2: String,
     req: String,
@@ -196,7 +205,7 @@ impl UiTest {
         self.t0 = -1.0;
     }
     pub fn new(out: PathBuf, proj: String, results: Arc<Mutex<Results>>) -> UiTest {
-        UiTest { out, proj, results, proj2: String::new(), steps: Default::default(), been: Default::default(), stage: 0, t0: -1.0, frames: 0, look: 0, notes: vec![], s1: String::new(), s2: String::new(), req: String::new(), esc_at: 0.0, fx: vec![], mark: 0.0, tlx: HashMap::new(), tls: HashMap::new(), shot: None, node: None, proj3: String::new(), private3: String::new(), nrun: None, vdone: None, drops: vec![] }
+        UiTest { out, proj, results, proj2: String::new(), steps: Default::default(), been: Default::default(), stage: 0, t0: -1.0, frames: 0, look: 0, notes: vec![], hands: None, handed: 0, hands_n: 0, s1: String::new(), s2: String::new(), req: String::new(), esc_at: 0.0, fx: vec![], mark: 0.0, tlx: HashMap::new(), tls: HashMap::new(), shot: None, node: None, proj3: String::new(), private3: String::new(), nrun: None, vdone: None, drops: vec![] }
     }
 }
 
@@ -246,6 +255,8 @@ mod backtest;
 mod sidetest;
 #[path = "nocodetest.rs"]
 mod nocodetest;
+#[path = "pcusetest.rs"]
+mod pcusetest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -296,6 +307,7 @@ const PARTS: &[(&str, u32)] = &[
     ("going back", backtest::BACK_STAGE),
     ("side by side", sidetest::SIDE_STAGE),
     ("no code", nocodetest::PLAIN_STAGE),
+    ("use this PC", pcusetest::PC_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -1910,7 +1922,7 @@ impl App {
                     return;
                 }
                 let st: Vec<String> = self.pj.catalogue.iter().filter(|m| m["provider"] == json!("gemini")).map(|m| str_of(m, "signin").to_string()).collect();
-                wait!(probe_rect("gemini:signin").is_some() && probe_rect("gemini:enter").is_some() && probe_rect("gemini:check").is_some() && st.len() == 2 && st.iter().all(|s| s == "not-signed-in"), 15.0, "UI: Gemini models in the list with 'Gemini is not signed in on this PC', Sign in and Check again", END_STAGE);
+                wait!(probe_rect("gemini:signin").is_some() && probe_rect("gemini:enter").is_some() && probe_rect("gemini:check").is_some() && st.len() == crate::gemini::MODELS.len() && st.iter().all(|s| s == "not-signed-in"), 15.0, "UI: Gemini models in the list with 'Gemini is not signed in on this PC', Sign in and Check again", END_STAGE);
                 self.ut_check("UI: Gemini models in the list with 'Gemini is not signed in on this PC', Sign in and Check again", true, String::new());
                 // the owner signs in outside Vabrik (here: the fake CLI's marker file), then presses Check again
                 if let Some(h) = std::env::var_os("FAKE_AGY_HOME") {
@@ -3381,6 +3393,11 @@ impl App {
             }
             nocodetest::PLAIN_STAGE..=1799 => {
                 if let Some(s) = self.ut_plain(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            pcusetest::PC_STAGE..=1849 => {
+                if let Some(s) = self.ut_pcuse(ctx, stage, el) {
                     next!(s);
                 }
             }

@@ -150,6 +150,7 @@ pub const ALL: &[Cmd] = &[
     c("schedule", &["schedules", "remind"], "[time: task]", "Have a task done later or regularly, or show what is planned", Here, false),
     c("weaves", &["weave", "pages"], "", "Open the weaves: reports, charts and small tools models made", There, false),
     c("plugins", &["plugin"], "", "Add skills, commands and hooks that somebody put together", There, false),
+    c("screen", &["pc", "computer"], "", "Let models work in the programs on this PC, or stop that", There, false),
     c("connectors", &["connect", "apps"], "", "Connect services such as GitHub or Notion for every model", There, false),
     c("hooks", &["hook"], "", "Show and add hooks: your commands that run by themselves", There, false),
     c("jobs", &["ps", "running"], "", "Show the models at work and the programs still running", There, false),

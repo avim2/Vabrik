@@ -464,6 +464,7 @@ impl App {
         let on = self.vc.settings.enabled;
         let ptt = self.vc.settings.mode == Mode::PushToTalk;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), if on && ptt { Sense::click_and_drag() } else { Sense::click() });
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         super::uitest::probe("voice:mic", &resp);
         if on && ptt && !self.vc.ptt_key {
             let down = resp.is_pointer_button_down_on();
@@ -849,7 +850,7 @@ impl App {
             if s.mode == Mode::HandsFree {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("A pause of").font(sans(12.5)).color(MUTED()));
-                    ui.add(egui::Slider::new(&mut s.silence_ms, 400..=1600).suffix(" ms"));
+                    super::pointer::slide(ui.add(egui::Slider::new(&mut s.silence_ms, 400..=1600).suffix(" ms")));
                     ui.label(RichText::new("ends a turn").font(sans(12.5)).color(MUTED()));
                 });
                 muted(ui, "With speakers, the voice can hear itself: a headset works best. While it speaks, a turn needs louder, clearer speech.", 11.0);
@@ -910,10 +911,10 @@ impl App {
                     ui.end_row();
                 }
                 ui.label(RichText::new("Speed").font(sans(12.5)).color(MUTED()));
-                ui.add(egui::Slider::new(&mut s.speed, 0.8..=1.3).step_by(0.05).fixed_decimals(2));
+                super::pointer::slide(ui.add(egui::Slider::new(&mut s.speed, 0.8..=1.3).step_by(0.05).fixed_decimals(2)));
                 ui.end_row();
                 ui.label(RichText::new("Pitch").font(sans(12.5)).color(MUTED()));
-                ui.add(egui::Slider::new(&mut s.pitch, -3.0..=3.0).step_by(0.5).fixed_decimals(1).suffix(" st"));
+                super::pointer::slide(ui.add(egui::Slider::new(&mut s.pitch, -3.0..=3.0).step_by(0.5).fixed_decimals(1).suffix(" st")));
                 ui.end_row();
                 if robot && s.effects && s.style != crate::voice::Style::Plain {
                     for (name, v, top, tip) in [
@@ -922,7 +923,7 @@ impl App {
                         ("Clarity", &mut s.clarity, 1.0, "How much the voice cuts through: crisp consonants, less boom"),
                     ] {
                         ui.label(RichText::new(name).font(sans(12.5)).color(MUTED()));
-                        ui.add(egui::Slider::new(v, 0.0..=top).step_by(0.05).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).custom_parser(|t| t.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0))).on_hover_text(tip);
+                        super::pointer::slide(ui.add(egui::Slider::new(v, 0.0..=top).step_by(0.05).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).custom_parser(|t| t.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0))).on_hover_text(tip));
                         ui.end_row();
                     }
                 }

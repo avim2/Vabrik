@@ -40,6 +40,9 @@ the folder. You see every change before it is applied.
 **For people who don't write code.** Switch on "I don't write code" under Notes. Models then ask what you want, decide how to do it, and tell you
 in plain words what you can do now.
 
+**It can use your programs.** Switch on "Use this PC" under More, and a model clicks and types in Word, your mail or your folders (Windows only).
+It asks first as the chat's permission mode says, a bar shows what it does, and pressing Esc twice stops it.
+
 **You decide.** Nothing is changed, run or sent without a question, unless you allow it, per chat or per rule. What goes to a company
 is searched for passwords and keys first. A folder can be set to stay on this PC.
 

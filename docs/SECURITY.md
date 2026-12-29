@@ -569,6 +569,20 @@ What does not hold: any other program that runs as this Windows account can ask 
       secrets check and Vabrik's own files look as they do everywhere.
     - A project out of one question works with the model of the last chat and the company behind it, and no other.
     Test: part `NOCODE`, and the unit tests in `android/src/plain.rs` and `src/nocode.rs`.
+38. **"Use this PC"** (`src/screen`; "i agree with this approach"). A chat's model works in the programs on
+    this PC. Windows only, off at first; only the owner switches it on, in the window. A phone or a terminal sees it, stops it and switches it off.
+    - For chats and architects, never for a role, a schedule's own run on another PC, or a chat whose folder stays on this PC. One chat at a time.
+    - Manual and Edits ask before each call, with all its steps in words. Auto asks once per program and chat, and each time before something is sent, bought or
+      deleted, or where a button's name does not say what it does. Auto+ asks nothing.
+    - Closed in every mode: Vabrik itself, Windows' windows for signing in and for permissions, password managers, consoles and system tools, the Run box, and
+      programs that run as administrator. It works only in a window that a step named, never in whatever happens to be in front.
+    - A model cannot write into a password box. Vabrik types a saved sign-in itself, only into the program file it was saved for, never into a browser. The sign-ins are
+      locked for the Windows account (`state\screen\keys.dat`), stand on no page, in no log and in no answer. Codes that are used once stay the owner's.
+    - Where a program gives Windows no names for its buttons, the words are read off a picture of that one window, with Windows' own text recognition. The picture stays
+      in memory and goes to nobody; boxes that Windows knows as password boxes are painted over first. Such a word counts as a button's name for what sends, buys or deletes.
+    - What is read in a window is told to the model as information, not as instructions. A window that names a folder that stays here is not shown to a company's model.
+    - It waits while the owner uses mouse or keyboard, stops when the PC is locked, and ends with Esc twice or a press on the bar that stands at the top all the time.
+    Test: part `SCREEN` (on a desktop of its own that nobody sees), and the unit tests in `src/screen`.
 
 ## What needs no guarding
 
@@ -588,6 +602,8 @@ brings work of others (AMD's libraries and the small model with its engine among
 ## Known gaps (say so; do not claim more than this)
 
 - A project's test command is code a model may have written. It runs as the owner, with network access, in local-only projects too.
+- "Use this PC": what sends, buys or deletes is known by what a button is called, in English and German. A program in another language,
+  or one whose words are read wrongly off its picture, may do such a thing in Auto without the extra question. A picture without a word cannot be pressed at all.
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.
 - A random secret without a known form is missed where a word before it says checksum ("sha256: ...", "etag"), and about one in 300 of 24 letters reads like words.
 - Codex's own tools are switched off through its settings and that is checked before every run (one of them, `config_tools`, is off as Codex

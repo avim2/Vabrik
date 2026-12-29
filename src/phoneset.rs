@@ -109,6 +109,7 @@ impl Shared {
             "schedule" => Ok(self.set_timed()),
             "hooks" => Ok(self.set_hooks()),
             "connectors" => Ok(self.set_connect()),
+            "screen" => Ok(self.set_screen()),
             "plugins" => Ok(self.set_plugins()),
             "finds" => Ok(self.set_finds()),
             "own" => Ok(self.set_own()),
@@ -158,6 +159,8 @@ impl Shared {
             self.set_hooks_do(key, v)
         } else if page == "connectors" {
             self.set_connect_do(key)
+        } else if page == "screen" {
+            self.set_screen_do(key)
         } else {
             self.set_app_do(page, key, v, seen)
         };
@@ -208,6 +211,9 @@ impl Shared {
         let next = self.timed_view(None)["list"].as_array().and_then(|l| l.first().and_then(|x| x["soon"].as_str().map(String::from))).unwrap_or_default();
         l.push(go("schedule", "Schedules", next));
         l.push(go("connectors", "Connectors", self.connect_count()));
+        if cfg!(windows) {
+            l.push(go("screen", "Models use this PC", if crate::screen::is_on(&self.cfg) { "on" } else { "off" }));
+        }
         l.push(go("plugins", "Plugins", String::new()));
         l.push(go("hooks", "Hooks", self.hooks_count()));
         #[cfg(feature = "voice")]

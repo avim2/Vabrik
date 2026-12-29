@@ -32,9 +32,92 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-pub const MODELS: [(&str, &str); 2] = [("gemini-4-neon-high", "Gemini 4 Neon (high)"), ("gemini-4-neon-low", "Gemini 4 Neon (low)")];
-/// the model name carries the effort; Vabrik passes no --effort
-pub const LEVELS: [&str; 1] = ["high"];
+pub const MODELS: [(&str, &str); 1] = [("gemini-4-neon", "Gemini 4 Neon")];
+/// Google's program names each model once for each effort (`agy models`: gemini-4-neon-low, -medium, -high, -xhigh). Here it is
+/// one model with an effort of its own, as for the other makers, and the adapter puts the two together for each message
+pub const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+pub const DEFAULT_LEVEL: &str = "high";
+/// the efforts of a model that the Updates page found, when it has not all of them
+static FEWER: std::sync::RwLock<Vec<(String, Vec<&'static str>)>> = std::sync::RwLock::new(Vec::new());
+pub fn learn(model: &str, levels: &Value) {
+    let l: Vec<&'static str> = LEVELS.into_iter().filter(|x| levels.as_array().is_some_and(|a| a.contains(&json!(x)))).collect();
+    let mut f = FEWER.write().unwrap_or_else(|e| e.into_inner());
+    f.retain(|x| x.0 != model);
+    if !l.is_empty() {
+        f.push((model.into(), l));
+    }
+}
+pub fn levels(model: &str) -> Vec<&'static str> {
+    let base = parts(model).0;
+    FEWER.read().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == base).map(|x| x.1.clone()).unwrap_or(LEVELS.to_vec())
+}
+/// a name with its effort at the end, as Vabrik kept it until 0.1.8 (a chat, a role, a playbook): the model, and the effort
+pub fn parts(id: &str) -> (&str, Option<&'static str>) {
+    match id.rsplit_once('-') {
+        Some((base, l)) if id.starts_with("gemini-") && base != "gemini" => match LEVELS.into_iter().find(|x| *x == l) {
+            Some(l) => (base, Some(l)),
+            None => (id, None),
+        },
+        _ => (id, None),
+    }
+}
+/// a record from before that: the model without the effort, and the effort where every other model has it. (It stood as
+/// "high" there for both, because there was only that one to choose.) Gives the effort when `v` itself was such a model
+pub fn tidy(v: &mut Value) -> Option<&'static str> {
+    match v {
+        Value::Array(l) => {
+            l.iter_mut().for_each(|x| {
+                tidy(x);
+            });
+            None
+        }
+        Value::Object(o) => {
+            let mut mine = None;
+            if o.get("provider") == Some(&json!("gemini")) {
+                let id = o.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if let (base, Some(l)) = parts(&id) {
+                    o.insert("id".into(), json!(base));
+                    if o.contains_key("thinking") {
+                        o.insert("thinking".into(), json!(l));
+                    }
+                    mine = Some(l);
+                }
+            }
+            // (notes about a model stand under its name: those of the two old names come together, and the more careful one counts)
+            let named: Vec<String> = o.keys().filter(|k| k.strip_prefix("gemini/").is_some_and(|x| parts(x).1.is_some())).cloned().collect();
+            for k in named {
+                let was = o.remove(&k).unwrap_or(Value::Null);
+                let new = format!("gemini/{}", parts(&k["gemini/".len()..]).0);
+                match o.get_mut(&new) {
+                    None => {
+                        o.insert(new, was);
+                    }
+                    Some(there) if there.is_object() && was.is_object() => {
+                        let l: Vec<&str> = [str_of(there, "note").trim(), str_of(&was, "note").trim()].into_iter().filter(|x| !x.is_empty()).collect();
+                        let note = if l.len() == 2 && l[0] == l[1] { l[0].to_string() } else { l.join("\n") };
+                        there["note"] = json!(note);
+                        if was["trust"] == json!("verify") {
+                            there["trust"] = was["trust"].clone();
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            let mut said = None;
+            for (k, x) in o.iter_mut() {
+                let own = x.get("thinking").is_some();
+                if let Some(l) = tidy(x).filter(|_| !own && matches!(k.as_str(), "model" | "architect" | "orchestrator")) {
+                    said = Some(l);
+                }
+            }
+            if let Some(l) = said {
+                o.insert("thinking".into(), json!(l));
+            }
+            mine
+        }
+        _ => None,
+    }
+}
 pub const NOT_SIGNED_IN: &str = "Gemini is not signed in on this PC";
 pub const NOT_HERE: &str = "Google's program for Gemini is not on this PC yet";
 /// the hook's key in .agents\hooks.json, and its time limit in the CLI (the gate answers well before it)
@@ -53,12 +136,16 @@ pub fn models() -> Vec<(&'static str, &'static str)> {
     MODELS.iter().copied().chain(crate::updates::extra("gemini")).collect()
 }
 pub fn label_of(model: &str) -> Option<&'static str> {
-    models().iter().find(|(id, _)| *id == model).map(|(_, l)| *l)
+    let base = parts(model).0;
+    models().iter().find(|(id, _)| *id == base).map(|(_, l)| *l)
 }
 pub fn card(model: &str) -> Option<Value> {
     let label = label_of(model)?;
-    Some(json!({"id": card_id(model), "provider": "gemini", "label": label, "valid": true,
-        "api": {"modelId": model, "contextWindow": 1000000, "reasoning": true, "thinkingLevels": LEVELS, "effortDefault": "high"}}))
+    let (base, own) = parts(model);
+    let l = levels(base);
+    let first = own.or(Some(DEFAULT_LEVEL)).filter(|x| l.contains(x)).unwrap_or(l[l.len() - 1]);
+    Some(json!({"id": card_id(base), "provider": "gemini", "label": label, "valid": true,
+        "api": {"modelId": base, "contextWindow": 1000000, "reasoning": true, "thinkingLevels": l, "effortDefault": first}}))
 }
 
 /// what a Gemini child gets from Vabrik besides its card (a roster role: its permission, rules, the owner's folder)
@@ -366,7 +453,7 @@ impl Shared {
 
     /// the adapter child for a Gemini card: node desk\extensions\gemini-rpc.mjs, its settings in OD_GEMINI_CONF. Uses the
     /// cached sign-in and canary only (gemini_ready ran before; this runs under Vabrik's lock).
-    pub(crate) fn gemini_command(&self, card: &Value, cwd: &str, file: Option<&str>, _thinking: Option<&str>, opts: &SpawnOpts) -> Result<(Command, PathBuf), String> {
+    pub(crate) fn gemini_command(&self, card: &Value, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts) -> Result<(Command, PathBuf), String> {
         let cfg = &self.cfg;
         if !cfg.gemini_now().is_file() {
             return Err(NOT_HERE.into());
@@ -426,7 +513,7 @@ impl Shared {
             "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"],
             "policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(),
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file,
-            "append": rc["append"], "model": model, "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
+            "append": rc["append"], "model": model, "levels": card["api"]["thinkingLevels"], "thinking": crate::cards::fit_level(Some(card), thinking.unwrap_or("")), "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
             "gateConf": conf_path.to_string_lossy(), "gateLog": gdir.join("logs").join(format!("{}.jsonl", rand_hex(6))).to_string_lossy(),
             "resultsDir": gdir.join("results").to_string_lossy(), "briefsDir": gdir.join("briefs").to_string_lossy(),
             "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain,
@@ -470,6 +557,33 @@ mod tests {
         assert_eq!(e["hooks"][0]["timeout"], json!(HOOK_TIMEOUT_S));
         assert!(str_of(&e["hooks"][0], "command").contains("gemini-gate.mjs"));
         assert!(card("gemini-4-neon-high").is_some() && card("gemini-neon").is_none());
+    }
+    /// one model with four efforts; what was kept under the two old names goes on as it was
+    #[test]
+    fn an_effort_is_no_part_of_the_name_any_more() {
+        assert_eq!(parts("gemini-4-neon-xhigh"), ("gemini-4-neon", Some("xhigh")));
+        assert!(parts("gemini-4-neon") == ("gemini-4-neon", None) && parts("gemini-high") == ("gemini-high", None) && parts("my-model-low") == ("my-model-low", None));
+        let c = card("gemini-4-neon").unwrap();
+        assert!(c["api"]["thinkingLevels"] == json!(["low", "medium", "high", "xhigh"]) && c["api"]["effortDefault"] == json!("high") && c["label"] == json!("Gemini 4 Neon"));
+        let old = card("gemini-4-neon-low").unwrap();
+        assert!(old["id"] == c["id"] && old["api"]["modelId"] == json!("gemini-4-neon") && old["api"]["effortDefault"] == json!("low"));
+        let g = |id: &str| json!({"provider": "gemini", "id": id});
+        let mut v = json!({"chats": {"a": {"model": g("gemini-4-neon-low"), "thinking": "high"}, "b": {"model": {"provider": "claude", "id": "claude-opus-5-6"}, "thinking": "max"}},
+            "p": {"architect": g("gemini-4-neon-high"), "dispatcher": {"provider": "gemini", "id": "gemini-4-neon-low", "thinking": "high"}, "roles": [{"model": g("gemini-4-neon-low"), "substitutes": [g("gemini-4-neon-high")]}]}});
+        tidy(&mut v);
+        let want = json!({"chats": {"a": {"model": g("gemini-4-neon"), "thinking": "low"}, "b": {"model": {"provider": "claude", "id": "claude-opus-5-6"}, "thinking": "max"}},
+            "p": {"architect": g("gemini-4-neon"), "dispatcher": {"provider": "gemini", "id": "gemini-4-neon", "thinking": "low"}, "roles": [{"model": g("gemini-4-neon"), "substitutes": [g("gemini-4-neon")], "thinking": "low"}], "thinking": "high"}});
+        assert_eq!(v, want);
+        // (and nothing is touched twice: an effort chosen since then stays)
+        v["chats"]["a"]["thinking"] = json!("xhigh");
+        let now = v.clone();
+        tidy(&mut v);
+        assert_eq!(v, now);
+        let mut n = json!({"gemini/gemini-4-neon-high": {"note": "draws well", "trust": "normal"}, "gemini/gemini-4-neon-low": {"note": "guesses", "trust": "verify"}, "local/a": {"note": "slow", "trust": "normal"}});
+        tidy(&mut n);
+        assert_eq!(n, json!({"gemini/gemini-4-neon": {"note": "draws well\nguesses", "trust": "verify"}, "local/a": {"note": "slow", "trust": "normal"}}));
+        learn("gemini-9-test", &json!(["low", "high"]));
+        assert_eq!(levels("gemini-9-test-low"), ["low", "high"]);
     }
 
     #[test]

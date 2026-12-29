@@ -419,6 +419,13 @@ impl App {
             format!("{} asks: save this as a skill?", who)
         } else if s(c, "tool") == "apps" {
             format!("{} asks: do this in {}?", who, c["input"]["app"].as_str().unwrap_or("a connected service"))
+        } else if s(c, "tool") == "screen" {
+            let app = c["input"]["app"].as_str().unwrap_or("a program");
+            match s(&c["input"], "kind") {
+                "steps" => format!("{} asks: do these steps on the PC?", who),
+                "program" => format!("{} asks: work in {}?", who, app),
+                _ => format!("{} asks: do this in {}?", who, app),
+            }
         } else if !says.is_empty() {
             format!("{} asks: {}?", who, says.trim_end_matches('.'))
         } else {

@@ -199,7 +199,7 @@ impl App {
         let w = WIDTH.min(sheet.width() - APART);
         let at = Rect::from_min_max(egui::pos2(sheet.right() - w, sheet.top()), sheet.max);
         egui::Area::new(egui::Id::new("place-over")).order(egui::Order::Middle).constrain(false).fixed_pos(at.min).show(ctx, |ui| {
-            ui.interact(at, egui::Id::new("place-ground"), Sense::click());
+            super::pointer::ground(ui.interact(at, egui::Id::new("place-ground"), Sense::click()));
             super::uitest::probe_at("place:panel", at);
             ui.painter().rect(at, BOX, BG(), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
             let mut u = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min)));

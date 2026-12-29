@@ -521,6 +521,9 @@ impl Shared {
                 _ => continue,
             };
             let (id, label) = (str_of(m, "id"), str_of(m, "label"));
+            if p == "gemini" {
+                crate::gemini::learn(id, &m["levels"]);
+            }
             if id_ok(id) && !label.is_empty() && !built_in(p, id) {
                 e.push((p, String::leak(id.into()), String::leak(label.into())));
             }
@@ -541,7 +544,7 @@ impl Shared {
         l.retain(|m| m["provider"] != json!(provider) || m["id"] != json!(id));
         if on {
             let m = found.filter(|_| id_ok(id)).ok_or("That model is not one the check found.")?;
-            l.push(json!({"provider": provider, "id": id, "label": m["label"]}));
+            l.push(json!({"provider": provider, "id": id, "label": m["label"], "levels": m["levels"]}));
         }
         crate::store::save_state(&p, &json!(l)).map_err(|e| e.to_string())?;
         self.updates_load_models();

@@ -415,7 +415,7 @@ def check_cli():
 
 def new_cli_models(agy):
     """newer versions of the Claude, Codex and Gemini models Vabrik offers, read from the CLIs themselves"""
-    known = rd(os.path.join(STATE, "known.json"), []); seen = {(m["provider"], m["id"]) for m in st()["newModels"]}; ids = set()
+    known = rd(os.path.join(STATE, "known.json"), []); seen = {(m["provider"], m["id"]) for m in st()["newModels"]}; ids = set(); efforts = {}
     pk = sysdep.path(LLM, "runtime/claude/node_modules/@anthropic-ai"); w = sysdep.path(sysdep.CLAUDE)      # (as in util.rs claude_exe)
     exe = next((f for f in (sysdep.path(pk, "claude-code/node_modules/@anthropic-ai", w), os.path.join(pk, w)) if os.path.exists(f)), os.path.join(pk, "claude-code", "bin", sysdep.exe("claude"))); cv = cli_current("claude"); c = st().setdefault("cliIds", {})
     if os.path.exists(exe) and c.get("claude") != cv:
@@ -435,7 +435,10 @@ def new_cli_models(agy):
         except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired): pass
     names = dict(c.get("codexIds", [])) if cx else {}; ids |= {("codex", x) for x in names}
     if agy and os.path.exists(agy):
-        try: ids |= {("gemini", x) for x in re.findall(r"^(gemini-\d[\w.]*-[a-z]+(?:-(?:low|medium|high|xhigh))?)\s", sh([agy, "models"], 40).stdout or "", re.M)}
+        # (each model once for each effort: gemini-4-neon-low, ... -xhigh. Vabrik offers it once, with the efforts it has)
+        try:
+            for x in re.findall(r"^(gemini-\d[\w.]*-[a-z]+(?:-(?:low|medium|high|xhigh))?)\s", sh([agy, "models"], 40).stdout or "", re.M):
+                b, l = re.fullmatch(r"(.*?)(?:-(low|medium|high|xhigh))?", x).groups(); ids.add(("gemini", b)); efforts.setdefault(b, []).extend([l] if l else [])
         except (OSError, subprocess.TimeoutExpired): pass
     def fam(i):
         m = re.match(r"^gpt-(\d+(?:\.\d+)?)-([a-z]+)$", i)
@@ -450,7 +453,7 @@ def new_cli_models(agy):
         if f and f[0] in have and f[1] > have[f[0]] and (p, i) not in seen:
             label = re.sub(r"(\d) (\d)$", r"\1.\2", " ".join(w.capitalize() for w in i.split("-")))
             if p == "codex": label = re.sub(r"^Gpt (\S+)", r"GPT-\1", label)
-            st()["newModels"].append({"provider": p, "id": i, "label": label, "at": int(time.time() * 1000), "status": "offered"})
+            st()["newModels"].append(dict({"provider": p, "id": i, "label": label, "at": int(time.time() * 1000), "status": "offered"}, **({"levels": efforts[i]} if efforts.get(i) else {})))
 
 def repo_info(repo):
     d = js(HF + "/api/models/" + urllib.parse.quote(repo) + "?blobs=true"); files = {}

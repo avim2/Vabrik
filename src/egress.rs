@@ -542,7 +542,7 @@ pub fn secret_name(path: &str) -> Option<&'static str> {
     if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| name == *k || name.starts_with(&format!("{}_", k)) || name.starts_with(&format!("{}.", k))) {
         return Some("SSH private key");
     }
-    if ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env"].contains(&name.as_str()) {
+    if ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env", "keys.dat", "research-keys.json"].contains(&name.as_str()) {
         return Some("credentials file");
     }
     if name.contains("firebase-adminsdk") {

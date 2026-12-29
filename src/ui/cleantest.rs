@@ -31,12 +31,13 @@ enum Page {
     Connect,
     Plug,
     Weaves,
+    Screen,
     Pcs,
     Look,
     NewProject,
     Search,
 }
-const PAGES: [(Page, &str); 38] = [
+const PAGES: [(Page, &str); 39] = [
     (Page::Start, "Start"),
     (Page::Chat, "A chat"),
     (Page::Folder, "The folder of a chat"),
@@ -71,6 +72,7 @@ const PAGES: [(Page, &str); 38] = [
     (Page::Connect, "Connectors"),
     (Page::Plug, "Plugins"),
     (Page::Weaves, "All weaves"),
+    (Page::Screen, "Use this PC"),
     (Page::Pcs, "My PCs"),
     (Page::Look, "Colours"),
     (Page::NewProject, "New project"),
@@ -96,7 +98,7 @@ fn texts(s: &Shape, clip: Rect, layer: egui::LayerId, out: &mut Vec<Seen>, groun
                 // (a word squeezed into a sliver: its letters stand one under the other)
                 let rows = &t.galley.rows;
                 let stacked = rows.len() > 2 && rows.iter().all(|r| r.glyphs.len() <= 2) && t.galley.text().split_whitespace().any(|w| w.chars().count() > 2);
-                out.push(Seen { stacked, text: t.galley.text().chars().take(60).collect::<String>().replace('\n', " "), ink, clip, layer });
+                out.push(Seen { stacked, text: t.galley.text().chars().take(400).collect::<String>().replace('\n', " "), ink, clip, layer });
             }
         }
         _ => {}
@@ -234,6 +236,10 @@ impl App {
                 self.weaves_open();
                 self.ut_weaves(LONG[4]);
             }
+            Page::Screen => {
+                self.screen_open();
+                self.ut_pcpage(LONG[4]);
+            }
             Page::Connect => {
                 self.connect_open();
                 self.ut_connect(LONG[4]);
@@ -294,6 +300,44 @@ impl App {
         }
         self.be.emit(json!({"t": "catalogue", "list": self.be.catalogue()}));
     }
+    /// true: every button of this page was under the pointer
+    fn ut_hands(&mut self, ctx: &egui::Context, page: &str) -> bool {
+        let now = self.pointer;
+        let ut = self.ut.as_mut().unwrap();
+        let Some((todo, way, twice)) = &mut ut.hands else {
+            let mut l = crate::ui::pointer::all(ctx);
+            l.sort_by(|a, b| a.min.y.total_cmp(&b.min.y).then(a.min.x.total_cmp(&b.min.x)));
+            l.dedup_by(|a, b| a.center().distance(b.center()) < 1.0);
+            ut.hands_n += l.len();
+            // (an event that is sent now is in the next frame, and what the pointer looked like there is known in the one after it)
+            ut.hands = Some((l.into(), [None, None].into(), vec![]));
+            return false;
+        };
+        if let Some(Some(r)) = way.pop_front()
+            && now != egui::CursorIcon::PointingHand
+        {
+            // (a list that moved by a row between the look and the pointer: what is wrong stays wrong, so it is looked at once more)
+            if !twice.contains(&r) {
+                twice.push(r);
+                todo.push_back(r);
+            } else {
+                let p = r.center();
+                let note = format!("{}: hand: {} at {:.0}, {:.0} ({:.0} by {:.0}) shows {:?}", page, super::probe_name(p), p.x, p.y, r.width(), r.height(), now);
+                ut.notes.push(note);
+            }
+        }
+        let next = todo.pop_front();
+        way.push_back(next);
+        if let Some(r) = next {
+            self.inject.push_back((vec![egui::Event::PointerMoved(r.center())], None));
+        }
+        let ut = self.ut.as_mut().unwrap();
+        let over = ut.hands.as_ref().is_some_and(|h| h.0.is_empty() && h.1.iter().all(Option::is_none));
+        if over {
+            ut.hands = None;
+        }
+        over
+    }
     pub(super) fn ut_clean(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
         match stage - CLEAN_STAGE {
@@ -342,6 +386,16 @@ impl App {
                 if frames as usize == at - 32 {
                     self.ut_wheel(ctx.content_rect().center() + egui::vec2(60.0, 0.0), 150.0);
                 }
+                // the pointer goes over everything that can be pressed here, once: is it a hand there?
+                if frames as usize == at - 1 && n < PAGES.len() && self.ut.as_ref().unwrap().handed <= n {
+                    self.ut.as_mut().unwrap().frames -= 1;
+                    if self.ut_hands(ctx, name) {
+                        let ut = self.ut.as_mut().unwrap();
+                        (ut.handed, ut.frames) = (n + 1, at as u32 - 14);
+                        self.inject.push_back((vec![egui::Event::PointerMoved(ctx.content_rect().center() + egui::vec2(60.0, 0.0))], None));
+                    }
+                    return None;
+                }
                 let turn = (frames as usize).saturating_sub(at);
                 if frames as usize >= at && turn % 24 == 0 {
                     let mut all = faults(ctx);
@@ -376,7 +430,10 @@ impl App {
                 None
             }
             2 => {
-                let notes = std::mem::take(&mut self.ut.as_mut().unwrap().notes);
+                let (arrows, notes): (Vec<String>, Vec<String>) = std::mem::take(&mut self.ut.as_mut().unwrap().notes).into_iter().partition(|n| n.contains(": hand: "));
+                let n = std::mem::take(&mut self.ut.as_mut().unwrap().hands_n);
+                self.ut.as_mut().unwrap().handed = 0;
+                self.ut_check(&format!("UI: clean: the mouse pointer is a hand over everything that can be pressed ({} places)", n), n > 0 && arrows.is_empty(), arrows.join("\n"));
                 for (_, name) in PAGES {
                     let mine: Vec<&String> = notes.iter().filter(|n| n.starts_with(&format!("{}: ", name))).collect();
                     self.ut_check(&format!("UI: clean: nothing is cut off or lies on something else: {}", name), mine.is_empty(), mine.iter().take(12).map(|s| s.as_str()).collect::<Vec<_>>().join("\n     "));

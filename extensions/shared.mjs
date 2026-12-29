@@ -14,10 +14,10 @@ const VERBS = /(^|[\s"'`])(commit|push|pull|fetch|clone|remote|ls-remote|submodu
 export const gitBlocked = (c) => GH.test(String(c ?? "")) || (GIT.test(String(c ?? "")) && VERBS.test(String(c ?? "")));
 const SECRET = [
   /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.codex\//, /\/\.devin\//, /\/\.config\/gh\//,
-  /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
+  /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)(keys\.dat|research-keys\.json)$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
   /(^|\/)[^/]*(api[-_]?key|token|password|credential)[^/]*\.(txt|json|xml|env|ini)$/,
 ];
-const SECRET_WORDS = /secrets?[\\/]|[\\/]keys[\\/]|\.ssh|server-key|creds\.env|\.env\b|opencode\.json|id_(rsa|ed25519)|api[-_]?key|password|credential/i;
+const SECRET_WORDS = /secrets?[\\/]|[\\/]keys[\\/]|\.ssh|server-key|creds\.env|\bkeys\.dat|research-keys\.json|\.env\b|opencode\.json|id_(rsa|ed25519)|api[-_]?key|password|credential/i;
 export const isSecret = (abs) => SECRET.some((r) => r.test(abs.replace(/\\/g, "/").toLowerCase()));
 /// a place for secrets, by the same list as Vabrik's own tools have it (src\egress.rs, secret_place and secret_name; a check in
 /// selftest_tools.rs holds the two together). `rel`: from the folder of the chat on
@@ -29,7 +29,7 @@ export function secretPlace(rel) {
   if (name.endsWith(".pub")) return false;
   return name === ".env" || (name.startsWith(".env.") && ![".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"].includes(name))
     || /\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)$/.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)([_.]|$)/.test(name)
-    || ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env"].includes(name)
+    || ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env", "keys.dat", "research-keys.json"].includes(name)
     || ["firebase-adminsdk", "secret", "api-key", "api_key", "apikey"].some((w) => name.includes(w));
 }
 export const dotGit = (abs) => abs.split(/[\\/]+/).some((s) => s.toLowerCase() === ".git");

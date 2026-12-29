@@ -67,6 +67,8 @@ const PARTS: &[(&str, Of)] = &[
     ("app/state/service/keys.dat", SignIns),
     // the keys and passes of connected services
     ("app/state/connect/keys.dat", SignIns),
+    // the sign-ins that were saved for programs on this PC
+    ("app/state/screen/keys.dat", SignIns),
     // the key for notices through Google, and the phones' addresses there
     ("app/state/push", SignIns),
 ];
@@ -382,7 +384,7 @@ mod tests {
         "app/logs/a.log", "lab/qlab.py", "chain/qchain.py", "phone/vabrik-phone.apk", "dl/a.zip", "claude-signin.cmd"];
     const CHATS: &[&str] = &["app/sessions/a.jsonl", "app/state/projects/p1/p.json", "app/state/connect/apps.json", "app/state/worktrees/p1/a/.git", "state/claude/projects/a/b.jsonl", "state/codex/config.toml", "pi/agent/settings.json"];
     const MODELS: &[&str] = &["models/A/a.gguf", "llama.cpp-vulkan-b200/llama-server.exe", "sd.cpp-vulkan-b1/sd-server.exe", "app/cards/a.json", "voice/models/model.onnx", "library/w.zim", "lab/configs.json"];
-    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/service/keys.dat", "app/state/connect/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
+    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/service/keys.dat", "app/state/connect/keys.dat", "app/state/screen/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
     fn used(to: &Path) {
         for v in [PROGRAM, CHATS, MODELS, SIGNINS] {
             put(to, v);

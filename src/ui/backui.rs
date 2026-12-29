@@ -489,7 +489,7 @@ impl App {
             return;
         }
         egui::Area::new(egui::Id::new("changes-over")).order(egui::Order::Middle).constrain(false).fixed_pos(sheet.min).show(ctx, |ui| {
-            ui.interact(sheet, egui::Id::new("changes-ground"), Sense::click());
+            super::pointer::ground(ui.interact(sheet, egui::Id::new("changes-ground"), Sense::click()));
             super::uitest::probe_at("changes:panel", sheet);
             ui.painter().rect(sheet, BOX, BG(), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
             let mut u = ui.new_child(egui::UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));

@@ -66,12 +66,14 @@ pub(crate) fn model_ref(v: &Value, what: &str) -> Result<Value, String> {
     if id.is_empty() {
         return Err(format!("{}: the model has no id", what));
     }
+    // (a file from before Gemini's effort had its own place)
+    let (id, old) = if p == "gemini" { crate::gemini::parts(&id) } else { (id.as_str(), None) };
     let mut m = json!({"provider": p, "id": id});
     let words: Vec<String> = v["match"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| one_line(s, 40)).filter(|s| !s.is_empty()).take(6).collect()).unwrap_or_default();
     if !words.is_empty() {
         m["match"] = json!(words);
     }
-    let th = one_line(str_of(v, "thinking"), 20);
+    let th = old.map(String::from).unwrap_or(one_line(str_of(v, "thinking"), 20));
     if !th.is_empty() {
         m["thinking"] = json!(th);
     }

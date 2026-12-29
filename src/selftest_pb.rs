@@ -170,7 +170,7 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
     );
     let n4 = be.project_from_playbook("Mixed cloud (Claude architect, Gemini designer, local coder)", &ws.join("new3").to_string_lossy(), "Mixed");
     let p4 = proj(&be, n4.as_ref().map(|v| str_of(v, "id")).unwrap_or(""));
-    t.check("playbooks: \"Mixed cloud\" on an ordinary folder: Gemini designer, local coder and judge, cloud OK for Claude and Gemini", roles(&p4).first().map(|s| s == "designer=gemini/gemini-4-neon-high").unwrap_or(false) && p4["boundary"]["providers"] == json!(["claude", "gemini"]), format!("{:?} {:?}", n4.as_ref().err(), roles(&p4)));
+    t.check("playbooks: \"Mixed cloud\" on an ordinary folder: Gemini designer, local coder and judge, cloud OK for Claude and Gemini", roles(&p4).first().map(|s| s == "designer=gemini/gemini-4-neon").unwrap_or(false) && p4["boundary"]["providers"] == json!(["claude", "gemini"]), format!("{:?} {:?}", n4.as_ref().err(), roles(&p4)));
 
     // apply to an existing project
     let ap = be.playbook_apply(&n2p, "Hand edited");

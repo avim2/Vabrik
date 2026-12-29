@@ -345,6 +345,7 @@ impl App {
             Go::Connect => self.connect_open(),
             Go::Plug => self.plug_open(),
             Go::Weaves => self.weaves_open(),
+            Go::Screen => self.screen_open(),
             Go::Pcs => self.nodes_open(),
             Go::Look => {
                 self.start_page();

@@ -77,8 +77,10 @@ const GIT_VERBS: [&str; 30] = [
 ];
 /// credentials locations a Claude role may not read or change (the CLI reads files inside its folder without asking, so
 /// these are deny rules, matched by the CLI itself; approve.ts's list for local models)
-const SECRETS: [&str; 18] = [
+const SECRETS: [&str; 20] = [
     "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*",
+    // (what Vabrik itself keeps locked up for the person: keys of paid services, connectors, sign-ins for programs)
+    "**/keys.dat", "**/research-keys.json",
 ];
 /// ... and files named after one, by the same endings as for every other model (shared.mjs): `my-token.txt`, not `tokenizer.c`
 const NAMED: [&str; 6] = ["api-key", "api_key", "apikey", "credential", "password", "token"];

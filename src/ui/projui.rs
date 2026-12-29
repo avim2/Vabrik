@@ -358,6 +358,10 @@ impl App {
                 self.notes.skills.due |= self.notes.open;
                 true
             }
+            "screen" => {
+                self.screen.due |= self.screen.open;
+                true
+            }
             "connect" => {
                 self.connect.due |= self.connect.open;
                 if let Some(u) = ev["open"].as_str() {

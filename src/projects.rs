@@ -846,7 +846,7 @@ impl Shared {
         };
         for (id, label) in crate::gemini::models() {
             out.push(json!({"provider": "gemini", "id": id, "label": label, "enabled": true, "badge": "cloud", "providerName": "Gemini",
-                "signin": gs["state"], "signinText": gs["text"], "canary": canary, "levels": crate::gemini::LEVELS, "effortDefault": "high"}));
+                "signin": gs["state"], "signinText": gs["text"], "canary": canary, "levels": crate::gemini::levels(id), "effortDefault": crate::gemini::DEFAULT_LEVEL}));
         }
         // Codex through the Codex CLI's own sign-in (a ChatGPT plan; never an API key)
         let xs = self.codex_status();
@@ -871,7 +871,8 @@ impl Shared {
         out
     }
     pub(crate) fn labels(&self) -> HashMap<String, String> {
-        self.catalogue().iter().map(|m| (format!("{}/{}", str_of(m, "provider"), str_of(m, "id")), str_of(m, "label").to_string())).collect()
+        let old = crate::gemini::models().into_iter().flat_map(|(id, l)| crate::gemini::LEVELS.map(|e| (format!("gemini/{}-{}", id, e), l.to_string())));
+        old.chain(self.catalogue().iter().map(|m| (format!("{}/{}", str_of(m, "provider"), str_of(m, "id")), str_of(m, "label").to_string()))).collect()
     }
     pub(crate) fn local_card(&self, id: &str) -> Option<Value> {
         load_cards(&self.cfg.cards, self.cfg.test_mode).into_iter().find(|c| c["id"] == json!(id) && c["valid"] == json!(true))

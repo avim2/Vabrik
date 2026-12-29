@@ -332,12 +332,12 @@ impl Shared {
     }
     /// which tools the model of this chat is told about now: those that fit, and those it was told about before (a list that changes
     /// makes a local model read everything again)
-    fn toolbox_state(self: &Arc<Self>, lid: u64, had: &Value) -> Value {
+    pub(crate) fn toolbox_state(self: &Arc<Self>, lid: u64, had: &Value) -> Value {
         let had: Vec<&str> = had.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let l = self.here(lid, true, |h, a| all().iter().filter(|t| on(&self.cfg, &a.kind, t.name) && (had.contains(&t.name) || (t.fits)(h))).map(|t| t.name).collect::<Vec<_>>()).unwrap_or_default();
         let mut l: Vec<&str> = l;
         // (the chat's subagents come and go with the owner's choice, also when the model was told of them)
-        l.retain(|t| ![crate::subagents::NAME, crate::question::NAME, crate::timed::NAME, crate::connect::NAME, crate::skills::NAME].contains(t));
+        l.retain(|t| ![crate::subagents::NAME, crate::question::NAME, crate::timed::NAME, crate::connect::NAME, crate::skills::NAME, crate::screen::NAME].contains(t));
         let who = self.lock().lives.get(&lid).map(|x| (x.kind.clone(), x.id.clone().unwrap_or_default(), x.remote.is_some()));
         let of = who.clone();
         if who.is_some_and(|(k, sid, far)| !far && on(&self.cfg, &k, crate::subagents::NAME) && self.has_subagents(&k, &sid)) {
@@ -358,7 +358,22 @@ impl Shared {
         if of.is_some_and(|(k, _, far)| !far && k != LiveKind::Research && on(&self.cfg, &k, crate::skills::NAME)) && self.skills_here(lid) {
             l.push(crate::skills::NAME);
         }
+        // (the programs on this PC, where the owner switched that on: src/screen)
+        if self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, crate::screen::NAME)) && self.screen_here(lid) {
+            l.push(crate::screen::NAME);
+        }
         json!({"tools": l})
+    }
+    /// who works in the programs on this PC: the chat, how free it is, whether its model is a company's, and what is closed to it
+    #[cfg(windows)]
+    pub(crate) fn screen_who(&self, lid: u64) -> Result<(String, crate::freedom::Freedom, bool, Shut), String> {
+        let a = self.asker(lid)?;
+        self.open_to(&a)?;
+        let free = {
+            let c = self.lock();
+            crate::freedom::holds(&self.cfg, std::path::Path::new(&a.cwd), false, self.freedom_of(&c, Some(&a.kind), &a.id))
+        };
+        Ok((a.id.clone(), free, a.company.is_some(), self.shut(&a)))
     }
     /// a request of a model's program, on its own thread
     pub(crate) fn toolbox_request(self: &Arc<Self>, lid: u64, req: &str, p: &Value) {
@@ -399,6 +414,12 @@ impl Shared {
         }
         if tool == crate::connect::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
             let mut v = self.connect_call(lid, &given);
+            self.toolbox_leaves(lid, tool, &mut v);
+            self.odtool_answer(lid, req, &v);
+            return self.push_sessions();
+        }
+        if tool == crate::screen::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
+            let mut v = self.screen_call(lid, &given);
             self.toolbox_leaves(lid, tool, &mut v);
             self.odtool_answer(lid, req, &v);
             return self.push_sessions();

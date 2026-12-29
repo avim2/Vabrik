@@ -449,7 +449,7 @@ pub fn on_card(projects: &Projects, kind: &LiveKind, cwd: Option<&str>, p: &mut 
 pub fn card_what(p: &Value) -> String {
     match str_of(p, "tool") {
         "write" | "edit" => card_path(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
-        "research" | crate::question::NAME | crate::timed::NAME | crate::connect::NAME | crate::skills::NAME if p["input"]["question"].is_string() => one_line(str_of(&p["input"], "question"), 700),
+        "research" | crate::question::NAME | crate::timed::NAME | crate::connect::NAME | crate::skills::NAME | crate::screen::NAME if p["input"]["question"].is_string() => one_line(str_of(&p["input"], "question"), 700),
         "secrets" if str_of(&p["input"], "kind") == crate::egress::FOLDER => crate::egress::folder_words(p["input"]["hits"].as_array().map_or(&[], |h| h), str_of(&p["input"], "provider")),
         "secrets" => {
             let n = p["input"]["hits"].as_array().map_or(0, |h| h.len());
@@ -466,7 +466,7 @@ pub fn card_all(p: &Value) -> String {
             if n > CARD_ALL { format!("{}... ({} more letters: read them on the PC)", c.chars().take(CARD_ALL).collect::<String>(), n - CARD_ALL) } else { c.to_string() }
         }
         // (a task for later as it stands: a yes is a yes to all of it)
-        None if [crate::timed::NAME, crate::connect::NAME, crate::skills::NAME].contains(&str_of(p, "tool")) && p["input"]["question"].is_string() => str_of(&p["input"], "question").chars().take(CARD_ALL).collect(),
+        None if [crate::timed::NAME, crate::connect::NAME, crate::skills::NAME, crate::screen::NAME].contains(&str_of(p, "tool")) && p["input"]["question"].is_string() => str_of(&p["input"], "question").chars().take(CARD_ALL).collect(),
         None if matches!(str_of(p, "tool"), "write" | "edit" | "secrets") || p["input"]["question"].is_string() => card_what(p),
         None => one_line_said(&p["input"].to_string(), CARD_ALL),
     }

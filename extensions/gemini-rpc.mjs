@@ -285,7 +285,7 @@ async function runTurn({ text, scan, may: files, before }) {
     mainFolder: conf.mainFolder || null, log: conf.gateLog, port, token: TOKEN, stateDir: STATE, resultsDir: conf.resultsDir, hookTimeoutS: conf.hookTimeoutS || 1200, owner: process.pid,
     mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true };
   try { writeFileSync(conf.gateConf, JSON.stringify(gate)); } catch (e) { unlockFolder(); return done("Vabrik could not write the gate's settings: " + e); }
-  const args = ["--model", conf.model, "--print-timeout", (conf.printTimeoutS || 1800) + "s", "--output-format", "json", ...(conf.addDirs || []).flatMap((d) => ["--add-dir", d]), ...(conversation ? ["--resume", conversation] : []), "-p", prompt];
+  const args = ["--model", (conf.levels || []).includes(thinking) ? conf.model + "-" + thinking : conf.model, "--print-timeout", (conf.printTimeoutS || 1800) + "s", "--output-format", "json", ...(conf.addDirs || []).flatMap((d) => ["--add-dir", d]), ...(conversation ? ["--resume", conversation] : []), "-p", prompt];
   const [cmd, argv] = binCommand(args);
   const env = { ...process.env };
   delete env.OD_GEMINI_CONF;
@@ -344,6 +344,7 @@ function onRequest(r) {
     }
     case "get_messages": return reply(id, "get_messages", { messages });
     case "get_session_stats": return reply(id, "get_session_stats", { contextUsage: { tokens: lastTokens, contextWindow: CTX_WINDOW } });
+    // (the next message goes to the model with that effort: Google's program has a name for each)
     case "set_thinking_level": thinking = String(r.level ?? thinking); return reply(id, "set_thinking_level", {});
     case "abort": {
       aborted = busy;

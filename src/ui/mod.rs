@@ -62,6 +62,8 @@ mod hooksui;
 mod besideui;
 mod connectui;
 mod plugui;
+mod pointer;
+mod screenui;
 mod weavesui;
 mod skillui;
 mod noticesui;
@@ -122,6 +124,7 @@ pub enum Op {
     Skills,
     Plug,
     Weaves,
+    Screen,
     /// what fits behind an @ or a $ in the box
     Names { key: String },
     /// Stop on something that runs (jobsui.rs)
@@ -307,6 +310,7 @@ pub struct App {
     connect: connectui::ConnectUi,
     plug: plugui::PlugUi,
     weaves: weavesui::WeavesUi,
+    screen: screenui::ScreenUi,
     /// a second thing beside the open one, and where the one that is written in lies
     beside: Option<besideui::Beside>,
     here: Rect,
@@ -359,6 +363,8 @@ pub struct App {
     pub(crate) attention: bool,
     /// how many times the attention request was sent (the UI test reads it)
     pub(crate) attention_sent: u32,
+    /// what the mouse pointer looked like in the last frame (pointer.rs)
+    pointer: egui::CursorIcon,
     /// what to say in Windows while another window is in front: who, what, and the page it opens (outside.rs)
     pub(crate) notices: Vec<(String, String, String)>,
     /// the list of what is at work keeps its height while the pointer is over the sidebar (atworkui.rs)
@@ -647,6 +653,7 @@ impl App {
             connect: Default::default(),
             plug: Default::default(),
             weaves: Default::default(),
+            screen: Default::default(),
             beside: None,
             here: Rect::NOTHING,
             leave: false,
@@ -685,6 +692,7 @@ impl App {
             scroll_probe: None,
             attention: false,
             attention_sent: 0,
+            pointer: Default::default(),
             notices: vec![],
             work_rows: 0,
             jobs: vec![],
@@ -923,6 +931,7 @@ impl App {
             Op::Skills => self.on_skills(r),
             Op::Plug => self.on_plug(r),
             Op::Weaves => self.on_weaves(r),
+            Op::Screen => self.on_screen(r),
             Op::Folder { project } => self.folder_picked(project, r),
             Op::Names { key } => self.on_names(key, r),
             Op::Run { sid, text } => {
@@ -1627,6 +1636,7 @@ impl eframe::App for App {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
+        self.pointer = pointer::hand(&ctx);
     }
 }
 
@@ -1667,12 +1677,12 @@ impl App {
         }
         let scr = ctx.content_rect();
         egui::Area::new(egui::Id::new("side-area")).order(egui::Order::Middle).fade_in(false).interactable(self.side_open).constrain(false).fixed_pos(scr.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, egui::Sense::click());
+            let r = pointer::ground(ui.allocate_rect(scr, egui::Sense::click()));
             ui.painter().rect_filled(scr, 0.0, dim((130.0 * t) as u8));
             let side = Rect::from_min_size(scr.min - egui::vec2((1.0 - t) * SIDE, 0.0), egui::vec2(SIDE, scr.height()));
             ui.painter().rect_filled(side, 0.0, DESK());
             // (a press on the sidebar itself is not one beside it)
-            ui.interact(side, egui::Id::new("side-ground"), egui::Sense::click());
+            pointer::ground(ui.interact(side, egui::Id::new("side-ground"), egui::Sense::click()));
             uitest::hush(!self.side_open);
             let mut u = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(side.min + egui::vec2(12.0, 12.0), side.max - egui::vec2(12.0, 8.0))).layout(egui::Layout::top_down(egui::Align::Min)));
             self.sidebar(&mut u);
@@ -1761,7 +1771,9 @@ impl App {
         if self.pj.upd.open {
             egui::ScrollArea::vertical().id_salt("updates-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, |ui| {
-                    if self.weaves.open {
+                    if self.screen.open {
+                        self.screen_page(ui)
+                    } else if self.weaves.open {
                         self.weaves_page(ui)
                     } else if self.plug.open {
                         self.plug_page(ui)

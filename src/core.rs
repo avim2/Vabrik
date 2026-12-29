@@ -87,6 +87,7 @@ pub struct Shared {
     pub(crate) hook_busy: Mutex<Vec<String>>,
     /// connected services: connect.rs
     pub(crate) links: crate::connect::Links,
+    pub(crate) screen: crate::screen::Now,
     pub(crate) screens: crate::termdesk::Screens,
     /// the model that plays the tutorial's team
     pub practice: crate::practice::Practice,
@@ -441,6 +442,7 @@ impl Shared {
             hook_waits: Default::default(),
             hook_busy: Default::default(),
             links: Default::default(),
+            screen: Default::default(),
             screens: Default::default(),
             practice: Default::default(),
             service: Default::default(),

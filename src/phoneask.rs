@@ -87,7 +87,7 @@ impl Shared {
                 "keys" => Ok(json!({"page": "keys"})),
                 "notes" => Ok(json!({"page": "mind"})),
                 "settings" => Ok(json!({"page": ""})),
-                "voice" | "models" | "updates" | "news" | "jobs" | "schedule" | "hooks" | "connectors" | "plugins" => Ok(json!({"page": name})),
+                "voice" | "models" | "updates" | "news" | "jobs" | "schedule" | "hooks" | "connectors" | "screen" | "plugins" => Ok(json!({"page": name})),
                 "phone" => Ok(json!({"page": "pcs"})),
                 n if OPENS.contains(&n) => Ok(json!({"show": n, "rest": rest})),
                 n => match (n, pid.map(String::from).or_else(|| sid.and_then(|s| self.phone_sid_place(s).0))) {

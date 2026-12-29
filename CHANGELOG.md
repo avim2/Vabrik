@@ -2,6 +2,20 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.1.9, 29 December 2026
+
+New
+- "Use this PC": models can work in the programs on this PC (More, Use this PC)
+- It is off at first, and asks as the chat's permission mode says
+- A bar at the top shows what it does. Esc twice stops it, and it waits for you
+- Save a sign-in for a program: Vabrik types it, and no model ever sees it
+- It also finds words in programs that do not tell Windows what their buttons are
+- The phone app is 0.23.0: it shows the work on the PC, and can stop it
+
+Better
+- Gemini has an effort picker: low, medium, high and xhigh, as Claude and Codex have
+- The mouse pointer is a hand over everything that can be pressed
+
 ## 0.1.8, 29 December 2026
 
 New

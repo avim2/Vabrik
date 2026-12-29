@@ -848,7 +848,8 @@ impl Shared {
         if b.len() as u64 > MAX_FILE {
             return Err(format!("That file is over {} MB: not a settings file.", MAX_FILE >> 20));
         }
-        let v: Value = std::str::from_utf8(&b).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()).ok_or("This is not a Vabrik settings file.")?;
+        let mut v: Value = std::str::from_utf8(&b).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()).ok_or("This is not a Vabrik settings file.")?;
+        crate::gemini::tidy(&mut v);
         let (mut plan, left) = check(&v)?;
         self.settings_refit(&mut plan);
         Ok(self.settings_shown(plan, left))

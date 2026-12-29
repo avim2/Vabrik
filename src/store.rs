@@ -125,6 +125,12 @@ fn name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// what an older version wrote in another way
+fn of_today(mut v: Value) -> Value {
+    crate::gemini::tidy(&mut v);
+    v
+}
+
 /// one of the owner's records. No file: None. A damaged file (or one of the wrong shape) is moved aside, never deleted,
 /// and the last-good copy takes its place; either way the owner is told.
 pub fn read_state(p: &Path, shape: fn(&Value) -> bool) -> Option<Value> {
@@ -138,7 +144,7 @@ pub fn read_state(p: &Path, shape: fn(&Value) -> bool) -> Option<Value> {
             return None;
         }
     };
-    if let Some(v) = serde_json::from_slice::<Value>(&bytes).ok().filter(shape) {
+    if let Some(v) = serde_json::from_slice::<Value>(&bytes).ok().filter(shape).map(of_today) {
         if g.backup_at == 0 && replace(&backup_of(p), &bytes).is_ok() {
             g.backup_at = now_ms();
         }
@@ -155,7 +161,7 @@ pub fn read_state(p: &Path, shape: fn(&Value) -> bool) -> Option<Value> {
                 let _ = replace(p, &b);
             }
             incident(p, format!("{} was damaged. Vabrik went back to its last good copy, from {}. {}", name(p), when, kept_text));
-            Some(v)
+            Some(of_today(v))
         }
         None => {
             incident(p, format!("{} was damaged and there is no good copy of it. {}", name(p), kept_text));

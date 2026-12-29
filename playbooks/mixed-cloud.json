@@ -7,7 +7,7 @@
   "dispatcher": null,
   "boundary": {"mode": "cloud-ok", "providers": ["claude", "gemini"]},
   "roster": [
-    {"name": "designer", "model": {"provider": "gemini", "id": "gemini-4-neon-high"}, "maxCopies": 1, "permission": "read", "thinking": "high",
+    {"name": "designer", "model": {"provider": "gemini", "id": "gemini-4-neon"}, "maxCopies": 1, "permission": "read", "thinking": "high",
      "job": "designs the approach, interfaces and data shapes for a change; writes no code"},
     {"name": "coder", "model": {"provider": "local", "id": "ista-131k", "match": ["ista", "qwen"]}, "maxCopies": 1, "permission": "write", "thinking": "high",
      "job": "implements the design in its own worktree; runs run_tests before it reports"},
@@ -30,7 +30,7 @@
   "tests": null,
   "holdoutCmd": "python {checks_file}",
   "queueMode": "click",
-  "notesRefs": ["claude/claude-opus-5-6", "gemini/gemini-4-neon-high", "local/ista-131k", "local/glimmer15-131k"],
+  "notesRefs": ["claude/claude-opus-5-6", "gemini/gemini-4-neon", "local/ista-131k", "local/glimmer15-131k"],
   "flow": [
     "ask designer for the approach before any code; log the chosen design with decision_log.",
     "coder implements one board task at a time in its own worktree and runs run_tests.",

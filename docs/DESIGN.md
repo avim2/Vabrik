@@ -109,6 +109,8 @@ animations. Nothing moves for its own sake: no pulsing dot, no glow. Only the wo
 ## Sizes
 
 - A one-line box is as wide as the longest thing it usually holds: `fit_field(ui, &mut text, "65535", "")`. Never a number of pixels.
+- The mouse pointer is a hand over everything that can be pressed (`src/ui/pointer.rs` decides it for all of them, so no button has to). What only catches clicks,
+  such as the ground of a panel over the page, is marked with `pointer::ground` and keeps the arrow. The page tests go over every button and look.
 - A name that is cut ends in "…" and shows whole under the pointer (`one_line` with a hover text).
 - The window test walks every page at three sizes and with larger letters, and fails when a text is wider than its box, runs out of its
   place or lies on another (`src/ui/cleantest.rs`). A new page belongs in its list.

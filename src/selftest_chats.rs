@@ -25,7 +25,7 @@ fn codex() -> Value {
     m("codex", crate::codex::MODELS[1].0)
 }
 fn gemini() -> Value {
-    m("gemini", "gemini-4-neon-high")
+    m("gemini", "gemini-4-neon")
 }
 pub fn local() -> Value {
     m("local", "fake-endpoint")
@@ -351,7 +351,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let by: Vec<String> = h["history"].as_array().into_iter().flatten().filter(|e| e["role"] == json!("assistant")).map(|e| str_of(&e["by"], "label").to_string()).collect();
     t.check(
         "chats: Gemini takes it too; the owner sees the whole chat, each reply with the model that gave it",
-        e6.is_ok() && p6.contains("PLUM-1") && by == ["Sonnet 5.5", crate::codex::MODELS[1].1, crate::codex::MODELS[1].1, "Fake model (endpoint)", "Sonnet 5.5", "Gemini 4 Neon (high)"] && flat(&h).iter().filter(|x| x.starts_with("U ")).count() == 6 && !flat(&h).iter().any(|x| x.contains("Vabrik: another model")),
+        e6.is_ok() && p6.contains("PLUM-1") && by == ["Sonnet 5.5", crate::codex::MODELS[1].1, crate::codex::MODELS[1].1, "Fake model (endpoint)", "Sonnet 5.5", "Gemini 4 Neon"] && flat(&h).iter().filter(|x| x.starts_with("U ")).count() == 6 && !flat(&h).iter().any(|x| x.contains("Vabrik: another model")),
         format!("{:?} {:?} {:?}", e6.err(), by, flat(&h)),
     );
     let c = be.chat_catalogue();

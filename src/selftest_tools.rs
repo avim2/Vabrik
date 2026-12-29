@@ -624,6 +624,10 @@ struct Task {
     /// a second question in the same chat, and after how many seconds the first is stopped (0: never)
     then: String,
     stop: u64,
+    /// how free the chat is ("auto", "plus"; "": as a new one is), and the programs it works in on a desktop that nobody sees
+    /// ("mail", "word", "none": the tool is there and nothing is open; "": without the tool)
+    free: String,
+    screen: String,
 }
 const USAGE: &str = "--try-tools <card or model id> <folder> <question> [--project] [--without <tool>|all]...   or   --try-tools <card or model id> --tasks <file>";
 
@@ -646,13 +650,13 @@ pub fn try_real(args: &[String]) -> i32 {
             println!("the file with the tasks must be a list: [{{\"folder\", \"question\", \"without\", \"project\"}}]");
             return 2;
         };
-        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0) }).collect()
+        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0), free: str_of(v, "free").into(), screen: str_of(v, "screen").into() }).collect()
     } else {
         let [_, folder, ask, rest @ ..] = args else {
             println!("{}", USAGE);
             return 2;
         };
-        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0 }]
+        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0, free: String::new(), screen: String::new() }]
     };
     let names = crate::toolbox::way::names();
     if let Some(x) = tasks.iter().flat_map(|k| &k.without).find(|w| *w != "all" && !names.contains(&w.as_str())) {
@@ -786,6 +790,19 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
         Ok(s) => str_of(&s, "id").to_string(),
         Err(e) => return fail(e),
     };
+    if let Some(f) = match k.free.as_str() { "auto" => Some(crate::freedom::Freedom::Auto), "plus" => Some(crate::freedom::Freedom::Plus), _ => None } {
+        if let Err(e) = be.chat_set(&sid, None, None, Some(f)) {
+            return fail(e);
+        }
+    }
+    #[cfg(windows)]
+    let stage = match k.screen.as_str() {
+        "" => None,
+        s => match super::screen_t::Stage::set(be, s, &ws) {
+            Ok(s) => Some(s),
+            Err(e) => return fail(e),
+        },
+    };
     let (began, m) = (now_ms(), ev.mark());
     let asked = if k.subs.is_object() || chat && k.project.is_empty() { be.chat_send(&sid, &k.ask, &[]).map(|_| ()) } else { be.session_prompt(&sid, &k.ask).map(|_| ()) };
     if let Err(e) = asked {
@@ -824,7 +841,7 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
     let l: Vec<Value> = ev.since(m).iter().filter(|v| v["sid"] == json!(sid)).cloned().collect();
     let of = |t: &str| l.iter().filter(|v| v["t"] == json!(t)).collect::<Vec<_>>();
     let failed = |i: &Value| of("tool_end").iter().any(|v| v["id"] == *i && v["isError"] == json!(true));
-    let used: Vec<Value> = of("tool_start").iter().map(|v| json!({"tool": v["name"], "given": v["args"], "failed": failed(&v["id"])})).collect();
+    let used: Vec<Value> = of("tool_start").iter().map(|v| json!({"tool": v["name"], "given": v["args"], "failed": failed(&v["id"]), "why": of("tool_end").iter().find(|e| e["id"] == v["id"] && e["isError"] == json!(true)).map(|e| str_of(e, "text").chars().take(300).collect::<String>())})).collect();
     let mut notes: Vec<Value> = of("error").into_iter().chain(of("notice")).map(|v| if v["text"].is_null() { v["error"].clone() } else { v["text"].clone() }).collect();
     notes.extend(of("approval").iter().map(|v| json!(format!("a card for {}: {}", str_of(v, "tool"), if own(str_of(v, "tool")) { "allowed" } else { "denied" }))));
     // the chat's own file knows what every call of the model cost, and the last thing it said
@@ -836,8 +853,12 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
     let known: Vec<Value> = projects.get(&k.project).map(|p| crate::toolbox::known::list(&be.cfg, p)).unwrap_or_default().iter().map(|e| json!({"id": e["id"], "fact": e["fact"], "standing": e["standing"], "told": e["told"]})).collect();
     let subs: Vec<Value> = be.list_sessions().iter().find(|r| str_of(r, "id") == sid).and_then(|r| r["subs"].as_array().cloned()).unwrap_or_default().iter()
         .map(|x| json!({"model": x["model"], "status": x["status"], "started": x["started"], "ended": x["ended"]})).collect();
+    #[cfg(windows)]
+    let came = stage.as_ref().map(|s| s.came()).unwrap_or(Value::Null);
+    #[cfg(not(windows))]
+    let came = Value::Null;
     let _ = be.session_delete(&sid, true);
     // (stop: it was done; length: the answer or the context was full; timeout: after a quarter of an hour)
     let ended = if ok { said.last().map(|m| str_of(m, "stopReason").to_string()).unwrap_or_else(|| "no answer".into()) } else { "timeout".into() };
-    json!({"subagents": subs, "known": known, "ok": ok, "ended": ended, "answer": answer.trim(), "used": used, "in": sum(&["input", "cacheRead", "cacheWrite"]), "out": sum(&["output"]), "calls": said.len(), "secs": secs, "notes": notes})
+    json!({"came": came, "subagents": subs, "known": known, "ok": ok, "ended": ended, "answer": answer.trim(), "used": used, "in": sum(&["input", "cacheRead", "cacheWrite"]), "out": sum(&["output"]), "calls": said.len(), "secs": secs, "notes": notes})
 }

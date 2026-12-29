@@ -61,7 +61,9 @@ fn file(cfg: &Config) -> PathBuf {
 }
 static BOOK: Mutex<()> = Mutex::new(());
 fn load(cfg: &Config) -> Value {
-    read_json(&file(cfg)).filter(|v| v["list"].is_array()).unwrap_or_else(|| json!({"n": 0, "paused": false, "list": []}))
+    let mut v = read_json(&file(cfg)).filter(|v| v["list"].is_array()).unwrap_or_else(|| json!({"n": 0, "paused": false, "list": []}));
+    crate::gemini::tidy(&mut v);
+    v
 }
 fn change<T>(cfg: &Config, f: impl FnOnce(&mut Value) -> T) -> T {
     let _one = BOOK.lock().unwrap_or_else(|e| e.into_inner());

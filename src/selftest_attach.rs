@@ -348,6 +348,22 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let no = said.matches("read refused").count();
     t.check("Gemini: the gate lets it open what was attached to its chat, pictures of a video too; not the video itself, and nothing else outside its folder", ok && said.contains("NOTE-WORD-17") && no == 2 && !said.contains("FOREIGN-88"), format!("{} {} {}", ok, no, said.chars().filter(|c| !c.is_control()).take(1500).collect::<String>()));
 
+    // (one model, four efforts: what is chosen in the middle of a chat holds from the next message on)
+    let started = || -> Vec<String> { log("agy.jsonl").iter().filter_map(|l| l["argv"].as_array().and_then(|a| a.iter().position(|x| x == &json!("--model")).map(|i| a[i + 1].as_str().unwrap_or("").to_string()))).collect() };
+    let rows: Vec<Value> = be.catalogue().iter().filter(|r| r["provider"] == json!("gemini")).cloned().collect();
+    let first = started().last().cloned().unwrap_or_default();
+    let less = be.chat_set(&sid, None, Some("low"), None);
+    let (ok1, _) = turn_with(be, ev, &sid, "hello", &[], 60000);
+    let low = started().last().cloned().unwrap_or_default();
+    let set = be.chat_set(&sid, None, Some("xhigh"), None);
+    let (ok2, _) = turn_with(be, ev, &sid, "hello again", &[], 60000);
+    let most = started().last().cloned().unwrap_or_default();
+    t.check(
+        "Gemini: one model with four efforts; each message goes to the model with the chat's effort, also after a change in the middle",
+        rows.len() == 1 && rows[0]["levels"] == json!(["low", "medium", "high", "xhigh"]) && first == "gemini-4-neon-high" && less.is_ok() && ok1 && low == "gemini-4-neon-low" && set.is_ok() && ok2 && most == "gemini-4-neon-xhigh",
+        format!("{} {} {} {} {} {} {:?}", json!(rows), first, ok1, low, ok2, most, set.map(|v| v["thinking"].clone())),
+    );
+
     // ================================================================ E. what stays, and what goes
     let hush = forced.join("notes.txt");
     let _ = std::fs::write(&hush, "PRIVATE-55\n");

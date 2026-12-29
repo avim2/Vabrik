@@ -29,6 +29,9 @@ const url = (p) => "file://" + (WIN ? "/" : "") + p.replaceAll("\\", "/");
 for (const p of ["a.txt", "src/b.txt", at("work", "a.txt"), url(at("work", "a.txt")), "./src/../a.txt"]) {
   const r = gate("view_file", { AbsolutePath: p }); ok("read allowed: " + p, r.decision === "allow", JSON.stringify(r));
 }
+// (inside of its own folder too: where Vabrik keeps the person's keys and sign-ins locked up)
+for (const p of ["state/screen/keys.dat", "keys.dat", "research-keys.json", "creds.env"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read refused: " + p, r.decision === "deny", JSON.stringify(r)); }
+for (const p of ["monkeys.dat", "keys.md"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read allowed: " + p, r.decision === "allow", JSON.stringify(r)); }
 const outside = [at("other", "x.txt"), at("work2", "x.txt"), "../other/x.txt", url(at("other", "x.txt")), "way-out/x.txt", url(at("work")) + "/%2e%2e/other/x.txt", "~/x.txt", " " + at("other", "x.txt"), at("work", ".git", "config"), at("work", ".env"),
   ...(WIN ? ["\\\\pc\\share\\x.txt", "file://pc/share/x.txt"] : ["/etc/passwd", "//etc/passwd", "/", "file:/etc/passwd", "file://localhost/etc/passwd", "file://pc/etc/passwd", at("WORK", "a.txt")])];
 for (const p of outside) for (const key of ["AbsolutePath", "SearchPath", "TargetFile", "Whatever"]) {

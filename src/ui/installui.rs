@@ -303,5 +303,6 @@ impl eframe::App for Inst {
         ui.painter().rect_filled(ui.max_rect(), 0.0, BG());
         egui::Frame::new().inner_margin(pad(APART, APART)).show(ui, |ui| self.page(ui));
         self.shots(&ctx);
+        super::pointer::hand(&ctx);
     }
 }
