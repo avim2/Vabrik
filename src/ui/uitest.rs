@@ -23,7 +23,7 @@ pub fn hush(on: bool) {
 /// the button behind which a control sits, when it is in one of the small panels over the message box (pickui.rs)
 fn behind(key: &str) -> Option<&'static str> {
     let of = |l: &[&str]| l.iter().any(|x| if x.ends_with(':') { key.starts_with(x) } else { key == *x });
-    if of(&["guardbox", "autobox", "think:", "start:", "pick:", "card:", "load:", "unload:", "signin:", "mode", "own:open", "helpers", "helper:"]) {
+    if of(&["guardbox", "autobox", "think:", "start:", "pick:", "card:", "load:", "unload:", "signin:", "mode", "own:open", "helpers", "helper:", "maker:", "star:"]) {
         Some("pill")
     } else if of(&["free:", "freeall"]) {
         Some("free")
@@ -257,6 +257,10 @@ mod sidetest;
 mod nocodetest;
 #[path = "pcusetest.rs"]
 mod pcusetest;
+#[path = "cloudtest.rs"]
+mod cloudtest;
+#[path = "picktest.rs"]
+mod picktest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -308,6 +312,8 @@ const PARTS: &[(&str, u32)] = &[
     ("side by side", sidetest::SIDE_STAGE),
     ("no code", nocodetest::PLAIN_STAGE),
     ("use this PC", pcusetest::PC_STAGE),
+    ("the cloud", cloudtest::CLOUD_STAGE),
+    ("the models", picktest::PICK_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -3393,6 +3399,16 @@ impl App {
             }
             nocodetest::PLAIN_STAGE..=1799 => {
                 if let Some(s) = self.ut_plain(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            picktest::PICK_STAGE..=1929 => {
+                if let Some(s) = self.ut_pick(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            cloudtest::CLOUD_STAGE..=1899 => {
+                if let Some(s) = self.ut_cloud(ctx, stage, el) {
                     next!(s);
                 }
             }

@@ -210,6 +210,8 @@ pub enum Ic {
     Globe,
     Plan,
     Team,
+    /// a project of which tasks may run on a company's computers
+    Cloud,
     Changes,
     Page,
     Copy,
@@ -350,6 +352,10 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
             path(&[(12.0, 3.5), (9.2, 6.5), (8.2, 12.0), (9.2, 17.5), (12.0, 20.5)], false);
             path(&[(12.0, 3.5), (14.8, 6.5), (15.8, 12.0), (14.8, 17.5), (12.0, 20.5)], false);
         }
+        Ic::Cloud => path(
+            &[(7.0, 18.5), (4.8, 17.9), (3.4, 16.2), (3.3, 14.0), (4.6, 12.1), (6.6, 11.3), (7.3, 8.8), (9.3, 6.8), (12.0, 6.2), (14.7, 7.0), (16.5, 9.1), (17.0, 11.3), (19.3, 11.9), (20.7, 13.7), (20.6, 16.3), (19.1, 18.0), (17.0, 18.5)],
+            true,
+        ),
         Ic::Plan => {
             for (i, y) in [6.0, 12.0, 18.0].into_iter().enumerate() {
                 if i == 0 {
@@ -695,6 +701,23 @@ pub fn row(ui: &mut Ui, h: f32, fill: Color32) -> (Rect, Response) {
     let f = if resp.is_pointer_button_down_on() { over(fill, TEXT(), 0.07) } else { fill };
     ui.painter().rect_filled(rect, BOX, f);
     (rect, resp)
+}
+/// a star of five points: filled, or only its edge
+pub fn star(p: &Painter, at: Pos2, r: f32, col: Color32, full: bool) {
+    let l: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let (a, r) = (std::f32::consts::PI * (i as f32 / 5.0 - 0.5), if i % 2 == 0 { r } else { r * 0.42 });
+            at + Vec2::new(a.cos() * r, a.sin() * r)
+        })
+        .collect();
+    if full {
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(at, col);
+        l.iter().for_each(|v| m.colored_vertex(*v, col));
+        (0..10).for_each(|i| m.add_triangle(0, i + 1, (i + 1) % 10 + 1));
+        p.add(egui::Shape::mesh(m));
+    }
+    p.add(egui::Shape::closed_line(l, Stroke::new(1.5, col)));
 }
 /// an icon to press, with room for a thumb around it
 pub fn quiet(ui: &mut Ui, ic: Ic, size: f32, name: &str) -> Response {

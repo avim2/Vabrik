@@ -8,7 +8,7 @@ static CHAT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 impl App {
     pub(super) fn ut_pcuse(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PC_STAGE.to_string());
-        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        let end = if only { END_STAGE } else { cloudtest::CLOUD_STAGE };
         const LAST: u32 = PC_STAGE + 49;
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -35,8 +35,10 @@ impl App {
         let card = |a: &App, id: &str, input: Value| a.be.emit(json!({"t": "approval", "sid": c, "reqId": id, "toolId": id, "tool": "screen", "input": input, "cwd": ""}));
         match stage - PC_STAGE {
             0 => {
+                // (programs: Windows only. Websites have their switch everywhere)
                 if !cfg!(windows) {
-                    return Some(LAST);
+                    self.screen_open();
+                    return Some(PC_STAGE + 17);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
                 // (a desktop of its own that holds nothing: no title of a window that is open here gets into a test)
@@ -159,11 +161,53 @@ impl App {
                 next
             }
             17 => {
-                wait!(self.be.screen_view()["on"] == json!(false), "UI: use this PC: and one press switches it off");
+                wait!(self.be.screen_view()["on"] == json!(false) && ut_still("pcuse:web"), "UI: use this PC: and one press switches it off");
+                self.ut_check("UI: websites: off at first, with a switch of their own", self.be.screen_view()["web"] == json!(false) && says("Let models use websites"), String::new());
+                self.ut_click("pcuse:web", PointerButton::Primary);
+                next
+            }
+            18 => {
+                if crate::os::find_browser().is_none() {
+                    wait!(says("This needs Microsoft Edge or Google Chrome"), "UI: websites: without a browser the switch says what it needs");
+                    self.ut_check("UI: websites: and it stays off", self.be.screen_view()["web"] == json!(false), String::new());
+                    whole(self, "UI: websites: the page is whole");
+                    self.ut_shoot("pcuse-web.png");
+                    return Some(LAST);
+                }
+                wait!(self.be.screen_view()["web"] == json!(true) && ut_still("pcuse:web"), "UI: websites: one press switches them on");
+                self.ut_check("UI: websites: the programs stay off", self.be.screen_view()["on"] == json!(false), String::new());
+                whole(self, "UI: websites: the page is whole");
+                self.ut_shoot("pcuse-web.png");
+                if c.is_empty() {
+                    return Some(LAST);
+                }
+                card(self, "pc-site", json!({"kind": "program", "app": "example.com", "what": "Use the website example.com", "body": "It opens pages there, presses and writes, until this chat ends or you stop it.\n\nhttps://example.com/", "question": "Use the website example.com?"}));
+                next
+            }
+            19 => {
+                self.ut_click("pcuse:web", PointerButton::Primary);
+                next
+            }
+            20 => {
+                wait!(self.be.screen_view()["web"] == json!(false), "UI: websites: and one press switches them off");
+                self.select(&c);
+                next
+            }
+            21 => {
+                wait!(ut_still("allow:pc-site"), "UI: websites: the card for a site");
+                self.ut_check("UI: websites: it names the site", says("Let it work in example.com?") && says("https://example.com/"), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: websites: that card is whole");
+                self.ut_shoot("pcuse-site.png");
+                next
+            }
+            22 => {
+                wait!(ut_still("allow:pc-site"), "UI: websites: that card is still there");
+                self.be.emit(json!({"t": "approval_done", "sid": c, "reqId": "pc-site", "allow": false, "decision": "block"}));
                 Some(LAST)
             }
             _ => {
                 let _ = self.be.screen_set(false);
+                let _ = self.be.web_set(false);
                 if !c.is_empty() {
                     let _ = self.be.session_delete(&c, true);
                 }

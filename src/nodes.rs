@@ -278,6 +278,10 @@ pub(crate) fn on_pc(pc: &str, model: &str) -> String {
 }
 
 impl Shared {
+    /// the port on which this PC listens for the owner's other devices
+    pub(crate) fn node_port(&self) -> Option<u16> {
+        self.nodes_st().listen.as_ref().map(|l| l.0.port())
+    }
     fn nodes_st(&self) -> MutexGuard<'_, NodesState> {
         self.nodes.lock().unwrap_or_else(|e| e.into_inner())
     }

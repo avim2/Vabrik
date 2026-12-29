@@ -86,7 +86,7 @@ impl Shared {
 
     // ---------------------------------------------------------------- a team's tasks, and a chat's subagents
     /// who takes over the task that this one declined: the role with the next model in it
-    pub(crate) fn pass_next(&self, sp: &SubSpec) -> Option<Value> {
+    pub(crate) fn pass_next(self: &std::sync::Arc<Self>, sp: &SubSpec) -> Option<Value> {
         // (a checker that declines is replaced by nobody: its checks are the owner's safety net)
         if sp.kind == "holdout" {
             return None;
@@ -107,6 +107,7 @@ impl Shared {
                     let mut role = sp.role.clone();
                     role["thinking"] = json!(crate::cards::fit_level(Some(&c), str_of(&role, "thinking")));
                     role["model"] = m;
+                    self.swarm_refit(&rec, &mut role);
                     return Some(role);
                 }
                 Err(e) => self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("{} could not take the task over: {}", self.pass_name(&m), e)})),

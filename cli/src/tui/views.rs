@@ -323,7 +323,7 @@ impl App {
                 'c' => {
                     let wh = if s(x, "projectName").is_empty() { self.row(s(x, "sid")).map(|r| one(s(r, "title"))).unwrap_or_default() } else { format!("{}, {}", s(x, "projectName"), s(x, "role")) };
                     let says = crate::doing::says(&x["input"]);
-                    let what = if s(x, "tool") == "schedule" { "Plan a task for later".into() } else if s(x, "tool") == "skill" { "Save a skill".into() } else if s(x, "tool") == "apps" { format!("Do something in {}", x["input"]["app"].as_str().unwrap_or("a connected service")) } else if s(x, "tool") == "screen" { "Use this PC".into() } else if says.is_empty() { steps::say(&[steps::Did::of(s(x, "tool"), &x["input"])], true).replace('\u{1f}', ", ") } else { says };
+                    let what = if s(x, "tool") == "schedule" { "Plan a task for later".into() } else if s(x, "tool") == "skill" { "Save a skill".into() } else if s(x, "tool") == "swarm" { "Start a big round".into() } else if s(x, "tool") == "apps" { format!("Do something in {}", x["input"]["app"].as_str().unwrap_or("a connected service")) } else if s(x, "tool") == "screen" { "Use this PC".into() } else if says.is_empty() { steps::say(&[steps::Did::of(s(x, "tool"), &x["input"])], true).replace('\u{1f}', ", ") } else { says };
                     o.push(stop(i, vec![t("  ", l.text), t(cut(&one(&what), w / 2), l.text), t(format!("  {}", cut(&wh, w / 3)), l.muted)], vec![t(x["at"].as_u64().map(ago).unwrap_or_default(), l.line)]));
                     let under = if s(x, "tool") == "ask_owner" { self.choices_line(x) } else { one(s(x, "what")) };
                     o.push(put(vec![t(format!("    {}", cut(&under, w.saturating_sub(5))), l.muted)]));

@@ -398,6 +398,7 @@ impl Shared {
                 // (state\agent\ says where the loaded model answers, and chats without a model of their own go there: it is not this one's to
                 // write. Whoever talks to this model has a folder of its own, agent_dir_for)
                 let (cmd, args, env, port) = self.server_parts(&p)?;
+                u16::try_from(port).map(crate::web::ours).ok();
                 let log = self.cfg.logs_dir.join(format!("{}-cpu.log", card));
                 let file = std::fs::File::create(&log).map_err(|e| e.to_string())?;
                 let file2 = file.try_clone().map_err(|e| e.to_string())?;

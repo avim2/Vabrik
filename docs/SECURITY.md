@@ -81,7 +81,8 @@
    answers, not a wall around it. The owner is told so, and it is never what a chat starts with.
    **Auto+ never asks** (the owner's decision, 28 Dec 2026). It takes two presses (Shift+Tab and then Enter is such a pair), on this PC or a paired phone, is never what a chat
    starts with, and no model, card or rule can switch it on. It may delete, install, send and publish anywhere on the PC. What still holds: **what would
-   change Vabrik itself has a card in every mode** (`own_change`, `src/own.rs`), which says in plain words that Vabrik may become unstable and that the next update
+   change Vabrik itself has a card in every mode** (`own_change`, `src/own.rs`; the copies in which a project's own team works lie in
+   Vabrik's folder, and to a chat of that project they are the project: `its_copies` in `src/freedom.rs`), which says in plain words that Vabrik may become unstable and that the next update
    undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed on the Updates page, and an
    update keeps copies of the changed files. What an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
    folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
@@ -427,7 +428,7 @@ What does not hold: any other program that runs as this Windows account can ask 
       `file:///etc/x` are outside the project, `Keys` is another folder than `keys` when something is let in and the same one when it is kept out.
       `test/guards_test.mjs` starts them as those programs do and tries every way out it knows, on both systems (also a unit test: `the_guards_hold_here`).
     - *Keys in pictures.* The words in a picture are read by the PC's own tesseract, in two ways at once: its usual one sees nothing on a page with a single
-      line (`words` in `src/linux/media.rs`). Without tesseract no picture that a tool made goes to a company's model. Test: part TOOLS, "a picture that
+      line (`words` in `src/linux/media.rs`). Like ffmpeg it runs in a closed room of its own: Vabrik starts it, never the process that opened the file. Without tesseract no picture that a tool made goes to a company's model. Test: part TOOLS, "a picture that
       shows a key".
     - *A file a model named* can be moved away on Linux while a tool reads it. What is open stays the file that was looked at and allowed, and the small
       program for tables is given that open file, not its place (`held_at`).
@@ -583,6 +584,44 @@ What does not hold: any other program that runs as this Windows account can ask 
     - What is read in a window is told to the model as information, not as instructions. A window that names a folder that stays here is not shown to a company's model.
     - It waits while the owner uses mouse or keyboard, stops when the PC is locked, and ends with Esc twice or a press on the bar that stands at the top all the time.
     Test: part `SCREEN` (on a desktop of its own that nobody sees), and the unit tests in `src/screen`.
+39. **"Run in the cloud"** (`src/cloud.rs`; stays on this pc" stuff for
+    that project"). Claude does a task on its maker's computers and works with the project's files from GitHub. Per project, off at first.
+    - Only the owner switches it on, in the window, after a warning that names what it ends, who gets what, and that it cannot be called back. A phone sees the mark and
+      cannot switch it. While it is on, a cloud with the company's name stands on the project, on this PC and on the phone. One press ends it.
+    - A folder that is locked to this PC never gets it. Whatever takes Claude out of the project ends it too: "This PC only", a playbook that brings other rules, or
+      Claude switched off. Allowing Claude again does not bring it back; only the switch and its warning do.
+    - Switched off, a run that is just starting is stopped as well, and Vabrik does not look after the runs that are there. They go on at the maker until they end; the
+      page says so.
+    - What leaves this PC is the text of a task, looked through for passwords and keys first; it stands in the list of what left before it goes. Files go only by the
+      owner's own push: a run starts when the folder is exactly what GitHub has. The offer of Claude's program to upload a folder is always refused.
+    - Nothing of this PC is lent to a run: no connectors, no commands, no hooks (Git's own hooks of the project neither). Any question of Claude's program but "Trust
+      this folder?" for the project itself ends it.
+    - A new chat in the cloud says no to what cannot go along: files of this PC, "Don't remember this chat", subagents, a style.
+    - Its chat is fetched into a copy of the project that belongs to Vabrik, never into the owner's folder. No project settings are read there and nothing is sent.
+    Test: part `CLOUD` (with a stand-in for Claude's program and a bare repository in a folder), and the unit tests in `src/cloud.rs`.
+40. **"Let models use websites"** (`src/web`; the owner, 28 Dec 2026, item 24 of the agreed list). A chat's model works on websites, in a browser window that Vabrik
+    starts for it. Off at first; only the owner switches it on, in the window. A phone or a terminal sees it, stops it and switches it off.
+    - The browser is the one on this PC with a profile of its own (`state\browser\profile`): nothing of the owner's own browser is in it. Vabrik talks with it over a pipe
+      that no other program can reach, never over a port. It ends with Vabrik.
+    - For chats and architects, never for a role or a chat whose folder stays on this PC. One chat at a time, together with "Use this PC".
+    - Manual and Edits ask before each call, with all its steps in words. Auto asks once per site and chat (a yes to a site covers what is below it: gist.github.com for
+      github.com, never the other way round), and each time before something is sent, bought or deleted, also where Enter would do it or the page asks by itself.
+      Auto+ asks nothing.
+    - A yes is for the site it was given for: before each press and each key the page itself says where it is, and that is held against the site of the yes, not against
+      the tab, which may have moved on by itself. After a card the thing is looked at once more: if it is gone or called something else, nothing is pressed.
+    - Every press goes through one function (`run.rs press`): buttons, menus, entries of lists, switches, links. A button without a name is asked about as well.
+    - Closed in every mode: every address but http and https, an address with a name or password in it, sites that keep passwords, and the ports on which Vabrik itself
+      listens, whatever name stands in front of them. A page that led there by a detour is not shown to the model, not even its title.
+    - No model writes or types into a box for a password, a one-time code, a card or an account, and what stands in one is never told. Such a box is known by its kind,
+      its label and its name, and stays one when the page shows the password. No keys go into a part of the page that another site has put there. Signing in, and the
+      question whether a person is there, are the owner's.
+    - A chat sees and uses the tabs it opened, or that its pages opened: never one of the owner's or of another chat.
+    - What is written into a page, and every address, is looked through for passwords and keys; what is found is asked about without showing it (not in Auto+).
+    - While a model works there a page can put no file on this PC, and none is taken from it. Otherwise the browser asks the owner where to save.
+    - The page is read in a world of its own that the page's scripts cannot see or change, and told to the model as information, not as instructions. Its own words are marked line by
+      line, so that they cannot pass for a button or for a word of Vabrik's.
+    - One call of a chat at a time, here and in the programs: a second one side by side would take the Stop away from the first. Stop is heard while a page hangs.
+    Test: part `BROWSE` (two small servers of its own on this PC, nothing of the internet), and the unit tests in `src/web`.
 
 ## What needs no guarding
 
@@ -603,7 +642,7 @@ brings work of others (AMD's libraries and the small model with its engine among
 
 - A project's test command is code a model may have written. It runs as the owner, with network access, in local-only projects too.
 - "Use this PC": what sends, buys or deletes is known by what a button is called, in English and German. A program in another language,
-  or one whose words are read wrongly off its picture, may do such a thing in Auto without the extra question. A picture without a word cannot be pressed at all.
+  or one whose words are read wrongly off its picture, may do such a thing in Auto without the extra question. The same holds for a button on a website. A picture without a word cannot be pressed at all.
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.
 - A random secret without a known form is missed where a word before it says checksum ("sha256: ...", "etag"), and about one in 300 of 24 letters reads like words.
 - Codex's own tools are switched off through its settings and that is checked before every run (one of them, `config_tools`, is off as Codex

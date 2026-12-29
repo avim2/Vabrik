@@ -44,6 +44,7 @@ mod pagesui;
 pub(crate) mod look;
 pub(crate) mod palette;
 pub mod outside;
+mod cloudui;
 mod pullsui;
 mod projui;
 mod rulesui;
@@ -376,6 +377,7 @@ pub struct App {
     win_title: String,
     // projects, roster, sub-agents
     pj: projui::ProjUi,
+    cloudui: cloudui::CloudUi,
     desk: deskui::DeskUi,
     /// voice chat (voiceui.rs)
     #[cfg(feature = "voice")]
@@ -699,6 +701,7 @@ impl App {
             jobs_see: false,
             win_title: String::new(),
             pj: Default::default(),
+            cloudui: Default::default(),
             desk: Default::default(),
             #[cfg(feature = "voice")]
             vc,
@@ -2047,6 +2050,7 @@ impl App {
             self.proj_dialog(ctx);
             self.reassign_dialog(ctx);
             self.back_dialog(ctx);
+            self.cloud_dialog(ctx);
             self.keys_card(ctx);
         }
         if let Some(text) = self.alert.clone() {

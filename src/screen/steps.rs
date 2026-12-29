@@ -343,6 +343,8 @@ fn one(l: &str) -> Result<Step, String> {
             }
             Step::Close
         }
+        "back" => Step::Keys(vec![Chord { ctrl: false, shift: false, alt: true, key: "left".into() }]),
+        "reload" | "refresh" => Step::Keys(vec![Chord { ctrl: false, shift: false, alt: false, key: "f5".into() }]),
         "sign" | "signin" | "sign-in" | "login" => Step::SignIn,
         _ => return Err("a step begins with open, press, double, right, write, add, type, pick, tick, untick, keys, scroll, wait, go, close or sign in.".into()),
     })

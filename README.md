@@ -27,7 +27,7 @@ You can switch that off on **Models and updates**.
 ## What it does
 
 **Any model, side by side.** Local ones with llama.cpp, Claude, Gemini, Codex and Devin with your own account, and DeepSeek, OpenRouter
-and other services with your own key and a monthly limit you set. You can change the model in the middle of a chat.
+and other services with your own key and a monthly limit you set. Your favorites stand on top, and every other model of a maker is one arrow away. You can change the model in the middle of a chat.
 
 **Models that fit your PC.** It looks at your graphics card, suggests what fits, tries out the settings and keeps the fastest. Your own model
 goes in as a link or a file. Models that make pictures work too.
@@ -42,6 +42,10 @@ in plain words what you can do now.
 
 **It can use your programs.** Switch on "Use this PC" under More, and a model clicks and types in Word, your mail or your folders (Windows only).
 It asks first as the chat's permission mode says, a bar shows what it does, and pressing Esc twice stops it.
+It can also use websites, in a browser window of its own that knows none of your sign-ins (Windows only).
+
+**In the cloud, if you want.** A project on GitHub can let Claude work on its maker's computers instead of yours. That is off for each project until you
+switch it on, and a mark shows it for as long as it is on, because the project then no longer stays on your PC.
 
 **You decide.** Nothing is changed, run or sent without a question, unless you allow it, per chat or per rule. What goes to a company
 is searched for passwords and keys first. A folder can be set to stay on this PC.

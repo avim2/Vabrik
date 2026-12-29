@@ -88,6 +88,7 @@ pub struct Shared {
     /// connected services: connect.rs
     pub(crate) links: crate::connect::Links,
     pub(crate) screen: crate::screen::Now,
+    pub(crate) web: crate::web::Now,
     pub(crate) screens: crate::termdesk::Screens,
     /// the model that plays the tutorial's team
     pub practice: crate::practice::Practice,
@@ -443,6 +444,7 @@ impl Shared {
             hook_busy: Default::default(),
             links: Default::default(),
             screen: Default::default(),
+            web: Default::default(),
             screens: Default::default(),
             practice: Default::default(),
             service: Default::default(),
@@ -1219,7 +1221,7 @@ impl Shared {
         std::thread::spawn(move || {
             let idle_every = (me.cfg.idle_ms / 3).clamp(200, 30000);
             let tick = idle_every.min(1000);
-            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls, mut t_timed) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls, mut t_timed, mut t_cloud) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             loop {
                 std::thread::sleep(Duration::from_millis(tick));
                 if me.quitting.load(Ordering::SeqCst) {
@@ -1240,6 +1242,11 @@ impl Shared {
                             m2.emit_model_if_changed();
                         });
                     }
+                }
+                if now - t_cloud >= 20_000 {
+                    t_cloud = now;
+                    let m2 = me.clone();
+                    std::thread::spawn(move || m2.cloud_tick());
                 }
                 if now - t_pulls >= 300_000 {
                     t_pulls = now;
@@ -2550,8 +2557,8 @@ impl Shared {
         let back = self.waiting_back(id) | crate::shorts::stop_runs(id);
         let lid = match self.need_live(id) {
             Ok(l) => l,
-            Err(_) if back => return Ok(json!({"ok": true})),
-            Err(e) => return Err(e),
+            // (nothing of the chat itself runs, but its helpers may: those that began again after a restart)
+            Err(e) => return if self.stop_subs_of(id) || back { Ok(json!({"ok": true})) } else { Err(e) },
         };
         {
             let mut c = self.lock();
@@ -2786,6 +2793,8 @@ impl Shared {
         for p in self.sched_cpu_stop_all() {
             kill_tree(p);
         }
+        // the browser that models work in: closed in good order, so that it keeps what somebody signed in to there
+        self.web_end();
         // this PC as a node: stop listening, and the Pi children it ran for paired PCs go
         self.nodes_shutdown();
         self.updates_shutdown();

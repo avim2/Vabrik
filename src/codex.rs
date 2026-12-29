@@ -50,18 +50,26 @@ pub fn must_be_off() -> Vec<&'static str> {
 pub fn card_id(model: &str) -> String {
     format!("codex:{}", model)
 }
-/// the built-in ones, then those the owner added from the Updates page
+/// the built-in ones, those the owner added from the Updates page, then every other one its program names (models.rs)
 pub fn models() -> Vec<(&'static str, &'static str)> {
-    MODELS.iter().copied().chain(crate::updates::extra("codex")).collect()
+    crate::updates::chosen("codex").into_iter().chain(crate::models::more("codex")).collect()
+}
+/// what its program says it takes; one that was never on its list takes them all
+pub fn levels(model: &str) -> Vec<&'static str> {
+    crate::models::levels("codex", model).filter(|l| !l.is_empty()).unwrap_or(LEVELS.to_vec())
 }
 pub fn label_of(model: &str) -> Option<&'static str> {
-    models().iter().find(|(id, _)| *id == model).map(|(_, l)| *l)
+    models().iter().find(|(id, _)| *id == model).map(|(_, l)| *l).or_else(|| crate::models::once("codex", model))
+}
+pub fn first_level(model: &str) -> &'static str {
+    let l = levels(model);
+    if l.contains(&"medium") { "medium" } else { l[0] }
 }
 pub fn card(model: &str) -> Option<Value> {
     let label = label_of(model)?;
     let ctx = KNOWN.iter().find(|k| k.0 == model).map(|k| k.2).unwrap_or(272_000);
     Some(json!({"id": card_id(model), "provider": "codex", "label": label, "valid": true,
-        "api": {"modelId": model, "contextWindow": ctx, "reasoning": true, "thinkingLevels": LEVELS, "effortDefault": "medium"}}))
+        "api": {"modelId": model, "contextWindow": ctx, "reasoning": true, "thinkingLevels": levels(model), "effortDefault": first_level(model)}}))
 }
 
 /// the settings every role gets (the adapter adds, per turn: its tool server, web search, instruction files, folder trust).

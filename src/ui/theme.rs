@@ -505,6 +505,23 @@ pub fn seg_btn(ui: &mut Ui, on: bool, t: &str, col: Option<Color32>) -> Response
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// a drop-down list
+/// a star of five points: filled, or only its edge
+pub fn star(p: &egui::Painter, at: egui::Pos2, r: f32, col: Color32, full: bool) {
+    let l: Vec<egui::Pos2> = (0..10)
+        .map(|i| {
+            let (a, r) = (std::f32::consts::PI * (i as f32 / 5.0 - 0.5), if i % 2 == 0 { r } else { r * 0.42 });
+            egui::pos2(at.x + a.cos() * r, at.y + a.sin() * r)
+        })
+        .collect();
+    if full {
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(at, col);
+        l.iter().for_each(|v| m.colored_vertex(*v, col));
+        (0..10).for_each(|i| m.add_triangle(0, i + 1, (i + 1) % 10 + 1));
+        p.add(egui::Shape::mesh(m));
+    }
+    p.add(egui::Shape::closed_line(l, egui::Stroke::new(1.2, col)));
+}
 pub fn combo(id: impl std::hash::Hash + std::fmt::Debug) -> egui::ComboBox<'static> {
     egui::ComboBox::from_id_salt(egui::Id::NULL.with(id)).icon(|ui, rect, _, _| {
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ic::DOWN, icons(8.5), MUTED());

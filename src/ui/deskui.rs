@@ -204,6 +204,12 @@ impl App {
                 let (s2, r2) = (sid.to_string(), req_id.clone());
                 self.op(Op::Approval { req: req_id }, move |be| be.question_answer(&s2, &r2, &a));
             }
+            // (written before the answer goes out: the round reads it)
+            convo::Action::StopAt { pid, n } => {
+                if let Err(e) = self.be.swarm_stop_set(&pid, n) {
+                    self.toast = Some((format!("The number was not kept: {}", e), self.now() + 6.0));
+                }
+            }
             convo::Action::Freer => {
                 let s2 = sid.to_string();
                 self.op(Op::Alert, move |be| be.freedom_from_card(&s2));

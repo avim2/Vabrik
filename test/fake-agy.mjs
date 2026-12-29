@@ -40,7 +40,7 @@ if (argv[0] === "login" && argv[1] === "--status") {
   console.log(signedIn ? "Signed in as test-account (fake)." : "Not signed in. Run agy login.");
   process.exit(signedIn ? 0 : 1);
 }
-if (argv[0] === "models") { console.log(["high", "xhigh", "medium", "low"].map((l) => "gemini-4-neon-" + l + "\tGemini Neon (" + l + ")").join("\n")); process.exit(0); }
+if (argv[0] === "models") { const f = path.join(home || ".", "fake-models.txt"); console.log(existsSync(f) ? readFileSync(f, "utf8") : ["high", "xhigh", "medium", "low"].map((l) => "gemini-4-neon-" + l + "\tGemini Neon (" + l + ")").join("\n")); process.exit(0); }
 if (argv[0] === "usage") { 
   const b = (window, left, time) => ({ id: window, name: "Limit Remaining", window, remaining_fraction: left, ...(time ? { reset_time: time } : {}) });
   console.log(JSON.stringify({ status: "SUCCESS", response: "fake usage", command: { name: "usage", data: { groups: [

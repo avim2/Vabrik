@@ -612,7 +612,7 @@ impl App {
                         if ui.selectable_label(cur.is_empty(), "suggest only (I decide)").clicked() {
                             pick = Some(None);
                         }
-                        for c in cat.iter().filter(|c| c["enabled"] == json!(true) && c["provider"] != json!("node")) {
+                        for c in &crate::models::in_order(cat.iter().filter(|c| c["enabled"] == json!(true) && c["provider"] != json!("node")).cloned().collect()) {
                             if ui.selectable_label(cur == mk(c), str_of(c, "label")).clicked() {
                                 pick = Some(Some(json!({"provider": c["provider"], "id": c["id"]})));
                             }

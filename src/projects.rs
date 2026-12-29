@@ -95,6 +95,9 @@ pub struct Projects {
     pub sub_lids: HashMap<String, u64>,
     /// sub ids the owner stopped (checked before and while they run)
     pub cancel: HashSet<String>,
+    /// how often Stop was pressed in a chat since Vabrik began: what was handed out before the last one does not start any more,
+    /// also where it has no record yet
+    pub stops: HashMap<String, u64>,
     /// owner's notes and trust per model ("provider/id"), global (notes.rs)
     pub notes: BTreeMap<String, Value>,
 }
@@ -812,6 +815,8 @@ pub(crate) struct SubSpec {
     pub folder: Option<PathBuf>,
     /// the caller wants this one done with an empty head, whatever the role remembers (keeps.rs)
     pub fresh: bool,
+    /// the chat's count of Stops when it was handed out (stops_of)
+    pub stops: u64,
     /// the models that declined this task before: {model, modelLabel, sub} (passon.rs)
     pub passed: Vec<Value>,
 }
@@ -852,7 +857,7 @@ impl Shared {
         let xs = self.codex_status();
         for (id, label) in crate::codex::models() {
             out.push(json!({"provider": "codex", "id": id, "label": label, "enabled": true, "badge": "cloud", "providerName": "Codex",
-                "signin": xs["state"], "signinText": xs["text"], "levels": crate::codex::LEVELS, "effortDefault": "medium"}));
+                "signin": xs["state"], "signinText": xs["text"], "levels": crate::codex::levels(id), "effortDefault": crate::codex::first_level(id)}));
         }
         // Devin through the Devin CLI's own sign-in: the models it names for this account (devin.rs)
         out.extend(crate::devin::rows(&self.devin_status()));
@@ -868,6 +873,8 @@ impl Shared {
             m["ownerNote"] = json!(n);
             m["trust"] = json!(if v { "verify" } else { "normal" });
         }
+        // which of them stand in the menus at once, and which behind their maker's arrow (models.rs)
+        self.models_mark(&mut out);
         out
     }
     pub(crate) fn labels(&self) -> HashMap<String, String> {
@@ -892,6 +899,10 @@ impl Shared {
         v["forcedLocal"] = json!(self.forced_local(Path::new(str_of(r, "folder"))));
         // "Show on my other devices" (phone.rs): off by default for a private folder, on elsewhere
         v["phoneShow"] = json!(self.phone_show_of(r));
+        // tasks of it may run in the cloud (cloud.rs): who gets them, for the mark on every place that shows the project
+        if self.cloud_on(r) {
+            v["away"] = json!("Anthropic");
+        }
         v["notesBlock"] = json!(crate::notes::notes_block(r, notes, labels));
         let orch_verify = crate::notes::note_of(notes, &crate::notes::mkey(notes_arch(r))).1;
         // cloud roles on this project (blue badge; the egress log lists what went to them)
@@ -1202,10 +1213,13 @@ impl Shared {
         let th = fit_level(Some(&card), &th);
         let v = self.with_proj(pid, |r| {
             r["name"] = json!(name);
-            r["boundary"] = b;
+            crate::cloud::bound(r, b);
             r["architect"] = mref_for(&card);
             r["dispatcher"] = disp;
             r["thinking"] = json!(th);
+            if let Some(n) = patch["swarmStop"].as_u64() {
+                r["swarmStop"] = json!(n.clamp(5, 100));
+            }
             Ok(r.clone())
         })?;
         self.write_roster_file(pid);
@@ -1470,9 +1484,10 @@ impl Shared {
     }
 
     /// Stop on an orchestrator: its sub-agents stop too (queued ones never start)
-    pub fn stop_subs_of(&self, parent_sid: &str) {
-        let lids: Vec<u64> = {
+    pub fn stop_subs_of(&self, parent_sid: &str) -> bool {
+        let (lids, any): (Vec<u64>, bool) = {
             let mut c = self.lock();
+            *c.projects.stops.entry(parent_sid.into()).or_default() += 1;
             let ids: Vec<String> = c
                 .projects
                 .recs
@@ -1482,12 +1497,17 @@ impl Shared {
                 .map(|s| str_of(&s, "id").to_string())
                 .collect();
             let lids = ids.iter().filter_map(|i| c.projects.sub_lids.get(i).copied()).collect();
+            let any = !ids.is_empty();
             c.projects.cancel.extend(ids);
-            lids
+            (lids, any)
         };
         for lid in lids {
             self.abort_live(lid);
         }
+        any
+    }
+    pub(crate) fn stops_of(&self, sid: &str) -> u64 {
+        self.lock().projects.stops.get(sid).copied().unwrap_or(0)
     }
 
     // ---- the orchestrator's tools
@@ -1643,6 +1663,8 @@ impl Shared {
     /// delegate / fan_out / ask: checks, then one sub-agent per task (up to the role's max copies at once)
     pub(crate) fn run_work(self: &Arc<Self>, ctx: &crate::arch::ToolCtx, p: &Value) -> Value {
         let (pid, parent) = (ctx.pid.as_str(), ctx.parent.as_str());
+        // (a Stop from here on holds for all of it, also for what has no record yet)
+        let stops = self.stops_of(parent);
         let tool = str_of(p, "tool");
         let Some(rec) = self.lock().projects.recs.get(pid).cloned() else {
             return json!({"text": "The project is gone.", "isError": true, "taskIds": []});
@@ -1717,6 +1739,17 @@ impl Shared {
                 }
             }
         }
+        // more at once than the role's own number: the owner is asked, and the round stops by itself (swarm.rs)
+        if let Some(n) = p["at_once"].as_u64().filter(|n| tool == "fan_out" && *n > role["maxCopies"].as_u64().unwrap_or(1)) {
+            match self.swarm_ask(pid, parent, &role, tasks.len(), n) {
+                Ok((n, stop, note)) => {
+                    role["big"] = json!(n > role["maxCopies"].as_u64().unwrap_or(1));
+                    (role["maxCopies"], role["stopAt"]) = (json!(n), json!(stop));
+                    subst_note.push_str(&note);
+                }
+                Err(e) => return json!({"text": e, "isError": true, "taskIds": []}),
+            }
+        }
         let role = role;
         let files: Vec<String> = p["files"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default();
         // the board: each copy works on a task (the one named by board_id, or a new one Vabrik adds)
@@ -1739,7 +1772,7 @@ impl Shared {
                 let tdone = if done.is_empty() { self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default() } else { done.clone() };
                 let spec = SubSpec { pid: pid.into(), parent: parent.into(), role: role.clone(), task: t.clone(), files: files.clone(), kind: tool.into(), call: str_of(p, "call").to_string(),
                     via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None,
-                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), passed: vec![] };
+                    base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), stops, passed: vec![] };
                 std::thread::spawn(move || me.run_sub(spec))
             })
             .collect();
@@ -1873,7 +1906,7 @@ impl Shared {
     pub(crate) fn run_sub(self: &Arc<Self>, mut sp: SubSpec) -> Value {
         loop {
             let (fin, next) = self.run_sub_once(&sp);
-            let Some(role) = next else { return fin };
+            let Some(role) = next.filter(|_| self.stops_of(&sp.parent) == sp.stops) else { return fin };
             sp.passed.push(json!({"model": sp.role["model"], "modelLabel": fin["modelLabel"], "sub": fin["id"]}));
             // (it starts with an empty head, and what it does is no part of what the role remembers: keeps.rs)
             (sp.role, sp.fresh) = (role, true);
@@ -1893,6 +1926,8 @@ impl Shared {
             "report": "", "sid": null, "file": null, "worktree": null, "applied": null, "error": null, "changed": [],
             "call": sp.call, "notesApplied": !note.is_empty(), "verify": verify, "review": null, "override": null, "reviewAttempts": [],
             "via": sp.via, "step": sp.step, "board": sp.board, "contract": null, "tokens": null, "fresh": sp.fresh, "earlier": [], "passedFrom": sp.passed,
+            // (a big round goes on as one after a restart: runs.rs)
+            "big": if sp.role["big"] == json!(true) { json!({"many": sp.role["maxCopies"], "stop": sp.role["stopAt"]}) } else { Value::Null },
             "node": if sp.role["model"]["provider"] == json!("node") { self.node_card(&card_id).map(|c| json!({"id": c["node"], "name": c["nodeName"]})).unwrap_or(Value::Null) } else { Value::Null }});
         let _ = self.with_proj(&sp.pid, |r| {
             let a = r["subs"].as_array_mut().unwrap();
@@ -1989,16 +2024,42 @@ impl Shared {
         (fin, next)
     }
 
+    /// a big round past its number starts nothing. Where the plan cannot be seen it looks again for a while, and then starts nothing either
+    fn swarm_wait(self: &Arc<Self>, sp: &SubSpec, stop: &dyn Fn() -> bool) -> Option<String> {
+        use crate::swarm::Full;
+        let (tries, ms) = if self.cfg.test_mode { (2, 300) } else { (4, 20_000) };
+        for n in 1.. {
+            match self.swarm_full(&sp.pid, &sp.role)? {
+                Full::Unseen(_) if n < tries && !stop() => {
+                    let end = now_ms() + ms;
+                    while now_ms() < end && !stop() {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                Full::Yes(why) | Full::Unseen(why) => return Some(format!("Not started. {}", why)),
+            }
+        }
+        None
+    }
+
     /// Ok(status) for done / refused / stopped, Err(message) for a failure
     fn run_sub_inner(self: &Arc<Self>, sp: &SubSpec, id: &str, label: &str, perm: &str) -> Result<String, String> {
         let me = self.clone();
         let idc = id.to_string();
-        let stop = move || me.lock().projects.cancel.contains(&idc) || me.quitting.load(std::sync::atomic::Ordering::SeqCst);
+        let (chat, count) = (sp.parent.clone(), sp.stops);
+        let stop = move || {
+            let c = me.lock();
+            c.projects.cancel.contains(&idc) || c.projects.stops.get(&chat).copied().unwrap_or(0) != count || me.quitting.load(std::sync::atomic::Ordering::SeqCst)
+        };
         let max = sp.role["maxCopies"].as_u64().unwrap_or(1) as usize;
         let role_name = str_of(&sp.role, "name").to_string();
         // (the subagents of one chat do not wait for those of another)
         let own = sp.kind == crate::subagents::NAME;
         let Some(_slot) = self.slots.role(if own { &sp.parent } else { &sp.pid }, &role_name, max, &stop) else { return Ok("stopped".into()) };
+        // (a big round: past the owner's number nothing new starts)
+        if let Some(why) = self.swarm_wait(sp, &stop) {
+            return Err(why);
+        }
         let rec = self.lock().projects.recs.get(&sp.pid).cloned().ok_or("the project is gone")?;
         let folder = sp.folder.clone().unwrap_or_else(|| PathBuf::from(str_of(&rec, "folder")));
         let (_, card_id) = mref_of(&sp.role["model"]);
@@ -2070,8 +2131,17 @@ impl Shared {
         };
         let before = if writer && wt.is_none() { Some(snapshot(&self.cfg, &cwd, false)) } else { None };
         // a paused run (Windows asleep) starts nothing new until it continues (runs.rs)
-        if !self.runs_wait_unpaused(&stop) {
+        if !self.runs_wait_unpaused(&stop) || stop() {
             return Ok("stopped".into());
+        }
+        // (looked at again: it may have waited for hours for its turn to write, or for the PC to wake up)
+        if let Some(why) = self.swarm_wait(sp, &stop) {
+            if let Some((path, branch, _)) = &wt {
+                let _ = git(&self.cfg, &["worktree", "remove", "--force", &path.to_string_lossy()], &folder);
+                let _ = git(&self.cfg, &["branch", "-D", branch], &folder);
+                self.sub_update(&sp.pid, id, |s| s["worktree"] = Value::Null);
+            }
+            return Err(why);
         }
         let result = self.run_sub_pi(sp, id, &card, &cwd, perm, &stop);
         // a role on another PC: its commit comes back as a bundle into this PC's worktree, its transcript into sessions\subs

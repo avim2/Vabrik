@@ -337,7 +337,7 @@ impl Shared {
         let l = self.here(lid, true, |h, a| all().iter().filter(|t| on(&self.cfg, &a.kind, t.name) && (had.contains(&t.name) || (t.fits)(h))).map(|t| t.name).collect::<Vec<_>>()).unwrap_or_default();
         let mut l: Vec<&str> = l;
         // (the chat's subagents come and go with the owner's choice, also when the model was told of them)
-        l.retain(|t| ![crate::subagents::NAME, crate::question::NAME, crate::timed::NAME, crate::connect::NAME, crate::skills::NAME, crate::screen::NAME].contains(t));
+        l.retain(|t| ![crate::subagents::NAME, crate::question::NAME, crate::timed::NAME, crate::connect::NAME, crate::skills::NAME, crate::screen::NAME, crate::web::NAME].contains(t));
         let who = self.lock().lives.get(&lid).map(|x| (x.kind.clone(), x.id.clone().unwrap_or_default(), x.remote.is_some()));
         let of = who.clone();
         if who.is_some_and(|(k, sid, far)| !far && on(&self.cfg, &k, crate::subagents::NAME) && self.has_subagents(&k, &sid)) {
@@ -362,10 +362,14 @@ impl Shared {
         if self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, crate::screen::NAME)) && self.screen_here(lid) {
             l.push(crate::screen::NAME);
         }
+        // (and websites, with a switch of their own: src/web)
+        if self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, crate::web::NAME)) && self.web_here(lid) {
+            l.push(crate::web::NAME);
+        }
         json!({"tools": l})
     }
     /// who works in the programs on this PC: the chat, how free it is, whether its model is a company's, and what is closed to it
-    #[cfg(windows)]
+    /// whose chat it is, how free it is, whether a company's model reads along, and what is closed to it (src/screen, src/web)
     pub(crate) fn screen_who(&self, lid: u64) -> Result<(String, crate::freedom::Freedom, bool, Shut), String> {
         let a = self.asker(lid)?;
         self.open_to(&a)?;
@@ -420,6 +424,12 @@ impl Shared {
         }
         if tool == crate::screen::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
             let mut v = self.screen_call(lid, &given);
+            self.toolbox_leaves(lid, tool, &mut v);
+            self.odtool_answer(lid, req, &v);
+            return self.push_sessions();
+        }
+        if tool == crate::web::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
+            let mut v = self.web_call(lid, &given);
             self.toolbox_leaves(lid, tool, &mut v);
             self.odtool_answer(lid, req, &v);
             return self.push_sessions();

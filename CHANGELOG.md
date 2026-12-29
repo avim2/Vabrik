@@ -2,6 +2,33 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.0, 29 December 2026
+
+New
+- The model menu has favorites on top. A star adds a model to them or takes it away
+- Claude, Gemini and Codex each have an arrow to every model they serve, newest first
+- A new model shows up there by itself, without an update of Vabrik
+- Models can use websites in a browser window of their own (More, Use this PC)
+- That window knows none of your sign-ins, history or bookmarks. You sign in there yourself
+- Run in the cloud: Claude does a task of a GitHub project on its maker's computers
+- It is off for each project until you switch it on, and one press ends it
+- A new chat can start on this PC or in the cloud. This PC is always the default
+- What the cloud session wrote stands on its card, under the project's Git tab
+- Big rounds: ask the architect for many workers at once
+- One card first shows how many, which model, and how much of your week is used
+- A big round stops by itself at 80% of the week. You can change that number
+- The phone shows which projects may use the cloud, and can switch websites off
+- The phone app is 0.24.0: it shows the cloud mark and the work on websites
+
+Better
+- A model's program that you just installed or signed in to is noticed without a restart
+
+Fixed
+- With Claude as architect, a worker that took over five minutes no longer looks failed
+- Auto+ no longer asks when the architect looks into the copies its own team works in
+- /usage counts chats with Codex and Devin. It said they had used nothing
+- On Linux, scanned PDFs and films can be read when tesseract and ffmpeg are there
+
 ## 0.1.10, 29 December 2026
 
 Fixed

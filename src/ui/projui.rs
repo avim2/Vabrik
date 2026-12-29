@@ -144,6 +144,8 @@ pub enum POp {
     Saved { pid: String, roles: Option<Vec<Value>> },
     Git { pid: String, n: u64 },
     GitAct { pid: String },
+    /// the cloud (cloudui.rs): on, off, run, say:<run>
+    Cloud { pid: String, what: String },
     SubOpen { sub: String },
     SubDiff { sub: String },
     SubAct { sub: String },
@@ -501,6 +503,7 @@ impl App {
                     self.pj.git.insert(pid, Some(r));
                 }
             }
+            POp::Cloud { pid, what } => self.on_cloud(&pid, &what, r),
             POp::GitAct { pid } => {
                 self.pj.busy.remove(&pid);
                 match r {
@@ -732,6 +735,14 @@ impl App {
                     pt.text(egui::pos2(right - 7.0, y), egui::Align2::CENTER_CENTER, ic::LOCK, icons(10.5), alpha(MUTED(), 0.8));
                     right -= 18.0;
                 }
+                // (it may leave this PC: always in sight, with the name of who gets it)
+                let resp = if let Some(who) = p["away"].as_str() {
+                    pt.text(egui::pos2(right - 7.0, y), egui::Align2::CENTER_CENTER, ic::CLOUD, icons(12.0), WARN());
+                    right -= 20.0;
+                    resp.on_hover_text(format!("Does not stay on this PC: tasks can run in the cloud, at {}", who))
+                } else {
+                    resp
+                };
                 let g = one_line(pt, str_of(p, "name"), sans(13.5), TEXT(), right - rect.left() - WORDS - TIGHT);
                 pt.galley(egui::pos2(rect.left() + WORDS, y - g.size().y / 2.0), g, TEXT());
                 let resp = resp.on_hover_text(format!("{}{}", str_of(p, "folder"), if local { "\nLocal models only: no text from this project goes to a cloud model" } else { "" }));
@@ -1096,6 +1107,10 @@ impl App {
                 } else {
                     let pv: Vec<String> = p["boundary"]["providers"].as_array().map(|a| a.iter().map(|x| crate::projects::provider_name(x.as_str().unwrap_or("")).to_string()).collect()).unwrap_or_default();
                     chip(ui, &if pv.is_empty() { "no cloud model allowed yet".into() } else { format!("may use {}", pv.join(", ")) }, Some(ACCENT())).on_hover_text("Cloud models this project's text may be sent to. What was sent: Records, Sent to the cloud");
+                }
+                if let Some(who) = p["away"].as_str() {
+                    let r = chip(ui, &format!("runs in the cloud: {}", who), Some(WARN())).on_hover_text("Tasks started on the Git page go there. You can turn it off on the same page");
+                    probe("awaychip", &r);
                 }
                 if p["forcedLocal"] == json!(true) {
                     let r = chip(ui, "this PC only", None).on_hover_text(str_of(&p, "reachLock"));
@@ -1512,6 +1527,7 @@ impl App {
         ui.add_space(WIDE);
         // where this project's work may run (nodes.rs)
         self.reach_row(ui, p);
+        self.swarm_row(ui, p);
         self.tests_section(ui, p);
         self.testpack_row(ui, &pid, roster.len());
         // templates
@@ -1549,6 +1565,26 @@ impl App {
         muted(ui, format!("Scheduler: one local model at a time, in use: {}, waiting: {}{}", if held.is_empty() { "none".into() } else { held.join(", ") }, q, sw), 11.5);
     }
 
+    /// where a big round stops (swarm.rs)
+    fn swarm_row(&mut self, ui: &mut egui::Ui, p: &Value) {
+        let pid = str_of(p, "id").to_string();
+        setting(ui, "Big rounds stop at", "When you ask for many at once, nothing new starts past this much of the week's limit.", "The architect may run more copies of a role than the role is set to, only when you ask for it. You see a card first, except in Auto+. This limit holds in every mode.", |ui| {
+            let was = crate::swarm::stop_of(p);
+            let id = egui::Id::new(("swarmrow", &pid));
+            let mut n = ui.data(|d| d.get_temp::<u64>(id)).unwrap_or(was);
+            let r = ui.add(egui::DragValue::new(&mut n).range(5..=100).suffix("% of the week"));
+            probe("swarmrow", &r);
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, n));
+            }
+            // (saved once the hand is off it)
+            if n != was && !r.dragged() && !r.has_focus() {
+                ui.data_mut(|d| d.remove::<u64>(id));
+                let p2 = pid.clone();
+                self.op(Op::Proj(POp::Saved { pid, roles: None }), move |be| be.project_update(&p2, &json!({"swarmStop": n})));
+            }
+        });
+    }
     /// the owner's test command (only the owner sets it; every role's run_tests runs exactly this) and the last runs
     fn tests_section(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
@@ -1664,7 +1700,14 @@ impl App {
     /// each model with the owner's note on it and how far its work is trusted (the Team page of a project, and the Notes page)
     pub(super) fn notes_rows(&mut self, ui: &mut egui::Ui, cat: &[Value]) {
         let mut save: Option<(String, String, String)> = None;
-        for m in cat {
+        let all = egui::Id::new("notes-all");
+        let open = ui.data(|d| d.get_temp::<bool>(all)).unwrap_or(false);
+        // (those with a note of the owner always stand here)
+        let shown = |m: &Value, me: &Self| m["fav"] != json!(false) || !str_of(m, "ownerNote").is_empty() || m["trust"] == json!("verify") || me.pj.mnote.contains_key(&mkey(m));
+        let rest = cat.iter().filter(|m| !shown(m, self)).count();
+        let mut l: Vec<&Value> = cat.iter().filter(|m| open || shown(m, self)).collect();
+        l.sort_by_key(|m| !shown(m, self));
+        for m in l {
             let key = mkey(m);
             let en = m["enabled"] == json!(true);
             let saved = str_of(m, "ownerNote").to_string();
@@ -1723,6 +1766,14 @@ impl App {
                 }
             });
             probe(&format!("cat:{}", key), &r.response);
+            ui.add_space(HAIR);
+        }
+        if rest > 0 {
+            let b = button(ui, true, &if open { "Show fewer".to_string() } else { format!("Show {} more models", rest) });
+            probe("notes:all", &b);
+            if b.on_hover_text("The models of Claude, Gemini and Codex that are not among your favorites").clicked() {
+                ui.data_mut(|d| d.insert_temp(all, !open));
+            }
             ui.add_space(HAIR);
         }
         if let Some((key, note, trust)) = save {
@@ -1989,6 +2040,8 @@ impl App {
         });
         ui.add_space(GAP);
         self.pulls_card(ui, p, &g["place"]);
+        ui.add_space(GAP);
+        self.cloud_card(ui, p);
     }
 
     fn sessions_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
@@ -2327,21 +2380,64 @@ fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
 /// every model Vabrik knows, with its badge; models that are not usable yet are shown greyed out
 pub(super) fn model_combo(ui: &mut egui::Ui, id: &str, key: &mut String, cat: &[Value], wide: bool) {
     let label = cat.iter().find(|m| mkey(m) == *key).map(|m| str_of(m, "label").to_string()).unwrap_or_else(|| "pick a model".into());
-    let r = combo(id).selected_text(label).width(if wide { 220.0 } else { 140.0 }).show_ui(ui, |ui| {
-        for m in cat {
+    // (a maker's list opens in place, so a press in the menu closes it only when it chose something)
+    let at = egui::Id::new(("model-menu", id));
+    let r = combo(id).selected_text(label).width(if wide { 220.0 } else { 140.0 }).height(380.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        let was = key.clone();
+        let mut line = |ui: &mut egui::Ui, m: &Value| {
             let k = mkey(m);
             let en = m["enabled"] == json!(true);
             ui.add_enabled_ui(en, |ui| {
                 ui.horizontal(|ui| {
                     badge(ui, str_of(m, "provider"));
                     let text = if en { str_of(m, "label").to_string() } else { format!("{}  ({})", str_of(m, "label"), m["note"].as_str().unwrap_or("phase 2")) };
-                    if ui.selectable_label(*key == k, text).clicked() {
+                    let r = ui.selectable_label(*key == k, text);
+                    probe(&format!("{}={}", id, k), &r);
+                    if r.clicked() {
                         *key = k.clone();
+                        ui.close();
                     }
                 });
             });
+        };
+        // the favorites, this PC's and the chosen one; then every maker that has more, behind its arrow
+        cat.iter().filter(|m| m["fav"] != json!(false) || mkey(m) == was).for_each(|m| line(ui, m));
+        let mut makers: Vec<(String, &str)> = vec![];
+        for m in cat.iter().filter(|m| m["fav"] == json!(false)) {
+            let g = crate::models::group(m);
+            if !makers.iter().any(|x| x.0 == g) {
+                makers.push((g, str_of(m, "providerName")));
+            }
+        }
+        let open = ui.data(|d| d.get_temp::<String>(at)).unwrap_or_default();
+        for (g, name) in makers {
+            let on = open == g;
+            let r = ui.horizontal(|ui| {
+                ui.label(RichText::new(if on { ic::DOWN } else { ic::RIGHT }).font(icons(10.0)).color(MUTED()));
+                ui.selectable_label(false, format!("All {} models", name))
+            });
+            let r = r.inner;
+            probe(&format!("{}>{}", id, g), &r);
+            let r = r.on_hover_text("Every model it offers you, newest first");
+            // (just opened: what came below the edge is brought into sight)
+            if on && ui.data_mut(|d| d.remove_temp::<bool>(at)).is_some() {
+                r.scroll_to_me(Some(egui::Align::Min));
+            }
+            if r.clicked() {
+                ui.data_mut(|d| d.insert_temp(at, if on { String::new() } else { g.clone() }));
+                ui.data_mut(|d| d.insert_temp(at, true));
+                ui.ctx().request_repaint();
+            }
+            if on {
+                let mut l: Vec<&Value> = cat.iter().filter(|m| crate::models::group(m) == g).collect();
+                l.sort_by_key(|m| m["nth"].as_u64().unwrap_or(0));
+                l.into_iter().for_each(|m| line(ui, m));
+            }
         }
     });
+    if r.inner.is_none() {
+        ui.data_mut(|d| d.remove::<String>(at));
+    }
     probe(id, &r.response);
 }
 

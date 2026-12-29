@@ -158,7 +158,7 @@ fn words(r: &Value, now: u64) -> String {
 
 // ---------------------------------------------------------------- asking
 /// a program that takes lines and gives lines: these go in, and the first line `take` can use comes out. The program is ended then
-fn talk<T: Send + 'static>(mut cmd: Command, lines: &[Value], ms: u64, take: impl Fn(&Value) -> Option<Result<T, String>> + Send + 'static) -> Result<T, String> {
+pub(crate) fn talk<T: Send + 'static>(mut cmd: Command, lines: &[Value], ms: u64, take: impl Fn(&Value) -> Option<Result<T, String>> + Send + 'static) -> Result<T, String> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
     let (mut to, from) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?);
@@ -267,7 +267,7 @@ impl Shared {
                     r["when"] = json!(r["resets"].as_u64().map(|t| when(t, now)));
                     r
                 }).collect();
-                json!({"maker": m, "name": crate::projects::provider_name(m), "at": p["at"], "asked": p["asked"], "rows": rows, "why": p["why"]})
+                json!({"maker": m, "name": crate::projects::provider_name(m), "at": p["at"], "asked": p["asked"], "full": p["full"], "rows": rows, "why": p["why"]})
             })
             .collect();
         json!({"list": list})
@@ -286,13 +286,16 @@ impl Shared {
             }
             (p["rows"], p["at"], p["why"]) = (json!(l), json!(now), Value::Null);
             if whole {
-                p["asked"] = json!(now);
+                // (when all of them were last known: a part that comes in between says nothing about the others)
+                (p["asked"], p["full"]) = (json!(now), json!(now));
             }
         });
         self.emit(json!({"t": "plans"}));
     }
     /// ask the makers whose last look is older than `ms`, all at once, and wait for them
     pub fn plans_look(self: &Arc<Self>, ms: u64) -> Value {
+        // (and their lists of models, when those are old: models.rs)
+        self.models_due();
         let l: Vec<_> = MAKERS
             .iter()
             .enumerate()

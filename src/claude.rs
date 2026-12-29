@@ -40,15 +40,19 @@ pub fn is_cloud_card(card: &str) -> bool {
 pub fn is_cli_card(card: &str) -> bool {
     ["claude:", "gemini:", "codex:", "devin:"].iter().any(|p| card.starts_with(p))
 }
-/// the built-in ones, then those the owner added from the Updates page
+/// the built-in ones, those the owner added from the Updates page, then every other one its program names (models.rs)
 pub fn models() -> Vec<(&'static str, &'static str)> {
-    MODELS.iter().copied().chain(crate::updates::extra("claude")).collect()
+    crate::updates::chosen("claude").into_iter().chain(crate::models::more("claude")).collect()
 }
 pub fn label_of(model: &str) -> Option<&'static str> {
-    models().iter().find(|(id, _)| *id == model).map(|(_, l)| *l)
+    models().iter().find(|(id, _)| *id == model).map(|(_, l)| *l).or_else(|| crate::models::once("claude", model))
 }
 /// the effort levels a Claude model takes (older ones, added from the Updates page, have fewer or none)
 pub fn levels(model: &str) -> Vec<&'static str> {
+    // (what its program says itself counts)
+    if let Some(l) = crate::models::levels("claude", model) {
+        return l;
+    }
     let is = |l: &[&str]| l.iter().any(|p| model.starts_with(p));
     if is(&["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1", "claude-3"]) {
         vec![]

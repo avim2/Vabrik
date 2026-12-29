@@ -2,7 +2,8 @@
 // to do harm, or only broken in a way nobody thought of, then costs that file and not Vabrik with all that is open in it: running
 // out of memory or stack ends a program, and nothing inside it can stop that. The process is in a closed room (closed.rs): no network, none of the
 // owner's files, an empty environment, MEMORY, the time each request names, no programs of its own. It is given one file that is open
-// already and gives back words or the points of a picture.
+// already and gives back words or the points of a picture. On Linux the words in a picture and moving pictures take a program of the PC's own
+// (tesseract, ffmpeg). No reader may start one: it draws the page, and Vabrik starts that program in a closed room of its own (`beside`).
 //
 // It reads one file at a time, so which file broke it is always known. A file that broke a process that had read others before gets one
 // more try in a new one. Starting costs about a tenth of a second (test: what_it_costs), so a process waits a moment for the next file.
@@ -160,6 +161,37 @@ fn wait_for_more(mut r: Reader) {
 fn ask(mut what: Value, secs: u64, stop: Stop) -> Result<(Value, Vec<u8>), String> {
     // (opened here: in there no file can be opened, and it gets this one alone)
     let f = match str_of(&what, "file") { "" => None, p => Some(opened::the(Path::new(p)).map_err(|e| e.to_string())?) };
+    #[cfg(unix)]
+    if let ("moment", Some(f)) = (str_of(&what, "do"), &f) {
+        let (at, x, _) = media::moment_of(f, what["at"].as_f64().unwrap_or(0.0), what["edge"].as_u64().unwrap_or(1).clamp(1, 4096) as u32)?;
+        return Ok((json!({"at": at, "pw": x.w, "ph": x.h}), x.rgba));
+    }
+    let r = ask_reader(&mut what, f.as_ref(), secs, stop);
+    #[cfg(unix)]
+    let r = beside(&what, f.as_ref(), r);
+    r
+}
+/// Linux: what a program of the PC's own adds to what the reader found
+#[cfg(unix)]
+fn beside(what: &Value, f: Option<&File>, got: Result<(Value, Vec<u8>), String>) -> Result<(Value, Vec<u8>), String> {
+    match (str_of(what, "do"), f) {
+        ("page words" | "picture words", _) => {
+            let (v, b) = got?;
+            if v.is_null() {
+                return Ok((v, b));
+            }
+            let t = media::words(&pix(&v, b)?)?;
+            Ok((v, t.into_bytes()))
+        }
+        // (the reader knows the sound)
+        ("plays", Some(f)) => match media::film(f) {
+            Ok(secs) => Ok((json!({"film": true, "sound": got.is_ok_and(|g| g.0["sound"] == json!(true)), "secs": secs}), vec![])),
+            Err(_) => got,
+        },
+        _ => got,
+    }
+}
+fn ask_reader(what: &mut Value, f: Option<&File>, secs: u64, stop: Stop) -> Result<(Value, Vec<u8>), String> {
     loop {
         let old = WAITING.lock().unwrap_or_else(|e| e.into_inner()).0.pop();
         let fresh = old.is_none();
@@ -169,7 +201,7 @@ fn ask(mut what: Value, secs: u64, stop: Stop) -> Result<(Value, Vec<u8>), Strin
         };
         r.read += 1;
         let end = Instant::now() + Duration::from_secs(secs);
-        what["handle"] = json!(f.as_ref().and_then(|f| r.kid.give(f)));
+        what["handle"] = json!(f.and_then(|f| r.kid.give(f)));
         let sent = r.to.write_all(format!("{}\n", what).as_bytes()).and_then(|_| r.to.flush()).is_ok();
         let got = loop {
             match r.from.recv_timeout(Duration::from_millis(20)) {
@@ -236,6 +268,8 @@ fn work(q: &Value) -> Result<(Value, Vec<u8>), String> {
         (v["pw"], v["ph"]) = (json!(x.w), json!(x.h));
         Ok((v, x.rgba))
     };
+    // (the words in a picture: read here by Windows; on Linux Vabrik gets the picture and has them read, `beside`)
+    let words = |x: Pix, more: Value| if cfg!(windows) { media::words(&x).map(|t| (more, t.into_bytes())) } else { points(x, more) };
     // (opened for each page: a file that stays open here could not be saved or deleted meanwhile)
     let pdf = if what.starts_with("page") { Some(media::Pdf::open(&p, 20)?) } else { None };
     match (what, &pdf) {
@@ -255,12 +289,12 @@ fn work(q: &Value) -> Result<(Value, Vec<u8>), String> {
             if few > 0 && !more_than(few, &d.draw(n, WHOLE, 500, 15)?.0) {
                 return Ok((Value::Null, vec![]));
             }
-            Ok((json!(true), media::words(&d.draw(n, WHOLE, 2200, 15)?.0)?.into_bytes()))
+            words(d.draw(n, WHOLE, 2200, 15)?.0, json!({}))
         }
         ("page", Some(d)) => d.draw(n, area, edge, 15).and_then(|(x, w, h)| points(x, json!({"w": w, "h": h}))),
         ("picture words", _) => {
             let (x, w, h) = media::part(&p, WHOLE, 2400)?;
-            Ok((json!({"w": w, "h": h, "n": media::how_many(&p)}), media::words(&x)?.into_bytes()))
+            words(x, json!({"w": w, "h": h, "n": media::how_many(&p)}))
         }
         ("picture", _) => media::part(&p, area, edge).and_then(|(x, w, h)| points(x, json!({"w": w, "h": h, "n": media::how_many(&p)}))),
         ("plays", _) => media::plays(&p).map(|(film, sound, secs)| (json!({"film": film, "sound": sound, "secs": secs}), vec![])).ok_or("This PC cannot play it".into()),
@@ -454,7 +488,8 @@ mod tests {
         // (a recording without a table of what is in it: whoever wants its length reads it to the end)
         std::fs::write(f("a.mp3"), [&[0xff, 0xfb, 0x90, 0x00][..], &[0; 413]].concat().repeat(200)).unwrap();
         [("a.docx", "paper"), ("a.eml", "paper"), ("a.pdf", "pages"), ("a.pdf", "page words"), ("a.pdf", "page"), ("a.png", "picture words"), ("a.jpg", "picture"), ("a.mp4", "plays"), ("a.mp4", "moment"), ("a.mp3", "plays")]
-            .map(|(n, w)| (f(n), w)).to_vec()
+            // (on Linux a film has a room of its own: the test after next)
+            .into_iter().filter(|(n, _)| cfg!(windows) || *n != "a.mp4").map(|(n, w)| (f(n), w)).collect()
     }
     /// no tool opens such a file in Vabrik itself (once a page was drawn there, even the end of the program is a crash: main.rs, end)
     #[test]
@@ -476,6 +511,43 @@ mod tests {
                 assert!(!own.contains(w), "{n}.rs: {w}");
             }
         }
+    }
+    /// Linux: ffmpeg gets one open file and nothing else: not the file that has taken its name since, no other one it is told of, and no way out
+    #[cfg(unix)]
+    #[test]
+    fn a_film_has_a_room_of_its_own() {
+        if !crate::os::reads_all() {
+            return;
+        }
+        let d = crate::toolbox::test_dir("apart_film");
+        let (a, b) = (d.join("a.mp4"), d.join("b.mp4"));
+        media::test_video(&a, 4, &[], 48_000).unwrap();
+        let first = |f: &File| media::moment_of(f, 0.5, 64).map(|m| (m.1.w, m.1.h, m.1.rgba[..3].to_vec()));
+        assert!(plays(&a, NO).is_some_and(|p| p.0 && p.2 > 3.0));
+        let (w, h, c) = first(&File::open(&a).unwrap()).unwrap();
+        assert!(w == 64 && h == 48 && c[0] > 150 && c[1] < 90, "{w} {h} {c:?}");
+        // another file takes its name while it is open: what is shown is still the one that was opened
+        let open = File::open(&a).unwrap();
+        std::fs::rename(&a, &b).unwrap();
+        std::fs::write(&a, "something else").unwrap();
+        assert_eq!(first(&open).unwrap().2, c);
+        // half of it, none of it, and one that is no film: an error, and soon
+        for cut in [0, 60, std::fs::metadata(&b).unwrap().len() as usize / 3] {
+            std::fs::write(&a, &std::fs::read(&b).unwrap()[..cut]).unwrap();
+            let t0 = Instant::now();
+            let _ = moment(&a, 1.0, 64, NO);
+            assert!(t0.elapsed().as_secs() < 20 && (cut > 60 || moment(&a, 1.0, 64, NO).is_err()));
+        }
+        // a list that names another file, or an address: neither is opened
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        door.set_nonblocking(true).unwrap();
+        for to in [b.display().to_string(), format!("http://127.0.0.1:{}/x.ts", door.local_addr().unwrap().port())] {
+            for list in [format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{to}\n#EXT-X-ENDLIST\n"), format!("ffconcat version 1.0\nfile '{to}'\n")] {
+                std::fs::write(&a, list).unwrap();
+                assert!(moment(&a, 1.0, 64, NO).is_err() && door.accept().is_err());
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
     /// a file that never ends and one that breaks off anywhere: each ends within its time, and the next one is read
     #[test]

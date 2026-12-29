@@ -105,6 +105,13 @@ pub(crate) fn model_named(list: &[Value], word: &str) -> Result<Value, String> {
     }
     Ok(json!({"provider": r["provider"], "id": r["id"]}))
 }
+/// the maker whose model is meant by `word` and cannot answer now
+fn resting(list: &[Value], word: &str) -> Option<String> {
+    model_named(list, word).err()?;
+    let w = word.trim().to_lowercase();
+    let is = |r: &&Value| r["ready"] == json!(false) && !w.is_empty() && (str_of(r, "id").to_lowercase().contains(&w) || str_of(r, "label").to_lowercase().contains(&w));
+    list.iter().find(is).map(|r| str_of(r, "provider").to_string())
+}
 /// what a tool is at, in a line
 fn at_work(name: &str, args: &Value) -> String {
     use vabrik_phone::steps::{say, Did};
@@ -185,7 +192,11 @@ impl Shared {
     }
     fn ask_models(&self) -> Vec<Value> {
         let c = self.chat_catalogue();
-        c["list"].as_array().into_iter().flatten().filter(|r| r["provider"] != json!("node") && r["draws"] != json!(true))
+        // (each maker's from new to old)
+        let mut l: Vec<&Value> = c["list"].as_array().into_iter().flatten().filter(|r| r["provider"] != json!("node") && r["draws"] != json!(true)).collect();
+        let first: Vec<String> = l.iter().map(|r| str_of(r, "group").to_string()).collect();
+        l.sort_by_key(|r| (first.iter().position(|g| g == str_of(r, "group")), r["nth"].as_u64()));
+        l.into_iter()
             .map(|r| json!({"id": r["id"], "name": r["label"], "group": r["group"], "ready": r["ready"], "note": r["note"], "now": r["now"], "efforts": r["levels"]})).collect()
     }
     fn ask_chats(&self) -> Vec<Value> {
@@ -214,8 +225,14 @@ impl Shared {
         r
     }
     /// the chat of a question: a new one, or one that goes on
-    fn ask_chat(self: &Arc<Self>, req: &Value) -> Result<(String, bool), String> {
-        let list = self.chat_catalogue()["list"].as_array().cloned().unwrap_or_default();
+    pub(crate) fn ask_chat(self: &Arc<Self>, req: &Value) -> Result<(String, bool), String> {
+        let rows = || self.chat_catalogue()["list"].as_array().cloned().unwrap_or_default();
+        let mut list = rows();
+        // (its program may be there, or signed in, since Vabrik looked: once more before it is refused)
+        if let Some(maker) = req["model"].as_str().and_then(|w| resting(&list, w)) {
+            self.maker_check(&maker);
+            list = rows();
+        }
         let model = req["model"].as_str().map(|w| model_named(&list, w)).transpose()?;
         let effort = req["effort"].as_str();
         let free = match req["mode"].as_str() {

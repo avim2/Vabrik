@@ -571,7 +571,7 @@ impl Shared {
             return Ok(p);
         }
         let l = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("The way to the paid service could not be opened: {}", e))?;
-        let port = l.local_addr().map_err(|e| e.to_string())?.port();
+        let port = crate::web::ours(l.local_addr().map_err(|e| e.to_string())?.port());
         *on = Some(port);
         let me: Weak<Shared> = Arc::downgrade(self);
         std::thread::spawn(move || {

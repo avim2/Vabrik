@@ -144,7 +144,7 @@ impl Shared {
     pub fn screen_view(&self) -> Value {
         let k: Vec<Value> = keys(&self.cfg).iter().map(|(k, v)| json!({"key": k, "exe": v["exe"], "name": v["name"], "title": v["title"]})).collect();
         let busy = self.screen.busy().map(|b| json!({"sid": b.sid, "program": b.program, "step": b.step, "waits": b.waits}));
-        json!({"on": is_on(&self.cfg), "can": cfg!(windows), "keys": k, "busy": busy})
+        json!({"on": is_on(&self.cfg), "can": cfg!(windows), "keys": k, "busy": busy, "web": crate::web::is_on(&self.cfg), "webKept": crate::web::profile(&self.cfg).exists()})
     }
     pub fn screen_set(&self, on: bool) -> Result<(), String> {
         if on && !cfg!(windows) {
@@ -154,7 +154,8 @@ impl Shared {
         crate::store::write_json(&dir(&self.cfg).join("settings.json"), &json!({"on": on})).map_err(|e| format!("This could not be kept: {}", e))?;
         if !on {
             self.screen_stop();
-            self.screen.yes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            // (what was said about websites has a switch of its own: src/web)
+            self.screen.yes.lock().unwrap_or_else(|e| e.into_inner()).values_mut().for_each(|l| l.retain(|x| x.starts_with("web:")));
         }
         self.emit(json!({"t": "screen"}));
         Ok(())
@@ -204,12 +205,17 @@ impl Shared {
         let on = is_on(&self.cfg);
         let mut items = vec![note("Models can work in the programs on this PC, as a person does with mouse and keyboard.")];
         let mut l = vec![line("Use this PC", if on { "on" } else { "off" }, if on { "Ask for it in a chat." } else { "Switch it on at the PC: More, Use this PC." })];
+        let web = crate::web::is_on(&self.cfg);
+        l.push(line("Use websites", if web { "on" } else { "off" }, if web { "In a browser window of its own on the PC." } else { "Switch it on at the PC: More, Use this PC." }));
         if let Some(b) = self.screen.busy() {
-            l.push(line("At work now", "", if b.program.is_empty() { "In the programs on this PC".into() } else { format!("In {}", b.program) }));
+            l.push(line("At work now", "", if b.program.is_empty() { "On this PC".into() } else { format!("In {}", b.program) }));
             l.push(act("stop", "Stop it"));
         }
         if on {
-            l.push(act("off", "Switch off"));
+            l.push(act("off", "Switch \"Use this PC\" off"));
+        }
+        if web {
+            l.push(act("weboff", "Switch \"Use websites\" off"));
         }
         items.push(card(l));
         json!({"title": "Use this PC", "items": items})
@@ -218,6 +224,7 @@ impl Shared {
         match key {
             "stop" => drop(self.screen_stop()),
             "off" => self.screen_set(false)?,
+            "weboff" => self.web_set(false)?,
             _ => return Err("This is done at the PC: More, Use this PC.".into()),
         }
         Ok(json!({}))

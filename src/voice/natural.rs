@@ -213,7 +213,7 @@ fn reply(b: &[u8]) -> Option<(u16, Vec<u8>)> {
 
 fn start(w: &Where, place: Place) -> Result<u16, String> {
     stop();
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).ok_or("no free port")?;
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| crate::web::ours(a.port())).ok_or("no free port")?;
     let mut c = w.command(&w.server);
     c.args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-ui", "--threads", "8", "--max-loaded-models", "1", "--model-id", "natural", "--family", "ming3_tts", "--task", "tts", "--mode", "offline"]);
     match place {

@@ -46,6 +46,14 @@ mod back_t;
 pub(crate) mod connect_t;
 #[path = "selftest_nocode.rs"]
 mod nocode_t;
+#[path = "selftest_cloud.rs"]
+mod cloud_t;
+#[path = "selftest_models.rs"]
+mod models_t;
+#[path = "selftest_swarm.rs"]
+mod swarm_t;
+#[path = "selftest_web.rs"]
+mod web_t;
 #[cfg(windows)]
 #[path = "selftest_screen.rs"]
 pub(crate) mod screen_t;
@@ -382,6 +390,31 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nocode_t::nocode_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("the mode without code end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("CLOUD") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cloud_t::cloud_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("running in the cloud end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("PICK") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| models_t::models_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("every model of every maker end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("SWARM") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swarm_t::swarm_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a big round end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // websites, in a browser window of its own
+    if want("BROWSE") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| web_t::web_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("using websites end-to-end ran without a panic", false, "panic");
         }
     }
     // the programs on this PC

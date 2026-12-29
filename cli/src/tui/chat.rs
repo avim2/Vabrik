@@ -417,6 +417,8 @@ impl App {
             format!("{} asks: plan this for later?", who)
         } else if s(c, "tool") == "skill" {
             format!("{} asks: save this as a skill?", who)
+        } else if s(c, "tool") == "swarm" {
+            format!("{} asks: start a big round?", who)
         } else if s(c, "tool") == "apps" {
             format!("{} asks: do this in {}?", who, c["input"]["app"].as_str().unwrap_or("a connected service"))
         } else if s(c, "tool") == "screen" {

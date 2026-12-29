@@ -152,6 +152,8 @@ pub struct PhoneApp {
     signs: Option<bool>,
     /// the sheet is on its way down
     sheet_off: bool,
+    /// in the sheet of the models: the maker whose whole list stands there ("": the favorites)
+    maker: String,
     // pairing
     pair_addr: String,
     pair_code: String,
@@ -314,6 +316,7 @@ fn notice(e: &Value) -> Option<(String, String)> {
                 "apps" => "wants to do this:".to_string(),
                 "screen" => "wants to use this PC:".to_string(),
                 "skill" => "wants to save a skill:".to_string(),
+                "swarm" => "wants to start a big round:".to_string(),
                 t => format!("asks to use {}:", t),
             };
             Some((who.into(), format!("{} {}", does, what)))
@@ -395,6 +398,7 @@ impl PhoneApp {
             sheet: None,
             signs: None,
             sheet_off: false,
+            maker: String::new(),
             pair_addr,
             pair_code,
             pair_relay: false,
@@ -602,6 +606,7 @@ impl PhoneApp {
         self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
         self.sheet = Some(s);
         self.sheet_off = false;
+        self.maker.clear();
     }
     /// ask for something to be done; its answer comes back under `key`
     fn act(&mut self, key: &str, op: &str, a: Value) {
@@ -648,7 +653,7 @@ impl PhoneApp {
                     self.files_back();
                     self.net.call("needs", "needs", json!({}));
                     if self.can("chats") {
-                        self.net.call("catalog", "catalog", json!({}));
+                        self.net.call("catalog", "catalog", json!({"all": true}));
                     }
                 }
             }

@@ -40,7 +40,9 @@ const cfgDir = process.env.CLAUDE_CONFIG_DIR || "";
 
 if (process.env.FAKE_CLAUDE_LOG) {
   try {
-    appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, cwd: process.cwd(), configDir: cfgDir,
+    // (the real program gives up on a tool that says nothing for five minutes, unless its server has a time of its own)
+    let patience = null; try { patience = JSON.parse(readFileSync(flag("--mcp-config"), "utf8")).mcpServers.vabrik.timeout ?? null; } catch {}
+    appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, patience, cwd: process.cwd(), configDir: cfgDir,
       apiKey: Object.keys(process.env).some((k) => /^ANTHROPIC_|^CLAUDE_CODE_OAUTH/i.test(k)), noMds: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1", room: [process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE].join(" "), at: Date.now() }) + "\n");
   } catch {}
 }
@@ -51,6 +53,83 @@ if (argv[0] === "auth" && argv[1] === "status") {
   const ok = !!cfgDir && existsSync(path.join(cfgDir, "fake-signed-in"));
   console.log(JSON.stringify(ok ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "test" } : { loggedIn: false }));
   process.exit(ok ? 0 : 1);
+}
+// the chat of such a session is fetched (--teleport) and written into a file by "/export <name>", as the real program did on 29 Dec 2026. What else is typed there goes into fake-teleport.log
+if (argv.includes("--teleport")) {
+  const id = flag("--teleport"), chats = path.join(cfgDir, "fake-cloud-chats.log"), log = (o) => appendFileSync(path.join(cfgDir, "fake-teleport.log"), JSON.stringify(o) + "\n");
+  log({ argv, cwd: process.cwd(), tty: !!process.stdin.isTTY });
+  const l = existsSync(chats) ? readFileSync(chats, "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((x) => x.id === id) : [];
+  const say = (s) => process.stdout.write(s.replaceAll("\n", "\r\n")), seen = path.join(cfgDir, "fake-trusted.txt");
+  if (!process.stdin.isTTY || !l.length) { console.error("Error: Session not found: " + id); process.exit(1); }
+  process.stdin.setRawMode(true);
+  const next = () => new Promise((r) => process.stdin.once("data", (b) => r(b.toString())));
+  if (!(existsSync(seen) ? readFileSync(seen, "utf8").split("\n") : []).includes(process.cwd())) {
+    let at = 0;
+    for (;;) {
+      say("\x1b[2J\x1b[H Trust this folder?\n\n " + process.cwd() + "\n\n Files here can run code without asking.\n\n" + ["No, exit", "Yes, I trust this folder"].map((a, i) => (i === at ? " \u276f " : "   ") + a).join("\n") + "\n\n enter to confirm \u00b7 esc to cancel");
+      const k = await next();
+      if (k === "\r") break;
+      if (k === "\x1b[B") at = 1;
+    }
+    if (!at) process.exit(1);
+    appendFileSync(seen, process.cwd() + "\n");
+  }
+  const chat = "  Claude Code v2.1.358\n\n" + l.map((x) => "\u276f " + x.text.replaceAll("\n", "\n  ") + "   \n  \u23bf  No machine is attached right now.\n     Say so.\n\n\u25cf Bash(echo work >> plants.txt)\n  \u23bf  (No content)\n\n\u25cf Done with **" + x.text.split("\n")[0].replaceAll("*", "") + "**.\n\n  - the first thing\n  - Error: is only a word here\n\n").join("") + "\u2237 Session resumed\n";
+  say("\x1b[2J\x1b[H" + chat + "\u276f ");
+  let t = "", over = false;
+  // (a notice of its own comes up while something is being typed, as on 29 Dec 2026: what was typed waits behind it, and Enter would choose)
+  const notice = path.join(cfgDir, "fake-notice");
+  for (;;) {
+    for (const c of await next()) {
+      if (over) {
+        if (c === "\x1b" || c === "\r") { log(c === "\r" ? { chose: true } : { closed: true }); over = false; say("\x1b[2J\x1b[H" + chat + "\u276f " + t); }
+        continue;
+      }
+      if (c !== "\r") {
+        t += c; say(c);
+        if (t.endsWith(".txt") && existsSync(notice)) { rmSync(notice); over = true; say("\n  Autocompact now defaults to 400k tokens\n  \u276f Apply (all models)\n    Keep 1M\n\n  Waiting in the prompt: " + t + "\n\n  enter to confirm \u00b7 esc to close\n"); }
+        continue;
+      }
+      if (t.startsWith("/export ")) { writeFileSync(path.join(process.cwd(), t.slice(8).trim()), chat); say("\nConversation exported\n"); } else log({ sent: t });
+      t = "";
+    }
+  }
+}
+// a session in the cloud, as the real program began and spoke to one on 29 Dec 2026. <CLAUDE_CONFIG_DIR>\fake-cloud.json says how: {"mode": "" | "upload" | "elsewhere" | "asks" | "error"}
+if (argv.includes("--cloud")) {
+  const id = "session_01FakeCloud" + String(process.pid).padStart(6, "0"), conf = existsSync(path.join(cfgDir, "fake-cloud.json")) ? JSON.parse(readFileSync(path.join(cfgDir, "fake-cloud.json"), "utf8")) : {};
+  const seen = path.join(cfgDir, "fake-trusted.txt"), there = existsSync(seen) ? readFileSync(seen, "utf8").split("\n") : [];
+  appendFileSync(path.join(cfgDir, "fake-cloud.log"), JSON.stringify({ argv, cwd: process.cwd(), tty: !!process.stdin.isTTY, hooks: process.env.GIT_CONFIG_KEY_0 + "=" + process.env.GIT_CONFIG_VALUE_0, env: Object.keys(process.env).filter((k) => /^(ANTHROPIC_|CLAUDE)/i.test(k)) }) + "\n");
+  if (argv.includes("-p")) {
+    if (conf.mode === "error") { console.log(JSON.stringify({ ok: false, error: "session is archived and cannot accept new messages." })); process.exit(1); }
+    appendFileSync(path.join(cfgDir, "fake-cloud-chats.log"), JSON.stringify({ id: flag("--cloud"), text: flag("-p").trim() }) + "\n");
+    console.log(JSON.stringify({ ok: true, session_id: flag("--cloud"), url: "https://claude.ai/code/" + flag("--cloud") + "?from=cli&m=0" })); process.exit(0);
+  }
+  if (!process.stdin.isTTY) { console.error("Error: --cloud requires a description. Usage: claude --cloud \"your task description\" is interactive only"); process.exit(1); }
+  const say = (s) => process.stdout.write(s.replaceAll("\n", "\r\n")), line = "\u2500".repeat(100) + "\n";
+  process.stdin.setRawMode(true);
+  // a list with the first answer chosen; the arrows move, Enter takes it
+  const ask = (head, answers) => new Promise((done) => {
+    let at = 0;
+    const draw = () => say("\x1b[2J\x1b[H" + line + head + "\n\n" + answers.map((a, i) => (i === at ? " \u276f " : "   ") + a).join("\n") + "\n\n enter to confirm \u00b7 esc to cancel");
+    const hear = (b) => {
+      const k = b.toString();
+      if (k === "\r") { process.stdin.off("data", hear); say("\x1b[2J\x1b[H"); done(at); } else if (k === "\x1b[B") { at = Math.min(at + 1, answers.length - 1); draw(); }
+    };
+    process.stdin.on("data", hear); draw();
+  });
+  if (!there.includes(process.cwd())) {
+    const at = await ask(" Trust this folder?\n\n " + (conf.mode === "elsewhere" ? path.dirname(process.cwd()) : process.cwd()) + "\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions", ["No, exit", "Yes, I trust this folder"]);
+    if (at !== 1) process.exit(1);
+    appendFileSync(seen, process.cwd() + "\n");
+  }
+  if (conf.mode === "upload" && await ask("  Upload this repository to Anthropic?\n\n  " + process.cwd(), ["No, don't start the session", "Yes, upload it and don't ask again for this repository"]) !== 1) process.exit(1);
+  if (conf.mode === "asks") await ask("  Let cloud sessions use this machine's MCP servers?", ["No, keep them to this machine", "Yes"]);
+  if (conf.mode === "error") { say("Error: Unable to create cloud session\n"); process.exit(1); }
+  await new Promise((r) => setTimeout(r, conf.mode === "slow" ? 15000 : 300));
+  appendFileSync(path.join(cfgDir, "fake-cloud-chats.log"), JSON.stringify({ id, text: flag("--cloud") }) + "\n");
+  say(`Created cloud session: ${flag("--name")}\nView: https://claude.ai/code/${id}?from=cli&m=0\nResume with: claude --teleport ${id}\n`);
+  process.exit(0);
 }
 if (!argv.includes("-p")) { console.error("fake claude: only -p, --version and auth status"); process.exit(2); }
 
@@ -158,7 +237,10 @@ function look() {
     for (let i; (i = rest.indexOf("\n")) >= 0; rest = rest.slice(i + 1)) {
       const m = JSON.parse(rest.slice(0, i)), re = (response) => out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
       if (m.type !== "control_request") { console.error("fake claude: a message without a model"); process.exit(2); }
-      if (m.request.subtype === "initialize") re({ commands: [], models: [] });
+      if (m.request.subtype === "initialize") {
+        const f = path.join(cfgDir || ".", "fake-models.json");
+        re({ commands: [], models: existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : [] });
+      }
       if (m.request.subtype === "get_usage") {
         const f = path.join(cfgDir || ".", "fake-plan.json"), quiet = process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
         re({ session: { total_cost_usd: 0 }, subscription_type: "max", rate_limits_available: signedIn, rate_limits: quiet || !existsSync(f) ? null : JSON.parse(readFileSync(f, "utf8")), behaviors: null });

@@ -787,6 +787,8 @@ impl Shared {
                 r["egressOff"] = json!({});
             }
             r["egressOff"][provider] = json!(off);
+            // (its runs in the cloud too: switching the company on again does not bring that back, it has a warning of its own)
+            crate::cloud::fitting(r);
             if !r["egressLog"].is_array() {
                 r["egressLog"] = json!([]);
             }

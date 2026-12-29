@@ -142,6 +142,7 @@ export default function (pi: any) {
     parameters: Type.Object({
       role: Type.String({ description: "role name from the roster" }),
       tasks: Type.Array(Type.String(), { description: "one complete brief per copy" }),
+      at_once: Type.Optional(Type.Number({ description: "more side by side than the role is set to; only when the owner asked for many at once. They see a card first" })),
       ...step(),
       ...done(),
       ...fresh(),

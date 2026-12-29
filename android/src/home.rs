@@ -465,7 +465,8 @@ impl PhoneApp {
                     let wait = x["cards"].as_u64().unwrap_or(0) + x["escalations"].as_u64().unwrap_or(0);
                     let end = if wait > 0 { Some((String::new(), WAIT())) } else if x["working"] == json!(true) { Some((String::new(), ACCENT())) } else if x["newPages"].as_u64().unwrap_or(0) > 0 { Some(("new weave".into(), OK())) } else { None };
                     let sc = Screen::Project(s(x, "id").into());
-                    if line(ui, Ic::Folder, s(x, "name"), self.screen == sc, end) {
+                    // (a cloud in place of the folder: tasks of it may run on a company's computers)
+                    if line(ui, if x["away"].is_string() { Ic::Cloud } else { Ic::Folder }, s(x, "name"), self.screen == sc, end) {
                         go = Some(sc);
                     }
                 }
@@ -724,6 +725,11 @@ impl PhoneApp {
         let sess = self.sessions.get(pid).map(|v| list(&v["list"]));
         let n = |k: &str| info[k].as_u64().unwrap_or(0);
         let some = |x: u64| if x > 0 { x.to_string() } else { String::new() };
+        if let Some(who) = info["away"].as_str() {
+            chip(ui, &format!("runs in the cloud: {}", who), Some(WARN()));
+            muted(ui, "Tasks of this project may leave your PC. You can change that at the PC: the project, Files, Git.", 13.0);
+            ui.add_space(GAP);
+        }
         // everything the project has, each as wide as its word
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -863,6 +869,38 @@ mod tests {
             }
         }
         Look::default().apply();
+    }
+    /// a project that may use the cloud says so, with the company's name; one that stays on the PC has no such line
+    #[test]
+    fn a_project_in_the_cloud_says_so() {
+        let _t = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("oda-cloud-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ctx = egui::Context::default();
+        crate::theme::setup(&ctx, true);
+        let mut app = PhoneApp::new(ctx.clone(), crate::platform::Platform::desktop(dir.clone()), None);
+        app.projects = Some(json!({"list": [{"id": "p1", "name": "Garden", "away": "Anthropic"}, {"id": "p2", "name": "Cellar"}]}));
+        fn texts(s: &egui::Shape, l: &mut String) {
+            match s {
+                egui::Shape::Text(t) => { l.push_str(&t.galley.job.text); l.push('\n') }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, l)),
+                _ => {}
+            }
+        }
+        let mut seen = |pid: &str| {
+            let mut l = String::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(412.0, 900.0))), ..Default::default() };
+                let out = ctx.run_ui(raw, |ui| app.project_page(ui, pid));
+                l.clear();
+                out.shapes.iter().for_each(|s| texts(&s.shape, &mut l));
+            }
+            l
+        };
+        let (a, b) = (seen("p1"), seen("p2"));
+        assert!(a.contains("runs in the cloud: Anthropic") && a.contains("may leave your PC"), "{a}");
+        assert!(!b.contains("cloud") && !b.contains("leave your PC"), "{b}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn a_long_name_ends_after_a_whole_word() {

@@ -212,7 +212,7 @@ impl Shared {
         l.push(go("schedule", "Schedules", next));
         l.push(go("connectors", "Connectors", self.connect_count()));
         if cfg!(windows) {
-            l.push(go("screen", "Models use this PC", if crate::screen::is_on(&self.cfg) { "on" } else { "off" }));
+            l.push(go("screen", "Models use this PC", if crate::screen::is_on(&self.cfg) || crate::web::is_on(&self.cfg) { "on" } else { "off" }));
         }
         l.push(go("plugins", "Plugins", String::new()));
         l.push(go("hooks", "Hooks", self.hooks_count()));
@@ -496,7 +496,7 @@ impl Shared {
     }
     fn set_notes(&self) -> Value {
         let mut l = vec![note("Every architect that has the model on its team reads your note. The work of one that is always checked waits until another model has reviewed it.")];
-        for m in self.catalogue() {
+        for m in crate::models::in_order(self.catalogue()) {
             let say = one_line(str_of(&m, "ownerNote"), 120);
             let mut g = go(&format!("note:{}", crate::notes::mkey(&m)), crate::chats::short(str_of(&m, "label")), if m["trust"] == json!("verify") { "always checked" } else { "" });
             g["say"] = json!(say);
@@ -868,7 +868,7 @@ impl Shared {
                     l.push(sw("onDecline:on", "Another model takes it over", str_of(p, "effect"), val["on"] == json!(true)));
                     if val["on"] == json!(true) {
                         let next = list(&val["next"]);
-                        let cat: Vec<Value> = self.catalogue().into_iter().filter(|m| m["enabled"] == json!(true)).collect();
+                        let cat: Vec<Value> = crate::models::in_order(self.catalogue()).into_iter().filter(|m| m["enabled"] == json!(true)).collect();
                         for n in 0..(next.len() + 1).min(crate::passon::MOST) {
                             let mut o = vec![opt("", "Nobody", "")];
                             o.extend(cat.iter().map(|m| (json!(crate::notes::mkey(m)), str_of(m, "label").to_string(), String::new())));
@@ -916,6 +916,13 @@ impl Shared {
                 l.push(go("p:subs", "What each helper did", ""));
                 l.push(go("p:records", "Records", ""));
                 l.push(go("p:scores", "Scores", ""));
+                let stop = crate::swarm::stop_of(rec);
+                let mut steps: Vec<u64> = vec![25, 50, 60, 70, 80, 90, 100];
+                if !steps.contains(&stop) {
+                    steps.push(stop);
+                    steps.sort();
+                }
+                l.push(pick("swarmStop", "Big rounds stop at", "When you ask for many at once, nothing new starts past this much of the week's limit.", json!(stop), steps.into_iter().map(|n| (json!(n), format!("{}%", n), String::new())).collect()));
                 l.push(head("Finished work"));
                 let t = crate::testrun::test_conf(rec);
                 l.push(words("test", "Test command", "Runs on finished work before you see it, without asking you. Empty: no tests.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
@@ -1244,6 +1251,7 @@ impl Shared {
         let (what, id) = key.split_once(':').unwrap_or((key, ""));
         match (page, what) {
             ("", "name") => ok(self.project_update(pid, &json!({"name": text()?}))),
+            ("", "swarmStop") => ok(self.project_update(pid, &json!({"swarmStop": num(v).filter(|n| (5.0..=100.0).contains(n)).ok_or("Between 5 and 100.")? as u64}))),
             ("", "test") => {
                 let t = crate::testrun::test_conf(rec).map(|t| t.1).unwrap_or(0);
                 ok(self.project_tests_set(pid, &text()?, t))

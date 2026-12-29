@@ -136,6 +136,8 @@ pub enum Action {
     Approve { req_id: String, allow: bool },
     /// "Always allow for this project": a project rule from this card, then Allow
     Always { req_id: String },
+    /// where a big round stops, changed on its card (swarm.rs)
+    StopAt { pid: String, n: u64 },
     /// the answer to a question of the model (askcard.rs)
     Answer { req_id: String, a: Value },
     /// "Ask less in this chat": the chat goes to Auto, and what waits and is fine there goes ahead
@@ -1827,6 +1829,11 @@ fn card_body(ui: &mut Ui, a: &Approval, path: &str, max_h: f32) {
             super::uitest::probe(&format!("approvalplan:{}", a.req_id), &r);
             ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
         }
+        crate::swarm::NAME => {
+            let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalswarm:{}", a.req_id), &r);
+            ui.add(egui::Label::new(RichText::new(str_of(&a.input, "body")).font(sans(14.0)).color(TEXT())).wrap());
+        }
         crate::skills::NAME => {
             let (name, body) = str_of(&a.input, "question").split_once("\n\n").unwrap_or((str_of(&a.input, "question"), ""));
             let r = ui.add(egui::Label::new(RichText::new(name).font(bold(14.5)).color(TEXT())).wrap());
@@ -1968,6 +1975,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 "write" => format!("Write {}?", crate::util::basename(&path)),
                 "research" => "Ask the web this question?".to_string(),
                 crate::timed::NAME => "Plan this for later?".to_string(),
+                crate::swarm::NAME => "Start a big round?".to_string(),
                 crate::connect::NAME => format!("Let it do this in {}?", str_of(&a.input, "app")),
                 crate::screen::NAME => match str_of(&a.input, "kind") {
                     "steps" => "Let it do these steps?".to_string(),
@@ -1987,7 +1995,29 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 });
             });
             let max_h = (rc.screen_h * 0.46).max(160.0);
-            card_body(ui, a, &path, max_h);
+            // (the number can be changed right below: the text goes along with it)
+            let at = if a.tool == crate::swarm::NAME { ui.data(|d| d.get_temp::<u64>(egui::Id::new(("swarmstop", &a.req_id)))).zip(a.input["stop"].as_u64()).filter(|(n, was)| n != was) } else { None };
+            match at {
+                Some((n, was)) => {
+                    let mut a = a.clone();
+                    a.input["body"] = json!(str_of(&a.input, "body").replace(&crate::swarm::ends_at(was), &crate::swarm::ends_at(n)));
+                    card_body(ui, &a, &path, max_h);
+                }
+                None => card_body(ui, a, &path, max_h),
+            }
+            if let (crate::swarm::NAME, Some(n)) = (a.tool.as_str(), a.input["stop"].as_u64()) {
+                let id = egui::Id::new(("swarmstop", &a.req_id));
+                let mut n = ui.data(|d| d.get_temp::<u64>(id)).unwrap_or(n);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Stop at").font(sans(14.0)).color(TEXT()));
+                    let r = ui.add(egui::DragValue::new(&mut n).range(5..=100).suffix("% of the week")).on_hover_text("Nothing new starts once so much of this week's limit is used: drag, or click and type");
+                    super::uitest::probe(&format!("swarmstop:{}", a.req_id), &r);
+                    if r.changed() {
+                        ui.data_mut(|d| d.insert_temp(id, n));
+                        rc.actions.push(Action::StopAt { pid: str_of(&a.input, "pid").to_string(), n });
+                    }
+                });
+            }
             if let Some((title, text, _)) = &a.own {
                 let r = ui.scope(|ui| notice(ui, "error", Some(title), text, &[])).response;
                 super::uitest::probe(&format!("own:{}", a.req_id), &r);

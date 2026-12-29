@@ -269,6 +269,11 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
         a0.to_string(),
     );
     t.check(
+        "Claude: a worker or a card may take a day: the program is told not to give up on Vabrik's tools after five silent minutes",
+        !arch_runs.is_empty() && arch_runs.iter().all(|r| r["patience"].as_u64().is_some_and(|ms| ms >= 86_400_000)),
+        format!("{:?}", arch_runs.iter().map(|r| r["patience"].clone()).collect::<Vec<_>>()),
+    );
+    t.check(
         "Claude: first turn --session-id, later turns --resume the same session",
         arch_runs.len() >= 2 && !after(&arch_runs[0]["argv"], "--session-id").is_empty() && after(&arch_runs[1]["argv"], "--resume") == after(&arch_runs[0]["argv"], "--session-id"),
         format!("{:?}", arch_runs.iter().map(|r| (after(&r["argv"], "--session-id"), after(&r["argv"], "--resume"))).collect::<Vec<_>>()),

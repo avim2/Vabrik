@@ -646,6 +646,16 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     let _ = std::fs::create_dir_all(&a.cfg.claude_config).and_then(|_| std::fs::write(a.cfg.claude_config.join("fake-signed-in"), "x"));
     let can = &s.hello["can"];
     let cat = s.call("catalog", json!({}), 10000).unwrap_or_default();
+    // (the whole lists, models.rs: only for an app that has the arrow to put them behind)
+    let nova = crate::models::Model { id: "claude-nova-6".into(), label: "Claude Nova 6".into(), levels: vec!["high".into()] };
+    a.models_put("claude", &[nova]);
+    let there = |all: bool| s.call("catalog", if all { json!({"all": true}) } else { json!({}) }, 10000).unwrap_or_default()["list"].as_array().into_iter().flatten().any(|m| m["id"] == json!("claude-nova-6"));
+    let was = (there(false), there(true));
+    let star = s.call("favorite", json!({"provider": "claude", "id": "claude-nova-6", "on": true}), 10000);
+    let no = s.call("favorite", json!({"provider": "claude", "id": "../x", "on": true}), 10000);
+    t.check("phone models: an app from before gets the favorites, a new one every model, and its star counts on the PC", was == (false, true) && star.is_ok() && there(false) && no.is_err(), format!("{:?} {:?} {:?}", was, star, no.err()));
+    let _ = std::fs::remove_file(a.cfg.state_dir.join("models.json"));
+    crate::models::load(&a.cfg);
     let row = cat["list"].as_array().into_iter().flatten().find(|r| r["id"] == claude()["id"]).cloned().unwrap_or_default();
     t.check(
         "phone chats: the first line says what the PC can do; the list of models comes with groups, efforts and the last choice",

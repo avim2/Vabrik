@@ -344,7 +344,7 @@ impl Shared {
             h["checker"] = json!(cname);
         });
         let spec = SubSpec { pid: pid.into(), parent: str_of(coder, "parent").into(), role: checker.clone(), task: brief, files: vec![], kind: "holdout".into(), call: String::new(),
-            via: None, step: None, board: None, done: String::new(), contract: None, sess_dir: Some(root(&self.cfg).join(pid).join("sessions")), base: None, folder: None, fresh: true, passed: vec![] };
+            via: None, step: None, board: None, done: String::new(), contract: None, sess_dir: Some(root(&self.cfg).join(pid).join("sessions")), base: None, folder: None, fresh: true, stops: self.stops_of(str_of(coder, "parent")), passed: vec![] };
         let fin = self.run_sub(spec);
         let sid = str_of(&fin, "id").to_string();
         let report = str_of(&fin, "report").to_string();

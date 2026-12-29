@@ -398,7 +398,7 @@ impl App {
                 self.up = true;
                 self.wear(&v["look"]);
                 self.lists();
-                self.ask("catalog", "catalog", json!({}));
+                self.ask("catalog", "catalog", json!({"all": true}));
                 self.ask("usage", "usage", json!({}));
                 match self.sid.clone() {
                     Some(id) => self.load_chat(&id),

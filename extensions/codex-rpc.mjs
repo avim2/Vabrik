@@ -240,7 +240,7 @@ function usage(base, total) {
   const cacheRead = d("cachedInputTokens"), cacheWrite = d("cacheWriteInputTokens"), input = Math.max(0, d("inputTokens") - cacheRead - cacheWrite), output = d("outputTokens");
   const r = { type: "od_usage", provider: "codex", model: conf.model, usage: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite }, costUsd: null, models: {}, turns: 1, ms: 0 };
   out(r);
-  record({ type: "turn_usage", timestamp: new Date().toISOString(), ...r });
+  record({ ...r, type: "turn_usage", timestamp: new Date().toISOString() });
 }
 
 // ---------------------------------------------------------------- RPC requests from Vabrik

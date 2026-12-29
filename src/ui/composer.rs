@@ -117,6 +117,9 @@ impl App {
             return if r["projectName"].is_string() { "Message the architect".into() } else { "Reply".into() };
         }
         if let Some(p) = self.aim().and_then(|p| self.proj(&p).cloned()) {
+            if self.cloud_aim().is_some() {
+                return format!("Tell Claude what to do with {} in the cloud", str_of(&p, "name"));
+            }
             return format!("Tell the architect of {} what you want", str_of(&p, "name"));
         }
         if self.pick.plan { "What should be planned?".into() } else { "Ask or tell it anything".into() }

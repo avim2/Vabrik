@@ -81,6 +81,33 @@ pub fn draw(to: &Path, words: &str, w: u32, h: u32) {
 }
 
 // ---------------------------------------------------------------- a console
+/// one word of a command line as Windows' programs take it apart again: quotes and the backslashes before them survive
+fn quoted(a: &str) -> String {
+    let (mut o, mut n) = (String::from("\""), 0);
+    for c in a.chars() {
+        match c {
+            '\\' => n += 1,
+            '"' => {
+                o.push_str(&"\\".repeat(2 * n + 1));
+                n = 0;
+                o.push(c);
+            }
+            c => {
+                o.push_str(&"\\".repeat(n));
+                n = 0;
+                o.push(c);
+            }
+        }
+    }
+    o + &"\\".repeat(2 * n) + "\""
+}
+#[cfg(test)]
+#[test]
+fn a_word_with_quotes_stays_one_word() {
+    for (a, b) in [("plain", r#""plain""#), (r#"say "hi""#, r#""say \"hi\"""#), (r"D:\a b\", r#""D:\a b\\""#), (r#"x\"y"#, r#""x\\\"y""#), ("", r#""""#)] {
+        assert_eq!(quoted(a), b);
+    }
+}
 pub struct Console {
     pc: HPCON,
     proc: HANDLE,
@@ -90,12 +117,16 @@ pub struct Console {
 }
 impl Console {
     pub fn start(exe: &Path, args: &[&str], dir: &Path, env: &[(String, String)], w: usize, h: usize) -> Option<Console> {
-        let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| !k.starts_with('=') && !env.iter().any(|e| e.0.eq_ignore_ascii_case(k))).collect();
         vars.extend(env.iter().cloned());
+        Self::only(exe, args, dir, vars, w, h)
+    }
+    /// the same with these surroundings and no others
+    pub fn only(exe: &Path, args: &[&str], dir: &Path, mut vars: Vec<(String, String)>, w: usize, h: usize) -> Option<Console> {
+        let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
         vars.sort_by_key(|x| x.0.to_uppercase());
         let block: Vec<u16> = vars.iter().flat_map(|(k, v)| wide(&format!("{}={}", k, v))).chain([0]).collect();
-        let mut line = wide(&std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().map(|a| a.to_string())).map(|a| format!("\"{}\"", a)).collect::<Vec<_>>().join(" "));
+        let mut line = wide(&std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().map(|a| a.to_string())).map(|a| quoted(&a)).collect::<Vec<_>>().join(" "));
         // SAFETY: every pointer is to something that lives until the call is over; each handle is closed once or goes to its File
         unsafe {
             let (mut ir, mut iw, mut or, mut ow): (HANDLE, HANDLE, HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());

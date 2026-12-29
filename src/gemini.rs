@@ -49,7 +49,7 @@ pub fn learn(model: &str, levels: &Value) {
 }
 pub fn levels(model: &str) -> Vec<&'static str> {
     let base = parts(model).0;
-    FEWER.read().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == base).map(|x| x.1.clone()).unwrap_or(LEVELS.to_vec())
+    FEWER.read().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == base).map(|x| x.1.clone()).or_else(|| crate::models::levels("gemini", base)).unwrap_or(LEVELS.to_vec())
 }
 /// a name with its effort at the end, as Vabrik kept it until 0.1.8 (a chat, a role, a playbook): the model, and the effort
 pub fn parts(id: &str) -> (&str, Option<&'static str>) {
@@ -131,21 +131,23 @@ const CANARY_TIMEOUT_S: u64 = 150;
 pub fn card_id(model: &str) -> String {
     format!("gemini:{}", model)
 }
-/// the built-in ones, then those the owner added from the Updates page
+/// the built-in ones, those the owner added from the Updates page, then every other one its program names (models.rs)
 pub fn models() -> Vec<(&'static str, &'static str)> {
-    MODELS.iter().copied().chain(crate::updates::extra("gemini")).collect()
+    crate::updates::chosen("gemini").into_iter().chain(crate::models::more("gemini")).collect()
 }
 pub fn label_of(model: &str) -> Option<&'static str> {
     let base = parts(model).0;
-    models().iter().find(|(id, _)| *id == base).map(|(_, l)| *l)
+    models().iter().find(|(id, _)| *id == base).map(|(_, l)| *l).or_else(|| crate::models::once("gemini", base))
 }
 pub fn card(model: &str) -> Option<Value> {
     let label = label_of(model)?;
     let (base, own) = parts(model);
     let l = levels(base);
-    let first = own.or(Some(DEFAULT_LEVEL)).filter(|x| l.contains(x)).unwrap_or(l[l.len() - 1]);
+    let first = own.or(Some(DEFAULT_LEVEL)).filter(|x| l.contains(x)).or(l.last().copied()).unwrap_or(DEFAULT_LEVEL);
+    // (Google serves models of other makers too: they hold what they hold there)
+    let holds = if base.starts_with("claude-") { crate::claude::window(base) } else { 1_000_000 };
     Some(json!({"id": card_id(base), "provider": "gemini", "label": label, "valid": true,
-        "api": {"modelId": base, "contextWindow": 1000000, "reasoning": true, "thinkingLevels": l, "effortDefault": first}}))
+        "api": {"modelId": base, "contextWindow": holds, "reasoning": true, "thinkingLevels": l, "effortDefault": first}}))
 }
 
 /// what a Gemini child gets from Vabrik besides its card (a roster role: its permission, rules, the owner's folder)

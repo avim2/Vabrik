@@ -49,7 +49,7 @@ function loadOrCreate() {
       let o; try { o = JSON.parse(ln); } catch { continue; }
       if (o.type === "session") { sid = o.id; claudeSession = o.claudeSession; }
       else if (o.type === "message" && o.message) messages.push(o.message);
-      else if (o.type === "turn_usage" && o.model === conf.model && o.window > 0) real = o.window;
+      else if ((o.type === "turn_usage" || o.type === "od_usage") && o.model === conf.model && o.window > 0) real = o.window;
       else if (o.type === "claude_started") { started = true; claudeSession = o.claudeSession || claudeSession; }
     }
   }
@@ -155,7 +155,9 @@ function mcpConfig(port) {
   const dir = path.join(STATE, "claude-run");
   mkdirSync(dir, { recursive: true });
   mcpFile = path.join(dir, "mcp-" + sid + ".json");
-  writeFileSync(mcpFile, JSON.stringify({ mcpServers: { vabrik: { type: "http", url: "http://127.0.0.1:" + port + "/mcp", headers: { Authorization: "Bearer " + TOKEN } } } }));
+  // (timeout: a team member may work for an hour, and a card may wait for the owner overnight. Without it Claude's program gives up on a
+  // tool that says nothing for five minutes, tells its model that it failed, and the work goes on unseen)
+  writeFileSync(mcpFile, JSON.stringify({ mcpServers: { vabrik: { type: "http", timeout: 86400000, url: "http://127.0.0.1:" + port + "/mcp", headers: { Authorization: "Bearer " + TOKEN } } } }));
   return mcpFile;
 }
 
@@ -526,7 +528,7 @@ function turnUsage(e) {
   const r = { type: "od_usage", provider: "claude", model: conf.model, usage: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
     costUsd: typeof e.total_cost_usd === "number" ? e.total_cost_usd : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0, ...(real ? { window: real } : {}) };
   out(r);
-  try { appendFileSync(file, JSON.stringify({ type: "turn_usage", timestamp: new Date().toISOString(), ...r }) + "\n"); } catch {}
+  try { appendFileSync(file, JSON.stringify({ ...r, type: "turn_usage", timestamp: new Date().toISOString() }) + "\n"); } catch {}
 }
 function onEvent(st, e, p) {
   switch (e.type) {

@@ -104,6 +104,12 @@ pub fn no_auto(cfg: &Config, dir: &Path) -> Option<&'static str> {
 fn ours(cfg: &Config, p: &Path) -> bool {
     crate::own::data(cfg).any(|d| kept(p, d))
 }
+/// The copies in which a project's own team works lie in Vabrik's folder too: for a chat of that project they are the project itself.
+/// The real place counts, so that a link in one of them leads to nothing else
+fn its_copies(cfg: &Config, pid: &str, f: &Path) -> bool {
+    let top = cfg.state_dir.join("worktrees").join(pid);
+    !pid.is_empty() && !cfg.state_dir.as_os_str().is_empty() && within(f, &top) && within(&real_near(f), &real_near(&top))
+}
 /// In a project Git's own commands are the owner's buttons, and the adapters turn them away. They ask here first: in a chat on Auto+, and for
 /// the team it sends out, they go like any other command (the owner, 28 Dec 2026)
 pub fn git_too(cfg: &Config, projects: &Projects, kind: &LiveKind, free: Freedom) -> bool {
@@ -117,8 +123,10 @@ const LOOKS: [&str; 38] = [
 /// what a card would change of Vabrik itself (own.rs), whatever the mode: by the file it names, or by the places its command names
 pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value) -> Option<&'static str> {
     // (a role's own copy of the project is kept in Vabrik's folder)
-    let copy = approval_ctx(projects, kind, None).and_then(|x| x.worktree).or_else(|| (*kind == LiveKind::Plain).then(|| crate::place::copy_top(cfg, Path::new(cwd))).flatten());
-    let of = |f: &Path| if copy.as_ref().is_some_and(|w| within(f, w)) { None } else { crate::own::of(cfg, f) };
+    let ctx = approval_ctx(projects, kind, None);
+    let pid = ctx.as_ref().map(|x| x.pid.clone()).unwrap_or_default();
+    let copy = ctx.and_then(|x| x.worktree).or_else(|| (*kind == LiveKind::Plain).then(|| crate::place::copy_top(cfg, Path::new(cwd))).flatten());
+    let of = |f: &Path| if copy.as_ref().is_some_and(|w| within(f, w)) || its_copies(cfg, &pid, f) { None } else { crate::own::of(cfg, f) };
     if let Some(f) = crate::rules::card_path(p) {
         return if matches!(str_of(p, "tool"), "write" | "edit") { of(&f) } else { None };
     }
@@ -170,7 +178,7 @@ pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str,
 /// what every step asks about, Auto+ too: Vabrik's own files, where all of the owner's choices are written, and the folders that stay
 /// on this PC, with whatever holds one
 fn guarded(cfg: &Config, ctx: &ApprovalCtx, f: &Path) -> Option<&'static str> {
-    if ctx.worktree.as_ref().is_some_and(|w| within(f, w)) {
+    if ctx.worktree.as_ref().is_some_and(|w| within(f, w)) || its_copies(cfg, &ctx.pid, f) {
         return None;
     }
     if ours(cfg, f) {
@@ -1434,6 +1442,55 @@ mod tests {
         assert_eq!([holds(&g, &kept, false, Freedom::Plus), holds(&g, &work, true, Freedom::Plus), holds(&g, Path::new(top), false, Freedom::Auto), holds(&g, &work, false, Freedom::Manual)], [Freedom::Edits, Freedom::Auto, Freedom::Edits, Freedom::Manual]);
         assert!(run(&kept, "git push").is_err());
         assert!(goes(&g, &p, &LiveKind::Research, "", &json!({"tool": "bash", "input": {"command": "ls"}}), Freedom::Plus).is_err());
+    }
+
+    /// the copies a project's team works in lie in Vabrik's folder: its architect may look into them and tidy them up, and into nothing
+    /// else there: not another project's, not through a link, not the folder that holds them all
+    #[test]
+    fn the_copies_of_its_team_are_the_project() {
+        let d = dir("copies");
+        let (l, work) = (d.join("llm"), d.join("work"));
+        let g = Config { llm_root: l.clone(), root: l.join("app"), state_dir: l.join("app").join("state"), sessions_dir: l.join("app").join("sessions"), agent_dir: l.join("pi").join("agent"), ..Config::default() };
+        let all = g.state_dir.join("worktrees");
+        for f in [&g.sessions_dir, &g.agent_dir, &work, &all.join("p1").join("sub-a"), &all.join("p2").join("sub-b")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let mut p = Projects::default();
+        for id in ["p1", "p2"] {
+            p.recs.insert(id.into(), json!({"id": id, "folder": work.to_string_lossy(), "subs": []}));
+        }
+        let kind = LiveKind::Orch { pid: "p1".into() };
+        let (w, s) = (work.to_string_lossy().to_string(), g.state_dir.to_string_lossy().replace('\\', "/"));
+        let run = |c: &str, f: Freedom| goes(&g, &p, &kind, &w, &json!({"tool": "bash", "input": {"command": c.replace("S/", &format!("{}/", s))}, "cwd": w, "warn": []}), f);
+        for c in ["cd S/worktrees/p1/sub-a && ls -la . && grep -c error x.log", "W=S/worktrees/p1; ls $W; git -C S/worktrees/p1/sub-a diff --stat", "cp S/worktrees/p1/sub-a/a.txt b.txt", "rm -rf S/worktrees/p1/sub-a/build"] {
+            assert_eq!(run(c, Freedom::Plus), Ok("Auto+"), "{}", c);
+        }
+        for c in ["ls S/worktrees/p2/sub-b", "cat S/worktrees/p1/sub-a/../../../approval.json", "rm -rf S/worktrees", "rm -rf S/worktrees/p2", "cat S/approval.json", "ls S/worktrees"] {
+            assert!(matches!(run(c, Freedom::Plus), Err(Some(_))), "{}", c);
+        }
+        // below Auto+ they are outside the project's folder, like any other place. (Not in the folder for temporary files, where this test
+        // lives and where Auto may delete)
+        let far = PathBuf::from(if cfg!(windows) { "C:\\vabrik-none" } else { "/vabrik-none" });
+        let h = Config { llm_root: far.clone(), root: far.join("app"), state_dir: far.join("app").join("state"), sessions_dir: far.join("app").join("sessions"), agent_dir: far.join("pi"), ..Config::default() };
+        let there = far.join("app").join("state").join("worktrees").join("p1").join("sub-a").to_string_lossy().replace('\\', "/");
+        let at = |c: String, f: Freedom| goes(&h, &p, &kind, &w, &json!({"tool": "bash", "input": {"command": c}, "cwd": w, "warn": []}), f);
+        assert_eq!(at(format!("rm -rf {}/build", there), Freedom::Plus), Ok("Auto+"));
+        for f in [Freedom::Manual, Freedom::Edits, Freedom::Auto] {
+            assert!(at(format!("rm -rf {}/build", there), f).is_err() && at(format!("echo x > {}/a.txt", there), f).is_err(), "{:?}", f);
+        }
+        let edit = |f: PathBuf| goes(&g, &p, &kind, &w, &json!({"tool": "edit", "input": {"path": f.to_string_lossy()}, "cwd": w, "warn": []}), Freedom::Plus);
+        assert!(edit(all.join("p1").join("sub-a").join("a.txt")).is_ok() && edit(all.join("p2").join("sub-b").join("a.txt")).is_err() && edit(g.state_dir.join("approval.json")).is_err());
+        // a link in a copy that leads out of it
+        let link = all.join("p1").join("sub-a").join("out");
+        #[cfg(windows)]
+        let made = crate::util::hidden(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&g.state_dir)).output().is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&g.state_dir, &link).is_ok();
+        if made {
+            assert!(edit(link.join("approval.json")).is_err());
+        }
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// what changes Vabrik itself is the owner's in every mode, and looking at it is not that

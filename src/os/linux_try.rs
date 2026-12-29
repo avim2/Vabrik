@@ -82,6 +82,17 @@ pub struct Console {
 }
 impl Console {
     pub fn start(exe: &Path, args: &[&str], dir: &Path, env: &[(String, String)], w: usize, h: usize) -> Option<Console> {
+        let mut c = Command::new(exe);
+        c.args(args).current_dir(dir).env("TERM", "xterm-256color").envs(env.iter().cloned());
+        Self::with(c, w, h)
+    }
+    /// the same with these surroundings and no others
+    pub fn only(exe: &Path, args: &[&str], dir: &Path, vars: Vec<(String, String)>, w: usize, h: usize) -> Option<Console> {
+        let mut c = Command::new(exe);
+        c.args(args).current_dir(dir).env_clear().env("TERM", "xterm-256color").envs(vars);
+        Self::with(c, w, h)
+    }
+    fn with(mut c: Command, w: usize, h: usize) -> Option<Console> {
         let size = libc::winsize { ws_row: h as u16, ws_col: w as u16, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: the kernel's own calls for such a terminal; each end becomes one File, which closes it
         let (or, theirs) = unsafe {
@@ -101,8 +112,6 @@ impl Console {
             }
             (m, File::from_raw_fd(s))
         };
-        let mut c = Command::new(exe);
-        c.args(args).current_dir(dir).env("TERM", "xterm-256color").envs(env.iter().cloned());
         c.stdin(Stdio::from(theirs.try_clone().ok()?)).stdout(Stdio::from(theirs.try_clone().ok()?)).stderr(Stdio::from(theirs));
         // SAFETY: two system calls: a session of its own, and this terminal as its own
         unsafe {

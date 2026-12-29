@@ -107,6 +107,7 @@ impl Shared {
     pub(crate) fn subagents_run(self: &Arc<Self>, sid: &str, p: &Value) -> Value {
         let err = |t: String| json!({"text": t, "isError": true, "taskIds": []});
         let tasks = match briefs(p) { Ok(t) => t, Err(e) => return err(e) };
+        let stops = self.stops_of(sid);
         let chat = self.lock().index["chats"][sid].clone();
         let Some(set) = chosen(&chat).cloned() else { return err("The owner has switched subagents off for this chat. Do it yourself.".into()) };
         let Some(row) = self.chat_row(sid) else { return err("The chat is gone.".into()) };
@@ -138,7 +139,7 @@ impl Shared {
             .iter()
             .map(|t| {
                 let spec = SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
-                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone(), fresh: true, passed: vec![] };
+                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, folder: folder.clone(), fresh: true, stops, passed: vec![] };
                 let me = self.clone();
                 std::thread::spawn(move || me.run_sub(spec))
             })

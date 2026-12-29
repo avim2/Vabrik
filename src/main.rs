@@ -40,6 +40,7 @@ mod maxmode;
 #[path = "linux/maxmode.rs"]
 mod maxmode;
 mod mode;
+mod models;
 mod move_pc;
 mod mqueue;
 mod nocode;
@@ -92,6 +93,7 @@ mod phonevoice;
 mod projects;
 mod question;
 mod queue;
+mod cloud;
 mod pullfix;
 mod pulls;
 mod pushlook;
@@ -102,6 +104,8 @@ mod seen;
 mod spectrum;
 mod store;
 mod subagents;
+mod web;
+mod swarm;
 mod ask;
 mod boxpc;
 #[allow(dead_code)]

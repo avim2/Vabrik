@@ -228,6 +228,11 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Weaves, "page", "All weaves", "New: the reports, charts and small tools of every project and chat are in one list. It is under More, or write /weaves."),
 ]), ("2026-12-29 c", &[
     look(Go::Screen, "page", "Use this PC", "New: models can work in the programs on this PC, such as Word or your mail. Switch it on here. Esc twice stops it."),
+]), ("2026-12-30", &[
+    look(Go::Fly(Fly::Model), "maker:*|fly", "Every model", "New: your favorites stand on top. The arrow beside Claude, Gemini or Codex opens every model it serves."),
+    look(Go::Screen, "pcuse:web", "Websites", "New: models can also use websites, in a browser window that knows nothing of your own. Switch it on here."),
+    look(Go::Proj(Tab::Git), "cloud:card|page", "In the cloud", "New: for a project on GitHub, Claude can do tasks on its maker's computers. It is off until you switch it on here."),
+    look(Go::Proj(Tab::Team), "orch", "Big rounds", "New: ask the architect for many at once. A card first shows how much of your week is used, and where it stops."),
 ])];
 
 /// a card holds two short sentences, not more

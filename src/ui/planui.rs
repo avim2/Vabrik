@@ -1,4 +1,4 @@
-// How full the owner's subscriptions are (plans.rs): at the right of each maker's heading in the model menu, and with a line for every
+// How full the owner's subscriptions are (plans.rs): at the right of each maker's row in the model menu, and with a line for every
 // limit under its row on the setup page. Looking at either asks again when the last look is a minute old.
 use super::pickui::PickOp;
 use super::{theme::*, uitest::probe, App, Op};
@@ -38,16 +38,11 @@ impl App {
     fn plan_of(&self, maker: &str) -> Option<&Value> {
         self.pick.plans["list"].as_array()?.iter().find(|p| p["maker"] == json!(maker))
     }
-    /// at the right end of a maker's heading: its fullest limit
-    pub(super) fn plan_note(&self, ui: &mut egui::Ui, maker: &str) {
-        let Some(p) = self.plan_of(maker) else { return };
-        let Some(m) = rows(p).iter().map(used).max_by(f64::total_cmp) else { return };
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(PAD);
-            let r = ui.label(RichText::new(format!("{} used", percent(m))).font(din(12.5)).color(if m >= 90.0 { BAD() } else { MUTED() }));
-            probe(&format!("plan:{}", maker), &r);
-            r.on_hover_text(tip(p));
-        });
+    /// at the right end of a maker's row: its fullest limit, whether that is close, and every limit in words
+    pub(super) fn plan_note(&self, maker: &str) -> Option<(String, bool, String)> {
+        let p = self.plan_of(maker)?;
+        let m = rows(p).iter().map(used).max_by(f64::total_cmp)?;
+        Some((format!("{} used", percent(m)), m >= 90.0, tip(p)))
     }
     /// beside the chosen model, under the message box: how much of its plan is used. (The owner's friend, 28 Dec 2026, about the
     /// percentage in the menu: "i cant find it".) It stands there all the time, so the makers are asked every ten minutes at most,

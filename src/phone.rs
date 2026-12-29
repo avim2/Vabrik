@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// what the phone may ask for (anything else is refused and logged)
-pub const PHONE_OPS: [&str; 54] = [
+pub const PHONE_OPS: [&str; 55] = [
     "hello", "ping", "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "send", "new_session", "stop", "board", "timeline", "log", "upload", "files",
     // queue.rs
     "queue",
@@ -57,7 +57,7 @@ pub const PHONE_OPS: [&str; 54] = [
     // notices.rs
     "push_token", "told",
     // phonechats.rs
-    "catalog", "chat_new", "chat_set", "pages", "page", "pic",
+    "catalog", "favorite", "chat_new", "chat_set", "pages", "page", "pic",
     // made.rs
     "file",
     // phonevoice.rs
@@ -708,7 +708,22 @@ impl Shared {
                 let can = if picked.is_object() { self.attach_can_model(picked) } else { self.attach_can(Some(if sid.is_empty() { &pid } else { &sid })) };
                 Ok(self.up_list(who, &can, &req["ids"]))
             }
-            "catalog" => Ok(self.chat_catalogue()),
+            "catalog" => {
+                let mut v = self.chat_catalogue();
+                // (an app from before the full lists has no arrow to put them behind: it gets the favorites, and the last one used)
+                if req["all"] != json!(true) {
+                    let last = v["last"].clone();
+                    if let Some(l) = v["list"].as_array_mut() {
+                        l.retain(|m| m["fav"] != json!(false) || (m["provider"] == last["provider"] && m["id"] == last["id"]));
+                    }
+                }
+                Ok(v)
+            }
+            "favorite" => {
+                let r = self.favorite(str_of(req, "provider"), str_of(req, "id"), req["on"] == json!(true));
+                self.phone_log(fp, op, r.is_ok(), format!("{}/{}: {}", str_of(req, "provider"), str_of(req, "id"), if req["on"] == json!(true) { "a favorite" } else { "no favorite" }));
+                r
+            }
             "chat_new" => {
                 if !pid.is_empty() && !self.phone_pid_visible(&pid) {
                     self.phone_log(fp, op, false, "refused a chat in a project hidden on other devices".into());
@@ -912,7 +927,7 @@ impl Shared {
             let escs = needs["escalations"].as_array().map(|a| a.iter().filter(|e| e["pid"] == json!(id)).count()).unwrap_or(0);
             let board = p["board"].as_array().cloned().unwrap_or_default();
             let open = board.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused")).count();
-            list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(),
+            list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(), "away": p["away"],
                 "working": mine.iter().any(|s| matches!(str_of(s, "status"), "working" | "queued" | "waiting")), "cards": cards, "escalations": escs,
                 "pages": p["pages"].as_array().map(|a| a.len()).unwrap_or(0), "newPages": p["pages"].as_array().map(|a| a.iter().filter(|x| x["seen"] != json!(true)).count()).unwrap_or(0),
                 "work": if p["forcedLocal"] == json!(true) { 0 } else { crate::phonework::waiting_work(&p) }, "model": self.name_of(&p["architect"], &p["architect"]["label"]),

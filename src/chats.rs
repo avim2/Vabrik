@@ -112,7 +112,8 @@ pub fn file_msgs(p: &Path) -> Vec<Value> {
 }
 /// what each whole turn took, as an adapter wrote it down
 pub fn turn_usages(p: &Path) -> Vec<Value> {
-    lines(p).into_iter().filter(|o| o["type"] == json!("turn_usage") && o["usage"].is_object()).collect()
+    // (until 0.1.10 the adapters wrote them under the name of the event)
+    lines(p).into_iter().filter(|o| ["turn_usage", "od_usage"].contains(&str_of(o, "type")) && o["usage"].is_object()).collect()
 }
 /// the end of a chat: its last words on one line, and which model spoke last ("provider/model")
 pub fn last_said(p: &Path, size: u64) -> (String, String) {
@@ -455,6 +456,11 @@ impl Shared {
             let mut r = json!({"provider": p, "id": id, "label": label, "group": group, "levels": m["levels"], "def": m["effortDefault"], "ready": ready, "note": note, "now": now});
             if !say.is_empty() {
                 r["say"] = json!(say);
+            }
+            for k in ["fav", "nth", "new"] {
+                if !m[k].is_null() {
+                    r[k] = m[k].clone();
+                }
             }
             if !beside.is_null() {
                 r["beside"] = beside;

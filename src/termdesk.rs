@@ -39,9 +39,9 @@ impl Drop for AtHome {
 }
 
 /// of a phone's requests, those a terminal has a use for. (No file goes up or down: it names its own. No voice, no pushes.)
-const OPS: [&str; 39] = [
+const OPS: [&str; 40] = [
     "names", "run", "suggest",
-    "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "stop", "board", "timeline", "queue", "commands", "command", "catalog", "chat_set", "pages", "page", "team", "team_set", "work",
+    "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "stop", "board", "timeline", "queue", "commands", "command", "catalog", "favorite", "chat_set", "pages", "page", "team", "team_set", "work",
     "work_diff", "work_do", "board_add", "board_note", "plan_new", "plan", "plan_do", "set_page", "set_do", "search", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "project_new", "research_ask",
 ];
 /// this many events may wait for a terminal that does not read them

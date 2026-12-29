@@ -111,6 +111,13 @@ pub(super) fn words(ctx: &egui::Context) -> Vec<String> {
     ctx.graphics(|g| ids.into_iter().filter_map(|id| Some((id, g.get(id)?))).for_each(|(id, l)| l.all_entries().for_each(|c| texts(&c.shape, c.clip_rect, id, &mut seen, &mut grounds))));
     seen.into_iter().filter(|s| s.ink.intersects(s.clip)).map(|s| s.text).collect()
 }
+/// does this text stand in the same row as that place, left of it?
+pub(super) fn beside(ctx: &egui::Context, text: &str, r: Rect) -> bool {
+    let ids: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let (mut seen, mut grounds) = (vec![], vec![]);
+    ctx.graphics(|g| ids.into_iter().filter_map(|id| Some((id, g.get(id)?))).for_each(|(id, l)| l.all_entries().for_each(|c| texts(&c.shape, c.clip_rect, id, &mut seen, &mut grounds))));
+    seen.iter().any(|s| s.text == text && s.ink.right() < r.left() && r.y_range().expand(4.0).contains(s.ink.center().y))
+}
 /// what is wrong with the picture that was just painted
 pub(super) fn faults(ctx: &egui::Context) -> Vec<String> {
     let ids: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());

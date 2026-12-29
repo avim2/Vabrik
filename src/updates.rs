@@ -60,6 +60,17 @@ pub fn extra(provider: &str) -> Vec<(&'static str, &'static str)> {
     EXTRA.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|x| x.0 == provider && !built_in(provider, x.1)).map(|x| (x.1, x.2)).collect()
 }
 
+/// what Vabrik came with and what the owner added: they are favorites until the owner takes them away (models.rs)
+pub fn chosen(provider: &str) -> Vec<(&'static str, &'static str)> {
+    let own: &[(&'static str, &'static str)] = match provider {
+        "claude" => &crate::claude::MODELS,
+        "gemini" => &crate::gemini::MODELS,
+        "codex" => &crate::codex::MODELS,
+        _ => &[],
+    };
+    own.iter().copied().chain(extra(provider)).collect()
+}
+
 fn dir(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("updates")
 }
@@ -79,7 +90,7 @@ pub(crate) fn python(cfg: &Config) -> PathBuf {
     if own.is_file() { own } else if cfg!(unix) { "python3".into() } else { "python".into() }
 }
 /// a model id a CLI may be started with: letters, digits, dots and dashes
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     id.len() < 80 && !id.starts_with('-') && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
@@ -300,6 +311,11 @@ impl Shared {
         let me = self.clone();
         // (a setup also goes on by itself, so what the job was started for does not tell)
         let before = setup_done(&setup_run(&self.cfg));
+        // (one thing by name: only its maker is asked)
+        let what_for = match args {
+            ["install", k] => Some(k.to_string()),
+            _ => None,
+        };
         let out = ch.stdout.take();
         std::thread::spawn(move || {
             let (mut did, mut err) = (false, None);
@@ -335,6 +351,13 @@ impl Shared {
                 }
             }
             if !me.quitting.load(Ordering::SeqCst) {
+                // a maker's program may be there now, or gone: who can answer is asked again, and what it serves
+                if did && !me.cfg.test_mode {
+                    for who in ["claude", "codex", "gemini", "devin"].into_iter().filter(|w| what_for.as_deref().is_none_or(|k| k == *w)) {
+                        me.maker_check(who);
+                    }
+                    me.models_due();
+                }
                 // an update may have changed the model cards
                 let now = setup_done(&setup_run(&me.cfg));
                 if now.is_some() && now != before {
@@ -484,6 +507,8 @@ impl Shared {
     /// the keeper (the app calls this once; tests call updates_tick themselves)
     pub fn updates_start(self: &Arc<Self>) {
         self.updates_load_models();
+        crate::models::load(&self.cfg);
+        self.models_due();
         if self.cfg.test_mode || HOLD.load(Ordering::Relaxed) {
             return;
         }
@@ -530,7 +555,8 @@ impl Shared {
         }
     }
     fn updates_write_known(&self) {
-        let l: Vec<Value> = crate::claude::models().iter().chain(crate::gemini::models().iter()).chain(crate::codex::models().iter()).map(|m| json!({"id": m.0})).collect();
+        // (only those: a new one is still offered there, also when it stands on its maker's list already)
+        let l: Vec<Value> = ["claude", "gemini", "codex"].into_iter().flat_map(chosen).map(|m| json!({"id": m.0})).collect();
         let _ = write_json(&dir(&self.cfg).join("known.json"), &json!(l));
         // (a new Codex is tried with exactly what Vabrik starts it with)
         let _ = write_json(&dir(&self.cfg).join("codex.json"), &json!({"args": crate::codex::codex_args(), "off": crate::codex::must_be_off()}));

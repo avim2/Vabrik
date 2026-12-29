@@ -35,6 +35,8 @@ pub struct PickUi {
     pub place: Option<String>,
     /// the same as the owner left it: a project's own New chat changes `place` for one chat only
     pub(super) kept: Option<String>,
+    /// the next chat runs in the cloud, on that project's repository (cloud.rs); never kept over a restart
+    pub(super) away: bool,
     /// the next message is planned first (chain mode) instead of answered
     pub plan: bool,
     /// a line at the head of a panel: why it opened by itself
@@ -51,6 +53,8 @@ pub struct PickUi {
     pub next: Next,
     /// the panel of the models is there for the chat's subagents (subagents.rs)
     pub helpers: bool,
+    /// a maker's whole list stands open in the panel (models.rs, group)
+    pub maker: Option<String>,
     /// the ways to answer are listed in the + panel
     pub styles: bool,
     /// chats.rs, chat_view: what each open chat is set to
@@ -58,6 +62,8 @@ pub struct PickUi {
     /// the owner took a waiting message back: its words go into the box
     pub took: Option<String>,
 }
+/// only Claude's maker can be asked for this today (cloud.rs)
+const CLOUD_WHO: &str = "Claude does the work in the cloud. Choose one of its models, or let the chat run on this PC.";
 /// the model and the rest for a chat that has no message yet; None = what it would have anyway
 #[derive(Clone, Default)]
 pub struct Next {
@@ -184,6 +190,27 @@ impl Default for Row<'_> {
         Row { icon: None, name: "", under: "", note: "", note_col: MUTED(), on: false, enabled: true }
     }
 }
+/// where a model's line stands: under its own heading, among the favorites, or in its maker's whole list
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Head,
+    Fav,
+    All,
+}
+/// its maker has a list of its own behind an arrow; what stands in this PC's or another PC's list does not
+fn company(m: &Value) -> bool {
+    crate::projects::is_cloud_provider(str_of(m, "provider"))
+}
+/// the group of a line of the menu: here it goes by its heading ("Claude", or a paid service's own name)
+fn maker_of(m: &Value) -> String {
+    format!("{}:{}", str_of(m, "provider"), str_of(m, "group"))
+}
+/// a maker's row that leads to its whole list
+fn maker_row(ui: &mut Ui, name: &str, note: &str, col: Color32) -> egui::Response {
+    let r = row(ui, Row { name, note, note_col: col, ..Default::default() }, 22.0);
+    ui.painter().text(pos2(r.rect.right() - 18.0, r.rect.center().y), Align2::CENTER_CENTER, ic::RIGHT, icons(11.0), MUTED());
+    r
+}
 /// `keep`: room at the right end that the row leaves free for a button of its own
 pub fn row(ui: &mut Ui, r: Row, keep: f32) -> egui::Response {
     let h = if r.under.is_empty() { 36.0 } else { 48.0 };
@@ -269,6 +296,10 @@ impl App {
     /// the project the next message goes to: the open one, or the one a new chat starts in
     pub(super) fn aim(&self) -> Option<String> {
         self.cur_proj().or_else(|| self.pick.place.clone().filter(|p| self.new_chat() && self.proj(p).is_some()))
+    }
+    /// the project whose repository the next chat works on in the cloud
+    pub(super) fn cloud_aim(&self) -> Option<String> {
+        self.pick.place.clone().filter(|p| self.pick.away && self.cur.is_none() && self.proj(p).is_some_and(|p| p["away"].is_string()))
     }
     /// nothing is open that a message would go to: it starts a chat
     pub(super) fn new_chat(&self) -> bool {
@@ -398,6 +429,8 @@ impl App {
     }
     /// a new chat starts where the owner left the word above the box
     pub(super) fn place_back(&mut self) {
+        // (the cloud is chosen for one chat at a time)
+        self.pick.away = false;
         self.pick.place = self.pick.kept.clone().filter(|p| self.proj(p).is_some());
     }
     /// a local model is loaded, or on its way
@@ -532,6 +565,9 @@ impl App {
             self.pick_again("Choose a model first. Your message stays in the box.".into());
             return false;
         }
+        if let Some(pid) = self.cloud_aim() {
+            return self.send_cloud(&pid, &ch);
+        }
         let pid = self.aim();
         let n = self.next().cloned().unwrap_or_default();
         // (a project's chat that was given no model of its own follows its architect)
@@ -558,6 +594,34 @@ impl App {
             let view = be.chat_view(&id).unwrap_or_default();
             Ok(json!({"id": id, "view": view}))
         });
+        true
+    }
+    /// the message as a task for the cloud: it stands on the project's page, where its answers come in
+    fn send_cloud(&mut self, pid: &str, ch: &Chosen) -> bool {
+        if ch.provider != "claude" {
+            self.pick_again(CLOUD_WHO.into());
+            return false;
+        }
+        // (what holds for a chat here and not there is said, not dropped in silence)
+        let n = self.next().cloned().unwrap_or_default();
+        let not = if !self.att.chips.is_empty() {
+            Some("Files cannot go along to the cloud yet. Take them off, or let the chat run on this PC.")
+        } else if n.off {
+            Some("A chat that is not remembered cannot run in the cloud: claude.ai keeps it. Take that off, or let the chat run on this PC.")
+        } else if n.helper.is_some() {
+            Some("Subagents of your choice do not work in the cloud. Take them off, or let the chat run on this PC.")
+        } else if !n.style.is_empty() {
+            Some("A writing style does not go along to the cloud yet. Take it off, or let the chat run on this PC.")
+        } else {
+            None
+        };
+        if let Some(t) = not {
+            self.toast = Some((t.into(), self.now() + 6.0));
+            return false;
+        }
+        let (task, model) = (std::mem::take(&mut self.msg).trim().to_string(), ch.id.clone());
+        self.cloud_send(pid, task, model);
+        self.cloud_show(pid);
         true
     }
     /// the local model `id` instead of the one that runs
@@ -601,6 +665,7 @@ impl App {
         self.pick.place = pid.clone();
         self.pick.kept = pid;
         self.pick.next = Next::default();
+        self.pick.away = false;
         self.pick.open = None;
         self.focus_msg = true;
         self.place_keep();
@@ -608,6 +673,9 @@ impl App {
     }
     /// the quiet word above the box: its icon and what it says
     fn place_word(&self) -> (char, String) {
+        if let Some(p) = self.cloud_aim().and_then(|p| self.proj(&p).cloned()) {
+            return (ic::CLOUD, format!("{}, in the cloud", str_of(&p, "name")));
+        }
         if let Some(p) = self.pick.place.as_deref().and_then(|p| self.proj(p)) {
             return (ic::FOLDER, str_of(p, "name").to_string());
         }
@@ -793,6 +861,10 @@ impl App {
         let shut = flyout(ctx, id, open, anchor, 392.0, |ui| {
             let top = ui.min_rect().top();
             let room = ui.max_rect().height();
+            if let Some(m) = self.pick.maker.clone() {
+                egui::ScrollArea::vertical().id_salt(("maker", &m)).max_height(room).auto_shrink([false, true]).show(ui, |ui| self.maker_rows(ui, ch, &m, first));
+                return;
+            }
             if self.pick.helpers {
                 egui::ScrollArea::vertical().id_salt("helpers").max_height(room).auto_shrink([false, true]).show(ui, |ui| self.helper_rows(ui));
                 return;
@@ -819,6 +891,7 @@ impl App {
         }
         if !open {
             self.pick.helpers = false;
+            self.pick.maker = None;
         }
     }
     /// who the chat's model hands pieces of work to: nobody, or any model that can answer here
@@ -842,20 +915,66 @@ impl App {
             put = Some(None);
         }
         let all: Vec<Value> = self.pick.cat["list"].as_array().into_iter().flatten().filter(|m| m["ready"] == json!(true) && m["draws"] != json!(true) && m["provider"] != json!("node")).cloned().collect();
-        for (name, models) in &groups(&all) {
-            label(ui, name);
-            for m in models {
-                let (p, id) = (str_of(m, "provider"), str_of(m, "id"));
-                let r = row(ui, Row { name: str_of(m, "label"), on: now.as_ref().is_some_and(|n| n.0 == p && n.1 == id), ..Default::default() }, 0.0);
-                probe(&format!("helper:{}/{}", p, id), &r);
-                if r.clicked() {
-                    put = Some(Some(json!({"provider": p, "id": id})));
-                }
+        let has = |m: &Value| now.as_ref().is_some_and(|n| n.0 == str_of(m, "provider") && n.1 == str_of(m, "id"));
+        let mut line = |ui: &mut Ui, m: &Value, note: &str| {
+            let (p, id) = (str_of(m, "provider"), str_of(m, "id"));
+            let r = row(ui, Row { name: str_of(m, "label"), note, on: has(m), ..Default::default() }, 0.0);
+            probe(&format!("helper:{}/{}", p, id), &r);
+            if r.clicked() {
+                put = Some(Some(json!({"provider": p, "id": id})));
             }
+        };
+        let fav: Vec<&Value> = all.iter().filter(|m| company(m) && (m["fav"] != json!(false) || has(m))).collect();
+        if !fav.is_empty() {
+            label(ui, "Favorites");
+            fav.iter().for_each(|m| line(ui, m, str_of(m, "group")));
+        }
+        for (name, models) in &groups(&all) {
+            if company(&models[0]) {
+                ui.add_space(TIGHT);
+                let r = maker_row(ui, name, "", MUTED());
+                let k = maker_of(&models[0]);
+                probe(&format!("maker:{}", k), &r);
+                if r.on_hover_text(format!("Every {} model, newest first", name)).clicked() {
+                    self.pick.maker = Some(k);
+                }
+                continue;
+            }
+            label(ui, name);
+            models.iter().for_each(|m| line(ui, m, ""));
         }
         if let Some(m) = put {
             self.set_helper(m);
             self.pick.helpers = false;
+        }
+    }
+    /// every model of one maker, newest first; the star beside each makes it a favorite. It stands in the panel of the models and in
+    /// that of the subagents
+    fn maker_rows(&mut self, ui: &mut Ui, ch: &Chosen, key: &str, first: bool) {
+        let team = self.aim().is_some() || self.cur_row().is_some_and(|r| r["projectName"].is_string());
+        let mut l: Vec<Value> = self.pick.cat["list"].as_array().into_iter().flatten().filter(|m| maker_of(m) == key && (!team || m["draws"] != json!(true))).cloned().collect();
+        let Some(name) = l.first().map(|m| str_of(m, "group").to_string()) else {
+            self.pick.maker = None;
+            return;
+        };
+        l.sort_by_key(|m| m["nth"].as_u64().unwrap_or(0));
+        let r = row(ui, Row { icon: Some(ic::LEFT), name: &name, ..Default::default() }, 0.0);
+        probe("maker:back", &r);
+        if r.on_hover_text("Back").clicked() {
+            self.pick.maker = None;
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            let t = if crate::plans::MAKERS.contains(&str_of(&l[0], "provider")) {
+                format!("Every model {} offers you, newest first. The star makes one a favorite: it stands at the top of the menu.", name)
+            } else {
+                "The star makes a model a favorite: it stands at the top of the menu.".to_string()
+            };
+            ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(MUTED())).wrap());
+        });
+        ui.add_space(TIGHT);
+        for m in &l {
+            self.model_line(ui, m, ch, first, At::All);
         }
     }
     fn why_line(&self, ui: &mut Ui) {
@@ -907,6 +1026,14 @@ impl App {
         if list.is_empty() {
             muted(ui, if self.pick.cat.is_object() { "No models yet. Set up this PC to get one." } else { "Loading..." }, 12.5);
         }
+        // the ones the person uses, of every maker that can answer now, and the one that is chosen
+        let fav: Vec<&Value> = all.iter().filter(|m| company(m) && m["ready"] == json!(true) && (m["fav"] != json!(false) || (ch.provider == str_of(m, "provider") && ch.id == str_of(m, "id")))).collect();
+        if !fav.is_empty() {
+            label(ui, "Favorites");
+            for m in fav {
+                self.model_line(ui, m, ch, first, At::Fav);
+            }
+        }
         for (name, models) in &list {
             let prov = str_of(&models[0], "provider");
             // none of them can answer: one line that says why and leads to where it is put right
@@ -939,11 +1066,24 @@ impl App {
                 continue;
             }
             ui.add_space(TIGHT);
-            ui.horizontal(|ui| {
-                ui.add_space(PAD);
-                ui.label(RichText::new(name).font(din(12.5)).color(MUTED()));
-                self.plan_note(ui, prov);
-            });
+            // everything else of a maker is behind its arrow
+            if company(&models[0]) {
+                let plan = self.plan_note(prov);
+                let new = models.iter().filter(|m| m["new"] == json!(true)).count();
+                let note = [(new > 0).then(|| format!("{} new", new)), plan.as_ref().map(|p| p.0.clone())].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                let r = maker_row(ui, name, &note, if plan.as_ref().is_some_and(|p| p.1) { BAD() } else { MUTED() });
+                let k = maker_of(&models[0]);
+                probe(&format!("maker:{}", k), &r);
+                if plan.is_some() {
+                    probe(&format!("plan:{}", prov), &r);
+                }
+                let tip = [format!("Every {} model, newest first", name)].into_iter().chain(plan.map(|p| p.2)).collect::<Vec<_>>().join("\n");
+                if r.on_hover_text(tip).clicked() {
+                    self.pick.maker = Some(k);
+                }
+                continue;
+            }
+            label(ui, name);
             // a PC whose graphics card is shared with other work: room for these models, or none (mode.rs)
             if prov == "local" && self.be.mode_has() {
                 let going = self.model["switching"].as_bool();
@@ -972,7 +1112,7 @@ impl App {
                 }
             }
             for m in models {
-                self.model_line(ui, m, ch, first);
+                self.model_line(ui, m, ch, first, At::Head);
             }
             if models.first().is_some_and(|m| m["provider"] == json!("local")) {
                 for c in &bad {
@@ -1013,15 +1153,21 @@ impl App {
         }
     }
     /// one model: a press chooses it. A model on this PC can also be stopped here, and shows its readings while it runs
-    fn model_line(&mut self, ui: &mut Ui, m: &Value, ch: &Chosen, first: bool) {
+    fn model_line(&mut self, ui: &mut Ui, m: &Value, ch: &Chosen, first: bool, at: At) {
         let (provider, id) = (str_of(m, "provider").to_string(), str_of(m, "id").to_string());
-        let on = ch.provider == provider && ch.id == id;
+        // (in the subagents' panel it is theirs that is chosen)
+        let theirs = self.pick.helpers;
+        let on = if theirs { self.helper().is_some_and(|h| h.0 == provider && h.1 == id) } else { ch.provider == provider && ch.id == id };
         let local = provider == "local";
         let runs = local && self.model_up() && self.model["cardId"] == json!(id);
         let phase = str_of(&self.model, "phase").to_string();
         let ready = m["ready"] == json!(true);
-        let note = str_of(m, "note");
-        let col = if ready { MUTED() } else { ACCENT() };
+        let (note, col) = match str_of(m, "note") {
+            // (whose it is, where several makers' stand together)
+            "" if at == At::Fav => (str_of(m, "group"), MUTED()),
+            "" if at == At::All && m["new"] == json!(true) => ("new", ACCENT()),
+            n => (n, if ready { MUTED() } else { ACCENT() }),
+        };
         // its speed and memory, for who points at it
         let mut under = str_of(m, "say").to_string();
         if runs && phase == "ready" {
@@ -1031,10 +1177,27 @@ impl App {
             under = [under, parts.join(", ")].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join("\n");
         }
         let name = str_of(m, "label").to_string();
-        let keep = if runs { 84.0 } else if local { 26.0 } else { 0.0 };
+        let keep = if runs { 84.0 } else if local || at == At::All { 26.0 } else { 0.0 };
         let r = row(ui, Row { name: &name, note, note_col: col, on, ..Default::default() }, keep);
         let r = if under.is_empty() { r } else { r.on_hover_text(under) };
         probe(&format!("pick:{}/{}", provider, id), &r);
+        if at == At::All {
+            let fav = m["fav"] != json!(false);
+            let sr = Rect::from_center_size(pos2(r.rect.right() - 18.0, r.rect.center().y), vec2(26.0, 26.0));
+            let s = ui.interact(sr, r.id.with("star"), Sense::click());
+            star(ui.painter(), sr.center(), 7.5, if fav || s.hovered() || s.has_focus() { ACCENT() } else { IDLE_DOT() }, fav);
+            s.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, fav, format!("{}: favorite", name)));
+            probe(&format!("star:{}/{}", provider, id), &s);
+            if s.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if fav { "A favorite. Click to take it away" } else { "Make it a favorite" }).clicked() {
+                // (at once; the list comes back with it)
+                if let Some(x) = self.pick.cat["list"].as_array_mut().into_iter().flatten().find(|x| x["provider"] == m["provider"] && x["id"] == m["id"]) {
+                    x["fav"] = json!(!fav);
+                }
+                let (p, i) = (provider.clone(), id.clone());
+                self.op(Op::Alert, move |be| be.favorite(&p, &i, !fav).map(|_| Value::Null));
+                return;
+            }
+        }
         if on && first {
             r.scroll_to_me(Some(Align::Center));
         }
@@ -1101,6 +1264,11 @@ impl App {
                     }
                 });
             }
+        }
+        if r.clicked() && theirs && ready {
+            self.set_helper(Some(json!({"provider": provider, "id": id})));
+            (self.pick.helpers, self.pick.maker) = (false, None);
+            return;
         }
         if r.clicked() {
             self.pick.open = None;
@@ -1244,6 +1412,7 @@ impl App {
         let open = self.pick.open == Some(Fly::Where);
         let mut set: Option<Option<String>> = None;
         let mut dialog: Option<bool> = None;
+        let mut cloud: Option<(String, bool)> = None;
         let shut = flyout(ctx, Id::new("fly-where"), open, anchor, 340.0, |ui| {
             let (top, room) = (ui.min_rect().top(), ui.max_rect().height());
             self.why_line(ui);
@@ -1259,10 +1428,25 @@ impl App {
                 }
                 for p in self.pj.projects.clone() {
                     let pid = str_of(&p, "id").to_string();
-                    let r = row(ui, Row { icon: Some(ic::FOLDER), name: str_of(&p, "name"), on: self.pick.place.as_deref() == Some(&pid), ..Default::default() }, 0.0);
+                    let (here, away) = (self.pick.place.as_deref() == Some(&pid), self.cloud_aim().is_some());
+                    let r = row(ui, Row { icon: Some(ic::FOLDER), name: str_of(&p, "name"), on: here && !away, ..Default::default() }, 0.0);
                     probe(&format!("place:{}", pid), &r);
                     if r.on_hover_text(str_of(&p, "folder")).clicked() {
-                        set = Some(Some(pid));
+                        set = Some(Some(pid.clone()));
+                    }
+                    if let Some(who) = p["away"].as_str() {
+                        let r = row(ui, Row { icon: Some(ic::CLOUD), name: &format!("{}, in the cloud", str_of(&p, "name")), on: here && away, ..Default::default() }, 0.0);
+                        probe(&format!("place:cloud:{}", pid), &r);
+                        if r.on_hover_text(format!("Claude works on the repository on GitHub, at {}. It has no files or programs of this PC, and goes on while the PC is off", who)).clicked() {
+                            cloud = Some((pid, true));
+                        }
+                    } else if here && p["forcedLocal"] != json!(true) {
+                        // (off: this leads to the switch, with its warning)
+                        let r = row(ui, Row { icon: Some(ic::CLOUD), name: "Run it in the cloud (off)", ..Default::default() }, 0.0);
+                        probe("place:cloudoff", &r);
+                        if r.on_hover_text("Opens this project's page, where you can turn it on").clicked() {
+                            cloud = Some((pid, false));
+                        }
                     }
                 }
                 let r = row(ui, Row { icon: Some(ic::ADD), name: "New project", ..Default::default() }, 0.0);
@@ -1316,6 +1500,17 @@ impl App {
         if let Some(clone) = dialog {
             self.pick.open = None;
             self.open_dialog(clone);
+        } else if let Some((pid, on)) = cloud {
+            if on {
+                self.set_place(Some(pid));
+                self.pick.away = true;
+                if self.chosen().provider != "claude" {
+                    self.pick_again(CLOUD_WHO.into());
+                }
+            } else {
+                self.pick.open = None;
+                self.cloud_show(&pid);
+            }
         } else if let Some(p) = set {
             self.set_place(p);
         } else if shut {

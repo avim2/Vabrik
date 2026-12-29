@@ -686,7 +686,7 @@ impl Shared {
         let roster2 = roster.clone();
         let disp2 = disp.clone();
         self.with_proj(pid, |r| {
-            r["boundary"] = boundary.clone();
+            crate::cloud::bound(r, boundary.clone());
             r["architect"] = arch_ref.clone();
             r["thinking"] = json!(th);
             r["dispatcher"] = disp2.clone();

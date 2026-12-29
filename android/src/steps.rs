@@ -41,6 +41,7 @@ enum Kind {
     Later,
     Apps,
     Pc,
+    Site,
     Skill,
     Hear,
     Sounds,
@@ -77,6 +78,7 @@ fn kind(tool: &str) -> Kind {
         "schedule" => Kind::Later,
         "apps" => Kind::Apps,
         "screen" => Kind::Pc,
+        "browser" => Kind::Site,
         "skill" => Kind::Skill,
         _ => Kind::Other,
     }
@@ -125,6 +127,7 @@ pub fn on(tool: &str, args: &Value) -> String {
             None => a.to_string(),
         }),
         // (the first step says it best: "press Save")
+        Kind::Site => first(&["do", "page", "find"]).and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|t| t.replace('"', "")),
         Kind::Pc => first(&["do", "window"]).and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|t| t.replace('"', "")),
         // (with words of its own it is a new one)
         Kind::Skill => first(&["name"]).map(|n| if first(&["text"]).is_some() { format!("+{}", n.trim_start_matches('$')) } else { n.trim_start_matches('$').to_string() }),
@@ -226,6 +229,10 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         Kind::Apps => match names[..] {
             [one] => format!("{} {}", if now { "Using" } else { "Used" }, short(one, 60)),
             _ => plain("Used your services", "Using your services"),
+        },
+        Kind::Site => match names[..] {
+            [one] => format!("{} a website: {}", if now { "Using" } else { "Used" }, short(one, 60)),
+            _ => plain("Used websites", "Using websites"),
         },
         Kind::Pc => match names[..] {
             [one] => format!("{} this PC: {}", if now { "Using" } else { "Used" }, short(one, 60)),
@@ -417,6 +424,7 @@ mod tests {
         assert_eq!(one(&did("apps", json!({}))), "Used your services");
         assert_eq!(one(&did("screen", json!({"do": "\nopen Word\npress \"New\""}))), "Used this PC: open Word");
         assert_eq!(one(&did("screen", json!({}))), "Used this PC");
+        assert_eq!(one(&did("browser", json!({"do": "open example.com\npress \"More\""}))), "Used a website: open example.com");
         assert_eq!(one(&did("skill", json!({"name": "release-notes"}))), "Read the skill release-notes");
         assert_eq!(one(&did("skill", json!({"name": "$release-notes", "about": "a", "text": "b"}))), "Saved the skill release-notes");
         assert_eq!(one(&did("subtitles", json!({"file": "talk.mp3", "save": true}))), "Made subtitles for talk.mp3");

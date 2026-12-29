@@ -335,15 +335,24 @@ impl App {
     pub(super) fn pick_model(&mut self, role: Option<&str>) {
         let (mut rows, mut group) = (vec![], "");
         let l = list(&self.catalog, "list");
-        for m in l {
+        let mut order: Vec<&Value> = l.iter().filter(|m| m["fav"] == json!(true)).collect();
+        let first = order.len();
+        let mut rest: Vec<&Value> = l.iter().filter(|m| m["fav"] != json!(true)).collect();
+        let groups: Vec<&str> = l.iter().map(|m| s(m, "group")).collect();
+        rest.sort_by_key(|m| (groups.iter().position(|g| *g == s(m, "group")), m["nth"].as_u64()));
+        order.extend(rest);
+        for (i, m) in order.into_iter().enumerate() {
             if role.is_some() && m["draws"] == json!(true) || role.is_none() && s(m, "note") == "team roles only" {
                 continue;
             }
-            if s(m, "group") != group {
-                group = s(m, "group");
+            let head = if i < first { "Favorites" } else { s(m, "group") };
+            if head != group {
+                group = head;
                 rows.push(Row::head(group));
             }
-            rows.push(Row::new(s(m, "label"), one(s(m, "note")), one(s(m, "say")), m.clone()));
+            // (whose it is, where several makers' stand together)
+            let note = if i < first && s(m, "note").is_empty() { s(m, "group") } else { s(m, "note") };
+            rows.push(Row::new(s(m, "label"), one(note), one(s(m, "say")), m.clone()));
         }
         if rows.is_empty() {
             return self.say("There is no model yet. Vabrik's window helps to get one: /open", true);

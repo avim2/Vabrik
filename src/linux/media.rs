@@ -1,7 +1,8 @@
 // Pictures, PDFs, sound and video on Linux: the same functions as ../media.rs, which asks Windows for all of it. Here pictures are read by the
 // crate `image`, PDFs drawn by `hayro`, sound taken apart by `symphonia`: all in this program, so that the closed process that reads files
 // (toolbox/apart.rs) needs nothing from outside. Moving pictures and the words in a picture need a program of this PC's own (ffmpeg,
-// tesseract), and say so where it is missing. The windows to pick files are the desktop's own (zenity or kdialog).
+// tesseract), and say so where it is missing. Each of them runs in a closed room of its own (os/linux_room.rs): no network, no other program,
+// nothing to write, and of the owner's files only the one it was started for. The windows to pick files are the desktop's own (zenity or kdialog).
 use crate::toolbox::opened::{self, Opened};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -214,13 +215,15 @@ pub fn jpeg(p: &Pix) -> Result<Vec<u8>, String> {
 fn own(name: &str) -> Option<PathBuf> {
     ["/usr/bin", "/usr/local/bin", "/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file())
 }
-/// what a program of this PC's says to `to` within `secs`; None: it failed, said too much or took too long
-fn said(exe: &Path, args: &[&std::ffi::OsStr], to: &[u8], secs: u64) -> Option<Vec<u8>> {
-    let mut c = Command::new(exe);
-    c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    super::os::quiet(&mut c, true);
-    let mut c = c.spawn().ok()?;
-    let (mut i, mut o, to) = (c.stdin.take()?, c.stdout.take()?, to.to_vec());
+/// what a program of this PC's says to `to` within `secs`, in a closed room; None: it failed, said too much or took too long. `one`: the file
+/// it may read, which it finds at ONE_FILE
+fn said(exe: &Path, args: &[&std::ffi::OsStr], to: &[u8], secs: u64, one: Option<&std::fs::File>) -> Option<Vec<u8>> {
+    let mut c = super::os::closed_on(exe, args, true, 1_500, &[], one).ok()?;
+    let (mut i, mut o, to) = (c.to.take()?, c.out.take()?, to.to_vec());
+    // (what it says about errors goes nowhere; read, so that it never waits for a reader)
+    if let Some(mut e) = c.err.take() {
+        std::thread::spawn(move || std::io::copy(&mut e, &mut std::io::sink()));
+    }
     let w = std::thread::spawn(move || i.write_all(&to));
     let r = std::thread::spawn(move || {
         let mut b = vec![];
@@ -229,16 +232,13 @@ fn said(exe: &Path, args: &[&std::ffi::OsStr], to: &[u8], secs: u64) -> Option<V
     });
     let end = Instant::now() + Duration::from_secs(secs);
     let ok = loop {
-        match c.try_wait() {
-            Ok(Some(s)) => break s.success(),
+        match c.ended() {
+            Some(s) => break s == 0,
             _ if Instant::now() > end => break false,
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    if !ok {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+    drop(c);
     let _ = w.join();
     r.join().ok().filter(|_| ok)
 }
@@ -249,7 +249,7 @@ fn said(exe: &Path, args: &[&std::ffi::OsStr], to: &[u8], secs: u64) -> Option<V
 pub fn words(p: &Pix) -> Result<String, String> {
     let exe = own("tesseract").ok_or("the words in a picture are read by the program tesseract, which is not on this PC (sudo apt install tesseract-ocr)")?;
     let b = png(p)?;
-    let read = |way: &str| said(&exe, &["-", "-", "--psm", way].map(std::ffi::OsStr::new), &b, 60).map(|t| String::from_utf8_lossy(&t).into_owned());
+    let read = |way: &str| said(&exe, &["-", "-", "--psm", way].map(std::ffi::OsStr::new), &b, 40, None).map(|t| String::from_utf8_lossy(&t).into_owned());
     let (blocks, apart) = std::thread::scope(|s| {
         let a = s.spawn(|| read("11"));
         (read("3"), a.join().ok().flatten())
@@ -458,10 +458,10 @@ pub fn sound(p: &Path) -> Result<Option<(Vec<f32>, u32)>, String> {
 // ---------------------------------------------------------------- moving pictures (ffmpeg of this PC)
 const FF: &str = "the pictures of a video are shown by the program ffmpeg, which is not on this PC (sudo apt install ffmpeg)";
 /// how long, how wide and how high; the numbers ffprobe gives
-fn video(p: &Path) -> Result<(f64, u32, u32), String> {
+fn video(f: &std::fs::File) -> Result<(f64, u32, u32), String> {
     let exe = own("ffprobe").ok_or(FF)?;
-    let a = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=nw=1", "-i"].map(std::ffi::OsStr::new);
-    let t = said(&exe, &[&a[..], &[p.as_os_str()]].concat(), &[], 30).ok_or("ffmpeg cannot open this video")?;
+    let a = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=nw=1", "-i", super::os::ONE_FILE].map(std::ffi::OsStr::new);
+    let t = said(&exe, &a, &[], 30, Some(f)).ok_or("ffmpeg cannot open this video")?;
     let t = String::from_utf8_lossy(&t);
     let n = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.trim().parse::<f64>().ok());
     match (n("width"), n("height")) {
@@ -471,24 +471,32 @@ fn video(p: &Path) -> Result<(f64, u32, u32), String> {
 }
 /// `n` pictures from a video, evenly spread, each with its time in seconds, and how long the video is
 pub fn stills(p: &Path, n: usize, max: u32) -> Result<(Vec<(f64, Pix)>, f64), String> {
-    frames(p, max, &|secs| (0..n.max(1)).map(|i| secs * (i as f64 + 0.5) / n.max(1) as f64).collect())
+    frames(&std::fs::File::open(p).map_err(|e| e.to_string())?, max, &|secs| (0..n.max(1)).map(|i| secs * (i as f64 + 0.5) / n.max(1) as f64).collect())
 }
 /// the picture at one moment (its own time beside it) and the length of the video
 pub fn moment(p: &Path, at: f64, max: u32) -> Result<(f64, Pix, f64), String> {
-    let (mut l, secs) = frames(p, max, &|_| vec![at])?;
+    moment_of(&std::fs::File::open(p).map_err(|e| e.to_string())?, at, max)
+}
+/// the same of a file that is open already
+pub fn moment_of(f: &std::fs::File, at: f64, max: u32) -> Result<(f64, Pix, f64), String> {
+    let (mut l, secs) = frames(f, max, &|_| vec![at])?;
     let (t, pix) = l.remove(0);
     Ok((t, pix, secs))
 }
-fn frames(p: &Path, max: u32, times: &dyn Fn(f64) -> Vec<f64>) -> Result<(Vec<(f64, Pix)>, f64), String> {
-    let (secs, ..) = video(p)?;
+/// how long a film is; an error: it has no moving pictures
+pub fn film(f: &std::fs::File) -> Result<f64, String> {
+    video(f).map(|v| v.0)
+}
+fn frames(f: &std::fs::File, max: u32, times: &dyn Fn(f64) -> Vec<f64>) -> Result<(Vec<(f64, Pix)>, f64), String> {
+    let (secs, ..) = video(f)?;
     let exe = own("ffmpeg").ok_or(FF)?;
     let (mut out, small) = (vec![], format!("scale='min({m},iw)':'min({m},ih)':force_original_aspect_ratio=decrease", m = max));
     for at in times(secs) {
         let at = at.clamp(0.0, (secs - 0.05).max(0.0));
         let t = format!("{:.3}", at);
-        let (first, last) = (["-v", "error", "-nostdin", "-ss", &t, "-i"], ["-frames:v", "1", "-vf", &small, "-f", "image2pipe", "-c:v", "png", "-"]);
-        let a: Vec<&std::ffi::OsStr> = first.iter().map(std::ffi::OsStr::new).chain([p.as_os_str()]).chain(last.iter().map(std::ffi::OsStr::new)).collect();
-        let Some(b) = said(&exe, &a, &[], 60).filter(|b| !b.is_empty()) else { continue };
+        let (first, last) = (["-v", "error", "-nostdin", "-filter_threads", "1", "-threads", "1", "-ss", &t, "-i"], ["-frames:v", "1", "-threads", "1", "-vf", &small, "-f", "image2pipe", "-c:v", "png", "-"]);
+        let a: Vec<&std::ffi::OsStr> = first.iter().map(std::ffi::OsStr::new).chain([std::ffi::OsStr::new(super::os::ONE_FILE)]).chain(last.iter().map(std::ffi::OsStr::new)).collect();
+        let Some(b) = said(&exe, &a, &[], 60, Some(f)).filter(|b| !b.is_empty()) else { continue };
         let Ok(i) = image::load_from_memory_with_format(&b, image::ImageFormat::Png) else { continue };
         let i = i.into_rgba8();
         out.push((at, Pix { w: i.width(), h: i.height(), rgba: i.into_raw() }));
@@ -545,12 +553,18 @@ pub fn test_video(to: &Path, n: u32, tone: &[f32], sr: u32) -> Result<(), String
     std::fs::write(&wav, &b).map_err(|e| e.to_string())?;
     let one: Vec<String> = (0..n as usize).map(|i| format!("color=c={}:s=320x240:r=10:d=1[c{}]", ["0xdc0000", "0x00c800", "0x0000dc", "0xdcdcdc"][i % 4], i)).collect();
     let (pic, rate) = (format!("{};{}concat=n={}:v=1:a=0", one.join(";"), (0..n).map(|i| format!("[c{}]", i)).collect::<String>(), n), sr.to_string());
-    let ok = Command::new(exe).args(["-v", "error", "-y", "-f", "lavfi", "-i", &pic, "-f", "f32le", "-ar", &rate, "-ac", "1", "-i"]).arg(&wav).args(["-shortest", "-pix_fmt", "yuv420p"]).arg(to).status().is_ok_and(|s| s.success());
+    let mut c = Command::new(exe);
+    c.args(["-v", "error", "-y", "-f", "lavfi", "-i", &pic]);
+    // (without a sound there is none to go with it: "the shorter of the two" would be a film of no length)
+    if !tone.is_empty() {
+        c.args(["-f", "f32le", "-ar", &rate, "-ac", "1", "-i"]).arg(&wav).arg("-shortest");
+    }
+    let ok = c.args(["-pix_fmt", "yuv420p"]).arg(to).status().is_ok_and(|s| s.success());
     let _ = std::fs::remove_file(&wav);
     if ok { Ok(()) } else { Err("ffmpeg could not make it".into()) }
 }
 /// does a file have a picture that moves, does it have sound, and how long is it?
 pub fn plays(p: &Path) -> Option<(bool, bool, f64)> {
-    let (s, v) = (sound_kind(p).ok().flatten(), video(p).ok());
+    let (s, v) = (sound_kind(p).ok().flatten(), std::fs::File::open(p).ok().and_then(|f| video(&f).ok()));
     (s.is_some() || v.is_some()).then(|| (v.is_some(), s.is_some(), v.map(|v| v.0).or(s.map(|s| s.secs)).unwrap_or(0.0)))
 }

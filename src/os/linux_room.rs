@@ -267,17 +267,28 @@ pub fn start_talking(cfg: &Config, exe: &Path, args: &[String], flags: impl FnOn
 
 /// start `exe` in the closed room, within its memory. `room`: the one folder of ours it may read
 pub fn start_closed(exe: &Path, args: &[&OsStr], talks: bool, memory_mb: usize, room: &[PathBuf]) -> Result<Kid, String> {
+    closed_on(exe, args, talks, memory_mb, room, None)
+}
+/// where a program in the closed room finds the one file it was started for. It is the file that is open here, whatever has its name by now
+pub const ONE_FILE: &str = "/proc/self/fd/4";
+/// the same with one open file, the only one of the owner's it can read
+pub fn closed_on(exe: &Path, args: &[&OsStr], talks: bool, memory_mb: usize, room: &[PathBuf], one: Option<&File>) -> Result<Kid, String> {
     let shut = |e: Error| format!("Linux did not make the closed room in which files are read ({}).", e);
     let all = READ_FILE | READ_DIR | EXECUTE;
+    let here = one.map(|f| PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd())));
     let sys = ["/usr", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/fonts", "/dev/null", "/dev/urandom", "/dev/zero"];
-    let places: Vec<(&Path, u64)> = sys.iter().map(|p| (Path::new(*p), all)).chain([(exe, READ_FILE | EXECUTE)]).chain(room.iter().map(|p| (p.as_path(), all))).collect();
+    let places: Vec<(&Path, u64)> = sys.iter().map(|p| (Path::new(*p), all)).chain([(exe, READ_FILE | EXECUTE)]).chain(room.iter().map(|p| (p.as_path(), all))).chain(here.iter().map(|p| (p.as_path(), READ_FILE))).collect();
     let land = Room::new(&places).map_err(shut)?;
     let f = filter(true, true);
     let (ours, its) = UnixDatagram::pair().map_err(shut)?;
     let mut c = Command::new(exe);
     // nothing of the owner's surroundings
     c.args(args).env_clear().env("LANG", "C.UTF-8").current_dir("/");
-    spawn(c, exe, talks, memory_mb, vec![(its.into(), GIFTS)], Some(ours), move || {
+    let mut inside: Vec<(OwnedFd, RawFd)> = vec![(its.into(), GIFTS)];
+    if let Some(f) = one {
+        inside.push((f.try_clone().map_err(shut)?.into(), 4));
+    }
+    spawn(c, exe, talks, memory_mb, inside, Some(ours), move || {
         land.enter()?;
         sift(&f)
     })

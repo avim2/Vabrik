@@ -295,7 +295,7 @@ function usage(t) {
   if (!t.input && !t.output && !t.cacheRead) return;
   const r = { type: "od_usage", provider: "devin", model: conf.model, usage: { ...t, cacheWrite: 0, total: t.input + t.output + t.cacheRead }, costUsd: null, models: {}, turns: 1, ms: 0 };
   out(r);
-  record({ type: "turn_usage", timestamp: new Date().toISOString(), ...r });
+  record({ ...r, type: "turn_usage", timestamp: new Date().toISOString() });
 }
 
 // ---------------------------------------------------------------- RPC requests from Vabrik

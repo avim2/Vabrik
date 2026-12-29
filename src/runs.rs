@@ -369,6 +369,11 @@ impl Shared {
         let role = rec["roster"].as_array().and_then(|a| a.iter().find(|r| str_of(r, "name") == str_of(s, "role"))).cloned().ok_or_else(|| format!("the role \"{}\" is no longer on the roster", str_of(s, "role")))?;
         // (one that took over what another model declined goes on with its own: passon.rs)
         let role = if s["passedFrom"].as_array().is_some_and(|l| !l.is_empty()) { json!({"model": s["model"]}).as_object().into_iter().flatten().fold(role, |mut r, (k, v)| { r[k] = v.clone(); r }) } else { role };
+        // (a part of a big round stays one: as many at once, and the same stop)
+        let role = match s["big"]["many"].as_u64() {
+            Some(n) => [("big", json!(true)), ("maxCopies", json!(n)), ("stopAt", s["big"]["stop"].clone())].into_iter().fold(role, |mut r, (k, v)| { r[k] = v; r }),
+            None => role,
+        };
         let folder = PathBuf::from(str_of(&rec, "folder"));
         let writer = str_of(s, "permission") != "read";
         let mut base = None;
@@ -416,6 +421,7 @@ impl Shared {
             base: base.clone(),
             folder: None,
             fresh: s["fresh"] == json!(true),
+            stops: self.stops_of(str_of(s, "parent")),
             passed: s["passedFrom"].as_array().cloned().unwrap_or_default(),
         };
         // the old record: never resumable again, its branch can never be applied

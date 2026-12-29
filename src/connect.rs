@@ -921,7 +921,7 @@ impl Shared {
             Some(n) => TcpListener::bind(("127.0.0.1", n)).map_err(|_| format!("Another program uses port {}, which this sign-in needs. Close that program, then try again.", n))?,
             None => had.and_then(|n| TcpListener::bind(("127.0.0.1", n)).ok()).map_or_else(|| TcpListener::bind(("127.0.0.1", 0)), Ok).map_err(|e| format!("No door for the answer could be opened: {}", e))?,
         };
-        let port = door.local_addr().map_err(|e| e.to_string())?.port();
+        let port = crate::web::ours(door.local_addr().map_err(|e| e.to_string())?.port());
         let pair = own.as_ref().map(|o| (str_of(o, "client"), str_of(o, "secret")));
         // (a registration's secret is locked up with the pass, never in the list)
         let mut before = a["made"].clone();

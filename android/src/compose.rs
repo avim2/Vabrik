@@ -19,6 +19,119 @@ fn groups(c: &Value) -> Vec<(String, Vec<Value>)> {
     }
     l
 }
+/// what was pressed in a list of models: a maker's arrow (or the way back, ""), a star, or a model
+enum Press {
+    Open(String),
+    Star(Value, bool),
+    Take(Value),
+}
+/// the favorites, then every maker behind its arrow, then the models that have no maker's list (on the PCs). `maker`: whose whole list
+/// stands here instead. A Vabrik from before the favorites says nothing about them: there every model stands under its heading
+fn menu(ui: &mut Ui, l: &[Value], maker: &str, mine: impl Fn(&Value) -> bool) -> Option<Press> {
+    let mut out = None;
+    let c = json!({"list": l});
+    let has_list = |m: &Value| !m["nth"].is_null();
+    if !maker.is_empty() {
+        let mut of: Vec<&Value> = l.iter().filter(|m| has_list(m) && s(m, "group") == maker).collect();
+        of.sort_by_key(|m| m["nth"].as_u64().unwrap_or(0));
+        let (r, resp) = row(ui, 46.0, BG2());
+        icon(ui.painter(), Ic::Back, pos2(r.left() + 10.0, r.center().y), 20.0, TEXT());
+        rich::line(ui.painter(), maker, strong(16.5), TEXT(), r.width() - 40.0).paint(ui.painter(), pos2(r.left() + 28.0, r.center().y - 10.0));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Back from {}", maker)));
+        if resp.clicked() {
+            out = Some(Press::Open(String::new()));
+        }
+        muted(ui, "Newest first. A star makes a model a favorite.", 14.0);
+        for m in of {
+            out = model_row(ui, m, mine(m), At::All).or(out);
+        }
+        return out;
+    }
+    let fav: Vec<&Value> = l.iter().filter(|m| has_list(m) && m["ready"] != json!(false) && (m["fav"] != json!(false) || mine(m))).collect();
+    if !fav.is_empty() {
+        ui.add_space(GAP);
+        heading(ui, "Favorites");
+        for m in fav {
+            out = model_row(ui, m, mine(m), At::Fav).or(out);
+        }
+    }
+    for (g, l) in groups(&c) {
+        ui.add_space(GAP);
+        // (signed out, or its program is missing: the row says so instead of opening a list of what cannot answer)
+        if has_list(&l[0]) {
+            let off = l.iter().all(|m| m["ready"] == json!(false));
+            let new = l.iter().filter(|m| m["new"] == json!(true)).count();
+            let note = if off { s(&l[0], "note").to_string() } else if new > 0 { format!("{} new", new) } else { String::new() };
+            let (r, resp) = row(ui, 46.0, BG2());
+            let p = ui.painter().clone();
+            icon(&p, Ic::Next, pos2(r.right() - 10.0, r.center().y), 18.0, MUTED());
+            let t = galley(&p, &note, sans(13.5), MUTED(), r.width() * 0.45);
+            let x = r.right() - 28.0 - t.size().x;
+            p.galley(pos2(x, r.center().y - t.size().y / 2.0), t, MUTED());
+            let n = rich::line(&p, &g, strong(16.5), if off { MUTED() } else { TEXT() }, x - 10.0 - r.left());
+            let y = r.center().y - n.size().y / 2.0;
+            n.paint(&p, pos2(r.left(), y));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Every model of {}", g)));
+            if resp.clicked() {
+                out = Some(Press::Open(g));
+            }
+            continue;
+        }
+        heading(ui, &g);
+        for m in &l {
+            out = model_row(ui, m, mine(m), At::Head).or(out);
+        }
+    }
+    out
+}
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Head,
+    Fav,
+    All,
+}
+/// one model: its name, what it says about itself, and at the right the tick, a word, or (in its maker's list) the star
+fn model_row(ui: &mut Ui, m: &Value, mine: bool, at: At) -> Option<Press> {
+    let ready = m["ready"] != json!(false);
+    let say = s(m, "say");
+    let (r, resp) = row(ui, if say.is_empty() { 46.0 } else { 60.0 }, BG2());
+    let p = ui.painter().clone();
+    let mut right = r.right();
+    let mut out = None;
+    if at == At::All {
+        let fav = m["fav"] != json!(false);
+        let sr = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), egui::Vec2::splat(44.0));
+        let b = ui.interact(sr, resp.id.with("star"), egui::Sense::click());
+        star(&p, sr.center(), 9.5, if fav { ACCENT() } else { MUTED() }, fav);
+        b.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, fav, format!("{}: favorite", s(m, "label"))));
+        if b.clicked() {
+            out = Some(Press::Star(m.clone(), !fav));
+        }
+        right -= 40.0;
+    }
+    let right = if mine {
+        icon(&p, Ic::Check, pos2(right - 12.0, r.center().y), 21.0, ACCENT());
+        right - 30.0
+    } else {
+        let note = match s(m, "note") {
+            "" if at == At::Fav => s(m, "group"),
+            "" if at == At::All && m["new"] == json!(true) => "new",
+            n => n,
+        };
+        let g = galley(&p, note, sans(13.5), MUTED(), r.width() * 0.45);
+        let x = right - g.size().x;
+        p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, MUTED());
+        x - 10.0
+    };
+    let n = rich::line(&p, short_model(s(m, "label")), strong(16.5), if ready { TEXT() } else { MUTED() }, right - r.left());
+    let y = if say.is_empty() { r.center().y - n.size().y / 2.0 } else { r.top() + 9.0 };
+    n.paint(&p, pos2(r.left(), y));
+    if !say.is_empty() {
+        rich::line(&p, say, sans(13.5), MUTED(), right - r.left()).paint(&p, pos2(r.left(), r.top() + 32.0));
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ready, mine, s(m, "label")));
+    if resp.clicked() { Some(Press::Take(m.clone())) } else { out }
+}
 fn words(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
 }
@@ -243,7 +356,7 @@ impl PhoneApp {
                         }).inner;
                         self.spots.borrow_mut().insert("model".into(), r.rect);
                         if r.clicked() {
-                            self.net.call("catalog", "catalog", json!({}));
+                            self.net.call("catalog", "catalog", json!({"all": true}));
                             self.open_sheet(Sheet::Model(None));
                         }
                         // how much it asks: only its name, so that the model beside it keeps its room
@@ -634,48 +747,31 @@ impl PhoneApp {
         match self.catalog.clone() {
             None => self.loading(ui, "catalog"),
             Some(c) => {
-                for (g, mut l) in groups(&c) {
-                    // (one that makes pictures answers in chats of its own, not in a project)
-                    l.retain(|m| !team || m["draws"] != json!(true));
-                    if l.is_empty() {
-                        continue;
+                // (one that makes pictures answers in chats of its own, not in a project)
+                let l: Vec<Value> = c["list"].as_array().into_iter().flatten().filter(|m| !team || m["draws"] != json!(true)).cloned().collect();
+                let mine = |m: &Value| now.as_ref().is_some_and(|p| p.model.id == s(m, "id") && p.model.provider == s(m, "provider"));
+                let press = match menu(ui, &l, &self.maker, mine) {
+                    Some(Press::Open(g)) => {
+                        self.maker = g;
+                        None
                     }
-                    ui.add_space(GAP);
-                    heading(ui, &g);
-                    for m in &l {
-                        let mine = now.as_ref().is_some_and(|p| p.model.id == s(m, "id") && p.model.provider == s(m, "provider"));
-                        let ready = m["ready"] != json!(false);
-                        let say = s(m, "say");
-                        let (r, resp) = row(ui, if say.is_empty() { 46.0 } else { 60.0 }, BG2());
-                        let p = ui.painter().clone();
-                        let right = if mine {
-                            icon(&p, Ic::Check, pos2(r.right() - 12.0, r.center().y), 21.0, ACCENT());
-                            r.right() - 30.0
-                        } else {
-                            let g = galley(&p, s(m, "note"), sans(13.5), MUTED(), r.width() * 0.45);
-                            let x = r.right() - g.size().x;
-                            p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, MUTED());
-                            x - 10.0
-                        };
-                        let n = rich::line(&p, short_model(s(m, "label")), strong(16.5), if ready { TEXT() } else { MUTED() }, right - r.left());
-                        let y = if say.is_empty() { r.center().y - n.size().y / 2.0 } else { r.top() + 9.0 };
-                        n.paint(&p, pos2(r.left(), y));
-                        if !say.is_empty() {
-                            rich::line(&p, say, sans(13.5), MUTED(), right - r.left()).paint(&p, pos2(r.left(), r.top() + 32.0));
+                    Some(Press::Star(m, on)) => {
+                        self.favorite(&m, on);
+                        None
+                    }
+                    Some(Press::Take(m)) => Some(m),
+                    None => None,
+                };
+                if let Some(m) = press {
+                    if m["ready"] != json!(false) {
+                        let q = self.as_pick(&m, now.as_ref());
+                        self.choose(q, role);
+                        // (one more look at the effort, then it goes by itself: a press beside it closes it too)
+                        if self.picked_for(role).is_none_or(|p| p.levels.len() < 2) {
+                            self.sheet_off = true;
                         }
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ready, mine, s(m, "label")));
-                        if resp.clicked() {
-                            if ready {
-                                let q = self.as_pick(m, now.as_ref());
-                                self.choose(q, role);
-                                // (one more look at the effort, then it goes by itself: a press beside it closes it too)
-                                if self.picked_for(role).is_none_or(|p| p.levels.len() < 2) {
-                                    self.sheet_off = true;
-                                }
-                            } else {
-                                self.toast(format!("{}: {}", s(m, "label"), s(m, "note")), false);
-                            }
-                        }
+                    } else {
+                        self.toast(format!("{}: {}", s(&m, "label"), s(&m, "note")), false);
                     }
                 }
             }
@@ -690,6 +786,13 @@ impl PhoneApp {
             }
         }
     }
+    /// the star beside a model: at once here, and on the PC for every device
+    fn favorite(&mut self, m: &Value, on: bool) {
+        if let Some(x) = self.catalog.as_mut().and_then(|c| c["list"].as_array_mut()).into_iter().flatten().find(|x| x["provider"] == m["provider"] && x["id"] == m["id"]) {
+            x["fav"] = json!(on);
+        }
+        self.net.call("favorite", "favorite", json!({"provider": m["provider"], "id": m["id"], "on": on}));
+    }
     /// any model that is ready may do pieces of the work for the one of this chat, or none
     fn subagents_sheet(&mut self, ui: &mut Ui, sid: &str) {
         heading(ui, "Subagents");
@@ -701,18 +804,12 @@ impl PhoneApp {
         if one_of(ui, now.is_none(), true, "None", "") {
             put = Some(Value::Null);
         }
-        for (g, l) in groups(&c) {
-            let l: Vec<&Value> = l.iter().filter(|m| m["ready"] != json!(false) && m["draws"] != json!(true)).collect();
-            if l.is_empty() {
-                continue;
-            }
-            ui.add_space(GAP);
-            heading(ui, &g);
-            for m in l {
-                if one_of(ui, now.as_deref().map(short_model) == Some(short_model(s(m, "label"))), true, short_model(s(m, "label")), "") {
-                    put = Some(json!({"provider": m["provider"], "id": m["id"]}));
-                }
-            }
+        let l: Vec<Value> = c["list"].as_array().into_iter().flatten().filter(|m| m["ready"] != json!(false) && m["draws"] != json!(true)).cloned().collect();
+        match menu(ui, &l, &self.maker, |m| now.as_deref().map(short_model) == Some(short_model(s(m, "label")))) {
+            Some(Press::Open(g)) => self.maker = g,
+            Some(Press::Star(m, on)) => self.favorite(&m, on),
+            Some(Press::Take(m)) => put = Some(json!({"provider": m["provider"], "id": m["id"]})),
+            None => {}
         }
         if let Some(m) = put {
             self.act("gone@", "chat_set", json!({"sid": sid, "subagents": m}));
@@ -1019,6 +1116,42 @@ mod tests {
         press(&mut app, pos2(place.right() + 40.0, place.center().y));
         assert!(app.mode == Mode::Say, "\"Plan it first\" goes away again");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// the favorites on top, an arrow for each maker, and behind it every model from new to old with its star
+    #[test]
+    fn every_model_of_a_maker_is_behind_its_arrow() {
+        let ctx = egui::Context::default();
+        let _turn = crate::theme::turn();
+        crate::theme::setup(&ctx, true);
+        let m = |id: &str, nth: u64, fav: bool| json!({"provider": "claude", "id": id, "label": id, "group": "Claude", "ready": true, "nth": nth, "fav": fav});
+        let l = [m("Old one", 2, false), m("My usual", 1, true), m("Newest", 0, false), json!({"provider": "local", "id": "q", "label": "House model", "group": "On this PC", "ready": true})];
+        // one picture, with what was pressed in it, and the words from the top down
+        let draw = |maker: &str, at: Option<egui::Pos2>| {
+            let mut got = None;
+            let mut words: Vec<(f32, String)> = vec![];
+            let e = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for ev in at.map(|p| vec![vec![], vec![egui::Event::PointerMoved(p)], vec![e(p, true)], vec![e(p, false)]]).unwrap_or(vec![vec![], vec![]]) {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 700.0))), events: ev, ..Default::default() };
+                let out = ctx.run_ui(raw, |ui| got = menu(ui, &l, maker, |m| s(m, "id") == "Old one").or(got.take()));
+                words = out.shapes.iter().filter_map(|x| if let egui::Shape::Text(t) = &x.shape { Some((t.pos.y, t.galley.job.text.clone())) } else { None }).collect();
+            }
+            words.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (got, words)
+        };
+        let at = |w: &[(f32, String)], n: &str| w.iter().find(|x| x.1 == n).map(|x| x.0);
+        let (_, first) = draw("", None);
+        let order: Vec<Option<f32>> = ["Favorites", "My usual", "Claude", "House model"].map(|n| first.iter().rev().find(|x| x.1 == n).map(|x| x.0)).to_vec();
+        assert!(order.iter().all(Option::is_some) && order.windows(2).all(|w| w[0] < w[1]), "{:?}", first);
+        assert!(at(&first, "Newest").is_none() && at(&first, "Old one").is_some(), "the one that is chosen stands there too: {:?}", first);
+        let (open, _) = draw("", order[2].map(|y| pos2(60.0, y + 8.0)));
+        assert!(matches!(open, Some(Press::Open(g)) if g == "Claude"));
+        let (_, all) = draw("Claude", None);
+        let y = ["Newest", "My usual", "Old one"].map(|n| at(&all, n).unwrap_or(-1.0));
+        assert!(y[0] > 0.0 && y[0] < y[1] && y[1] < y[2], "{:?}", all);
+        let (star, _) = draw("Claude", Some(pos2(384.0, y[0] + 8.0)));
+        assert!(matches!(star, Some(Press::Star(m, true)) if s(&m, "id") == "Newest"));
+        let (take, _) = draw("Claude", Some(pos2(60.0, y[0] + 8.0)));
+        assert!(matches!(take, Some(Press::Take(m)) if s(&m, "id") == "Newest"));
     }
     #[test]
     fn models_stand_under_their_headings() {

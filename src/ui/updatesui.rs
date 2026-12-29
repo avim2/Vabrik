@@ -424,9 +424,9 @@ impl App {
         }
         for m in list(&v["newModels"]) {
             let (p, id, on) = (str_of(m, "provider").to_string(), str_of(m, "id").to_string(), str_of(m, "status") == "added");
-            let note = "A newer model that the command line knows. Added, it can be picked for any role; no role changes by itself.".to_string();
+            let note = "A newer model. It stands in its maker's list in the model menu already; here you make it a favorite. No role changes by itself.".to_string();
             row(ui, &Row { key: id.clone(), name: str_of(m, "label"), note, why: "", status: if on { "added" } else { "found" } }, |ui| {
-                if act(ui, !self.pj.upd.busy, &id, if on { "Take off" } else { "Add to list" }) {
+                if act(ui, !self.pj.upd.busy, &id, if on { "Take off" } else { "Make a favorite" }) {
                     let (p, id) = (p.clone(), id.clone());
                     self.updates_act(move |be| be.updates_model(&p, &id, !on));
                 }

@@ -331,7 +331,7 @@ pub const SEEN: usize = 5_000;
 
 /// every tool there is, in the order the owner sees them
 pub fn all() -> Vec<&'static Tool> {
-    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &known::TOOL, &ruled::TOOL, &mind::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::question::TOOL, &crate::timed::TOOL, &crate::connect::TOOL, &crate::skills::TOOL, &crate::screen::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
+    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &known::TOOL, &ruled::TOOL, &mind::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::question::TOOL, &crate::timed::TOOL, &crate::connect::TOOL, &crate::skills::TOOL, &crate::screen::TOOL, &crate::web::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
 }
 
 /// folders that hold no work of the owner: what a build made, what a package manager fetched
@@ -455,6 +455,10 @@ mod tests {
         const PC: &str = crate::screen::NAME;
         let n = cost(&|t| t == PC);
         assert!(n > 0 && n < 190, "{PC}: about {n} tokens");
+        // (and this one only where the owner lets models use websites)
+        const WEB: &str = crate::web::NAME;
+        let n = cost(&|t| t == WEB);
+        assert!(n > 0 && n < 190, "{WEB}: about {n} tokens");
         const MIND: &str = mind::TOOL.name;
         let n = cost(&|t| t == MIND);
         assert!(n > 0 && n < 170, "{MIND}: about {n} tokens");
@@ -465,10 +469,10 @@ mod tests {
         // each is offered where it fits, so what counts is what comes together: a folder with a page and its code, one with papers and tables, one with films
         for (kind, not) in [("a page and its code", &["open_document", "ask_table", "subtitles", "make_file"][..]), ("papers and tables", &["code_map", "check_page", "subtitles"]), ("films", &["code_map", "check_page", "ask_table", "make_file"])] {
             assert!(not.iter().all(|n| way::names().contains(n)), "{not:?} {:?}", way::names());
-            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, MIND, RULE].contains(&t) && !not.contains(&t));
+            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE].contains(&t) && !not.contains(&t));
             assert!(n < 840, "{kind}: about {n} tokens");
         }
-        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, MIND, RULE].contains(&t));
+        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE].contains(&t));
         assert!(n < 1200, "a folder with everything in it: about {n} tokens");
     }
 

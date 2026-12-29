@@ -292,7 +292,7 @@ impl Shared {
             kill_tree(x.pid);
         }
         *r = None;
-        let port = free_port()?;
+        let port = crate::web::ours(free_port()?);
         let mut cmd = Command::new(&exe);
         cmd.args(reader_args(port, std::process::id())).arg(library_dir(&self.cfg)).current_dir(exe.parent()?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         apply_clean_env(&mut cmd, &self.cfg);

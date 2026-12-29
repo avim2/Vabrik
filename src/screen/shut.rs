@@ -72,7 +72,7 @@ impl Last {
             Last::Sends => "This sends or publishes something.",
             Last::Buys => "This may spend money.",
             Last::Deletes => "This deletes something.",
-            Last::Unknown => "The program gives this button no name, so Vabrik cannot tell what it does.",
+            Last::Unknown => "This button has no name, so Vabrik cannot tell what it does.",
         }
     }
 }
@@ -130,6 +130,20 @@ pub fn answer<'a>(name: &str, words: impl Iterator<Item = &'a str>) -> Option<La
         }
     }
     r
+}
+/// a question that a page asks in a small window of its own, before "OK" is pressed there: it is short, so any such word in it counts
+pub fn question(text: &str) -> Option<Last> {
+    answer("ok", std::iter::once(text)).or_else(|| last(text)).or_else(|| {
+        let w = text.to_lowercase();
+        let has = |l: &[&str]| w.split(|c: char| !c.is_alphabetic()).any(|x| l.contains(&x));
+        if has(&["buy", "pay", "purchase", "order", "subscribe", "charge", "charged", "transfer"]) {
+            Some(Last::Buys)
+        } else if has(&["remove", "delete", "discard", "erase", "wipe", "reset", "lost", "lose"]) {
+            Some(Last::Deletes)
+        } else {
+            has(&["send", "post", "publish", "share", "submit", "invite"]).then_some(Last::Sends)
+        }
+    })
 }
 /// keys that do the same without a button
 pub fn last_keys(key: &str, ctrl: bool, shift: bool) -> Option<Last> {
@@ -209,5 +223,8 @@ mod tests {
         assert_eq!(a("Yes", "Send without a subject?"), Some(Last::Sends));
         assert_eq!(a("OK", "The file was saved."), None);
         assert_eq!(a("No", "Delete this file?"), None);
+        for (t, want) in [("Buy this for $20?", Some(Last::Buys)), ("Remove this item?", Some(Last::Deletes)), ("Share it with everybody?", Some(Last::Sends)), ("Do you like cookies?", None), ("Your changes will be lost", Some(Last::Deletes))] {
+            assert_eq!(question(t), want, "{}", t);
+        }
     }
 }

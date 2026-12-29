@@ -112,7 +112,7 @@ export const DENIED = "The user denied this action. Do not retry the same call; 
 // ---------------------------------------------------------------- Vabrik's own tools (each role gets its subset: arch.rs role_tools)
 export const SCHEMAS = {
   delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean" },
-  fan_out: { role: "string", tasks: "array", step: "number", board_id: "string", done: "string", fresh: "boolean" },
+  fan_out: { role: "string", tasks: "array", at_once: "number", step: "number", board_id: "string", done: "string", fresh: "boolean" },
   ask: { role: "string", question: "string", step: "number", board_id: "string", fresh: "boolean" },
   dispatch: { plan: "string", tasks: "array" },
   answer: { escalation: "string", answer: "string", tasks: "array" },
@@ -138,7 +138,7 @@ const REQUIRED = { delegate: ["role", "task"], fan_out: ["role", "tasks"], ask: 
   propose_rule: ["kind", "reason"], publish_page: ["title"], order_holdout: ["task"], holdout_accept: ["task", "reason"], holdout_hint: ["task", "hint"] };
 const DESCR = {
   delegate: "Hand one task to a role from the project's roster (Vabrik runs it); returns its report.",
-  fan_out: "Run several copies of one roster role in parallel, one task each; returns every report.",
+  fan_out: "Run several copies of one roster role in parallel, one task each; returns every report. at_once: more side by side than the role is set to, only when the owner asked for many at once; they see a card first.",
   ask: "Ask a roster role a short question; it reads but changes nothing.",
   dispatch: "Hand your plan (and its steps) to the dispatcher; returns at its first escalation or its report.",
   answer: "Answer one of the dispatcher's escalations; returns at the next escalation or its report.",

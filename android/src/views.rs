@@ -23,6 +23,7 @@ fn card_title(c: &Value) -> String {
         ("research", _) => "Ask the web this question?".into(),
         ("schedule", _) => "Plan this for later?".into(),
         ("skill", _) => "Save this as a skill?".into(),
+        ("swarm", _) => "Start a big round?".into(),
         ("apps", _) => format!("Let it do this in {}?", c["input"]["app"].as_str().unwrap_or("a connected service")),
         ("screen", _) => match (s(&c["input"], "kind"), c["input"]["app"].as_str().unwrap_or("a program")) {
             ("steps", _) => "Let it do these steps?".into(),
