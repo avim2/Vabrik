@@ -288,6 +288,15 @@ const SCENES: &[Scene] = &[
             {"id": "g-2", "title": "Where we were", "about": "", "updated": t - 90_000_000, "seen": true, "versions": 1, "kind": "svg"},
             {"id": "g-3", "title": "What the site still needs before grandmother's birthday", "about": "A list in order of how long each thing takes", "updated": t - 190_000_000, "seen": true, "versions": 5, "kind": "markdown"}]}));
     }),
+    ("weaves", |a| {
+        a.files_clear();
+        a.go(Screen::Pages(String::new()));
+        let t = now_ms();
+        a.answer_as("pages:", json!({"list": [
+            {"id": "g-1", "title": "Summer by the sea", "about": "Twelve photos, large when pressed", "updated": t - 60_000, "seen": false, "versions": 2, "kind": "html", "pid": "p-1", "sid": null, "place": "Family site"},
+            {"id": "g-7", "title": "What a trip to the lake costs", "about": "By train and by car", "updated": t - 7_000_000, "seen": true, "versions": 1, "kind": "markdown", "pid": null, "sid": "s-9", "place": "How far is the lake from here, and what does it cost to go"},
+            {"id": "g-2", "title": "Where we were", "about": "", "updated": t - 90_000_000, "seen": true, "versions": 1, "kind": "svg", "pid": "p-1", "sid": null, "place": "Family site"}]}));
+    }),
     ("page-read", |a| {
         a.read.insert("pid:p-1|g-3|0".into(), (false, Coming { text: String::new(), title: String::new(), html: false }));
         a.answer_as("page:pid:p-1|g-3|0", json!({"kind": "text", "title": "What the site still needs", "id": "g-3", "n": 5, "text": ANSWER, "more": false}));
@@ -599,7 +608,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
+        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));

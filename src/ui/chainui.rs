@@ -231,7 +231,7 @@ impl App {
                 let none = HashSet::new();
                 let home = self.be.cfg.workspace.clone();
                 let state = self.be.cfg.state_dir.clone();
-                let mut rc = convo::Rc { sid: &tkey, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &none, screen_h: 800.0, now: 0.0, orch_unverified: None, flags: vec![], spoken: None };
+                let mut rc = convo::Rc { sid: &tkey, home: &home, state: &state, flash: None, actions: vec![], back: false, nocode: false, busy_approvals: &none, screen_h: 800.0, now: 0.0, orch_unverified: None, flags: vec![], spoken: None };
                 convo::render(ui, &c, &mut rc);
                 ui.label("")
             }

@@ -243,15 +243,40 @@ fn said(exe: &Path, args: &[&std::ffi::OsStr], to: &[u8], secs: u64) -> Option<V
     r.join().ok().filter(|_| ok)
 }
 
-/// the words in a picture, line by line (tesseract, in the languages it has here)
+/// the words in a picture, line by line (tesseract, in the languages it has here). It reads twice: its usual way looks for blocks of text
+/// first and sees nothing at all on a page with a single line, so whatever it finds when it looks for scattered words comes behind that.
+/// The search for keys in a picture lives on this (SECURITY.md, rule 22)
 pub fn words(p: &Pix) -> Result<String, String> {
     let exe = own("tesseract").ok_or("the words in a picture are read by the program tesseract, which is not on this PC (sudo apt install tesseract-ocr)")?;
     let b = png(p)?;
-    let t = said(&exe, &["-", "-", "--psm", "3"].map(std::ffi::OsStr::new), &b, 60).ok_or("tesseract could not look for text in the picture")?;
-    let t = String::from_utf8_lossy(&t);
-    let mut l: Vec<&str> = t.lines().map(|l| l.trim_end_matches([' ', '\u{c}'])).collect();
+    let read = |way: &str| said(&exe, &["-", "-", "--psm", way].map(std::ffi::OsStr::new), &b, 60).map(|t| String::from_utf8_lossy(&t).into_owned());
+    let (blocks, apart) = std::thread::scope(|s| {
+        let a = s.spawn(|| read("11"));
+        (read("3"), a.join().ok().flatten())
+    });
+    if blocks.is_none() && apart.is_none() {
+        return Err("tesseract could not look for text in the picture".into());
+    }
+    Ok(both(&blocks.unwrap_or_default(), &apart.unwrap_or_default()))
+}
+/// what the first reading says, and behind it the lines that only the second one has
+fn both(first: &str, second: &str) -> String {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    let clean = |s: &str| -> Vec<String> { s.lines().map(|l| l.trim_end_matches([' ', '\u{c}']).to_string()).collect() };
+    let (mut l, has) = (clean(first), bare(first));
     l.dedup_by(|a, b| a.is_empty() && b.is_empty());
-    Ok(l.join("\n").trim().to_string())
+    let mut l: Vec<String> = vec![l.join("\n").trim().to_string()];
+    l.extend(clean(second).into_iter().filter(|x| !bare(x).is_empty() && !has.contains(&bare(x))));
+    l.join("\n").trim().to_string()
+}
+#[cfg(test)]
+mod two_readings {
+    #[test]
+    fn a_line_that_only_the_second_reading_has_is_not_lost() {
+        assert_eq!(super::both("Invoice 4711\n\n\nof 3 May\n\u{c}", "Invoice\n4711\nof 3 May\ntoken = x\n"), "Invoice 4711\n\nof 3 May\ntoken = x");
+        assert_eq!(super::both("", "-----\nBEGIN\n\u{c}"), "-----\nBEGIN");
+        assert_eq!(super::both("a b\n", ""), "a b");
+    }
 }
 
 // ---------------------------------------------------------------- PDFs
@@ -512,13 +537,14 @@ pub fn copied_files() -> Vec<PathBuf> {
 }
 
 // ---------------------------------------------------------------- for the tests
-/// a small video with a tone, made by ffmpeg
+/// a short video with a sound, made by ffmpeg: `n` seconds, each a plain colour of its own (red, green, blue, white, as on Windows)
 pub fn test_video(to: &Path, n: u32, tone: &[f32], sr: u32) -> Result<(), String> {
     let exe = own("ffmpeg").ok_or(FF)?;
     let wav = to.with_extension("tone.wav");
     let b: Vec<u8> = tone.iter().flat_map(|s| s.to_le_bytes()).collect();
     std::fs::write(&wav, &b).map_err(|e| e.to_string())?;
-    let (pic, rate) = (format!("testsrc=size=320x240:rate=10:duration={}", n as f64 / 10.0), sr.to_string());
+    let one: Vec<String> = (0..n as usize).map(|i| format!("color=c={}:s=320x240:r=10:d=1[c{}]", ["0xdc0000", "0x00c800", "0x0000dc", "0xdcdcdc"][i % 4], i)).collect();
+    let (pic, rate) = (format!("{};{}concat=n={}:v=1:a=0", one.join(";"), (0..n).map(|i| format!("[c{}]", i)).collect::<String>(), n), sr.to_string());
     let ok = Command::new(exe).args(["-v", "error", "-y", "-f", "lavfi", "-i", &pic, "-f", "f32le", "-ar", &rate, "-ac", "1", "-i"]).arg(&wav).args(["-shortest", "-pix_fmt", "yuv420p"]).arg(to).status().is_ok_and(|s| s.success());
     let _ = std::fs::remove_file(&wav);
     if ok { Ok(()) } else { Err("ffmpeg could not make it".into()) }

@@ -215,9 +215,13 @@ pub fn page(cfg: &Config) -> Value {
         }));
     }
     l.sort_by_key(|e| std::cmp::Reverse(e["at"].as_u64().unwrap_or(0)));
-    json!({"you": str_of(&v, "you"), "style": str_of(&v, "style"), "learn": v["learn"] != json!(false), "list": l})
+    json!({"you": str_of(&v, "you"), "style": str_of(&v, "style"), "learn": v["learn"] != json!(false), "nocode": v["nocode"] == json!(true), "list": l})
 }
-/// "you", "style" or "learn"
+/// "I don't write code", for all chats (nocode.rs)
+pub fn nocode(cfg: &Config) -> bool {
+    get(&general(cfg))["nocode"] == json!(true)
+}
+/// "you", "style", "learn" or "nocode"
 pub fn set(cfg: &Config, k: &str, v: &Value) -> Result<(), String> {
     let v = match k {
         "you" => {
@@ -226,7 +230,7 @@ pub fn set(cfg: &Config, k: &str, v: &Value) -> Result<(), String> {
             json!(t)
         }
         "style" => json!(style_ok(v.as_str().unwrap_or(""))?),
-        "learn" => json!(v.as_bool().ok_or("On or off?")?),
+        "learn" | "nocode" => json!(v.as_bool().ok_or("On or off?")?),
         _ => return Err("There is no such setting.".into()),
     };
     change(&general(cfg), None, |f| {
@@ -313,6 +317,13 @@ impl crate::core::Shared {
     pub fn mind_set(&self, k: &str, v: &Value) -> Result<(), String> {
         set(&self.cfg, k, v)?;
         self.mind_changed();
+        if k == "nocode" {
+            // (every chat's row says whether it holds there, and a new chat begins otherwise)
+            self.emit_sessions_now();
+            let mut v = self.settings_view();
+            v["t"] = json!("settings");
+            self.emit(v);
+        }
         Ok(())
     }
     /// a line of the owner's own. In a chat of a folder that stays on this PC (`sid`) it is kept for that folder. Gives what to say

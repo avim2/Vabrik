@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// what the app opens itself; anything else that the window would open is done at the PC
-const OPENS: [&str; 12] = ["new", "model", "effort", "permissions", "context", "find", "plan", "delete", "search", "research", "look", "help"];
+const OPENS: [&str; 13] = ["weaves", "new", "model", "effort", "permissions", "context", "find", "plan", "delete", "search", "research", "look", "help"];
 const AT_THE_PC: [&str; 3] = ["bring", "tour", "beside"];
 
 impl Shared {
@@ -154,6 +154,7 @@ impl Shared {
             o.push((json!(now), if now == crate::toolbox::mind::STYLES[0].0 { "Usual here".into() } else { "Your own".into() }, now.into()));
         }
         out.push(pick("style", "Answers", "", json!(now), o));
+        out.push(sw("nocode", "I don't write code", "On: this chat asks what you want, decides the technical part itself and shows no code.", row["nocode"] == json!(true)));
         out.push(sw("off", "Don't remember this chat", "Nothing from this chat is saved to memory, and the model does not see your notes.", row["offRecord"] == json!(true)));
         out.push(sw("aside", "Answer my messages at once", "While a model works, the same one gives a short answer beside its work. For all chats.", v["aside"] == json!(true)));
         out.push(sw("suggest", "Suggest my next message", "A likely next message appears over the empty box. Nothing is sent by itself. Claude and Codex use a little of your plan for it. For all chats.", v["suggest"] == json!(true)));
@@ -198,6 +199,10 @@ impl Shared {
             "aside" => self.aside_set(on(v)?).map(|_| Value::Null),
             "suggest" => self.suggest_set(on(v)?).map(|_| Value::Null),
             "style" => self.chat_style(sid, v.as_str().ok_or("That is not on this page any more.")?).map(|_| Value::Null),
+            "nocode" => {
+                self.nocode_chat(sid, on(v)?);
+                Ok(Value::Null)
+            }
             "off" => {
                 self.chat_off_record(sid, on(v)?);
                 Ok(Value::Null)

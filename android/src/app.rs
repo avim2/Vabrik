@@ -243,6 +243,8 @@ pub struct PhoneApp {
     answered: HashSet<String>,
     /// cards whose long command is shown to its end
     whole: HashSet<String>,
+    /// cards in everyday words whose command is shown (plain.rs)
+    opened: HashSet<String>,
     busy: HashSet<String>,
     shots: Option<Shots>,
     /// the show-room's state that is on the screen
@@ -452,6 +454,7 @@ impl PhoneApp {
             named: Default::default(),
             answered: HashSet::new(),
             whole: HashSet::new(),
+            opened: HashSet::new(),
             busy: HashSet::new(),
             shots,
             #[cfg(not(target_os = "android"))]

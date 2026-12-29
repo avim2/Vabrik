@@ -199,6 +199,7 @@ impl PhoneApp {
                 self.drafts.insert(self.place_now().unwrap_or(place.into()), rest);
             }
             "look" => self.go(Screen::Colours),
+            "weaves" => self.go(Screen::Pages(String::new())),
             // (the list itself, over the box)
             "help" => _ = self.drafts.insert(place.into(), "/".into()),
             "delete" => {

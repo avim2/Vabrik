@@ -121,6 +121,7 @@ impl App {
         self.hooks.open = false;
         self.connect.open = false;
         self.plug.open = false;
+        self.weaves.open = false;
         self.pj.res.open = false;
         self.pj.nodes.open = false;
         self.desk.inbox = false;

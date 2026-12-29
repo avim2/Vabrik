@@ -466,7 +466,8 @@ impl Shared {
     fn set_mind(&self) -> Value {
         use crate::toolbox::mind::STYLES;
         let v = self.mind_page();
-        let mut l = vec![words("you", "About you", "Every model reads this before it answers: what you do, how you like to work.", str_of(&v, "you"), 1500, 5)];
+        let mut l = vec![sw("nocode", "I don't write code", "On: models ask what you want to make, decide the technical part themselves and show no code. New chats start in Auto, and a new project saves its finished work without asking you.", v["nocode"] == json!(true))];
+        l.push(words("you", "About you", "Every model reads this before it answers: what you do, how you like to work.", str_of(&v, "you"), 1500, 5));
         let own = str_of(&v, "style");
         let mut o: Vec<(Value, String, String)> = STYLES.iter().map(|s| (json!(if s.2.is_empty() { "" } else { s.0 }), s.0.to_string(), s.1.to_string())).collect();
         if !own.is_empty() && !STYLES.iter().any(|s| s.0 == own) {
@@ -786,7 +787,7 @@ impl Shared {
                 self.set_settings(None, Some(on(v)?));
                 Ok(Value::Null)
             }
-            ("mind", k @ ("you" | "style" | "learn")) => self.mind_set(k, v).map(|_| Value::Null),
+            ("mind", k @ ("you" | "style" | "learn" | "nocode")) => self.mind_set(k, v).map(|_| Value::Null),
             ("mind", "add") => self.mind_keep(None, None, v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line:m") => self.mind_keep(None, Some(&k[5..]), v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line-off:m") => self.mind_forget(Some(&k[9..])).map(|_| Value::Null),
@@ -905,7 +906,7 @@ impl Shared {
                 l.push(head("Its work"));
                 l.push(go("p:git", "Repository and pull requests", if rec["pullConf"]["auto"] == json!(true) { crate::pullfix::STEPS.iter().find(|s| s.0 == crate::pullfix::level(rec)).map_or("", |s| s.1) } else { "" }));
                 l.push(go("p:plans", "Plans", ""));
-                l.push(go("p:pages", "Pages it made", ""));
+                l.push(go("p:pages", "Weaves it made", ""));
                 l.push(go("p:subs", "What each helper did", ""));
                 l.push(go("p:records", "Records", ""));
                 l.push(go("p:scores", "Scores", ""));
@@ -1158,9 +1159,9 @@ impl Shared {
                     l.push(x);
                 }
                 if l.is_empty() {
-                    l.push(note("No pages yet."));
+                    l.push(note("No weaves yet."));
                 }
-                "Pages it made".into()
+                "Weaves it made".into()
             }
             "playbooks" => {
                 l.push(note("A playbook is a team with its rules, to use in another project. Using one changes this project's roles, rules and policies."));

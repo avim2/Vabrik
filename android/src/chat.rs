@@ -213,15 +213,16 @@ impl PhoneApp {
                     let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
                     aside(ui, &q, &a, bad, &then);
                 }
-                Item::Changed { at, files, plus, minus } => {
+                Item::Changed { at, files, plus, minus, saved } => {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                     let p = ui.painter().clone();
                     icon(&p, Ic::Next, pos2(r.right() - 8.0, r.center().y), 16.0, MUTED());
                     let t = if *files == 1 { "1 file changed".to_string() } else { format!("{} files changed", files) };
+                    let t = if *saved { format!("Saved, {}", t) } else { t };
                     let g = galley(&p, &t, sans(15.0), TEXT(), r.width());
                     p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g.clone(), TEXT());
                     let mut x = r.left() + g.size().x + GAP;
-                    for (t, c) in [(format!("+{}", plus), OK()), (format!("\u{2212}{}", minus), BAD())] {
+                    for (t, c) in [(format!("+{}", plus), OK()), (format!("\u{2212}{}", minus), BAD())].into_iter().filter(|_| !*saved) {
                         let g = galley(&p, &t, strong(13.5), over(c, TEXT(), 0.6), 90.0);
                         p.galley(pos2(x, r.center().y - g.size().y / 2.0), g.clone(), c);
                         x += g.size().x + TIGHT;
@@ -529,7 +530,7 @@ impl PhoneApp {
         l.paint(&p, pos2(b.right() + 12.0, r.center().y - 2.0 - l.size().y));
         let l = rich::line(&p, "Weave", sans(13.5), MUTED(), w);
         l.paint(&p, pos2(b.right() + 12.0, r.center().y + 2.0));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the page {}", title)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the weave {}", title)));
         self.spots.borrow_mut().insert("open page".into(), o);
         if resp.clicked() && !coming {
             self.open_page(whose, id, n, title);

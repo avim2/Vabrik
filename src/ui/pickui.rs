@@ -343,6 +343,10 @@ impl App {
     pub(super) fn cat_row(&self, m: &Value) -> Option<&Value> {
         self.pick.cat["list"].as_array()?.iter().find(|r| same(r, m))
     }
+    /// what a new chat may do by itself (nocode.rs, freedom_new). The tutorial shows what everybody else sees
+    pub(super) fn free_new(&self) -> Freedom {
+        if self.nocode && !self.tour_on() { self.free_all.max(Freedom::Auto) } else { self.free_all }
+    }
     /// the model that answers the next message, with its effort: the open chat's, else the one chosen for the new chat, a
     /// project's architect, or the last choice
     pub(super) fn chosen(&self) -> Chosen {
@@ -380,7 +384,7 @@ impl App {
         }
         let (provider, id) = (str_of(&model, "provider").to_string(), str_of(&model, "id").to_string());
         let label = model["label"].as_str().or_else(|| self.cat_row(&model).and_then(|r| r["label"].as_str())).unwrap_or(&id).to_string();
-        Chosen { provider, id, label, levels, effort, free: free.unwrap_or(self.free_all), no_auto, no_plus }
+        Chosen { provider, id, label, levels, effort, free: free.unwrap_or(if self.cur_session().is_some() { self.free_all } else { self.free_new() }), no_auto, no_plus }
     }
     /// the next message goes to a model that makes pictures (pictures.rs)
     pub(super) fn draws(&self) -> bool {
@@ -513,7 +517,12 @@ impl App {
     }
     fn put_free(&mut self, to: Freedom) {
         self.set_free(to);
-        self.toast = Some((format!("{}: {}", FREE[to as usize].1, FREE[to as usize].2), self.now() + 3.0));
+        let say = format!("{}: {}", FREE[to as usize].1, FREE[to as usize].2);
+        // (the one that never asks keeps the warning sign)
+        if to != Freedom::Plus {
+            self.toast_good = say.clone();
+        }
+        self.toast = Some((say, self.now() + 3.0));
     }
     /// a message with no chat open: the chat is made with what is chosen, and the message goes into it. False: there is no
     /// model to answer; the panel says so, and the message stays in the box
@@ -531,8 +540,9 @@ impl App {
         self.sending = true;
         let text = std::mem::take(&mut self.msg).trim().to_string();
         let files = self.att_out();
+        let plain = self.nocode;
         self.op(Op::NewSession { prompt: Some((text, files)) }, move |be| {
-            let id = be.chat_new(pid.as_deref(), cwd.as_deref(), model.as_ref(), Some(ch.effort.as_str()).filter(|e| !e.is_empty()), n.free)?;
+            let id = be.chat_new(pid.as_deref(), cwd.as_deref(), model.as_ref(), Some(ch.effort.as_str()).filter(|e| !e.is_empty()), n.free.or(Some(ch.free).filter(|_| plain)))?;
             if n.helper.is_some() {
                 // (one that may not work there: the chat begins all the same, and says so)
                 if let Err(e) = be.subagents_set(&id, n.helper.as_ref(), None) {
@@ -1204,6 +1214,18 @@ impl App {
                 }
             }
         }
+        // (a chat that is open; a new one follows the Notes page: nocode.rs)
+        if let Some(id) = sid.clone() {
+            let on = self.cur_row().is_some_and(|r| r["nocode"] == json!(true));
+            let r = switch_row(ui, on, "I don't write code", "This chat asks what you want, decides the technical part itself and shows no code");
+            probe("add:nocode", &r);
+            if r.clicked() {
+                self.op(Op::Alert, move |be| {
+                    be.nocode_chat(&id, !on);
+                    Ok(Value::Null)
+                });
+            }
+        }
         let r = switch_row(ui, off, "Don't remember this chat", "Nothing from this chat is saved to memory, and nothing from memory is used here").on_hover_text("The model does not see your Notes page, except for how to answer, and other chats cannot find this one.");
         probe("add:off", &r);
         if r.clicked() {
@@ -1256,8 +1278,8 @@ impl App {
                 label(ui, "A chat in a folder of yours");
                 ui.horizontal(|ui| {
                     ui.add_space(GAP);
-                    let w = ui.available_width() - 28.0;
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.folder).hint_text("D:\\folder").font(sans(13.0)).margin(pad(GAP, TIGHT)).desired_width(w)).on_hover_text(if own.is_empty() { "Type or paste a folder" } else { &own });
+                    let w = ui.available_width() - 28.0 - browse_room(ui);
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.folder).hint_text(if cfg!(windows) { "D:\\folder" } else { "/home/you/folder" }).font(sans(13.0)).margin(pad(GAP, TIGHT)).desired_width(w)).on_hover_text(if own.is_empty() { "Type or paste a folder" } else { &own });
                     probe("folder", &r);
                     if r.changed() {
                         (self.pick.place, self.pick.kept) = (None, None);
@@ -1265,6 +1287,11 @@ impl App {
                     }
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         set = Some(None);
+                    }
+                    let b = button(ui, true, "Browse");
+                    probe("folder:browse", &b);
+                    if b.on_hover_text("Choose the folder in a window").clicked() {
+                        self.folder_pick(false, own.clone());
                     }
                 });
                 let (older, all) = (Id::new("older-folders"), self.recent.len());
@@ -1296,6 +1323,28 @@ impl App {
             self.place_keep();
         }
     }
+    /// the system's own window for choosing a folder: for the next chat, or for the project that is being made
+    pub(super) fn folder_pick(&mut self, project: bool, from: String) {
+        if self.no_picker() {
+            return;
+        }
+        let home = self.be.cfg.workspace.clone();
+        self.op(Op::Folder { project }, move |_| {
+            let from = if from.trim().is_empty() { home } else { from.trim().into() };
+            let title = if project { "The project's folder" } else { "The folder of the new chat" };
+            Ok(json!(crate::media::pick_folder(super::outside::open_window() as isize, title, &from)))
+        });
+    }
+    /// ... and what was chosen there; nothing when it was closed
+    pub(super) fn folder_picked(&mut self, project: bool, r: Result<Value, String>) {
+        let Ok(Value::String(d)) = r else { return };
+        if !project {
+            self.folder = d;
+            self.set_place(None);
+        } else if let Some(p) = self.pj.dlg.as_mut() {
+            p.folder = d;
+        }
+    }
     /// above the text of the box: the next message is planned, not answered
     pub(super) fn plan_chip(&mut self, ui: &mut Ui) {
         if !self.pick.plan {
@@ -1310,6 +1359,12 @@ impl App {
             }
         });
     }
+}
+
+/// the room that "Browse" needs at the end of a line
+pub(super) fn browse_room(ui: &Ui) -> f32 {
+    let w = ui.painter().layout_no_wrap("Browse".into(), egui::TextStyle::Button.resolve(ui.style()), TEXT()).size().x;
+    w + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x + 2.0
 }
 
 #[cfg(test)]

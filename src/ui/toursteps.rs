@@ -32,6 +32,7 @@ pub enum Go {
     Hooks,
     Connect,
     Plug,
+    Weaves,
     Pcs,
     Look,
     NewProject,
@@ -168,6 +169,7 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Timed, "timed:new", "Schedules", "Plan work for later, once or regularly. Vabrik sends it to a chat or to a project's architect at its time."),
         look(Go::Connect, "page", "Connectors", "Connect services such as GitHub, Notion or Jira. Every model can use them then, and asks before it changes something."),
         look(Go::Hooks, "hooks:new", "Hooks", "Have your own commands run by themselves, such as a formatter after an answer that changed files."),
+        look(Go::Notes, "notes:nocode", "I don't write code", "For people who know what they want, not how it is made. Models then ask, decide how, and show no code."),
         look(Go::Notes, "notes:you", "Notes", "What every model knows about you. In a chat, a line that begins with # comes here too."),
         #[cfg(windows)]
         look(Go::Max, "page", "Max mode", "It restarts the PC with almost nothing else running, for the largest models. A flame shows that it is on."),
@@ -220,6 +222,9 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Stay, "page", "Side by side", "New: hold Ctrl and click a chat or a project in the list to open it beside the open one. F6 switches sides."),
     look(Go::Plug, "page", "Plugins", "New: add skills, commands and hooks that somebody put together, also those made for Claude Code. Write /plugins."),
     look(Go::Notes, "notes:tab:2", "Skills", "New: models find your saved instructions by themselves. /skill has a model write down how something was done."),
+]), ("2026-12-29 b", &[
+    look(Go::Notes, "notes:nocode", "I don't write code", "New: switch this on and models ask what you want to make, decide how, and show no code. For one chat: /nocode."),
+    look(Go::Weaves, "page", "All weaves", "New: the reports, charts and small tools of every project and chat are in one list. It is under More, or write /weaves."),
 ])];
 
 /// a card holds two short sentences, not more

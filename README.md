@@ -37,6 +37,9 @@ the folder. You see every change before it is applied.
 
 **Subagents of any kind.** Tell a chat which model may help. A strong one can think while a cheap or local one reads and reports back.
 
+**For people who don't write code.** Switch on "I don't write code" under Notes. Models then ask what you want, decide how to do it, and tell you
+in plain words what you can do now.
+
 **You decide.** Nothing is changed, run or sent without a question, unless you allow it, per chat or per rule. What goes to a company
 is searched for passwords and keys first. A folder can be set to stay on this PC.
 

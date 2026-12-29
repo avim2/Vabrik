@@ -89,7 +89,7 @@ impl App {
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, if word.is_empty() { "More".to_string() } else { format!("More, {}", word) }));
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text("More: PCs and phones, research, notes, schedules, updates, import chats, look, archive") };
+        let resp = if open { resp } else { resp.on_hover_text("More: PCs and phones, research, weaves, notes, schedules, updates, import chats, look, archive") };
         if resp.clicked() {
             self.pick.open = if open { None } else { Some(Fly::Foot) };
         }
@@ -105,12 +105,13 @@ impl App {
                 for (key, icon, name, under, on) in [
                     ("nodesbtn", ic::PC, "My PCs and phones", "", self.pj.nodes.open),
                     ("research", ic::SEARCH, "Research", if busy { "Looking it up" } else { "" }, self.pj.res.open),
+                    ("weavesbtn", ic::PICTURE, "Weaves", "", self.pj.upd.open && self.weaves.open),
                     ("notesbtn", ic::EDIT, "Notes", "", self.pj.upd.open && self.notes.open),
                     ("timedbtn", ic::CLOCK, "Schedules", "", self.pj.upd.open && self.timed.open),
                     ("connectbtn", ic::CLOUD, "Connectors", "", self.pj.upd.open && self.connect.open),
                     ("plugbtn", ic::TOOL, "Plugins", "", self.pj.upd.open && self.plug.open),
                     ("hooksbtn", ic::TERMINAL, "Hooks", "", self.pj.upd.open && self.hooks.open),
-                    ("updbtn", ic::REFRESH, "Models and updates", "", self.pj.upd.open && !self.pj.bring.open && !self.max.open && !self.notes.open && !self.timed.open && !self.hooks.open && !self.connect.open && !self.plug.open),
+                    ("updbtn", ic::REFRESH, "Models and updates", "", self.pj.upd.open && !self.pj.bring.open && !self.max.open && !self.notes.open && !self.timed.open && !self.hooks.open && !self.connect.open && !self.plug.open && !self.weaves.open),
                     ("bringbtn", ic::CHAT, "Bring chats over", "", self.pj.upd.open && self.pj.bring.open),
                     ("maxbtn", ic::PC, "Max mode", if self.max.on { "On" } else { "" }, self.pj.upd.open && self.max.open),
                     ("lookbtn", ic::LOOK, "Colours", "", self.look.open),
@@ -141,6 +142,7 @@ impl App {
             Some("hooksbtn") => self.hooks_open(),
             Some("connectbtn") => self.connect_open(),
             Some("plugbtn") => self.plug_open(),
+            Some("weavesbtn") => self.weaves_open(),
             Some("maxbtn") => self.max_open(),
             Some("tourbtn") => self.tour_map(),
             Some("lookbtn") => self.look.open = !self.look.open,

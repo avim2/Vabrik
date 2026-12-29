@@ -187,15 +187,30 @@ impl PhoneApp {
         card_wait(WAIT()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = GAP;
-            ui.add(egui::Label::new(RichText::new(card_title(c)).font(display(19.0)).color(WAIT())).wrap());
+            let plain = c["plain"].is_object();
+            ui.add(egui::Label::new(RichText::new(if plain { "May it do this?".to_string() } else { card_title(c) }).font(display(19.0)).color(WAIT())).wrap());
             muted(ui, format!("{}{}{}", c["projectName"].as_str().unwrap_or("A chat"), c["role"].as_str().map(|r| format!(", {}", r)).unwrap_or_default(), c["node"].as_str().map(|n| format!(", runs on {}", n)).unwrap_or_default()), 14.0);
             if c["secrets"] == json!(true) {
                 chip(ui, "secrets check", Some(BAD()));
+            }
+            // (for somebody who does not write code: in everyday words, the command behind a press. What Vabrik could not read whole, and
+            // what deletes or sends, is shown right away: plain.rs)
+            if plain {
+                ui.add(egui::Label::new(RichText::new(s(&c["plain"], "what")).font(strong(16.5)).color(TEXT())).wrap());
+                if !s(&c["plain"], "said").is_empty() {
+                    muted(ui, format!("The model says: {}.", s(&c["plain"], "said")), 14.0);
+                }
+                muted(ui, format!("Why it asks: {}.", c["why"].as_str().map_or("this chat asks before every change", |w| w.trim_end_matches('.'))), 14.0);
+            }
+            let folded = c["plain"]["hide"] == json!(true) && !self.opened.contains(&req);
+            if folded && fit(ui, true, Button::new(RichText::new("Show the details").font(strong(14.0)))).clicked() {
+                self.opened.insert(req.clone());
             }
             let what = if s(c, "what").is_empty() { js(&c["input"]) } else { s(c, "what").to_string() };
             let mut lines = edit_lines(&c["input"]);
             let content = c["input"]["content"].as_str().unwrap_or("");
             lines.extend(content.lines().map(|l| ('+', l.to_string())));
+            if !folded {
             code_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = HAIR;
@@ -228,6 +243,7 @@ impl PhoneApp {
                     muted(ui, format!("and {} more lines: see them on the PC", lines.len() - 12), 13.0);
                 }
             });
+            }
             if c["own"].is_object() {
                 Frame::new().fill(over(CODE_BG(), BAD(), 0.16)).corner_radius(TIGHT).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -242,10 +258,12 @@ impl PhoneApp {
             let busy = self.busy.contains(&req);
             buttons(ui, |ui| {
                 let own = s(&c["own"], "yes");
-                if (if own.is_empty() { primary(ui, !busy, "Allow once") } else { fit(ui, !busy, danger_b(own)) }).clicked() {
+                if (if own.is_empty() { primary(ui, !busy, if plain { "Yes, this once" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
-                let t = if !self.wide {
+                let t = if plain {
+                    "Yes, always"
+                } else if !self.wide {
                     "Always allow"
                 } else if c["always"]["folder"].is_string() {
                     "Always allow in this folder"
@@ -255,7 +273,7 @@ impl PhoneApp {
                 if c["always"].is_object() && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
-                if fit(ui, !busy, if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
+                if fit(ui, !busy, if plain { Button::new(RichText::new("No").font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
                     self.answer(&sid, &req, "deny");
                 }
             });

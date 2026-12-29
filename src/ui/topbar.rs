@@ -34,7 +34,7 @@ impl App {
             let (title, folder) = if self.desk.inbox {
                 ("For you".to_string(), String::new())
             } else if self.pj.upd.open {
-                (if self.plug.open { "Plugins" } else if self.connect.open { "Connectors" } else if self.hooks.open { "Hooks" } else if self.timed.open { "Schedules" } else if self.notes.open { "Notes" } else if self.max.open { "Max mode" } else if self.pj.bring.open { "Bring chats over" } else if self.pj.own.open { "Add a model" } else if self.pj.svc.open { "Add a service" } else if self.pj.setup.open { "Set up this PC" } else { "Updates" }.to_string(), String::new())
+                (if self.weaves.open { "Weaves" } else if self.plug.open { "Plugins" } else if self.connect.open { "Connectors" } else if self.hooks.open { "Hooks" } else if self.timed.open { "Schedules" } else if self.notes.open { "Notes" } else if self.max.open { "Max mode" } else if self.pj.bring.open { "Bring chats over" } else if self.pj.own.open { "Add a model" } else if self.pj.svc.open { "Add a service" } else if self.pj.setup.open { "Set up this PC" } else { "Updates" }.to_string(), String::new())
             } else if self.pj.res.open {
                 ("Research".to_string(), String::new())
             } else if self.pj.nodes.open {
@@ -98,7 +98,7 @@ impl App {
                 }
                 self.max_flame(ui);
                 self.search_group(ui, narrow);
-                if (self.pj.setup.open || self.pj.own.open || self.pj.svc.open || self.pj.bring.open || self.max.open || self.notes.open || self.timed.open || self.hooks.open || self.connect.open || self.plug.open) && self.pj.upd.open && !self.desk.inbox {
+                if (self.pj.setup.open || self.pj.own.open || self.pj.svc.open || self.pj.bring.open || self.max.open || self.notes.open || self.timed.open || self.hooks.open || self.connect.open || self.plug.open || self.weaves.open) && self.pj.upd.open && !self.desk.inbox {
                     let b = button(ui, true, "Close");
                     super::uitest::probe("setupclose", &b);
                     if b.clicked() {
@@ -112,6 +112,7 @@ impl App {
                         self.hooks.open = false;
                         self.connect.open = false;
                         self.plug.open = false;
+                        self.weaves.open = false;
                         self.pj.upd.open = false;
                     }
                 }

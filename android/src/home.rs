@@ -448,6 +448,12 @@ impl PhoneApp {
         if self.can("chats") && line(ui, Ic::Search, "Search", self.screen == Screen::Search, None) {
             go = Some(Screen::Search);
         }
+        if self.can("weaves") {
+            let new: u64 = self.projects.as_ref().map(|p| list(&p["list"])).unwrap_or_default().iter().map(|x| x["newPages"].as_u64().unwrap_or(0)).sum();
+            if line(ui, Ic::Page, "Weaves", self.screen == Screen::Pages(String::new()), (new > 0).then(|| (format!("{} new", new), OK()))) {
+                go = Some(Screen::Pages(String::new()));
+            }
+        }
         let h = (ui.available_height() - foot - 4.0).max(80.0);
         crate::flick::list(ui, "menu", ScrollArea::vertical().id_salt("menu").max_height(h).auto_shrink([false, false]), |ui| {
             ui.spacing_mut().item_spacing.y = HAIR;
@@ -457,7 +463,7 @@ impl PhoneApp {
                 heading(ui, "Projects");
                 for x in &projects {
                     let wait = x["cards"].as_u64().unwrap_or(0) + x["escalations"].as_u64().unwrap_or(0);
-                    let end = if wait > 0 { Some((String::new(), WAIT())) } else if x["working"] == json!(true) { Some((String::new(), ACCENT())) } else if x["newPages"].as_u64().unwrap_or(0) > 0 { Some(("new page".into(), OK())) } else { None };
+                    let end = if wait > 0 { Some((String::new(), WAIT())) } else if x["working"] == json!(true) { Some((String::new(), ACCENT())) } else if x["newPages"].as_u64().unwrap_or(0) > 0 { Some(("new weave".into(), OK())) } else { None };
                     let sc = Screen::Project(s(x, "id").into());
                     if line(ui, Ic::Folder, s(x, "name"), self.screen == sc, end) {
                         go = Some(sc);

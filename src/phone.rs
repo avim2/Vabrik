@@ -72,7 +72,7 @@ pub const PHONE_OPS: [&str; 54] = [
 const SLOW: [&str; 17] = ["names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
 const SLOW_MAX: usize = 4;
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 17] = ["suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 18] = ["weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -723,6 +723,8 @@ impl Shared {
                 }
                 self.phone_chat_set(who, &sid, req)
             }
+            // (all there are, for the list in the menu)
+            "pages" if pid.is_empty() && sid.is_empty() => Ok(json!({"list": self.weaves(true)})),
             "pages" | "page" => {
                 let place = if pid.is_empty() { self.phone_sid_place(&sid) } else { (Some(pid.clone()), String::new()) };
                 // a page that a chat without a project made: of that chat, if this device may see it
@@ -969,7 +971,7 @@ impl Shared {
         // (this PC's own terminal can show all of it)
         let most = if crate::termdesk::here() { 200_000 } else { 2000 };
         json!({"sid": sid, "reqId": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&p), "input": cap_strings(&v["input"], most), "cwd": v["cwd"],
-            "warn": v["warn"], "always": v["always"], "never": v["never"], "why": v["why"], "own": v["own"], "node": v["node"], "project": pid, "projectName": pname, "role": role, "secrets": str_of(v, "reqId").starts_with("sec-"), "at": now_ms()})
+            "warn": v["warn"], "always": v["always"], "never": v["never"], "why": v["why"], "own": v["own"], "plain": v["plain"], "node": v["node"], "project": pid, "projectName": pname, "role": role, "secrets": str_of(v, "reqId").starts_with("sec-"), "at": now_ms()})
     }
     /// the "needs you" list: open cards and open escalations of the projects shown on the phone, and how many are hidden
     fn phone_needs(&self) -> Value {
@@ -986,7 +988,7 @@ impl Shared {
                 hidden += 1;
                 continue;
             }
-            let mut ev = json!({"reqId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "own": p["own"], "node": p["node"]});
+            let mut ev = json!({"reqId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "own": p["own"], "plain": p["plain"], "node": p["node"]});
             ev["sid"] = json!(sid);
             cards.push(self.phone_card(&sid, &ev));
         }

@@ -479,7 +479,7 @@ impl Shared {
             json!({"provider": r["provider"], "id": r["id"], "thinking": if has { json!(t) } else { r["def"].clone() }})
         });
         let mut v = json!({"list": list, "last": last});
-        self.freedom_all().put(&mut v);
+        self.freedom_new().put(&mut v);
         v
     }
 
@@ -690,10 +690,12 @@ impl Shared {
         let level = thinking.map(String::from).or(t).map(|t| fit_level(Some(&card), &t)).unwrap_or_else(|| default_level(Some(&card)));
         let m = mref_for(&card);
         let (id, _) = begin(&self.cfg.sessions_dir, &dir.to_string_lossy())?;
+        let (new, all) = (self.freedom_new(), self.freedom_all());
         {
             let mut c = self.lock();
             let mut r = json!({"model": m, "thinking": level, "made": now_ms()});
-            if let Some(f) = free {
+            // (for somebody who does not write code a chat begins in Auto: nocode.rs)
+            if let Some(f) = free.or_else(|| Some(new).filter(|f| *f != all)) {
                 f.put(&mut r);
             }
             c.index["chats"][&id] = r;

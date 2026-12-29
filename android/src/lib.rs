@@ -15,6 +15,7 @@ pub mod flame;
 pub mod flow;
 pub mod ink;
 pub mod lines;
+pub mod plain;
 #[cfg(target_os = "android")]
 mod google;
 #[cfg(target_os = "android")]

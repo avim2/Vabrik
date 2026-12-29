@@ -534,7 +534,7 @@ impl Shared {
         g["enabled"] != json!(false)
     }
     pub fn settings_view(&self) -> Value {
-        json!({"approvalMode": self.approval_mode(), "guardEnabled": self.guard_enabled()})
+        json!({"approvalMode": self.approval_mode(), "guardEnabled": self.guard_enabled(), "nocode": self.nocode_all()})
     }
     /// a word nobody knows is ask. Auto+, which never asks, is a field of its own: a Vabrik from before reads it as Auto
     pub fn set_settings(&self, approval_mode: Option<&str>, guard_enabled: Option<bool>) -> Value {
@@ -667,7 +667,7 @@ impl Shared {
             }
         }
         let any_working = c.lives.values().filter(|l| l.streaming).count();
-        let all = self.freedom_all();
+        let (all, plain) = (self.freedom_all(), self.nocode_all());
         let mut out = vec![];
         for r in rows {
             let l = c.by_sid.get(&r.id).and_then(|lid| c.lives.get(lid));
@@ -700,7 +700,7 @@ impl Shared {
             let title = c.index["titles"][&r.id].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| crate::attach::title(&self.cfg, &r.first));
             out.push(json!({
                 "id": r.id, "file": r.file, "cwd": r.cwd, "home": home, "folder": folder, "updated": r.updated, "title": title, "research": r.research, "asked": r.asked,
-                "pinned": c.index["pinned"][&r.id] == json!(true), "archived": c.index["archived"][&r.id] == json!(true), "offRecord": c.index["chats"][&r.id]["offRecord"] == json!(true), "style": c.index["chats"][&r.id]["style"],
+                "pinned": c.index["pinned"][&r.id] == json!(true), "archived": c.index["archived"][&r.id] == json!(true), "offRecord": c.index["chats"][&r.id]["offRecord"] == json!(true), "nocode": c.index["chats"][&r.id]["nocode"].as_bool().unwrap_or(plain), "style": c.index["chats"][&r.id]["style"],
                 "status": status, "live": l.is_some(), "run": l.and_then(crate::atwork::run_of), "unread": c.index["unread"][&r.id], "levels": l.map(|l| l.levels.clone()), "thinking": l.map(|l| l.thinking_level.clone()),
                 "last": r.last, "model": self.row_model(c, &r.id, &r.by, l), 
             }));
@@ -2014,6 +2014,10 @@ impl Shared {
                                         st["sid"] = sid.clone();
                                         tl_card = Some((pid.clone(), json!({"req": req, "stub": st, "p": p})));
                                     }
+                                    // (its owner does not write code: the same card in everyday words, android/src/plain.rs)
+                                    if p["own"].is_null() && self.nocode_in(&c.index, &l.kind, l.id.as_deref()) && let Some(x) = vabrik_phone::plain::card(str_of(&p, "tool"), &p["input"]) {
+                                        p["plain"] = json!({"what": x.what, "hide": x.hide, "said": x.said});
+                                    }
                                     p["at"] = json!(now_ms());
                                     l.pending.push((req.clone(), p.clone()));
                                     sessions_now = true;
@@ -2902,7 +2906,7 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
 /// a card that waits, as the window hears of it
 pub(crate) fn card_event(sid: &Value, req: &str, p: &Value) -> Value {
     json!({"t": "approval", "sid": sid, "reqId": req, "toolId": p["id"], "tool": p["tool"], "input": p["input"],
-        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "freer": p["freer"], "own": p["own"], "node": p["node"]})
+        "cwd": p["cwd"], "warn": if p["warn"].is_array() { p["warn"].clone() } else { json!([]) }, "always": p["always"], "never": p["never"], "why": p["why"], "freer": p["freer"], "own": p["own"], "node": p["node"], "plain": p["plain"]})
 }
 
 /// GET a loopback URL; Some(status) or None on error/timeout (http only)

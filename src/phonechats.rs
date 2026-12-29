@@ -270,12 +270,12 @@ impl Shared {
     pub(crate) fn phone_page(&self, pid: &str, req: &Value) -> Result<Value, String> {
         // (a chat without a project: only its own, and phone.rs has looked whether this device may see the chat)
         let own = pid == crate::chats::PLAIN;
-        let rec = if own { self.lock().projects.recs.get(pid).cloned().ok_or("That page was removed.")? } else { self.phone_open(pid)? };
+        let rec = if own { self.lock().projects.recs.get(pid).cloned().ok_or("That weave was removed.")? } else { self.phone_open(pid)? };
         let (id, title, sid) = (str_of(req, "id"), str_of(req, "title"), str_of(req, "sid"));
         let mine = |p: &Value| !own || !sid.is_empty() && str_of(p, "sid") == sid && !self.page_locked(&rec, p);
-        let pg = rec["pages"].as_array().into_iter().flatten().filter(|p| mine(p)).find(|p| if id.is_empty() { str_of(p, "title").eq_ignore_ascii_case(title) } else { str_of(p, "id") == id }).ok_or("That page was removed.")?;
+        let pg = rec["pages"].as_array().into_iter().flatten().filter(|p| mine(p)).find(|p| if id.is_empty() { str_of(p, "title").eq_ignore_ascii_case(title) } else { str_of(p, "id") == id }).ok_or("That weave was removed.")?;
         let id = str_of(pg, "id");
-        let n = req["n"].as_u64().filter(|n| *n > 0).or_else(|| pg["versions"].as_array()?.last()?["n"].as_u64()).ok_or("That page was removed.")?;
+        let n = req["n"].as_u64().filter(|n| *n > 0).or_else(|| pg["versions"].as_array()?.last()?["n"].as_u64()).ok_or("That weave was removed.")?;
         if req["at"].as_u64().unwrap_or(0) == 0 {
             // (a text goes in one answer)
             let v = self.page_version(pid, id, n)?;
@@ -286,7 +286,7 @@ impl Shared {
         }
         let (rec, kind, text) = self.page_version(pid, id, n)?;
         if kind != "html" {
-            return Err("That part of the page does not exist. Open the page again.".into());
+            return Err("That part of the weave does not exist. Open the weave again.".into());
         }
         let whole = self.page_wrapped(&rec, id, &text);
         let at = req["at"].as_u64().unwrap_or(0) as usize;

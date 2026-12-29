@@ -106,7 +106,7 @@ fn guess(cmd: &str) -> (u8, String) {
     best
 }
 /// the commands of a line, each in its words, without quotes
-fn parts(cmd: &str) -> Vec<Vec<String>> {
+pub(crate) fn parts(cmd: &str) -> Vec<Vec<String>> {
     let (mut all, mut words, mut w, mut quote, mut any) = (vec![], vec![], String::new(), None, false);
     let mut chars = cmd.chars().take(4000).peekable();
     while let Some(c) = chars.next() {
@@ -141,7 +141,7 @@ fn name(p: &str) -> &str {
     p.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(p)
 }
 /// one command: 1 looks, 2 runs something, 3 builds or tests, 4 brings something here or changes files, 5 sends, 6 deletes
-fn one(l: &[String]) -> (u8, String) {
+pub(crate) fn one(l: &[String]) -> (u8, String) {
     let say = |n: u8, t: &str| (n, t.to_string());
     // (A=b in front, and programs that only start another one)
     let l: Vec<&str> = l.iter().map(String::as_str).skip_while(|w| matches!(*w, "sudo" | "time" | "env" | "nohup" | "exec" | "command" | "then" | "do" | "else") || w.split_once('=').is_some_and(|(a, _)| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))).collect();

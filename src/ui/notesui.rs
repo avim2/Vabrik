@@ -50,6 +50,10 @@ fn from(e: &Value) -> String {
     o
 }
 
+/// what the switch does (nocode.rs), here and at the first start
+pub(super) const NOCODE_ON: &str = "On: models ask what you want to make, decide the technical part themselves and show no code. New chats start in Auto: they work in their folder without asking, and ask before they send something, delete work or touch other folders. A new project starts with one question, and its finished work is saved in its folder without asking you.";
+const NOCODE_OFF: &str = "Off: chats, projects and permissions work as you set them. For a single chat, write /nocode in it.";
+
 impl App {
     pub(super) fn notes_open(&mut self, tab: usize) {
         let row = self.cur_row().filter(|r| r["research"] != json!(true)).cloned();
@@ -119,6 +123,23 @@ impl App {
             muted(ui, "One moment", 13.0);
             return;
         };
+        // ------------------------------------------------ for people who do not write code (nocode.rs)
+        let on = v["nocode"] == json!(true);
+        let mut turn = false;
+        ui.horizontal(|ui| {
+            heading(ui, "I don't write code");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let c = switch(ui, true, on, "I don't write code");
+                probe("notes:nocode", &c);
+                turn = c.clicked();
+            });
+        });
+        if turn {
+            self.notes_do(move |be| be.mind_set("nocode", &json!(!on)));
+        }
+        muted(ui, NOCODE_ON, 13.0);
+        muted(ui, NOCODE_OFF, 13.0);
+        ui.add_space(PAD);
         // ------------------------------------------------ the owner's own words
         section(ui, "About you", "Every model reads this before it answers, companies' models too: what you do, what you use, how you like to work. Passwords and keys are not saved.");
         let saved = str_of(&v, "you").to_string();

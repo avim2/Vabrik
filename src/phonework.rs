@@ -557,27 +557,14 @@ impl Shared {
     }
     fn phone_project_make(self: &Arc<Self>, req: &Value) -> Result<(String, String), String> {
         let name = one_line(str_of(req, "name"), 80);
-        // (a name, never a place)
-        let leaf: String = crate::attach::clean_name(&name).trim_matches(['.', ' ']).to_string();
-        if leaf.is_empty() || !name.chars().any(char::is_alphanumeric) {
-            return Err("Give the project a name.".into());
-        }
-        let ws = self.cfg.workspace.clone();
-        let dir = (1..100).map(|i| ws.join(if i == 1 { leaf.clone() } else { format!("{} {}", leaf, i) })).find(|d| !d.exists()).ok_or("There are too many folders with this name.")?;
-        if dir.parent() != Some(ws.as_path()) {
-            return Err("Choose another name.".into());
-        }
-        let m = if req["model"].is_object() { req["model"].clone() } else { self.chat_first(&dir)?.0 };
+        let m = if req["model"].is_object() { req["model"].clone() } else { self.chat_first(&self.cfg.workspace)?.0 };
         let p = str_of(&m, "provider").to_string();
         if p == "node" {
             return Err("A model on another PC can take a role in a project's team, but not lead it.".into());
         }
         let b = if crate::projects::is_cloud_provider(&p) { json!({"mode": "cloud-ok", "providers": [p]}) } else { json!({"mode": "local-only", "providers": []}) };
-        std::fs::create_dir(&dir).map_err(|e| format!("The folder could not be made: {}", e))?;
-        // a first commit, so that a team's writers can work on branches of their own from the start
-        let made = git(&self.cfg, &["init", "-q", "-b", "main"], &dir)
-            .and_then(|_| git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Start"], &dir))
-            .and_then(|_| self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b)));
+        let dir = self.fresh_folder(&name)?;
+        let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b));
         match made {
             Ok(v) => Ok((str_of(&v, "id").to_string(), if p == "local" { "a model on this PC".into() } else { provider_name(&p).to_string() })),
             Err(e) => {

@@ -159,7 +159,8 @@
     **A chat without a project** has pages too (since 26 Dec 2026, `show_page`,
     `toolbox/show.rs`): made from its words or from a file in its own folder, under the same checks. They belong to that chat alone: no other
     chat changes them, a phone gets one only with the chat it may see, never one of a chat in a folder that stays on this PC, and they go when
-    the chat is deleted (`a_chat_without_a_project_has_its_own_pages`).
+    the chat is deleted (`a_chat_without_a_project_has_its_own_pages`). The list of all of them (`pages.rs weaves`) tells another device only of
+    projects and chats it may see, and of none in a folder that stays on this PC (part `PHONE`, "the list of all weaves").
 11. **The model of the Research page can only search and open web pages:** no files, no commands, no other tool. It opens only
     addresses that a search, an opened page or the owner's question gave it, never one on this PC or the home network, whatever a
     page tells it. The search services get the search words and nothing else from this PC; their keys lie in a file of their own and
@@ -425,6 +426,9 @@ What does not hold: any other program that runs as this Windows account can ask 
     - *The guards of the makers' programs* (`extensions/gemini-gate.mjs`, `shared.mjs`, `devin-hook.mjs`) read a place as this PC does: `/etc/x` and
       `file:///etc/x` are outside the project, `Keys` is another folder than `keys` when something is let in and the same one when it is kept out.
       `test/guards_test.mjs` starts them as those programs do and tries every way out it knows, on both systems (also a unit test: `the_guards_hold_here`).
+    - *Keys in pictures.* The words in a picture are read by the PC's own tesseract, in two ways at once: its usual one sees nothing on a page with a single
+      line (`words` in `src/linux/media.rs`). Without tesseract no picture that a tool made goes to a company's model. Test: part TOOLS, "a picture that
+      shows a key".
     - *A file a model named* can be moved away on Linux while a tool reads it. What is open stays the file that was looked at and allowed, and the small
       program for tables is given that open file, not its place (`held_at`).
     - *The closed room* for documents, pictures and films (`linux_room.rs`) and the place for models on trial (`updates/jail_linux.py`): Landlock says which files the
@@ -555,6 +559,16 @@ What does not hold: any other program that runs as this Windows account can ask 
       counted while unpacking.
     - A connector that would start a program on this PC is shown and not used.
     Test: part `SKILLS`, the checks that begin with "plugins:", and the unit tests in `src/plugins.rs`.
+37. **"I don't write code"** (`src/nocode.rs`, `android/src/plain.rs`; the owner, 29 Dec 2026). One switch on the Notes page, off at first; `/nocode` for one chat. It
+    widens two things, and its text names both: a new chat begins in Auto, and in a project made out of one question (or on "Do everything", as before) work that the
+    architect signed off goes into the project's folder and is committed there. Everything else holds as it did.
+    - It never begins a chat in Auto+, and changes no chat that is there. What Auto asks about is asked: sending, deleting, other folders, rules 1 to 36.
+    - With a repository host nothing goes by itself. A test command that is set has to pass; only a project without one goes by the architect's word.
+    - A card's plain words are Vabrik's own reading of the command, never the model's description of it. The command waits behind "Show the command" only where
+      Vabrik read all of it and none of it deletes, sends or fetches a program to run; all else stands there openly, warnings always do. Cards of rule 23, the
+      secrets check and Vabrik's own files look as they do everywhere.
+    - A project out of one question works with the model of the last chat and the company behind it, and no other.
+    Test: part `NOCODE`, and the unit tests in `android/src/plain.rs` and `src/nocode.rs`.
 
 ## What needs no guarding
 

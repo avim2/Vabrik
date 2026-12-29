@@ -591,6 +591,7 @@ impl App {
             "hooks" => self.hooks_open(),
             "connectors" => self.connect_open(),
             "plugins" => self.plug_open(),
+            "weaves" => self.weaves_open(),
             "bring" => self.bring_open(),
             "max" => self.max_open(),
             "tour" => self.tour_map(),

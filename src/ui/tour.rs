@@ -22,6 +22,8 @@ pub struct TourUi {
     ask: Option<Ask>,
     asked: bool,
     never: bool,
+    /// "I don't write code", ticked in that question (nocode.rs)
+    nocode: Option<bool>,
     /// the chapters with their ticks
     map: bool,
     run: Option<Run>,
@@ -342,6 +344,7 @@ impl App {
             Go::Hooks => self.hooks_open(),
             Go::Connect => self.connect_open(),
             Go::Plug => self.plug_open(),
+            Go::Weaves => self.weaves_open(),
             Go::Pcs => self.nodes_open(),
             Go::Look => {
                 self.start_page();
@@ -584,6 +587,14 @@ impl App {
             let t = if a == Ask::All { "You set up a practice project with a team of models and see every page. It takes about 15 minutes, and you can stop at any time." } else { "A short tour shows it. It takes less than a minute." };
             ui.add(egui::Label::new(RichText::new(t).font(sans(14.0)).color(TEXT())).wrap());
             ui.add_space(GAP);
+            if a == Ask::All {
+                let mut on = self.tour.nocode.unwrap_or(self.nocode);
+                let b = tick(ui, true, &mut on, "I don't write code");
+                probe("tour:nocode", &b);
+                self.tour.nocode = Some(on);
+                muted(ui, "Vabrik then asks what you want to make, decides the technical part itself and shows no code. The Notes page says what else it changes, and switches it off.", 12.5);
+                ui.add_space(TIGHT);
+            }
             let b = tick(ui, true, &mut self.tour.never, "Don't show this again");
             probe("tour:never", &b);
             ui.add_space(TIGHT);
@@ -607,6 +618,9 @@ impl App {
         }
         if let Some(yes) = said {
             self.tour.ask = None;
+            if let Some(on) = self.tour.nocode.take().filter(|on| *on != self.nocode) {
+                self.op(super::Op::Alert, move |be| be.mind_set("nocode", &json!(on)).map(|_| Value::Null));
+            }
             if self.tour.never {
                 self.tour_keep("off", json!(true));
             }

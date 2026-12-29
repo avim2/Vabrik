@@ -6,8 +6,8 @@ use serde_json::Value;
 
 pub const TOOL: Tool = Tool {
     name: "show_page",
-    label: "Show a page",
-    about: "Show the owner a page: a report, a comparison, a chart, a small tool. Not for a short answer. Give content (Markdown, or one whole HTML page that loads nothing from outside) or file. The same title again makes a new version.",
+    label: "Show a weave",
+    about: "Show the owner a weave: a page with a report, a chart, a small tool. Not for a short answer. Give content (Markdown, or one HTML page that loads nothing from outside) or file. The same title again makes a new version.",
     parts: &[
         Part { name: "title", kind: "string", about: "its title", must: true, only: &[] },
         Part { name: "content", kind: "string", about: "the page itself", must: false, only: &[] },
@@ -15,7 +15,7 @@ pub const TOOL: Tool = Tool {
         Part { name: "about", kind: "string", about: "what it shows, in a line", must: false, only: &[] },
         Part { name: "change", kind: "string", about: "what is new in this version", must: false, only: &[] },
     ],
-    writes: "a page in Vabrik",
+    writes: "a weave in Vabrik",
     fits: |h: &Here| h.project.is_none(),
     run: |p: &Value, h: &Here| -> Result<Answer, String> { (h.show)(p) },
 };

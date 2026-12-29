@@ -2,6 +2,22 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.1.8, 29 December 2026
+
+New
+- "I don't write code": models ask what you want, decide how and show no code
+- Switch it on under Notes, or for one chat with /nocode
+- With it, a new project begins with one question: what do you want to make?
+- Google, Slack and Azure DevOps: the steps to register them, with copy buttons
+- Choose a folder in a window: "Browse" for a new chat and a new project
+- All weaves of every project and chat in one list: More, Weaves (/weaves)
+- The phone app is 0.22.0
+
+Fixed
+- Saving finished work failed on a PC where Git was never given a name
+- Linux: a key in a picture of one line was not always seen
+- "Copied" and a change of the permission mode no longer carry a warning sign
+
 ## 0.1.7, 29 December 2026
 
 New

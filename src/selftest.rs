@@ -44,6 +44,8 @@ mod subs_t;
 mod back_t;
 #[path = "selftest_connect.rs"]
 pub(crate) mod connect_t;
+#[path = "selftest_nocode.rs"]
+mod nocode_t;
 #[path = "selftest_skills.rs"]
 mod skills_t;
 #[path = "selftest_renew.rs"]
@@ -370,6 +372,13 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| skills_t::skills_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("skills end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // for people who do not write code
+    if want("NOCODE") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nocode_t::nocode_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("the mode without code end-to-end ran without a panic", false, "panic");
         }
     }
     // connected services

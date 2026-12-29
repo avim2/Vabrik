@@ -73,11 +73,13 @@ impl PhoneApp {
             return self.loading(ui, &format!("pages:{}", pid));
         };
         if l.is_empty() {
-            return empty(ui, Ic::Page, "No pages yet", "Ask for one: \"make me a weave that shows ...\"");
+            return empty(ui, Ic::Page, "No weaves yet", "Ask for one: \"make me a weave that shows ...\"");
         }
         for x in &l {
             let (id, title) = (s(x, "id").to_string(), s(x, "title").to_string());
             let about = s(x, "about");
+            // (in the list of all: of a project, or of a chat without one)
+            let whose = if let Some(p) = x["pid"].as_str() { format!("pid:{}", p) } else if let Some(c) = x["sid"].as_str() { format!("sid:{}", c) } else { format!("pid:{}", pid) };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::click());
             let p = ui.painter().clone();
             p.rect_filled(r, BOX, if resp.is_pointer_button_down_on() { BG3() } else { BG2() });
@@ -85,7 +87,7 @@ impl PhoneApp {
             p.rect_filled(b, SMALL, over(BG2(), ACCENT(), 0.16));
             icon(&p, if matches!(s(x, "kind"), "html" | "svg") { Ic::Page } else { Ic::File }, b.center(), 23.0, ACCENT());
             let mut right = r.right() - 16.0;
-            let coming = self.read.get(&format!("pid:{}|{}|0", pid, id)).is_some_and(|(w, _)| !w);
+            let coming = self.read.get(&format!("{}|{}|0", whose, id)).is_some_and(|(w, _)| !w);
             if coming {
                 let g = galley(&p, "Opening", sans(14.0), MUTED(), 90.0);
                 right -= g.size().x;
@@ -97,14 +99,14 @@ impl PhoneApp {
             let w = right - b.right() - STEP;
             rich::line(&p, &title, strong(16.5), TEXT(), w).paint(&p, pos2(b.right() + STEP, r.top() + 12.0));
             // (what it shows; without that, how old it is)
-            let line = if about.is_empty() { x["updated"].as_u64().map(ago).unwrap_or_default() } else { about.to_string() };
+            let line = if !s(x, "place").is_empty() { format!("From {}", s(x, "place")) } else if about.is_empty() { x["updated"].as_u64().map(ago).unwrap_or_default() } else { about.to_string() };
             rich::line(&p, &line, sans(14.0), MUTED(), w).paint(&p, pos2(b.right() + STEP, r.top() + 37.0));
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the page {}", title)));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the weave {}", title)));
             if resp.clicked() && !coming {
-                self.open_page(&format!("pid:{}", pid), &id, 0, &title);
+                self.open_page(&whose, &id, 0, &title);
             }
         }
-        if self.can("settings") {
+        if self.can("settings") && !pid.is_empty() {
             ui.add_space(GAP);
             if soft(ui, Some(Ic::Trash), "Remove some", "", TEXT()).clicked() {
                 self.go(Screen::Set("p:pages".into(), pid.into()));

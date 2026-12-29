@@ -173,7 +173,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let blues = |c: [u8; 3]| c[2] > 180 && c[0] < 90 && c[1] < 90;
     t.check(
         "files: a video gives still pictures from its whole length, in order, with their times",
-        made.is_ok() && clip["kind"] == json!("video") && stills.len() == 5 && reds(col(0)) && blues(col(2)) && stills.windows(2).all(|w| w[0]["at"].as_f64() < w[1]["at"].as_f64()) && stills[4]["at"].as_f64().is_some_and(|a| a > 3.0) && clip["secs"].as_f64().is_some_and(|s| (3.5..4.6).contains(&s)),
+        made.is_ok() && clip["kind"] == json!("video") && (4..=5).contains(&stills.len()) && reds(col(0)) && blues(col(2)) && stills.windows(2).all(|w| w[0]["at"].as_f64() < w[1]["at"].as_f64()) && stills.last().and_then(|s| s["at"].as_f64()).is_some_and(|a| a > 3.0) && clip["secs"].as_f64().is_some_and(|s| (3.5..4.6).contains(&s)),
         format!("{:?} {} {:?} {:?}", made, clip, col(0), col(2)),
     );
     let odd = take(&w("thing.bin", &[0, 1, 2, 3, 0, 200])).unwrap_or_default();

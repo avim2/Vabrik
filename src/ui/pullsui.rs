@@ -310,7 +310,7 @@ impl App {
                 });
                 if place["host"].is_null() {
                     muted(ui, "This folder has no origin on a repository host. Add one with git, and finished work can go out as pull requests from here.", 12.5);
-                    let mut on = crate::pullfix::level(p) == "all";
+                    let mut on = crate::pullfix::here(p);
                     ui.horizontal(|ui| {
                         let b = switch(ui, !busy, on, "Apply and commit finished work automatically");
                         probe("pulls:here", &b);

@@ -294,14 +294,14 @@ impl Shared {
         l
     }
     /// what every chat knows of its owner (mind.rs), written down for the model of this one: its program reads the file before each
-    /// answer. Never for a chat that is not remembered: it is told the style of its answers, and nothing else
+    /// answer. Never for a chat that is not remembered: it is told how its answers are to be, and nothing else
     pub(crate) fn mind_now(&self, id: &str) -> PathBuf {
         let f = self.cfg.state_dir.join("mind").join("now").join(format!("{}.md", id));
-        let (company, chat, cwd) = {
+        let (company, chat, cwd, kind) = {
             let c = self.lock();
             let l = c.by_sid.get(id).and_then(|n| c.lives.get(n));
             let card = l.and_then(|l| l.card_id.clone());
-            (card.as_deref().and_then(|c| c.split_once(':')).is_some_and(|x| crate::projects::is_cloud_provider(x.0)), c.index["chats"][id].clone(), l.map(|l| l.cwd.clone()).unwrap_or_default())
+            (card.as_deref().and_then(|c| c.split_once(':')).is_some_and(|x| crate::projects::is_cloud_provider(x.0)), c.index["chats"][id].clone(), l.map(|l| l.cwd.clone()).unwrap_or_default(), l.map(|l| l.kind.clone()))
         };
         let style = str_of(&chat, "style");
         let text = if chat["offRecord"] == json!(true) {
@@ -310,6 +310,9 @@ impl Shared {
         } else {
             super::mind::told(&self.cfg, super::mind::home(&self.cfg, Path::new(&cwd)).as_deref(), company, style)
         };
+        // (how to work with somebody who does not write code: the owner's choice for this chat, and nothing about them)
+        let plain = self.nocode_told(id, kind.as_ref());
+        let text = [plain, text].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         if std::fs::read_to_string(&f).unwrap_or_default() != text {
             let _ = std::fs::write(&f, text);

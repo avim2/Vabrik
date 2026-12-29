@@ -11,7 +11,7 @@ static CHATS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 impl App {
     pub(super) fn ut_side(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == SIDE_STAGE.to_string());
-        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        let end = if only { END_STAGE } else { nocodetest::PLAIN_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {

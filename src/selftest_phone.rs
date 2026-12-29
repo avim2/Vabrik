@@ -837,6 +837,7 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     let count = || s.call("projects", json!({}), 10000).ok().and_then(|v| v["list"].as_array()?.iter().find(|p| p["id"] == json!(pid)).map(|p| (p["pages"].clone(), p["newPages"].clone()))).unwrap_or_default();
     let c0 = count();
     let list = s.call("pages", json!({"pid": pid}), 10000).unwrap_or_default();
+    let every = s.call("pages", json!({}), 10000).unwrap_or_default();
     let text = s.call("page", json!({"sid": gsid, "id": card["id"]}), 10000).unwrap_or_default();
     let (mut html, mut last) = (String::new(), json!({}));
     let t0 = now_ms();
@@ -865,6 +866,12 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     // a project whose folder stays on this PC: hidden, and also when it is shown
     let _ = a.run_tool(hidden, &hs, &json!({"tool": "publish_page", "title": "Secret", "content": "PRIVATE-PAGE"}));
     let f1 = s.call("pages", json!({"pid": hidden}), 10000);
+    let at_pc = a.weaves(false);
+    t.check(
+        "phone pages: the list of all weaves has those of every project it may see, and none of a folder that stays on the PC",
+        every["list"].as_array().is_some_and(|l| l.iter().filter(|x| x["pid"] == json!(pid)).count() == 2 && l.iter().all(|x| x["place"].is_string())) && !a.weaves(true).iter().any(|x| x["title"] == json!("Secret")) && at_pc.iter().any(|x| x["title"] == json!("Secret")),
+        format!("{} {:?}", every, at_pc),
+    );
     let note = fb.join("h1like").join("prog").join("repo").join("shot.png");
     super::att_t::draw(&note, "SHOT", 400, 200);
     let at = crate::attach::take(&a.cfg, &note, false, &|_| {}).unwrap_or_default();

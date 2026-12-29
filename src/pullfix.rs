@@ -41,7 +41,11 @@ pub fn level(rec: &Value) -> &'static str {
         None => "press",
     }
 }
-/// a message of Vabrik's about a pull request: its name, for the line above it
+/// does finished work go into the project's folder by itself where there is no repository host? As the last step for all, or for this alone
+/// (a project that Vabrik made out of one wish: nocode.rs)
+pub fn here(rec: &Value) -> bool {
+    level(rec) == "all" || rec["pullConf"]["here"] == json!(true)
+}
 /// a repair's words, with the front that says who sent them
 pub(crate) fn front(n: u64, first: &str, text: &str) -> String {
     format!("{}#{} needs a repair. {})\n\n{}", MARK, n, first, text)
@@ -121,7 +125,10 @@ pub(crate) fn given_up(p: &Value) -> bool {
 /// the next piece that the last step puts into the folder where there is no repository host: finished, tested, signed off
 fn next_here(rec: &Value) -> Option<Value> {
     let signed = |i: &Value| rec["board"].as_array().into_iter().flatten().any(|t| !i["task"].is_null() && t["id"] == i["task"] && t["status"] == json!("done") && t["signoff"].is_object());
-    rec["queue"]["items"].as_array().into_iter().flatten().find(|i| crate::pulls::waits_here(rec, i) && i["pullTried"] != json!(true) && i["tests"]["pass"] == json!(true) && signed(i)).cloned()
+    // (such a project may have no test command: then the architect's word is what there is. Where there is one, it has to pass)
+    let bare = rec["pullConf"]["here"] == json!(true) && crate::testrun::test_conf(rec).is_none();
+    let right = |i: &Value| i["tests"]["pass"] == json!(true) || bare && i["tests"].is_null();
+    rec["queue"]["items"].as_array().into_iter().flatten().find(|i| crate::pulls::waits_here(rec, i) && i["pullTried"] != json!(true) && right(i) && signed(i)).cloned()
 }
 /// may it be merged now? By the owner's press, or by itself. Err: why not, in words
 pub fn can_merge(p: &Value, itself: bool, tests: bool, now: u64) -> Result<(), String> {
@@ -704,7 +711,7 @@ impl Shared {
     /// the last step without a repository host: signed-off, tested work goes into the folder and is committed there
     pub(crate) fn finish_here(self: &Arc<Self>, pid: &str) {
         let Ok((rec, dir)) = self.pull_rec(pid) else { return };
-        if level(&rec) != "all" || self.pull_remote(&dir).is_some() {
+        if !here(&rec) || self.pull_remote(&dir).is_some() {
             return;
         }
         let Some(it) = next_here(&rec) else { return };
@@ -727,7 +734,10 @@ impl Shared {
                 Ok(())
             });
             match r {
-                Ok(()) => me.emit(json!({"t": "git_changed", "pid": pid})),
+                Ok(()) => {
+                    me.emit(json!({"t": "git_changed", "pid": pid}));
+                    me.point_more(&pid);
+                }
                 Err(e) => {
                     let _ = me.with_proj(&pid, |r| {
                         if let Some(i) = r["queue"]["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == json!(q))) {

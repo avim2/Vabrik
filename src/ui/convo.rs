@@ -64,6 +64,8 @@ pub struct Approval {
     pub own: Option<(String, String, String)>,
     /// the paired PC the role runs on (nodes.rs); the card is answered here, on the PC that owns the project
     pub node: Option<String>,
+    /// for somebody who does not write code (nocode.rs): what would happen, may the command wait behind a press, and what the model said
+    pub plain: Option<(String, bool, String)>,
 }
 
 #[derive(Clone)]
@@ -153,6 +155,8 @@ pub enum Action {
     GoBack { at: u64 },
     /// what an answer changed
     Changes { at: u64 },
+    /// opens a file of the chat's folder in its own program
+    Open { rel: String },
     /// take back what the model just kept: a rule of the project, or a line about the owner (ruledui.rs)
     Unkeep { tool: String, rule: bool, id: String },
     /// what the model planned is taken back; the page of all of it (timed.rs)
@@ -667,6 +671,8 @@ pub struct Rc<'a> {
     pub actions: Vec<Action>,
     /// the owner's messages have a way back beside them: a chat of their own that is not at work
     pub back: bool,
+    /// its owner does not write code: code in answers is folded, and work that is done says "Saved" (nocode.rs)
+    pub nocode: bool,
     pub busy_approvals: &'a HashSet<String>,
     pub screen_h: f32,
     pub now: f64,
@@ -969,6 +975,7 @@ impl Block<'_> {
 }
 
 pub fn render(ui: &mut Ui, conv: &Conv, rc: &mut Rc) {
+    super::markdown::fold_code(ui.ctx(), rc.nocode);
     let all = blocks(conv, rc.orch_unverified.is_some() || !rc.flags.is_empty());
     let last = all.len().saturating_sub(1);
     for (i, b) in all.iter().enumerate() {
@@ -1048,7 +1055,11 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
         }
         Block::Changed(c) => {
             let n = |k: &str| c[k].as_u64().unwrap_or(0);
-            if super::backui::changed_line(ui, n("at"), n("files"), n("plus"), n("minus")) {
+            if rc.nocode {
+                if let Some(a) = super::backui::saved_line(ui, n("at"), n("files"), c["open"].as_str(), rc.back) {
+                    rc.actions.push(a);
+                }
+            } else if super::backui::changed_line(ui, n("at"), n("files"), n("plus"), n("minus")) {
                 rc.actions.push(Action::Changes { at: n("at") });
             }
         }
@@ -1771,6 +1782,7 @@ impl Approval {
             freer: ev["freer"] == json!(true),
             own: ev["own"].is_object().then(|| (str_of(&ev["own"], "title").into(), str_of(&ev["own"], "text").into(), str_of(&ev["own"], "yes").into())),
             node: ev["node"].as_str().filter(|s| !s.is_empty()).map(String::from),
+            plain: ev["plain"].is_object().then(|| (str_of(&ev["plain"], "what").into(), ev["plain"]["hide"] == json!(true), str_of(&ev["plain"], "said").into())),
         }
     }
 }
@@ -1782,6 +1794,142 @@ pub fn place(home: &std::path::Path, cwd: &str) -> String {
         return "in the folder for chats".into();
     }
     format!("in {}", crate::util::basename(cwd))
+}
+
+/// what a card is about, whole: the command, the change, or the words that go out
+fn card_body(ui: &mut Ui, a: &Approval, path: &str, max_h: f32) {
+    match a.tool.as_str() {
+        "bash" | "powershell" => {
+            let cmd = match &a.input["command"] {
+                Value::String(s) => s.clone(),
+                v => pretty(v),
+            };
+            code_block_in(ui, &a.tool, &cmd, max_h, &[]);
+        }
+        "edit" | "write" => {
+            ui.label(RichText::new(path).font(mono(12.0)).color(TEXT()));
+            let (d, warn) = approval_view(&a.tool, &a.input);
+            if !d.is_empty() {
+                let r = ui.scope(|ui| diff_block(ui, &d, max_h)).response;
+                super::uitest::probe(&format!("approvaldiff:{}", a.req_id), &r);
+            }
+            if let Some(w) = warn {
+                // never a blind approval: say so loudly and show the raw call
+                let r = ui.scope(|ui| notice(ui, "error", Some("No displayable change."), &w, &[])).response;
+                super::uitest::probe(&format!("approvalblind:{}", a.req_id), &r);
+                code_block(ui, &pretty(&a.input), max_h * 0.5, &[]);
+            }
+        }
+        crate::timed::NAME => {
+            let t = str_of(&a.input, "question");
+            let (when, task) = t.split_once(":\n").unwrap_or(("", t));
+            let r = ui.add(egui::Label::new(RichText::new(when).font(bold(14.5)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalplan:{}", a.req_id), &r);
+            ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
+        }
+        crate::skills::NAME => {
+            let (name, body) = str_of(&a.input, "question").split_once("\n\n").unwrap_or((str_of(&a.input, "question"), ""));
+            let r = ui.add(egui::Label::new(RichText::new(name).font(bold(14.5)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalskill:{}", a.req_id), &r);
+            code_block(ui, body, max_h, &[]);
+        }
+        crate::connect::NAME => {
+            // (what it does there, and all that goes out)
+            let t = str_of(&a.input, "question");
+            let (_, body) = t.split_once("\n\n").unwrap_or((t, ""));
+            let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalapp:{}", a.req_id), &r);
+            if !body.is_empty() {
+                code_block(ui, body, max_h, &[]);
+            }
+        }
+        "research" if a.input["question"].is_string() => {
+            let r = ui.add(egui::Label::new(RichText::new(crate::util::str_of(&a.input, "question")).font(sans(15.0)).color(TEXT())).wrap());
+            super::uitest::probe(&format!("approvalquestion:{}", a.req_id), &r);
+            muted(ui, "It goes to the sources on the Research page. The model gets the checked answer with its quotes, not the pages.", 12.5);
+        }
+        _ => code_block_in(ui, "json", &pretty(&a.input), max_h, &[]),
+    }
+}
+/// the card for somebody who does not write code: what would happen in everyday words, and why it is asked. The command itself lies behind
+/// a press, but only where Vabrik read it whole and it neither deletes nor sends anything (android/src/plain.rs)
+fn render_plain(ui: &mut Ui, rc: &mut Rc, a: &Approval, path: &str, what: &str, hide: bool, said: &str) {
+    ask_card(a.answer.is_some(), WAIT()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if let Some(allow) = a.answer {
+            answered_line(ui, allow, &format!("You said {}: {}", if allow { "yes" } else { "no" }, what));
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = GAP;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("May it do this?").font(display(15.5)).color(WAIT()));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(place(rc.home, &a.cwd)).font(sans(12.0)).color(MUTED())).truncate()).on_hover_text(&a.cwd);
+            });
+        });
+        let r = ui.add(egui::Label::new(RichText::new(what).font(bold(15.0)).color(TEXT())).wrap());
+        super::uitest::probe(&format!("plain:{}", a.req_id), &r);
+        if !said.is_empty() {
+            muted(ui, format!("The model says: {}.", said), 13.0);
+        }
+        for w in &a.warn {
+            ui.horizontal_top(|ui| {
+                icon(ui, ic::WARNING, 12.5, WARN());
+                ui.add(egui::Label::new(RichText::new(w).font(sans(13.0)).color(WARN())).wrap());
+            });
+        }
+        if let Some(n) = &a.node {
+            chip(ui, &format!("runs on {} (paired PC)", n), Some(LOGO2()));
+        }
+        let why = a.why.as_deref().map_or("this chat asks before every change".to_string(), |w| w.trim_end_matches('.').to_string());
+        muted(ui, format!("Why it asks: {}.", why), 13.0);
+        // (a change that cannot be shown is never behind a press)
+        let edit = matches!(a.tool.as_str(), "edit" | "write");
+        let hide = hide && !(edit && approval_view(&a.tool, &a.input).1.is_some());
+        let max_h = (rc.screen_h * 0.46).max(160.0);
+        let id = Id::new(("plain-more", &a.req_id));
+        let mut open = !hide || ui.data(|d| d.get_temp(id)).unwrap_or(false);
+        if hide {
+            let b = button(ui, true, match (open, edit) { (true, _) => "Hide it", (_, true) => "Show the change", _ => "Show the command" });
+            super::uitest::probe(&format!("plainmore:{}", a.req_id), &b);
+            if b.clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
+        }
+        if open {
+            let r = ui.scope(|ui| card_body(ui, a, path, max_h)).response;
+            super::uitest::probe(&format!("plainbody:{}", a.req_id), &r);
+        }
+        let busy = rc.busy_approvals.contains(&a.req_id);
+        ui.horizontal_wrapped(|ui| {
+            let b = primary(ui, !busy, "Yes, this once");
+            super::uitest::probe(&format!("allow:{}", a.req_id), &b);
+            if b.clicked() {
+                rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
+            }
+            if let Some(label) = &a.always {
+                let b = button(ui, !busy, if a.here { "Yes, always in this folder" } else { "Yes, always in this project" }).on_hover_text(label);
+                super::uitest::probe(&format!("always:{}", a.req_id), &b);
+                if b.clicked() {
+                    rc.actions.push(Action::Always { req_id: a.req_id.clone() });
+                }
+            }
+            let b = button(ui, !busy, "No");
+            super::uitest::probe(&format!("deny:{}", a.req_id), &b);
+            if b.clicked() {
+                rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
+            }
+            if a.freer {
+                let b = button(ui, !busy, "Ask less in this chat").on_hover_text("Sets this chat to Auto: it works on its own in its folder, and asks before it sends something, deletes work or touches other folders. You can change it beside the message box.");
+                super::uitest::probe(&format!("freer:{}", a.req_id), &b);
+                if b.clicked() {
+                    rc.actions.push(Action::Freer);
+                }
+            }
+        });
+        muted(ui, "Not sure? Press No. It then looks for another way, or asks you.", 12.5);
+    });
 }
 
 pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
@@ -1796,6 +1944,10 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
         return;
     }
     let path = a.input.get("path").or(a.input.get("file_path")).map(js_string).unwrap_or_default();
+    if let Some((what, hide, said)) = &a.plain {
+        render_plain(ui, rc, a, &path, what, *hide, said);
+        return;
+    }
     ask_card(a.answer.is_some(), WAIT())
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1823,58 +1975,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 });
             });
             let max_h = (rc.screen_h * 0.46).max(160.0);
-            match a.tool.as_str() {
-                "bash" | "powershell" => {
-                    let cmd = match &a.input["command"] {
-                        Value::String(s) => s.clone(),
-                        v => pretty(v),
-                    };
-                    code_block_in(ui, &a.tool, &cmd, max_h, &[]);
-                }
-                "edit" | "write" => {
-                    ui.label(RichText::new(&path).font(mono(12.0)).color(TEXT()));
-                    let (d, warn) = approval_view(&a.tool, &a.input);
-                    if !d.is_empty() {
-                        let r = ui.scope(|ui| diff_block(ui, &d, max_h)).response;
-                        super::uitest::probe(&format!("approvaldiff:{}", a.req_id), &r);
-                    }
-                    if let Some(w) = warn {
-                        // never a blind approval: say so loudly and show the raw call
-                        let r = ui.scope(|ui| notice(ui, "error", Some("No displayable change."), &w, &[])).response;
-                        super::uitest::probe(&format!("approvalblind:{}", a.req_id), &r);
-                        code_block(ui, &pretty(&a.input), max_h * 0.5, &[]);
-                    }
-                }
-                crate::timed::NAME => {
-                    let t = str_of(&a.input, "question");
-                    let (when, task) = t.split_once(":\n").unwrap_or(("", t));
-                    let r = ui.add(egui::Label::new(RichText::new(when).font(bold(14.5)).color(TEXT())).wrap());
-                    super::uitest::probe(&format!("approvalplan:{}", a.req_id), &r);
-                    ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
-                }
-                crate::skills::NAME => {
-                    let (name, body) = str_of(&a.input, "question").split_once("\n\n").unwrap_or((str_of(&a.input, "question"), ""));
-                    let r = ui.add(egui::Label::new(RichText::new(name).font(bold(14.5)).color(TEXT())).wrap());
-                    super::uitest::probe(&format!("approvalskill:{}", a.req_id), &r);
-                    code_block(ui, body, max_h, &[]);
-                }
-                crate::connect::NAME => {
-                    // (what it does there, and all that goes out)
-                    let t = str_of(&a.input, "question");
-                    let (_, body) = t.split_once("\n\n").unwrap_or((t, ""));
-                    let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
-                    super::uitest::probe(&format!("approvalapp:{}", a.req_id), &r);
-                    if !body.is_empty() {
-                        code_block(ui, body, max_h, &[]);
-                    }
-                }
-                "research" if a.input["question"].is_string() => {
-                    let r = ui.add(egui::Label::new(RichText::new(crate::util::str_of(&a.input, "question")).font(sans(15.0)).color(TEXT())).wrap());
-                    super::uitest::probe(&format!("approvalquestion:{}", a.req_id), &r);
-                    muted(ui, "It goes to the sources on the Research page. The model gets the checked answer with its quotes, not the pages.", 12.5);
-                }
-                _ => code_block_in(ui, "json", &pretty(&a.input), max_h, &[]),
-            }
+            card_body(ui, a, &path, max_h);
             if let Some((title, text, _)) = &a.own {
                 let r = ui.scope(|ui| notice(ui, "error", Some(title), text, &[])).response;
                 super::uitest::probe(&format!("own:{}", a.req_id), &r);
@@ -1995,7 +2096,7 @@ mod tests {
             let t0 = std::time::Instant::now();
             let mut out = ctx.run_ui(input, |ui| {
                 let o = egui::ScrollArea::vertical().id_salt("c").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    let mut rc = Rc { sid: "s", home: std::path::Path::new("C:/ws"), state: std::path::Path::new("C:/none"), flash: None, actions: vec![], back: false, busy_approvals: &busy, screen_h: 800.0, now: t, orch_unverified: None, flags: vec![], spoken: None };
+                    let mut rc = Rc { sid: "s", home: std::path::Path::new("C:/ws"), state: std::path::Path::new("C:/none"), flash: None, actions: vec![], back: false, nocode: false, busy_approvals: &busy, screen_h: 800.0, now: t, orch_unverified: None, flags: vec![], spoken: None };
                     render(ui, &conv, &mut rc);
                 });
                 full = o.content_size.y;

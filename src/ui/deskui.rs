@@ -176,7 +176,7 @@ impl App {
                     });
                     let home = self.be.cfg.workspace.clone();
                     let state = self.be.cfg.state_dir.clone();
-                    let mut rc = convo::Rc { sid: &c.sid, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
+                    let mut rc = convo::Rc { sid: &c.sid, home: &home, state: &state, flash: None, actions: vec![], back: false, nocode: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
                     ui.push_id(("card", &c.a.req_id), |ui| convo::render_approval(ui, &mut rc, &c.a));
                     act.extend(rc.actions.into_iter().map(|a| (c.sid.clone(), a)));
                 })
@@ -233,6 +233,10 @@ impl App {
             convo::Action::Skills => self.notes_open(2),
             convo::Action::GoBack { at } => self.back_ask(sid, at),
             convo::Action::Changes { at } => self.back_changes(sid, at),
+            convo::Action::Open { rel } => {
+                let s = sid.to_string();
+                self.op(Op::Alert, move |be| be.chat_file_open(&s, &rel, false));
+            }
             convo::Action::Again => self.send_prompt(sid.into(), String::new(), vec![]),
             convo::Action::Back => self.take_back(sid.into()),
             convo::Action::Always { req_id } => {

@@ -130,6 +130,7 @@ pub const ALL: &[Cmd] = &[
     c("remember", &[], "<what>", "Save a fact about you that every chat is told", Here, false),
     c("style", &["tone"], "[name]", "Choose how this chat answers (short, plain words, teaching ...)", Here, true),
     c("offrecord", &["incognito"], "", "Keep this chat out of memory, or allow it again", Here, true),
+    c("nocode", &["simple"], "", "Plain words and no code in this chat, on or off", Here, true),
     c("project", &["home"], "", "Open the project's page", There, false),
     c("beside", &["split"], "[name]", "Show a second chat or project beside this one", There, false),
     c("board", &["tasks"], "", "Open the project's task board", There, false),
@@ -147,6 +148,7 @@ pub const ALL: &[Cmd] = &[
     c("phone", &["pcs"], "", "Open your PCs and phones, and connect new ones", There, false),
     c("updates", &[], "", "Open updates and new models", There, false),
     c("schedule", &["schedules", "remind"], "[time: task]", "Have a task done later or regularly, or show what is planned", Here, false),
+    c("weaves", &["weave", "pages"], "", "Open the weaves: reports, charts and small tools models made", There, false),
     c("plugins", &["plugin"], "", "Add skills, commands and hooks that somebody put together", There, false),
     c("connectors", &["connect", "apps"], "", "Connect services such as GitHub or Notion for every model", There, false),
     c("hooks", &["hook"], "", "Show and add hooks: your commands that run by themselves", There, false),
@@ -370,6 +372,11 @@ impl Shared {
                 let on = !self.off_record(sid);
                 self.chat_off_record(sid, on);
                 say(if on { "This chat is not remembered: nothing is kept from it, it is told nothing you wrote down, and no other chat finds it." } else { "This chat is like the others again." }.into())
+            }
+            "nocode" => {
+                let on = !self.nocode_of(sid);
+                self.nocode_chat(sid, on);
+                say(if on { "On for this chat: it asks what you want, decides the technical part itself and shows no code. /nocode switches it off." } else { "Off for this chat: it answers in the usual way again." }.into())
             }
             "stop" => {
                 self.session_abort(sid)?;

@@ -344,6 +344,20 @@ pub(crate) fn forget_folder(cfg: &Config, sid: &str) {
 fn place(lines: &[Value], at: u64) -> Option<usize> {
     lines.iter().position(|o| o["type"] == json!("message") && o["message"]["role"] == json!("user") && o["message"]["timestamp"].as_u64() == Some(at))
 }
+/// the same message, when only the time of the state kept before it is known: what a line under an answer goes by
+fn place_or_point(lines: &[Value], at: u64) -> Option<(usize, u64)> {
+    let first = || {
+        let t = asked(lines).into_iter().filter(|t| *t >= at).min()?;
+        Some((place(lines, t)?, t))
+    };
+    place(lines, at).map(|i| (i, at)).or_else(first)
+}
+/// where the message is that somebody wants to go back to before
+fn message(book: &Value, lines: &[Value], at: u64) -> Result<(usize, u64), String> {
+    let kept = book["list"].as_array().is_some_and(|l| l.iter().any(|p| p["at"] == json!(at)));
+    let i = if kept { place_or_point(lines, at) } else { place(lines, at).map(|i| (i, at)) };
+    i.ok_or_else(|| "That message is not in the chat any more.".into())
+}
 fn asked(lines: &[Value]) -> Vec<u64> {
     lines.iter().filter(|o| o["type"] == json!("message") && o["message"]["role"] == json!("user")).filter_map(|o| o["message"]["timestamp"].as_u64()).collect()
 }
@@ -407,7 +421,7 @@ impl Shared {
         std::thread::spawn(move || {
             let n = at.and_then(|at| me.point_after(&sid, at));
             if let (Some((files, plus, minus)), Some(at)) = (n, at) {
-                me.emit(json!({"t": "changed", "sid": sid, "at": at, "files": files, "plus": plus, "minus": minus}));
+                me.emit(json!({"t": "changed", "sid": sid, "at": at, "files": files, "plus": plus, "minus": minus, "open": me.point_open(&sid, at), "plain": me.nocode_of(&sid)}));
             }
             if hooks {
                 me.hooks_turn(&sid, at.filter(|_| n.is_some()), well);
@@ -434,7 +448,23 @@ impl Shared {
     }
     /// the points of a chat, and what the answers after them changed: [{at, files?, plus, minus}]
     pub(crate) fn point_marks(&self, sid: &str) -> Value {
-        json!(read(&self.cfg, sid)["list"].as_array().into_iter().flatten().map(|p| json!({"at": p["at"], "files": p["n"][0], "plus": p["n"][1], "minus": p["n"][2]})).collect::<Vec<_>>())
+        let plain = self.nocode_of(sid);
+        json!(read(&self.cfg, sid)["list"].as_array().into_iter().flatten().map(|p| json!({"plain": plain, "at": p["at"], "files": p["n"][0], "plus": p["n"][1], "minus": p["n"][2], "open": p["open"]})).collect::<Vec<_>>())
+    }
+    /// the folder changed once more after an answer, and by its work (a team's finished piece came in): it counts as this answer's too
+    pub(crate) fn point_again(self: &Arc<Self>, sid: &str, at: u64) {
+        change(&self.cfg, sid, |b| {
+            if let Some(p) = b["list"].as_array_mut().and_then(|l| l.last_mut()).filter(|p| p["at"] == json!(at)) {
+                p["end"] = Value::Null;
+            }
+        });
+        if let Some((files, plus, minus)) = self.point_after(sid, at) {
+            self.emit(json!({"t": "changed", "sid": sid, "at": at, "files": files, "plus": plus, "minus": minus, "open": self.point_open(sid, at), "plain": self.nocode_of(sid)}));
+        }
+    }
+    /// what of it a person wants to look at (nocode.rs)
+    pub(crate) fn point_open(&self, sid: &str, at: u64) -> Value {
+        read(&self.cfg, sid)["list"].as_array().and_then(|l| l.iter().find(|p| p["at"] == json!(at)).map(|p| p["open"].clone())).unwrap_or_default()
     }
     /// an answer is done: what it changed, for the line under it. (files, lines added, lines taken away)
     pub(crate) fn point_after(self: &Arc<Self>, sid: &str, at: u64) -> Option<(usize, usize, usize)> {
@@ -450,15 +480,18 @@ impl Shared {
                 l["end"] = json!(end);
             }
         });
-        let n = s.between(str_of(&p, "tree"), &end).ok()?.len();
+        let l = s.between(str_of(&p, "tree"), &end).ok()?;
+        let n = l.len();
         if n == 0 {
             return None;
         }
+        let open = crate::nocode::to_open(Path::new(str_of(&b, "folder")), &l.into_iter().map(|x| x.0).collect::<Vec<_>>());
         let d = crate::phonework::by_file(&s.diff(str_of(&p, "tree"), &end).unwrap_or_default());
         let (plus, minus) = (d.iter().map(|f| f.plus).sum::<usize>(), d.iter().map(|f| f.minus).sum::<usize>());
         change(&self.cfg, sid, |b| {
             if let Some(l) = b["list"].as_array_mut().and_then(|l| l.iter_mut().find(|x| x["at"] == p["at"])) {
                 l["n"] = json!([n, plus, minus]);
+                l["open"] = json!(open);
             }
         });
         Some((n, plus, minus))
@@ -511,8 +544,8 @@ impl Shared {
     /// what going back to before a message would do
     pub fn point_look(&self, sid: &str, at: u64) -> Result<Value, String> {
         let (_, l) = self.chat_lines(sid)?;
-        let i = place(&l, at).ok_or("That message is not in the chat any more.")?;
         let b = read(&self.cfg, sid);
+        let (i, at) = message(&b, &l, at)?;
         let after = l[i + 1..].iter().filter(|o| o["type"] == json!("message") && matches!(str_of(&o["message"], "role"), "user" | "assistant")).count();
         let mut v = json!({"sid": sid, "at": at, "text": crate::shorts::bare(&text_of(&l[i]["message"]["content"])).0, "after": after, "files": []});
         let Some(p) = point_of(&b, &asked(&l), at) else {
@@ -547,7 +580,7 @@ impl Shared {
             return Err("It is still at work. Stop it first.".into());
         }
         let (file, l) = self.chat_lines(sid)?;
-        let i = place(&l, at).ok_or("That message is not in the chat any more.")?;
+        let (i, at) = message(&read(&self.cfg, sid), &l, at)?;
         let words = text_of(&l[i]["message"]["content"]);
         let (words, along) = crate::shorts::bare(&words);
         let along = self.short_ids(words, along);

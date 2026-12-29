@@ -64,7 +64,7 @@ page in a light palette too.
 - Where a new chat starts is a quiet word above the box. It never has to be answered.
 - The top of a chat on the phone (`home.rs chat_name`, `chat_keys`):
   its name in quiet letters, under it its project, which a press opens; at the right one shape with two keys, the ring of the context and
-  the dots. Behind the dots what the project has stands first, side by side: project, pages, changes, board, team. While the PC is not
+  the dots. Behind the dots what the project has stands first, side by side: project, weaves, changes, board, team. While the PC is not
   there, that is said in place of the project.
 - A chat's name begins with a large letter, unless its first word is a name of its own (`util.rs capital`).
 - A model, an effort and permissions (Manual, Edits, Auto, Auto+; a button of its own beside the model) belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat

@@ -669,7 +669,7 @@ impl App {
                 self.pop.push(Pop::text(of, l));
             }
             "page" => {
-                let t = if s(&v, "kind") == "html" { "This page is one for a browser. Open Vabrik's window to see it.".to_string() } else { s(&v, "text").to_string() };
+                let t = if s(&v, "kind") == "html" { "This weave is one for a browser. Open Vabrik's window to see it.".to_string() } else { s(&v, "text").to_string() };
                 self.pop.push(Pop::written(s(&v, "title"), &t));
             }
             "search" => {

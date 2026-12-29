@@ -493,7 +493,7 @@ impl Shared {
             return;
         }
         // (without a host the last step means the folder itself: finish_here. Both at once stood in each other's way, and the work was left lying)
-        if crate::pullfix::level(&rec) == "all" && self.pull_remote(&dir).is_none() {
+        if crate::pullfix::here(&rec) && self.pull_remote(&dir).is_none() {
             return;
         }
         let (me, pid) = (self.clone(), pid.to_string());

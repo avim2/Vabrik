@@ -15,6 +15,8 @@ struct Form {
     /// key, own or sign
     how: String,
     make: String,
+    /// what to do there: (a step, a text to copy)
+    steps: Vec<(String, String)>,
     pass: String,
     client: String,
     secret: String,
@@ -121,7 +123,7 @@ impl App {
         let mut pick = None;
         for k in v["known"].as_array().into_iter().flatten().filter(|k| k["there"] != json!(true)) {
             if row(ui, str_of(k, "key"), str_of(k, "name"), str_of(k, "about")) {
-                pick = Some(Form { key: str_of(k, "key").into(), name: str_of(k, "name").into(), url: str_of(k, "url").into(), how: str_of(k, "how").into(), make: str_of(k, "make").into(), ..Default::default() });
+                pick = Some(Form { key: str_of(k, "key").into(), name: str_of(k, "name").into(), url: str_of(k, "url").into(), how: str_of(k, "how").into(), make: str_of(k, "make").into(), steps: serde_json::from_value(k["steps"].clone()).unwrap_or_default(), ..Default::default() });
             }
         }
         if row(ui, "other", "Another service", "Any that gives you an address for connectors (MCP)") {
@@ -330,8 +332,7 @@ impl App {
             let t = if f.how == "key" {
                 format!("Make a key on {}'s page and paste it here. Give it only the rights that models should have, such as reading your repositories.", f.name)
             } else {
-                let back = if f.key == "azure" { "http://localhost/callback" } else { "http://127.0.0.1/callback" };
-                format!("{} lets in only programs that are registered there. Register one on its page as a desktop program, with {} as its redirect address, and paste its client ID here. Then you sign in on {}'s page.", f.name, back, f.name)
+                format!("{} lets in only programs that are registered there. You register yours once; after that you sign in on {}'s page.", f.name, f.name)
             };
             ui.add(Label::new(RichText::new(t).font(sans(13.5)).color(TEXT())).wrap());
             ui.add_space(TIGHT);
@@ -341,6 +342,30 @@ impl App {
                 self.connect.go = Some(f.make.clone());
             }
             ui.add_space(GAP);
+            for (i, (t, copy)) in f.steps.iter().enumerate() {
+                ui.horizontal_top(|ui| {
+                    ui.add_sized([18.0, 18.0], Label::new(RichText::new(format!("{}", i + 1)).font(bold(13.5)).color(ACCENT())));
+                    ui.vertical(|ui| {
+                        ui.add(Label::new(RichText::new(t.as_str()).font(sans(13.5)).color(TEXT())).wrap());
+                        if !copy.is_empty() {
+                            ui.horizontal(|ui| {
+                                let b = button(ui, true, "Copy");
+                                probe(&format!("connect:copy:{}", i), &b);
+                                if b.clicked() {
+                                    ui.ctx().copy_text(copy.clone());
+                                    self.toast_good = "Copied.".into();
+                                    self.toast = Some((self.toast_good.clone(), self.now() + 2.0));
+                                }
+                                ui.add(Label::new(RichText::new(copy.as_str()).font(mono(12.0)).color(MUTED())).truncate());
+                            });
+                        }
+                    });
+                });
+                ui.add_space(TIGHT);
+            }
+            if !f.steps.is_empty() {
+                ui.add_space(TIGHT);
+            }
             if f.how == "key" {
                 label(ui, "Key");
                 field(ui, &mut f.pass, "connect:pass", "Paste the key here", true);

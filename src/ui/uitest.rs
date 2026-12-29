@@ -31,7 +31,7 @@ fn behind(key: &str) -> Option<&'static str> {
         Some("plus")
     } else if of(&["folder", "place:", "where:"]) {
         Some("where")
-    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "lookbtn", "archive"]) {
+    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "weavesbtn", "lookbtn", "archive"]) {
         Some("foot")
     } else if of(&["cloneproject"]) {
         Some("pbnew")
@@ -244,6 +244,8 @@ mod svctest;
 mod backtest;
 #[path = "sidetest.rs"]
 mod sidetest;
+#[path = "nocodetest.rs"]
+mod nocodetest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -293,6 +295,7 @@ const PARTS: &[(&str, u32)] = &[
     ("paid services", svctest::SVC_STAGE),
     ("going back", backtest::BACK_STAGE),
     ("side by side", sidetest::SIDE_STAGE),
+    ("no code", nocodetest::PLAIN_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -3373,6 +3376,11 @@ impl App {
             }
             sidetest::SIDE_STAGE..=1749 => {
                 if let Some(s) = self.ut_side(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            nocodetest::PLAIN_STAGE..=1799 => {
+                if let Some(s) = self.ut_plain(ctx, stage, el) {
                     next!(s);
                 }
             }

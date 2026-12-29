@@ -215,6 +215,16 @@ pub fn validate_change(cwd: &Path, work: &Path, status: &str, rel: &str) -> Resu
     Ok((dest, src))
 }
 
+/// Git does not commit because it knows no name for whoever does
+fn nameless(e: &str) -> bool {
+    ["Please tell me who you are", "empty ident name", "unable to auto-detect email address"].iter().any(|w| e.contains(w))
+}
+/// what Git said, without its remarks about line endings, which would push the reason out of sight
+fn why_not(e: &str) -> String {
+    let l: Vec<&str> = e.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let real: Vec<&str> = l.iter().copied().filter(|l| !l.starts_with("warning:") && !l.starts_with("The file will have its original line endings")).collect();
+    (if real.is_empty() { l } else { real }).join("\n").chars().take(300).collect()
+}
 pub fn git(cfg: &Config, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(&cfg.git);
     cmd.arg("-c").arg("core.quotepath=off").args(args).current_dir(cwd).stdin(Stdio::null());
@@ -222,8 +232,12 @@ pub fn git(cfg: &Config, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
     hidden(&mut cmd);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(e.chars().take(300).collect());
+        let e = String::from_utf8_lossy(&out.stderr).into_owned();
+        // (on a PC where Git was never given a name it commits nothing: then Vabrik's stands there, as it does on the work it puts together)
+        if nameless(&e) && !args.iter().any(|a| a.starts_with("user.email=")) {
+            return git(cfg, &[&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost"][..], args].concat(), cwd);
+        }
+        return Err(why_not(&e));
     }
     if out.stdout.len() > 32 * 1024 * 1024 {
         return Err("stdout maxBuffer length exceeded".into());
@@ -938,6 +952,13 @@ mod tests {
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
+    #[test]
+    fn why_git_did_not_do_it() {
+        let w = "warning: in the working copy of 'a.html', LF will be replaced by CRLF the next time Git touches it";
+        assert_eq!(why_not(&format!("{}\n{}\nfatal: no such path\n", w, w)), "fatal: no such path");
+        assert_eq!(why_not(w), w);
+        assert!(nameless("Author identity unknown\n\n*** Please tell me who you are.\n") && !nameless("fatal: not a git repository"));
+    }
     #[test]
     fn news_that_crosses_an_answer_is_not_lost() {
         let ev = |q: u64| json!({"ev": "log", "_q": q});

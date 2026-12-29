@@ -54,7 +54,8 @@ pub enum Item {
     /// the owner stopped the answer here
     Stopped,
     /// how many files the answer above changed. `at`: which message it answers
-    Changed { at: u64, files: u64, plus: u64, minus: u64 },
+    /// `saved`: its owner does not write code, so it says that the work is saved, and no numbers of lines
+    Changed { at: u64, files: u64, plus: u64, minus: u64, saved: bool },
 }
 /// a message on its way: the model it is for is not ready yet, or could not be started
 pub struct Waiting {
@@ -514,7 +515,7 @@ impl Talk {
 /// what the owner said. For a device that shows no files the PC names them in the words too: here they are in view already
 fn changed(m: &Value) -> Option<Item> {
     let n = |k: &str| m[k].as_u64().unwrap_or(0);
-    (n("files") > 0).then(|| Item::Changed { at: n("at"), files: n("files"), plus: n("plus"), minus: n("minus") })
+    (n("files") > 0).then(|| Item::Changed { at: n("at"), files: n("files"), plus: n("plus"), minus: n("minus"), saved: m["plain"] == json!(true) })
 }
 /// above a message that a schedule sent, not the owner: which one
 fn clock(e: &Value) -> Option<Item> {
@@ -693,7 +694,7 @@ mod tests {
                 Item::Made(l) => format!("made {}", l.len()),
                 Item::Stopped => "stopped".into(),
                 Item::Asked { q, a } => format!("asked {} {}", q, a),
-                Item::Changed { at, files, plus, minus } => format!("changed {} {} +{} -{}", at, files, plus, minus),
+                Item::Changed { at, files, plus, minus, .. } => format!("changed {} {} +{} -{}", at, files, plus, minus),
                 Item::Aside { a, .. } => format!("aside {}", a),
                 Item::Source { url, .. } => url.clone(),
             })

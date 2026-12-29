@@ -330,6 +330,7 @@ impl App {
                         _ => {}
                     }
                 }
+                Item::Changed { files, saved: true, .. } => out.push(vec![span(if *files == 1 { "Saved, 1 file changed".to_string() } else { format!("Saved, {} files changed", files) }, Style::fg(l.muted)), span("  /back goes back", Style::fg(l.line))]),
                 Item::Changed { files, plus, minus, .. } => out.push(vec![
                     span(if *files == 1 { "1 file changed ".to_string() } else { format!("{} files changed ", files) }, Style::fg(l.muted)),
                     span(format!(" +{}", plus), Style::fg(l.green)),

@@ -97,7 +97,40 @@ pub fn changed_line(ui: &mut Ui, at: u64, files: u64, plus: u64, minus: u64) -> 
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("See the changes and comment on single lines").clicked()
 }
 
+/// the same line for somebody who does not write code: it is saved, here it is, and here is the way back
+pub fn saved_line(ui: &mut Ui, at: u64, files: u64, open: Option<&str>, back: bool) -> Option<super::convo::Action> {
+    use super::convo::Action;
+    let mut a = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        icon(ui, ic::CHECK, 12.0, OK());
+        ui.add(egui::Label::new(RichText::new("Saved").font(bold(13.5)).color(TEXT())).selectable(false));
+        if let Some(rel) = open {
+            let b = primary(ui, true, "Open it");
+            probe("saved:open", &b);
+            if b.on_hover_text(rel).clicked() {
+                a = Some(Action::Open { rel: rel.into() });
+            }
+        }
+        let b = button(ui, true, "What changed");
+        probe("saved:changes", &b);
+        if b.on_hover_text(files_line(files)).clicked() {
+            a = Some(Action::Changes { at });
+        }
+        let b = button(ui, back, "Go back");
+        probe("saved:back", &b);
+        if b.on_hover_text("Puts the files back as they were before your message. You are asked first.").clicked() {
+            a = Some(Action::GoBack { at });
+        }
+    });
+    a
+}
+
 impl App {
+    /// (tests) is going back asked about, with what it would do in sight?
+    pub(super) fn back_asked(&self) -> bool {
+        matches!(&self.back.ask, Some((.., Some(Ok(_)))))
+    }
     pub(super) fn back_ask(&mut self, sid: &str, at: u64) {
         self.back.ask = Some((sid.into(), at, None));
         let s = sid.to_string();

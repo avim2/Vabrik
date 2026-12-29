@@ -301,7 +301,7 @@ impl Shared {
             let v = if n > 1 { format!(" (version {})", n) } else { String::new() };
             self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("New weave: {}{}. It is under Weaves in the project.", title, v)}));
         }
-        let mut out = format!("Published \"{}\", version {} ({}). {} the same title again to change it.", title, n, id, if own.is_some() { "A card in this chat opens it, on the owner's PC and phone. Show" } else { "The owner reads it on the project's Pages. Publish" });
+        let mut out = format!("Published \"{}\", version {} ({}). {} the same title again to change it.", title, n, id, if own.is_some() { "A card in this chat opens it, on the owner's PC and phone. Show" } else { "The owner finds it under Weaves in the project. Publish" });
         if kind == "html" {
             let k = outside_refs(&text);
             if k > 0 {
@@ -353,7 +353,7 @@ impl Shared {
     pub fn page_open(&self, pid: &str, id: &str, n: u64) -> Result<Value, String> {
         let (rec, kind, text) = self.page_version(pid, id, n)?;
         if kind != "html" {
-            return Err("A text page is read here.".into());
+            return Err("A weave of text is read here.".into());
         }
         let f = open_dir(&self.cfg, pid).join(format!("{}-v{}.html", id, n));
         std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&f, self.page_wrapped(&rec, id, &text))).map_err(|e| e.to_string())?;
@@ -400,6 +400,36 @@ impl Shared {
         let mut pg = l.iter().find(|x| str_of(x, "sid") == sid && if id.is_empty() { str_of(x, "title").eq_ignore_ascii_case(title) } else { str_of(x, "id") == id }).cloned()?;
         pg["locked"] = json!(self.page_locked(&rec, &pg));
         Some(pg)
+    }
+    /// all weaves, of every project and of the chats without one, the newest first. `away`: only what another device may see
+    pub(crate) fn weaves(&self, away: bool) -> Vec<Value> {
+        let (recs, chats) = {
+            let mut c = self.lock();
+            let recs: Vec<Value> = c.projects.recs.iter().filter(|(_, r)| r["pages"].as_array().is_some_and(|a| !a.is_empty())).map(|(k, r)| json!({"id": k, "name": r["name"], "folder": r["folder"], "pages": r["pages"]})).collect();
+            (recs, self.list_sessions_locked(&mut c))
+        };
+        let mut out = vec![];
+        for r in &recs {
+            let pid = str_of(r, "id");
+            let own = pid == crate::chats::PLAIN;
+            if away && !own && (!self.phone_pid_visible(pid) || self.phone_open(pid).is_err()) {
+                continue;
+            }
+            for x in r["pages"].as_array().into_iter().flatten() {
+                let Some(v) = x["versions"].as_array().and_then(|a| a.last()) else { continue };
+                let sid = str_of(x, "sid");
+                let chat = chats.iter().find(|c| own && c["id"] == json!(sid));
+                if own && (chat.is_none() || away && (!self.phone_sid_visible(sid) || self.page_locked(r, x))) {
+                    continue;
+                }
+                let place = chat.map_or(str_of(r, "name"), |c| str_of(c, "title"));
+                out.push(json!({"id": x["id"], "title": x["title"], "about": x["about"], "updated": x["updated"], "seen": x["seen"] == json!(true), "n": v["n"], "kind": v["kind"], "note": v["note"], "versions": x["versions"].as_array().map_or(1, Vec::len),
+                    "pid": if own { Value::Null } else { json!(pid) }, "sid": if own { json!(sid) } else { Value::Null }, "place": one_line(place, 60)}));
+            }
+        }
+        out.sort_by_key(|x| std::cmp::Reverse(x["updated"].as_u64().unwrap_or(0)));
+        out.truncate(300);
+        out
     }
     /// the pages of a chat that is deleted go with it, like the files that were attached to it
     pub(crate) fn chat_pages_forget(self: &Arc<Self>, sid: &str) {

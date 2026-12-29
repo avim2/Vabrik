@@ -30,12 +30,13 @@ enum Page {
     Hooks,
     Connect,
     Plug,
+    Weaves,
     Pcs,
     Look,
     NewProject,
     Search,
 }
-const PAGES: [(Page, &str); 37] = [
+const PAGES: [(Page, &str); 38] = [
     (Page::Start, "Start"),
     (Page::Chat, "A chat"),
     (Page::Folder, "The folder of a chat"),
@@ -69,6 +70,7 @@ const PAGES: [(Page, &str); 37] = [
     (Page::Hooks, "Hooks"),
     (Page::Connect, "Connectors"),
     (Page::Plug, "Plugins"),
+    (Page::Weaves, "All weaves"),
     (Page::Pcs, "My PCs"),
     (Page::Look, "Colours"),
     (Page::NewProject, "New project"),
@@ -227,6 +229,10 @@ impl App {
             Page::Plug => {
                 self.plug_open();
                 self.ut_plug(LONG[4]);
+            }
+            Page::Weaves => {
+                self.weaves_open();
+                self.ut_weaves(LONG[4]);
             }
             Page::Connect => {
                 self.connect_open();

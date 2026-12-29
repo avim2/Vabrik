@@ -44,6 +44,9 @@ pub struct NewProj {
     pub playbook: String,
     pub msg: Option<String>,
     pub busy: bool,
+    /// one question in place of all this, for somebody who does not write code (nocode.rs), and its answer
+    pub simple: bool,
+    pub wish: String,
 }
 
 #[derive(Default)]
@@ -135,6 +138,8 @@ pub struct ProjUi {
 
 pub enum POp {
     Created,
+    /// a project out of one wish: {pid, sid}
+    Wished,
     /// something of a project was saved. `roles`: the roles, when it was them
     Saved { pid: String, roles: Option<Vec<Value>> },
     Git { pid: String, n: u64 },
@@ -281,6 +286,7 @@ impl App {
     pub(super) fn on_proj_event(&mut self, ev: &Value) -> bool {
         match str_of(ev, "t") {
             "projects" => {
+                self.weaves.due |= self.weaves.open;
                 let mut list = ev["list"].as_array().cloned().unwrap_or_default();
                 // two changes made at once may arrive in either order: a project never goes back to an older state
                 for p in list.iter_mut() {
@@ -436,6 +442,17 @@ impl App {
                     Err(e) => d.msg = Some(e),
                 }
             }
+            POp::Wished => match r {
+                Ok(v) => {
+                    self.pj.dlg = None;
+                    self.select(str_of(&v, "sid"));
+                }
+                Err(e) => {
+                    if let Some(d) = self.pj.dlg.as_mut() {
+                        (d.busy, d.msg) = (false, Some(e));
+                    }
+                }
+            },
             POp::Saved { pid, roles } => {
                 self.pj.busy.remove(&pid);
                 match r {
@@ -882,15 +899,64 @@ impl App {
     pub(super) fn open_dialog(&mut self, clone: bool) {
         let first_local = self.pj.catalogue.iter().find(|m| m["enabled"] == json!(true)).map(mkey).unwrap_or_default();
         let orch = self.model["cardId"].as_str().map(|c| format!("local/{}", c)).filter(|k| self.pj.catalogue.iter().any(|m| mkey(m) == *k)).unwrap_or(first_local);
-        self.pj.dlg = Some(NewProj { clone, folder: self.folder.trim().to_string(), orch, ..Default::default() });
+        // (the tutorial shows what everybody else sees)
+        let simple = !clone && self.nocode && !self.tour_on();
+        self.pj.dlg = Some(NewProj { clone, folder: self.folder.trim().to_string(), orch, simple, ..Default::default() });
+    }
+    /// a new project for somebody who does not write code: what do they want to make? The rest is Vabrik's to choose (nocode.rs)
+    fn wish_dialog(&mut self, ctx: &egui::Context, mut d: NewProj) {
+        let (mut close, mut go) = (false, false);
+        let m = self.cat_row(&self.pick.cat["last"]).map(|r| str_of(r, "label").to_string()).unwrap_or_default();
+        let r = egui::Modal::new(egui::Id::new("newwish")).backdrop_color(dim(140)).frame(super::dialog_frame()).show(ctx, |ui| {
+            ui.set_width(460.0_f32.min(ctx.content_rect().width() - 80.0));
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.label(RichText::new("What do you want to make?").font(display(19.0)).color(TEXT()));
+            let r = ui.add_enabled(!d.busy, TextEdit::multiline(&mut d.wish).desired_rows(4).desired_width(f32::INFINITY).font(sans(14.0)).char_limit(4000).hint_text("A website for my bakery, with opening hours, photos and a page to order cakes"));
+            probe("np:wish", &r);
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
+            go = r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+            let who = if m.is_empty() { "The model you used last".to_string() } else { m };
+            muted(ui, format!("{} leads the project and a small team that builds and checks it. Vabrik makes the folder, and saves finished work there without asking you. You can change all of it later on the project's page.", who), 12.5);
+            if let Some(m) = &d.msg {
+                notice(ui, "error", None, m, &[]);
+            }
+            ui.horizontal(|ui| {
+                let b = primary(ui, !d.busy && !d.wish.trim().is_empty(), if d.busy { "One moment" } else { "Start" });
+                probe("np:start", &b);
+                go |= b.clicked();
+                let b = button(ui, !d.busy, "More choices");
+                probe("np:more", &b);
+                if b.on_hover_text("Choose the folder, the model and what may leave this PC yourself").clicked() {
+                    d.simple = false;
+                }
+                let b = button(ui, true, "Cancel");
+                probe("np:cancel", &b);
+                close |= b.clicked();
+            });
+        });
+        close |= r.should_close();
+        if go && !d.busy && !d.wish.trim().is_empty() {
+            (d.busy, d.msg) = (true, None);
+            let w = d.wish.clone();
+            self.op(Op::Proj(POp::Wished), move |be| be.project_wish(&w, None));
+        }
+        if !close {
+            self.pj.dlg = Some(d);
+        }
     }
 
     // ---------------------------------------------------------------- New project / Clone dialog
     pub(super) fn proj_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.pj.dlg.take() else { return };
+        if d.simple {
+            return self.wish_dialog(ctx, d);
+        }
         let cat = self.pj.catalogue.clone();
         let mut close = false;
         let mut submit = false;
+        let mut browse = false;
         let r = egui::Modal::new(egui::Id::new("newproj")).backdrop_color(dim(140)).frame(super::dialog_frame()).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(RichText::new(if d.clone { "Clone a repository" } else { "New project" }).font(display(19.0)).color(TEXT()));
@@ -910,8 +976,14 @@ impl App {
                 probe("np:name", &r);
                 muted(ui, "Folder", 12.0);
             }
-            let r = ui.add(TextEdit::singleline(&mut d.folder).font(mono(12.0)).desired_width(f32::INFINITY));
-            probe("np:folder", &r);
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - super::pickui::browse_room(ui);
+                let r = ui.add(TextEdit::singleline(&mut d.folder).font(mono(12.0)).desired_width(w));
+                probe("np:folder", &r);
+                let b = button(ui, !d.busy, "Browse");
+                probe("np:browse", &b);
+                browse = b.on_hover_text("Choose the folder in a window").clicked();
+            });
             if d.clone {
                 muted(ui, "Name (optional)", 12.0);
                 ui.add(TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
@@ -960,6 +1032,9 @@ impl App {
         });
         if r.should_close() {
             close = true;
+        }
+        if browse {
+            self.folder_pick(true, d.folder.clone());
         }
         if submit {
             d.busy = true;
@@ -2194,7 +2269,7 @@ impl App {
                 let sid2 = sid.clone().unwrap();
                 let home = self.be.cfg.workspace.clone();
                 let state = self.be.cfg.state_dir.clone();
-                let mut rc = convo::Rc { sid: &sid2, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
+                let mut rc = convo::Rc { sid: &sid2, home: &home, state: &state, flash: None, actions: vec![], back: false, nocode: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
                 convo::render(ui, conv, &mut rc);
                 actions = rc.actions;
             }

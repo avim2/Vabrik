@@ -42,6 +42,7 @@ mod maxmode;
 mod mode;
 mod move_pc;
 mod mqueue;
+mod nocode;
 mod nodes;
 mod place;
 mod plans;

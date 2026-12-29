@@ -95,6 +95,58 @@ pub const KNOWN: [Known; 12] = [
 pub fn known_of(key: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.key == key)
 }
+/// how the owner registers a program there, step by step, in the words of the service's own pages; with some a text to copy
+pub fn steps_of(key: &str) -> &'static [(&'static str, &'static str)] {
+    macro_rules! google {
+        ($name:literal, $two:literal, $scopes:literal) => {
+            &[
+                ("Open its page and make a project, with any name. One project does for Gmail, Calendar and Drive.", ""),
+                (concat!("Search for \"", $name, " API\" and \"", $two, " MCP API\" at the top, and press Enable on both."), ""),
+                ("Under \"Audience\", choose External and add your own address as a test user.", ""),
+                ("Under \"Data Access\", press \"Add or remove scopes\", paste these under \"Manually add scopes\", then save.", $scopes),
+                ("Under \"Clients\", make a client of the type \"Desktop app\" and tick \"Use this client for an AI-powered agent\".", ""),
+                ("Paste its client ID and its secret here. Google may ask you to sign in again every week.", ""),
+            ]
+        };
+    }
+    match key {
+        "gmail" => google!("Gmail", "Gmail", "https://www.googleapis.com/auth/gmail.readonly, https://www.googleapis.com/auth/gmail.compose, https://www.googleapis.com/auth/gmail.modify"),
+        "calendar" => google!("Google Calendar", "Calendar", "https://www.googleapis.com/auth/calendar.calendarlist.readonly, https://www.googleapis.com/auth/calendar.events.freebusy, https://www.googleapis.com/auth/calendar.events.readonly, https://www.googleapis.com/auth/calendar.events"),
+        "drive" => google!("Google Drive", "Drive", "https://www.googleapis.com/auth/drive.readonly, https://www.googleapis.com/auth/drive.file"),
+        "slack" => &[
+            ("Open its page, press \"Create New App\" and choose \"From scratch\".", ""),
+            ("Under \"OAuth & Permissions\", switch on PKCE. Only Slack can switch it off again.", ""),
+            ("On the same page, add this as a redirect address.", "http://localhost:17823/callback"),
+            ("Under \"User Token Scopes\", add these.", "search:read.public, search:read.private, search:read.mpim, search:read.im, search:read.users, search:read.files, channels:history, groups:history, mpim:history, im:history, channels:read, groups:read, im:read, mpim:read, chat:write"),
+            ("Press \"Install to Workspace\". In a company, an administrator may have to allow it.", ""),
+            ("Paste the client ID from \"Basic Information\" here. The secret is not needed.", ""),
+        ],
+        "azure" => &[
+            ("Open its page, choose \"App registrations\", then \"New registration\". Any name will do.", ""),
+            ("Under \"Authentication\", add \"Mobile and desktop applications\" with this address.", "http://localhost/callback"),
+            ("On the same page, switch on \"Allow public client flows\".", ""),
+            ("Under \"API permissions\", look for \"Azure DevOps MCP\" in \"APIs my organization uses\" and add its delegated permissions. This is its number.", "2a72489c-aab2-4b65-b93a-a91edccf33b8"),
+            ("If it says \"Grant admin consent\", an administrator of your organization has to press it.", ""),
+            ("Paste the \"Application (client) ID\" here. There is no secret. In a chat, name your organization with your question.", ""),
+        ],
+        _ => &[],
+    }
+}
+/// the way back from a service's page to this PC: the name of this PC in it, its door where the service wants always the same one, and
+/// whether a registration's secret is sent along
+pub struct Back {
+    pub host: &'static str,
+    pub port: Option<u16>,
+    pub secret: bool,
+}
+/// Slack compares every letter of the way back, takes this PC only by its name, and wants no secret from a program on a PC
+const SLACK_DOOR: u16 = 17823;
+pub fn back_for(host: &str) -> Back {
+    if host == "slack.com" || host.ends_with(".slack.com") {
+        return Back { host: "localhost", port: Some(SLACK_DOOR), secret: false };
+    }
+    Back { host: "127.0.0.1", port: None, secret: true }
+}
 
 // ------------------------------------------------------------------------------------------------ the address
 
@@ -527,12 +579,13 @@ pub fn way_in(p: &Place, asks: &str, own: Option<(&str, &str)>, kept: &Value, po
     }
     let (auth, token) = (named(str_of(&m, "authorization_endpoint"), p)?, named(str_of(&m, "token_endpoint"), p)?);
     // (Microsoft leaves the port open only for this PC's name, not for its number)
-    let back = format!("http://{}:{}/callback", if microsoft { "localhost" } else { "127.0.0.1" }, port);
+    let door = back_for(&p.host);
+    let back = format!("http://{}:{}/callback", if microsoft { "localhost" } else { door.host }, port);
     let ways: Vec<&str> = m["token_endpoint_auth_methods_supported"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     // this Vabrik's number there: the owner's own registration, the one from last time, or a new one
     let (mut client, mut secret, mut made) = (String::new(), String::new(), Value::Null);
     if let Some((c, s)) = own {
-        (client, secret) = (c.into(), s.into());
+        (client, secret) = (c.into(), if door.secret { s.into() } else { String::new() });
     } else if str_of(kept, "issuer") == issuer && str_of(kept, "back") == back {
         (client, secret, made) = (str_of(kept, "client").into(), str_of(kept, "secret").into(), kept.clone());
     }
@@ -775,7 +828,7 @@ impl Shared {
                     "signed": keys.get(id).is_some_and(|k| k["key"].is_string() || k["access"].is_string()), "about": k.map(|k| k.about), "make": k.map(|k| k.make), "tools": tools, "busy": at.contains_key(id), "open": at.get(id).map(|x| x.1.clone()).filter(|x| !x.is_empty())})
             })
             .collect();
-        let known: Vec<Value> = KNOWN.iter().map(|k| json!({"key": k.key, "name": k.name, "about": k.about, "url": k.url, "how": match k.how { How::Sign => "sign", How::Key => "key", How::Own => "own" }, "make": k.make, "there": l.iter().any(|a| a["key"] == json!(k.key))})).collect();
+        let known: Vec<Value> = KNOWN.iter().map(|k| json!({"key": k.key, "name": k.name, "about": k.about, "url": k.url, "how": match k.how { How::Sign => "sign", How::Key => "key", How::Own => "own" }, "make": k.make, "steps": steps_of(k.key), "there": l.iter().any(|a| a["key"] == json!(k.key))})).collect();
         json!({"list": l, "known": known})
     }
     /// adds one: `v` = {key} of the list, or {name, url}; with {pass} a key made there, with {client, secret} a registration of the owner's.
@@ -864,7 +917,10 @@ impl Shared {
         let own = keys(&self.cfg).get(id).map(|k| k["own"].clone()).filter(Value::is_object);
         // (the answer comes to a door of this PC that is open for this alone. The same number as last time where it is free: a service knows it)
         let had = str_of(&a["made"], "back").rsplit(':').next().and_then(|t| t.split('/').next()).and_then(|t| t.parse::<u16>().ok());
-        let door = had.and_then(|n| TcpListener::bind(("127.0.0.1", n)).ok()).map_or_else(|| TcpListener::bind(("127.0.0.1", 0)), Ok).map_err(|e| format!("No door for the answer could be opened: {}", e))?;
+        let door = match back_for(&p.host).port {
+            Some(n) => TcpListener::bind(("127.0.0.1", n)).map_err(|_| format!("Another program uses port {}, which this sign-in needs. Close that program, then try again.", n))?,
+            None => had.and_then(|n| TcpListener::bind(("127.0.0.1", n)).ok()).map_or_else(|| TcpListener::bind(("127.0.0.1", 0)), Ok).map_err(|e| format!("No door for the answer could be opened: {}", e))?,
+        };
         let port = door.local_addr().map_err(|e| e.to_string())?.port();
         let pair = own.as_ref().map(|o| (str_of(o, "client"), str_of(o, "secret")));
         // (a registration's secret is locked up with the pass, never in the list)
@@ -1294,6 +1350,22 @@ mod tests {
         assert!(tool_of(&json!({"name": "a\nb"})).is_none() && tool_of(&json!({})).is_none());
         for (f, read, kept, may) in [(Freedom::Manual, true, "", false), (Freedom::Manual, true, "go", true), (Freedom::Edits, true, "", true), (Freedom::Auto, true, "", true), (Freedom::Auto, false, "", false), (Freedom::Auto, false, "go", true), (Freedom::Plus, false, "", true)] {
             assert_eq!(goes(f, read, kept), may, "{:?} {} {}", f, read, kept);
+        }
+    }
+    #[test]
+    fn the_way_back_is_the_one_a_service_was_told() {
+        let s = back_for("mcp.slack.com");
+        // (the address to copy is the one that is sent, letter by letter)
+        assert!(steps_of("slack").iter().any(|x| x.1 == format!("http://{}:{}/callback", s.host, s.port.unwrap())) && !s.secret);
+        for h in ["slack.com.example.org", "notslack.com", "accounts.google.com", "mcp.dev.azure.com"] {
+            let b = back_for(h);
+            assert!(b.port.is_none() && b.secret && b.host == "127.0.0.1", "{}", h);
+        }
+        // every service that wants a registration says how, in steps of a line or two
+        for k in KNOWN.iter() {
+            let l = steps_of(k.key);
+            assert_eq!(k.how == How::Own, !l.is_empty(), "{}", k.key);
+            assert!(l.iter().all(|x| x.0.chars().count() <= 170 && x.0.ends_with('.')), "{}", k.key);
         }
     }
     #[test]

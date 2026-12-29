@@ -333,8 +333,36 @@ fn table(ui: &mut Ui, head: &[String], al: &[Align], rows: &[Vec<String>], words
     }
 }
 
+/// is the code in answers folded? (nocode.rs) Said before a chat is drawn
+pub fn fold_code(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("fold-code"), on));
+}
+/// for somebody who does not write code: one quiet line in its place, that opens it
+fn folded(ui: &mut Ui, lang: &str, code: &str, words: &[Vec<char>]) -> bool {
+    if !ui.data(|d| d.get_temp::<bool>(egui::Id::new("fold-code"))).unwrap_or(false) || !words.is_empty() {
+        return false;
+    }
+    let id = ui.next_auto_id().with("code");
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let b = super::theme::button(ui, true, if open { "Hide the code" } else { "Show the code" });
+    super::uitest::probe("code:show", &b);
+    if b.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    ui.scope(|ui| {
+        if open {
+            fence_open(ui, lang, code, words);
+        }
+    });
+    true
+}
 /// a fenced block: its language, a copy button, the code
 fn fence(ui: &mut Ui, lang: &str, code: &str, words: &[Vec<char>]) {
+    if !folded(ui, lang, code, words) {
+        fence_open(ui, lang, code, words);
+    }
+}
+fn fence_open(ui: &mut Ui, lang: &str, code: &str, words: &[Vec<char>]) {
     let r = Frame::new().fill(CODE_BG()).corner_radius(SMALL).inner_margin(pad(PAD, GAP)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = TIGHT;

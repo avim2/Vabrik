@@ -62,6 +62,7 @@ mod hooksui;
 mod besideui;
 mod connectui;
 mod plugui;
+mod weavesui;
 mod skillui;
 mod noticesui;
 #[cfg(feature = "voice")]
@@ -97,6 +98,8 @@ pub struct ShotCfg {
 pub enum Op {
     Hello,
     Alert,
+    /// a folder was chosen in the system's own window: for a new project, or for the next chat (pickui.rs)
+    Folder { project: bool },
     /// what fills a chat's context was counted; its older messages were summed up; the level was set (roomui.rs)
     Room { sid: String },
     Compacted { sid: String },
@@ -118,6 +121,7 @@ pub enum Op {
     Connect,
     Skills,
     Plug,
+    Weaves,
     /// what fits behind an @ or a $ in the box
     Names { key: String },
     /// Stop on something that runs (jobsui.rs)
@@ -247,6 +251,8 @@ pub struct App {
     workspace: String,
     /// how much a chat may do that has no answer of its own (freedom.rs)
     free_all: Freedom,
+    /// "I don't write code" for every chat (nocode.rs)
+    nocode: bool,
     guard_on: bool,
     convs: HashMap<String, Conv>,
     cur: Option<String>,
@@ -300,6 +306,7 @@ pub struct App {
     hooks: hooksui::HooksUi,
     connect: connectui::ConnectUi,
     plug: plugui::PlugUi,
+    weaves: weavesui::WeavesUi,
     /// a second thing beside the open one, and where the one that is written in lies
     beside: Option<besideui::Beside>,
     here: Rect,
@@ -600,6 +607,7 @@ impl App {
             recent: vec![],
             workspace: String::new(),
             free_all: Freedom::Manual,
+            nocode: false,
             guard_on: true,
             convs: HashMap::new(),
             cur: None,
@@ -638,6 +646,7 @@ impl App {
             hooks: Default::default(),
             connect: Default::default(),
             plug: Default::default(),
+            weaves: Default::default(),
             beside: None,
             here: Rect::NOTHING,
             leave: false,
@@ -791,6 +800,7 @@ impl App {
                 self.recent = ev["recent"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 self.workspace = str_of(&ev, "workspace").into();
                 self.free_all = free_of(&ev["settings"]);
+                self.nocode = ev["settings"]["nocode"] == json!(true);
                 self.guard_on = ev["settings"]["guardEnabled"] != json!(false);
                 self.place_load();
                 self.cat_load();
@@ -809,6 +819,7 @@ impl App {
             "mind" => self.notes.due = true,
             "settings" => {
                 self.free_all = free_of(&ev);
+                self.nocode = ev["nocode"] == json!(true);
                 self.guard_on = ev["guardEnabled"] != json!(false);
                 if let Some(sid) = self.cur_session() {
                     self.view_load(&sid);
@@ -911,6 +922,8 @@ impl App {
             Op::Connect => self.on_connect(r),
             Op::Skills => self.on_skills(r),
             Op::Plug => self.on_plug(r),
+            Op::Weaves => self.on_weaves(r),
+            Op::Folder { project } => self.folder_picked(project, r),
             Op::Names { key } => self.on_names(key, r),
             Op::Run { sid, text } => {
                 if let Err(e) = r {
@@ -1748,7 +1761,9 @@ impl App {
         if self.pj.upd.open {
             egui::ScrollArea::vertical().id_salt("updates-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, |ui| {
-                    if self.plug.open {
+                    if self.weaves.open {
+                        self.weaves_page(ui)
+                    } else if self.plug.open {
                         self.plug_page(ui)
                     } else if self.connect.open {
                         self.connect_page(ui)
@@ -1905,7 +1920,7 @@ impl App {
                         let flash = self.flash.as_mut().filter(|f| f.sid == sid);
                         let home = self.be.cfg.workspace.clone();
                         let state = self.be.cfg.state_dir.clone();
-                        let mut rc = convo::Rc { sid: &sid, home: &home, state: &state, flash, actions: vec![], back: !conv.working && conv.waiting.is_none(), busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: orch_unverified.clone(), flags: flags.clone(), spoken: spoken.as_ref() };
+                        let mut rc = convo::Rc { sid: &sid, home: &home, state: &state, flash, actions: vec![], back: !conv.working && conv.waiting.is_none(), nocode: self.sessions.iter().any(|r| str_of(r, "id") == sid && r["nocode"] == json!(true)), busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: orch_unverified.clone(), flags: flags.clone(), spoken: spoken.as_ref() };
                         convo::render(ui, conv, &mut rc);
                         actions = rc.actions;
                     }

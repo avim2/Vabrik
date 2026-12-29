@@ -359,6 +359,8 @@ fn back(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let what: Vec<String> = look["files"].as_array().into_iter().flatten().map(|f| format!("{} {}{}", str_of(f, "does"), str_of(f, "path"), if f["other"] == json!(true) { " (other)" } else { "" })).collect();
     t.check("going back: before it does, it names every file, and which of them were changed by somebody else", l.len() == 2 && str_of(&look, "text").starts_with("Then this") && what == ["back a.txt", "goes mine.txt (other)"], format!("{} {:?}", l.len(), what));
 
+    let by_mark = be.point_look(&c, mark.as_ref().and_then(|m| m["at"].as_u64()).unwrap_or(0));
+    t.check("going back: the line under an answer leads to the message it belongs to", by_mark.as_ref().is_ok_and(|v| v["at"] == json!(at1) && v["files"].as_array().is_some_and(|f| !f.is_empty())), format!("{} {:?}", at1, by_mark));
     // both, by way of a phone's page
     let full = talk(be, &c);
     let last = work(&dir);
