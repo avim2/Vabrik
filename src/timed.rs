@@ -145,7 +145,7 @@ pub fn dress(text: &str, e: &mut Value) {
 }
 /// a message that nobody typed: who sent it, as the line above it says
 pub fn sent(text: &str) -> Option<String> {
-    marked(text).map(|x| format!("Sent by a schedule: {}", x.1)).or_else(|| crate::pullfix::marked(text).map(|n| format!("Sent by Vabrik: pull request {} needs a repair", n))).or_else(|| crate::hooks::marked(text).map(|c| format!("Sent by Vabrik: your hook \"{}\" failed", c)))
+    marked(text).map(|x| format!("Sent by a schedule: {}", x.1)).or_else(|| crate::pause::marked(text).then(|| "Sent by Vabrik: the project goes on after its pause".into())).or_else(|| crate::pullfix::marked(text).map(|n| format!("Sent by Vabrik: pull request {} needs a repair", n))).or_else(|| crate::hooks::marked(text).map(|c| format!("Sent by Vabrik: your hook \"{}\" failed", c)))
 }
 /// is the newest message in this chat one of the clock's?
 pub(crate) fn by_the_clock(file: &Path) -> bool {
@@ -379,7 +379,8 @@ impl Shared {
                 }
                 _ => x["next"].as_u64().is_some_and(|t| t <= now),
             };
-            if !due {
+            // (in a paused project it waits, and starts once when the project goes on: pause.rs)
+            if !due || self.timed_project(&x["to"]).is_some_and(|p| self.project_paused(&p)) {
                 continue;
             }
             let late = x["next"].as_u64().is_some_and(|t| now - t > LATE);
@@ -414,6 +415,26 @@ impl Shared {
             self.timed_said();
         }
     }
+    /// the project a planned task belongs to
+    fn timed_project(&self, to: &Value) -> Option<String> {
+        to["pid"].as_str().map(String::from).or_else(|| self.chat_row(to["chat"].as_str()?)?["project"].as_str().map(String::from))
+    }
+    /// a project goes on after `ms` of pause: its running tasks have that much longer, and what came due meanwhile is due now
+    pub(crate) fn timed_rested(&self, pid: &str, ms: u64, now: u64) {
+        let all: Vec<Value> = load(&self.cfg)["list"].as_array().cloned().unwrap_or_default();
+        let mine: Vec<String> = all.iter().filter(|x| self.timed_project(&x["to"]).as_deref() == Some(pid) || self.timed_project(&json!({"chat": x["running"]["sid"]})).as_deref() == Some(pid)).map(|x| str_of(x, "id").to_string()).collect();
+        change(&self.cfg, |v| {
+            for id in &mine {
+                let Some(r) = row(v, id) else { continue };
+                if let Some(at) = r["running"]["at"].as_u64() {
+                    r["running"]["at"] = json!((at + ms).min(now));
+                }
+                if on(r) && r["next"].as_u64().is_some_and(|t| t < now) {
+                    r["next"] = json!(now);
+                }
+            }
+        });
+    }
     /// how a run that was sent stands: None, it is still at work
     fn timed_state(self: &Arc<Self>, x: &Value, now: u64) -> Option<(&'static str, String)> {
         let r = &x["running"];
@@ -434,6 +455,10 @@ impl Shared {
             (crate::queue::at_work(&c, sid) || i["waiting"].is_object() || queued, l.is_some_and(|l| !l.pending.is_empty()), l.and_then(|l| l.error.clone()))
         };
         if busy {
+            // (and a paused project's time does not count: timed_rested moves its beginning)
+            if self.timed_project(&json!({"chat": sid})).is_some_and(|p| self.project_paused(&p)) {
+                return None;
+            }
             // (while a card waits for the owner it costs nothing)
             if now.saturating_sub(at) > LONGEST && !asks && by_the_clock(Path::new(str_of(&chat, "file"))) {
                 let _ = self.session_abort(sid);

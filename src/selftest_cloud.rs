@@ -7,6 +7,10 @@ use crate::util::*;
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// where the work of the first run stands
+fn rec_stands(rec: &Value) -> String {
+    crate::cloud::work_stands(rec, &rec["cloud"]["runs"][0]).map_or("none", |x| x.0).to_string()
+}
 pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ab = base.join("cloud");
     let (be, _rx, cfg) = desk(&ab, llm, &[]);
@@ -111,6 +115,85 @@ pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         over.is_ok() && l.iter().any(|x| x["closed"] == json!(true)) && l.iter().all(|x| x["chose"].is_null() && x["sent"].is_null()) && rec()["cloud"]["runs"][0]["chat"] == r2["chat"],
         format!("{:?} {:?}", over, l),
     );
+    // ---- its work comes into this project like a worker's
+    let work = |files: Value| {
+        let _ = std::fs::write(conf.join("fake-work.json"), json!({"branch": "claude/add-basil-x1y2z3", "files": files}).to_string());
+    };
+    let the = || rec()["cloud"]["runs"][0].clone();
+    let sub = |id: &Value| rec()["subs"].as_array().into_iter().flatten().find(|s| s["id"] == *id).cloned().unwrap_or_default();
+    let how = || rec_stands(&rec());
+    // (a file of the folder is not committed: the work goes beside it)
+    let _ = std::fs::write(dir.join("notes.txt"), "mine\n");
+    work(json!({"plants.txt": "tomato, sun\nbasil, sun\n", "beds/one.txt": "basil\n"}));
+    let _ = be.cloud_say(&pid, &id, "go on");
+    let first = be.cloud_look(&pid, &id);
+    let early = the()["piece"].clone();
+    let second = be.cloud_look(&pid, &id);
+    let p1 = the()["piece"].clone();
+    let s1 = sub(&p1["sub"]);
+    let green = wait_until(20_000, || how() == "ready");
+    let diff = be.sub_diff(str_of(&s1, "id")).unwrap_or_default();
+    let there = || std::fs::read_to_string(dir.join("plants.txt")).unwrap_or_default();
+    t.check(
+        "cloud: once a run has answered, its work stands in the project like a worker's, with a copy and a branch of its own; the folder stays as it is",
+        first.is_ok() && early.is_null() && second.is_ok() && p1["files"] == json!(2) && s1["status"] == json!("done") && str_of(&s1["worktree"], "branch").starts_with("od/sub-") && s1["changed"].as_array().is_some_and(|c| c.len() == 2) && str_of(&s1, "report").contains("Done")
+            && green && str_of(&diff, "diff").contains("+basil, sun") && there() == "tomato, sun\n" && !dir.join("beds").exists() && g(&["symbolic-ref", "--short", "HEAD"]) == "main",
+        format!("{:?} {} {:?} {} {} {} {}", first, early, second, p1, s1, how(), diff),
+    );
+    let list = be.phone_work(&pid).unwrap_or_default();
+    t.check(
+        "cloud: it stands in the list of finished work on the phone too, and can be applied there",
+        list["list"][0]["id"] == p1["sub"] && list["list"][0]["canApply"] == json!(true) && list["list"][0]["plus"] == json!(2),
+        list.to_string(),
+    );
+    // it works on: what waited here gives way to the newer work, whole
+    work(json!({"plants.txt": "tomato, sun\nbasil, sun\nmint, shade\n"}));
+    let _ = be.cloud_say(&pid, &id, "mint too");
+    let _ = be.cloud_look(&pid, &id);
+    let same = the()["piece"]["sub"] == p1["sub"];
+    let _ = be.cloud_look(&pid, &id);
+    let p2 = the()["piece"].clone();
+    let ready = wait_until(20_000, || how() == "ready");
+    let (old, d2) = (sub(&p1["sub"]), be.sub_diff(str_of(&p2, "sub")).unwrap_or_default());
+    let app = be.sub_apply(str_of(&p2, "sub"));
+    t.check(
+        "cloud: when it works on, the newer work takes the place of what waited, with all of it; Apply puts it into the folder and commits nothing",
+        same && p2["sub"].is_string() && p2["sub"] != p1["sub"] && old["newer"] == json!(true) && old["worktree"]["discarded"] == json!(true) && ready && str_of(&d2, "diff").contains("+basil") && str_of(&d2, "diff").contains("+mint") && app.is_ok()
+            && there() == "tomato, sun\nbasil, sun\nmint, shade\n" && dir.join("beds").join("one.txt").is_file() && std::fs::read_to_string(dir.join("notes.txt")).unwrap_or_default() == "mine\n" && how() == "applied" && g(&["rev-parse", "HEAD"]) == str_of(&one, "head"),
+        format!("{} {} {} {} {} {:?} {:?} {}", same, p2, old["newer"], ready, d2, app, there(), how()),
+    );
+    // after that only what is new since
+    work(json!({"beds/one.txt": null, "beds/two.txt": "mint\n"}));
+    let _ = (be.cloud_look(&pid, &id), be.cloud_look(&pid, &id));
+    let p3 = the()["piece"].clone();
+    let ready = wait_until(20_000, || how() == "ready");
+    let d3 = str_of(&be.sub_diff(str_of(&p3, "sub")).unwrap_or_default(), "diff").to_string();
+    let away = be.sub_discard(str_of(&p3, "sub"));
+    let _ = (be.cloud_look(&pid, &id), be.cloud_look(&pid, &id));
+    let kept = the()["piece"].clone();
+    t.check(
+        "cloud: after Apply only what came since is new; what was thrown away does not come back by itself, and the folder keeps what it has",
+        ready && p3["files"] == json!(2) && d3.contains("two.txt") && !d3.contains("plants.txt") && away.is_ok() && kept == p3 && how() == "discarded" && dir.join("beds").join("one.txt").is_file() && !dir.join("beds").join("two.txt").exists(),
+        format!("{} {} {} {:?} {} {}", ready, p3, d3, away, kept, how()),
+    );
+    // on a folder that moved on so that it does not fit: said, and nothing is touched
+    let _ = std::fs::write(dir.join("plants.txt"), "tomato, sun\nroses only\n");
+    work(json!({"plants.txt": "tomato, sun\nbasil, half shade\nmint, shade\n"}));
+    let _ = (be.cloud_look(&pid, &id), be.cloud_look(&pid, &id));
+    let failed = wait_until(20_000, || how() == "failed");
+    let p4 = the()["piece"].clone();
+    let app = be.sub_apply(str_of(&p4, "sub"));
+    t.check(
+        "cloud: work that does not fit into the folder as it is now says so, and Apply changes nothing",
+        failed && no(app.clone(), "plants.txt") && there() == "tomato, sun\nroses only\n",
+        format!("{} {:?} {:?} {}", failed, app, there(), how()),
+    );
+    let _ = be.sub_discard(str_of(&p4, "sub"));
+    let _ = std::fs::remove_dir_all(dir.join("beds"));
+    let _ = std::fs::remove_file(dir.join("notes.txt"));
+    g(&["checkout", "-q", "--", "plants.txt"]);
+    let r2 = the();
+    let asked = looks().len();
     let strange = be.cloud_look(&pid, "session_somebodyElses");
     let _ = std::fs::rename(conf.join("fake-cloud-chats.log"), conf.join("away.log"));
     let gone = be.cloud_look(&pid, &id);
@@ -118,7 +201,7 @@ pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = std::fs::rename(conf.join("away.log"), conf.join("fake-cloud-chats.log"));
     t.check(
         "cloud: a chat that cannot be fetched says why and keeps what was there; a run of nobody here is not looked for",
-        strange.is_err() && no(gone.clone(), "Session not found") && str_of(&kept, "why").contains("Session not found") && kept["chat"] == r2["chat"] && looks().len() == 5,
+        strange.is_err() && no(gone.clone(), "Session not found") && str_of(&kept, "why").contains("Session not found") && kept["chat"] == r2["chat"] && looks().len() == asked + 1,
         format!("{:?} {:?}", strange, gone),
     );
 

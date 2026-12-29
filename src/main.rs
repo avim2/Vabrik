@@ -75,6 +75,7 @@ mod os;
 mod notices;
 mod own;
 mod passon;
+mod pause;
 mod pages;
 mod pagewin;
 mod phone;

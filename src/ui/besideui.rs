@@ -25,6 +25,8 @@ struct View {
     pages: [bool; 4],
     /// a page that the chat made, read over it
     made: Option<String>,
+    /// each half goes back through its own places
+    way: super::wayui::WayUi,
 }
 pub struct Beside {
     view: View,
@@ -50,6 +52,7 @@ impl App {
         std::mem::swap(&mut v.msg, &mut self.msg);
         std::mem::swap(&mut v.att, &mut self.att);
         std::mem::swap(&mut v.made, &mut self.pj.pages.chat);
+        std::mem::swap(&mut v.way, &mut self.way);
         for (a, b) in v.pages.iter_mut().zip([&mut self.pj.upd.open, &mut self.pj.nodes.open, &mut self.pj.res.open, &mut self.desk.inbox]) {
             std::mem::swap(a, b);
         }

@@ -16,6 +16,9 @@ pub const GROUPS: [(&str, &str, &[(Tab, &str, &str)]); 5] = [
     ("records", "Records", &[(Tab::Escalations, "Escalations", "tab:escalations"), (Tab::Sessions, "Chats and refusals", "tab:sessions"), (Tab::Egress, "Sent to the cloud", "tab:egress"), (Tab::Score, "Scores", "tab:score")]),
 ];
 
+pub fn tab_name(t: Tab) -> &'static str {
+    GROUPS.iter().flat_map(|g| g.2).find(|x| x.0 == t).map_or("", |x| x.1)
+}
 pub fn group_of(t: Tab) -> usize {
     GROUPS.iter().position(|g| g.2.iter().any(|x| x.0 == t)).unwrap_or(0)
 }
@@ -276,6 +279,7 @@ impl App {
             heading(ui, "Running now");
         }
         let now = now_ms();
+        let held = crate::pause::is(p);
         for r in self.sessions.iter().filter(|r| r["project"] == json!(pid) && matches!(r["status"].as_str(), Some("working") | Some("queued"))) {
             let run = &r["run"];
             let team = run.is_null() || run["state"] == json!("team");
@@ -283,15 +287,16 @@ impl App {
                 Some(l) => format!("Architect on {}", l),
                 None => "Architect".to_string(),
             };
-            let since = if team { "waits for its team".to_string() } else { run["since"].as_u64().filter(|t| *t > 0).map(|t| took(now.saturating_sub(t))).unwrap_or_default() };
+            let since = if team && held { "paused".to_string() } else if team { "waits for its team".to_string() } else { run["since"].as_u64().filter(|t| *t > 0).map(|t| took(now.saturating_sub(t))).unwrap_or_default() };
             if item(ui, &format!("home:run:{}", str_of(r, "id")), (ic::CHAT, ACCENT()), &t, str_of(r, "title"), (&since, if team { MUTED() } else { ACCENT() }), false).clicked() {
                 *go = Some(Go::Open(str_of(r, "id").into()));
             }
         }
         for s in p["subs"].as_array().into_iter().flatten().filter(|s| matches!(str_of(s, "status"), "working" | "queued")) {
-            let since = s["started"].as_u64().map(|t| took(now.saturating_sub(t))).unwrap_or("queued".into());
+            let since = s["started"].as_u64().map(|t| took(now.saturating_sub(t))).unwrap_or(if held { "paused" } else { "queued" }.into());
             let t = format!("{} on {}", str_of(s, "role"), str_of(s, "modelLabel"));
-            if item(ui, &format!("home:run:{}", str_of(s, "id")), (ic::PEOPLE, ACCENT()), &t, str_of(s, "task"), (&since, ACCENT()), false).clicked() {
+            let col = if since == "paused" { MUTED() } else { ACCENT() };
+            if item(ui, &format!("home:run:{}", str_of(s, "id")), (ic::PEOPLE, col), &t, str_of(s, "task"), (&since, col), false).clicked() {
                 *go = Some(Go::Open(str_of(s, "id").into()));
             }
         }

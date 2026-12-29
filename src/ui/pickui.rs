@@ -255,7 +255,7 @@ pub(super) const FREE: [(Freedom, &str, &str); 4] = [
 /// Auto+ is pressed twice: after the first press its line says this
 const SURE: (&str, &str) = ("Press again for Auto+", "Never asks. It may delete, install, send and publish on its own. The secrets check then only tells you afterwards.");
 /// one of a few choices, with a line or two below its name
-fn free_row(ui: &mut Ui, name: &str, under: &str, on: bool) -> egui::Response {
+pub(super) fn free_row(ui: &mut Ui, name: &str, under: &str, on: bool) -> egui::Response {
     let w = ui.available_width();
     let g = ui.painter().layout(under.to_string(), sans(12.5), MUTED(), w - 60.0);
     let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 40.0), Sense::click());

@@ -463,7 +463,7 @@ impl PhoneApp {
                 heading(ui, "Projects");
                 for x in &projects {
                     let wait = x["cards"].as_u64().unwrap_or(0) + x["escalations"].as_u64().unwrap_or(0);
-                    let end = if wait > 0 { Some((String::new(), WAIT())) } else if x["working"] == json!(true) { Some((String::new(), ACCENT())) } else if x["newPages"].as_u64().unwrap_or(0) > 0 { Some(("new weave".into(), OK())) } else { None };
+                    let end = if wait > 0 { Some((String::new(), WAIT())) } else if x["paused"].is_string() { Some(("paused".into(), MUTED())) } else if x["working"] == json!(true) { Some((String::new(), ACCENT())) } else if x["newPages"].as_u64().unwrap_or(0) > 0 { Some(("new weave".into(), OK())) } else { None };
                     let sc = Screen::Project(s(x, "id").into());
                     // (a cloud in place of the folder: tasks of it may run on a company's computers)
                     if line(ui, if x["away"].is_string() { Ic::Cloud } else { Ic::Folder }, s(x, "name"), self.screen == sc, end) {
@@ -730,6 +730,19 @@ impl PhoneApp {
             muted(ui, "Tasks of this project may leave your PC. You can change that at the PC: the project, Files, Git.", 13.0);
             ui.add_space(GAP);
         }
+        let rests = info["paused"].as_str().map(String::from);
+        if let Some(t) = &rests {
+            let r = Frame::new().fill(BG2()).corner_radius(BOX).inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(t).font(sans(15.5)).color(TEXT())).wrap());
+                ui.add_space(GAP);
+                button(ui, !self.busy.contains("pause"), "Resume")
+            });
+            if r.inner.clicked() {
+                self.act("pause", "pause", json!({"pid": pid, "how": "go"}));
+            }
+            ui.add_space(GAP);
+        }
         // everything the project has, each as wide as its word
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -751,6 +764,9 @@ impl PhoneApp {
                 if soft(ui, Some(ic), t, &more, c).clicked() {
                     self.go(sc);
                 }
+            }
+            if self.can("pause") && rests.is_none() && info["id"].is_string() && soft(ui, Some(Ic::Pause), "Pause", "", TEXT()).clicked() {
+                self.open_sheet(Sheet::Pause(pid.into()));
             }
         });
         // who is at work right now

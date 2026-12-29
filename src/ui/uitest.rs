@@ -261,6 +261,10 @@ mod pcusetest;
 mod cloudtest;
 #[path = "picktest.rs"]
 mod picktest;
+#[path = "waytest.rs"]
+mod waytest;
+#[path = "pausetest.rs"]
+mod pausetest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -3399,6 +3403,16 @@ impl App {
             }
             nocodetest::PLAIN_STAGE..=1799 => {
                 if let Some(s) = self.ut_plain(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            pausetest::PAUSE_STAGE..=1979 => {
+                if let Some(s) = self.ut_pause(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            waytest::WAY_STAGE..=1949 => {
+                if let Some(s) = self.ut_way(ctx, stage, el) {
                     next!(s);
                 }
             }

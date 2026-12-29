@@ -651,6 +651,18 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     a.models_put("claude", &[nova]);
     let there = |all: bool| s.call("catalog", if all { json!({"all": true}) } else { json!({}) }, 10000).unwrap_or_default()["list"].as_array().into_iter().flatten().any(|m| m["id"] == json!("claude-nova-6"));
     let was = (there(false), there(true));
+    {
+        let row = || s.call("projects", json!({}), 10000).ok().and_then(|v| v["list"].as_array().and_then(|l| l.iter().find(|p| p["id"] == json!(pid)).cloned())).unwrap_or_default();
+        let bad = s.call("pause", json!({"pid": pid, "how": "step", "until": "every day at 9"}), 10000);
+        let hid = s.call("pause", json!({"pid": hidden, "how": "now"}), 10000);
+        let on = s.call("pause", json!({"pid": pid, "how": "step", "until": "tomorrow at 9"}), 10000);
+        let there = row();
+        let off = s.call("pause", json!({"pid": pid, "how": "go"}), 10000);
+        let gone = row();
+        t.check("phone: a project is paused with a time and goes on again, and a hidden one is left alone",
+            bad.is_err() && hid.is_err() && !a.project_paused(hidden) && on.is_ok() && str_of(&there, "paused").contains("It goes on tomorrow at") && off.is_ok() && gone["paused"].is_null() && !a.project_paused(pid),
+            format!("{:?} {:?} {:?} {} {:?} {}", bad, hid, on, there, off, gone));
+    }
     let star = s.call("favorite", json!({"provider": "claude", "id": "claude-nova-6", "on": true}), 10000);
     let no = s.call("favorite", json!({"provider": "claude", "id": "../x", "on": true}), 10000);
     t.check("phone models: an app from before gets the favorites, a new one every model, and its star counts on the PC", was == (false, true) && star.is_ok() && there(false) && no.is_err(), format!("{:?} {:?} {:?}", was, star, no.err()));

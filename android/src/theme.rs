@@ -193,6 +193,7 @@ pub enum Ic {
     Pc,
     Up,
     Stop,
+    Pause,
     Board,
     Timeline,
     Check,
@@ -275,6 +276,10 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
         }
         Ic::Stop => {
             p.rect_filled(Rect::from_min_max(at(6.5, 6.5), at(17.5, 17.5)), 2.0 * k, col);
+        }
+        Ic::Pause => {
+            path(&[(9.0, 6.0), (9.0, 18.0)], false);
+            path(&[(15.0, 6.0), (15.0, 18.0)], false);
         }
         Ic::Board => {
             bx(3.5, 4.5, 8.5, 19.5, 1.2);

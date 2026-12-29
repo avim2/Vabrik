@@ -139,6 +139,10 @@ fn words(v: &Value) -> Vec<String> {
 /// what the box says when a model that makes pictures reads it
 const PICTURE: &str = "What should be in the picture?";
 /// how much a chat may do without asking (the PC's freedom.rs): its word, its name, what it means
+const PAUSE: [(&str, &str, &str); 2] = [
+    ("step", "After this step", "The team finishes what it has in hand and starts nothing new."),
+    ("now", "Right away", "Models stop where they are, and programs they started end. Their work is kept, and they carry on from there."),
+];
 const FREE: &[(&str, &str, &str)] = &[
     ("manual", "Manual", "Asks you before every change and every command."),
     ("edits", "Edits", "Edits files in its folder without asking. Asks before commands."),
@@ -648,6 +652,7 @@ impl PhoneApp {
             Sheet::Where => self.where_sheet(ui),
             Sheet::Chat(sid, title) => self.chat_sheet(ui, sid, title),
             Sheet::Subagents(sid) => self.subagents_sheet(ui, sid),
+            Sheet::Pause(pid) => self.pause_sheet(ui, pid),
             Sheet::Rename(sid) => {
                 if self.ask_line(ui, "Rename this chat", "Its new name", "Save", false) {
                     let t = std::mem::take(&mut self.field);
@@ -849,6 +854,16 @@ impl PhoneApp {
                 self.sheet_off = true;
             }
         }
+    }
+    fn pause_sheet(&mut self, ui: &mut Ui, pid: &str) {
+        heading(ui, "Pause this project");
+        for (how, name, say) in PAUSE {
+            if one_of(ui, false, true, name, say) {
+                self.act("pause", "pause", json!({"pid": pid, "how": how}));
+                self.sheet_off = true;
+            }
+        }
+        muted(ui, "It carries on when you tap Resume. To give it a time, write /pause until 11:30 in a chat of the project.", 14.0);
     }
     fn plus_sheet(&mut self, ui: &mut Ui) {
         let place = self.place().unwrap_or_default();

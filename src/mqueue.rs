@@ -404,7 +404,7 @@ impl Shared {
                 i["escalation"] = json!(e);
             }
         });
-        self.emit(json!({"t": "notice", "sid": parent, "level": "warn", "text": format!("Merge queue: {} ({}) bounced back to its task: {}", qid, str_of(&it, "sub"), why)}));
+        self.emit(json!({"t": "notice", "sid": parent, "level": "warn", "text": format!("Merge queue: {} ({}) {}: {}", qid, str_of(&it, "sub"), if tid.is_some() { "bounced back to its task" } else { "does not go into the folder" }, why)}));
     }
 
     /// the owner's Apply on a queue item (or a sub-agent's Apply that goes through its item)

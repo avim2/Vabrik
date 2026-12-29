@@ -233,6 +233,9 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Screen, "pcuse:web", "Websites", "New: models can also use websites, in a browser window that knows nothing of your own. Switch it on here."),
     look(Go::Proj(Tab::Git), "cloud:card|page", "In the cloud", "New: for a project on GitHub, Claude can do tasks on its maker's computers. It is off until you switch it on here."),
     look(Go::Proj(Tab::Team), "orch", "Big rounds", "New: ask the architect for many at once. A card first shows how much of your week is used, and where it stops."),
+]), ("2026-12-30 b", &[
+    look(Go::Start, "way:back", "Back", "New: this arrow leads back to the place you were at before. Alt+Left does the same."),
+    look(Go::Start, "newproject", "Pause a project", "New: every project has a Pause button. Its team rests, and carries on when you press Resume or at a time you give."),
 ])];
 
 /// a card holds two short sentences, not more

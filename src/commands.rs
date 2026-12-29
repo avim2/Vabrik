@@ -148,6 +148,8 @@ pub const ALL: &[Cmd] = &[
     c("phone", &["pcs"], "", "Open your PCs and phones, and connect new ones", There, false),
     c("updates", &[], "", "Open updates and new models", There, false),
     c("schedule", &["schedules", "remind"], "[time: task]", "Have a task done later or regularly, or show what is planned", Here, false),
+    c("pause", &[], "[now] [until time]", "Pause this project. The team finishes its step, or stops now", Here, false),
+    c("resume", &["unpause"], "", "Let this paused project go on where it stopped", Here, false),
     c("weaves", &["weave", "pages"], "", "Open the weaves: reports, charts and small tools models made", There, false),
     c("plugins", &["plugin"], "", "Add skills, commands and hooks that somebody put together", There, false),
     c("screen", &["pc", "computer"], "", "Let models work in the programs on this PC, or stop that", There, false),
@@ -359,6 +361,8 @@ impl Shared {
             }
             "schedule" if rest.trim().is_empty() => Ok(json!({"go": "schedule", "rest": ""})),
             "schedule" => say(self.timed_words(Some(sid), pid, rest)?),
+            "pause" => say(self.pause_words(Some(sid), pid, rest)?),
+            "resume" => say(self.resume_words(Some(sid), pid)?),
             "remember" => say(self.mind_keep(Some(sid).filter(|s| !s.is_empty()), None, rest)?),
             "style" => {
                 use crate::toolbox::mind::{style_name, STYLES};

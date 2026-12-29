@@ -50,6 +50,8 @@ mod nocode_t;
 mod cloud_t;
 #[path = "selftest_models.rs"]
 mod models_t;
+#[path = "selftest_pause.rs"]
+mod pause_t;
 #[path = "selftest_swarm.rs"]
 mod swarm_t;
 #[path = "selftest_web.rs"]
@@ -402,6 +404,12 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| models_t::models_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("every model of every maker end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("PAUSE") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if std::env::var("QD_PAUSE_REAL").is_ok() { pause_t::pause_real(&mut t, &llm, &base, &mut pids_started) } else { pause_t::pause_e2e(&mut t, &llm, &base, &mut pids_started) }));
+        if res.is_err() {
+            t.check("a paused project end-to-end ran without a panic", false, "panic");
         }
     }
     if want("SWARM") {

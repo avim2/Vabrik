@@ -30,7 +30,7 @@
 // each -p run's prompt and --append-system-prompt-file text also go to FAKE_CLAUDE_LOG + ".prompts".
 import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 const argv = process.argv.slice(2);
@@ -73,6 +73,17 @@ if (argv.includes("--teleport")) {
     }
     if (!at) process.exit(1);
     appendFileSync(seen, process.cwd() + "\n");
+  }
+  // what the session did, once: <CLAUDE_CONFIG_DIR>\fake-work.json = {"branch", "files": {path: text, or null for a file that is gone}}. The real one fetches its branch from GitHub
+  const did = path.join(cfgDir, "fake-work.json");
+  if (existsSync(did)) {
+    const w = JSON.parse(readFileSync(did, "utf8")), g = (...a) => execFileSync("git", ["-c", "user.name=Claude", "-c", "user.email=noreply@anthropic.com", ...a], { stdio: "ignore" });
+    rmSync(did);
+    let there = true;
+    try { g("rev-parse", "--verify", "refs/heads/" + w.branch); } catch { there = false; }
+    g("switch", "-q", ...(there ? [w.branch] : ["-c", w.branch]));
+    for (const [f, t] of Object.entries(w.files)) { if (t === null) rmSync(f); else { mkdirSync(path.dirname(path.resolve(f)), { recursive: true }); writeFileSync(f, t); } }
+    g("add", "-A"); g("commit", "-q", "--allow-empty", "-m", "Work in the cloud");
   }
   const chat = "  Claude Code v2.1.358\n\n" + l.map((x) => "\u276f " + x.text.replaceAll("\n", "\n  ") + "   \n  \u23bf  No machine is attached right now.\n     Say so.\n\n\u25cf Bash(echo work >> plants.txt)\n  \u23bf  (No content)\n\n\u25cf Done with **" + x.text.split("\n")[0].replaceAll("*", "") + "**.\n\n  - the first thing\n  - Error: is only a word here\n\n").join("") + "\u2237 Session resumed\n";
   say("\x1b[2J\x1b[H" + chat + "\u276f ");

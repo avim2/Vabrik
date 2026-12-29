@@ -608,7 +608,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
+        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));
@@ -901,6 +901,52 @@ mod tests {
         b.app.on_event(json!({"ev": "look", "look": {"max": false}}));
         b.rest();
         assert!(!flame(&mut b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// a project is paused from its page, the page says so, and Resume lets it go on. A PC from before has no such button
+    #[test]
+    fn a_project_is_paused_and_goes_on() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-pause-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(x, _)| *x == "chat-start").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let sent = |asked: &std::sync::mpsc::Receiver<Cmd>, what: &str| -> Vec<Value> {
+            asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == what).then_some(args) } else { None }).collect()
+        };
+        let has = |b: &mut Bench, w: &str| b.controls().iter().any(|(n, _)| n == w);
+        let press = |b: &mut Bench, name: &str| {
+            let l = b.controls();
+            let at = l.iter().find(|(n, _)| n.starts_with(name)).unwrap_or_else(|| panic!("no {} among {:?}", name, l)).1;
+            b.press(at);
+            b.rest();
+        };
+        b.app.go(Screen::Project("p-1".into()));
+        b.rest();
+        press(&mut b, "Pause");
+        assert_eq!(b.app.sheet, Some(Sheet::Pause("p-1".into())));
+        press(&mut b, "Right away");
+        assert_eq!(sent(&asked, "pause"), [json!({"pid": "p-1", "how": "now"})]);
+        let mut l = projects();
+        l["list"][0]["paused"] = json!("Paused since 11:02. It goes on today at 11:30.");
+        b.app.on_reply("act:pause".into(), Ok(json!({"pid": "p-1"})));
+        b.app.on_reply("projects".into(), Ok(l));
+        b.rest();
+        assert!(!has(&mut b, "Pause") && has(&mut b, "Resume"));
+        press(&mut b, "Resume");
+        assert_eq!(sent(&asked, "pause").last(), Some(&json!({"pid": "p-1", "how": "go"})));
+        b.app.on_reply("act:pause".into(), Ok(json!({"pid": "p-1"})));
+        b.app.on_reply("projects".into(), Ok(projects()));
+        b.rest();
+        assert!(has(&mut b, "Pause") && !has(&mut b, "Resume"));
+        let up = b.app.conn.clone();
+        if let Conn::Up { can, .. } = &mut b.app.conn {
+            can.retain(|x| x != "pause");
+        }
+        b.rest();
+        assert!(!has(&mut b, "Pause"));
+        b.app.conn = up;
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// from the top of a chat: its project, its context and what its project has are one or two presses away. While the PC is not there,

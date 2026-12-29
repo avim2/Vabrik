@@ -682,7 +682,7 @@ impl App {
             let x = 24;
             g.put(x, y + 1, "Vabrik", Style::fg(l.text).bold());
             let wh = match (&self.pid, &self.folder) {
-                (Some(p), _) => list(&self.projects, "list").iter().find(|x| s(x, "id") == p).map(|x| format!("In the project {}", s(x, "name"))).unwrap_or_default(),
+                (Some(p), _) => list(&self.projects, "list").iter().find(|x| s(x, "id") == p).map(|x| format!("In the project {}{}", s(x, "name"), if x["paused"].is_string() { ", paused (/resume)" } else { "" })).unwrap_or_default(),
                 (_, Some(f)) => format!("In {}", f.display()),
                 _ => "In no folder of yours".into(),
             };

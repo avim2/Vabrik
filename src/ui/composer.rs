@@ -28,6 +28,7 @@ impl App {
     fn queue_rows(&mut self, ui: &mut egui::Ui) {
         let Some(sid) = self.cur_session() else { return };
         let Some(c) = self.convs.get(&sid) else { return };
+        let team = self.sessions.iter().find(|r| r["id"] == json!(sid)).is_some_and(|r| r["subs"].as_array().into_iter().flatten().any(|s| matches!(str_of(s, "status"), "working" | "queued")));
         let (l, how, working) = (c.queue["list"].as_array().cloned().unwrap_or_default(), str_of(&c.queue, "how") == "stop", c.working);
         if l.is_empty() {
             return;
@@ -67,6 +68,7 @@ impl App {
                     let (t, tip) = match (working, how) {
                         (false, _) => ("Send", "It goes now"),
                         (true, false) => ("Send now", "Send it at the model's next step, without stopping the model"),
+                        (true, true) if team => ("Stop and send", "Stop the model and its workers, and send this now"),
                         (true, true) => ("Stop and send", "Stop the model and send this now"),
                     };
                     let b = quiet(ui, |ui| button(ui, true, t));

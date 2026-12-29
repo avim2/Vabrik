@@ -2,6 +2,20 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.1, 30 December 2026
+
+New
+- An arrow at the top left leads back to the place you were at before, and forward again
+- Alt+Left, Alt+Right and the buttons at the side of a mouse do the same
+- A project has a Pause button: after the step in hand, or right away. Resume carries on
+- A pause can end by itself, such as at 11:30 or tomorrow at 9
+- /pause and /resume do the same, also on the phone and in the terminal
+- What a cloud run changed shows in the project, to look at, apply or throw away
+- Have it reviewed asks the architect for a review of it before you apply it
+
+Fixed
+- A worker that waited its turn when Vabrik closed starts again when it opens
+
 ## 0.2.0, 29 December 2026
 
 New

@@ -30,6 +30,7 @@ impl AtWork {
             "waiting" => "for you".into(),
             "team" => "team".into(),
             "queued" => "queued".into(),
+            "paused" => "paused".into(),
             _ if self.since > 0 => took(now_ms().saturating_sub(self.since)),
             _ => String::new(),
         }
@@ -46,6 +47,7 @@ impl AtWork {
             "waiting" => "waits for you",
             "team" => "waits for its team",
             "queued" => "is queued",
+            "paused" => "is paused",
             _ => "is at work",
         };
         format!("{} {}: {}{}", self.model, s, self.who, if self.place.is_empty() { String::new() } else { format!(", {}", self.place) })
@@ -78,15 +80,17 @@ fn place_of(r: &Value) -> String {
 }
 
 /// every model at work: what waits for the owner first, then the ones that have worked the longest
-pub fn collect(sessions: &[Value], local: &str) -> Vec<AtWork> {
+pub fn collect(sessions: &[Value], local: &str, paused: impl Fn(&str) -> bool) -> Vec<AtWork> {
     let mut out = vec![];
     for r in sessions {
         let place = place_of(r);
         let own = r["project"].is_string();
+        let held = r["project"].as_str().is_some_and(&paused);
         let run = &r["run"];
         if run.is_object() {
             let state = match str_of(run, "state") {
                 "waiting" => "waiting",
+                "team" if held => "paused",
                 "team" => "team",
                 _ => "working",
             };
@@ -117,6 +121,7 @@ pub fn collect(sessions: &[Value], local: &str) -> Vec<AtWork> {
             let state = match str_of(s, "status") {
                 "waiting" => "waiting",
                 "working" => "working",
+                "queued" if held => "paused",
                 "queued" => "queued",
                 _ => continue,
             };
@@ -147,7 +152,7 @@ const SHOWN: usize = 5;
 impl App {
     pub(super) fn at_work(&self) -> Vec<AtWork> {
         let local = self.cards.iter().find(|c| self.model["cardId"] == c["id"]).map(|c| str_of(c, "label").to_string()).unwrap_or_default();
-        collect(&self.sessions, &local)
+        collect(&self.sessions, &local, |p| self.paused(p))
     }
     /// chats whose last reply ends with a question the owner has not seen
     pub(super) fn questions(&self) -> Vec<&Value> {
@@ -185,7 +190,7 @@ impl App {
     pub(super) fn work_panel(&mut self, ui: &mut egui::Ui) {
         // (what waits for the owner stands under "For you" already)
         let list: Vec<AtWork> = self.at_work().into_iter().filter(|a| a.state != "waiting").collect();
-        let busy = list.iter().filter(|a| a.state != "queued").count();
+        let busy = list.iter().filter(|a| !matches!(a.state, "queued" | "paused")).count();
         if list.is_empty() {
             self.work_rows = 0;
             self.jobs_side(ui);
@@ -321,7 +326,7 @@ mod tests {
             json!({"id": "c", "title": "Idle", "folder": "notes", "run": null}),
             json!({"id": "ch-1", "kind": "chain", "title": "Chain: x", "folder": "notes", "status": "working"}),
         ];
-        let l = collect(&rows, "Mistral");
+        let l = collect(&rows, "Mistral", |_| false);
         let got: Vec<(&str, &str, &str)> = l.iter().map(|a| (a.page.as_str(), a.model.as_str(), a.state)).collect();
         assert_eq!(got, vec![("s1", "GPT astra", "waiting"), ("b", "Qwen4", "working"), ("ch-1", "Mistral", "working"), ("a", "Opus 5.6", "team"), ("s3", "Qwen4", "queued")]);
         assert_eq!((l[0].place.as_str(), l[3].who.as_str(), l[1].who.as_str()), ("Shop", "Architect", "A chat"));

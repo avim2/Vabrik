@@ -84,7 +84,7 @@ impl App {
                 muted(ui, "This project is locked to this PC, so nothing of it runs in the cloud.", 12.5);
                 return;
             }
-            muted(ui, "Claude works on a task on its maker's computers, also while this PC is off. The work comes back as a branch on GitHub.", 12.5);
+            muted(ui, "Claude works on a task on its maker's computers, also while this PC is off. The work comes back as a branch on GitHub, and waits here until you apply it.", 12.5);
             if local {
                 muted(ui, "This project does not allow Claude's models. You can change that under \"Where work may run\" on the Settings page of the project.", 12.5);
                 return;
@@ -188,6 +188,7 @@ impl App {
             let r = ui.push_id(("cloudlast", &id), |ui| super::markdown::md(ui, &if more { format!("{}\u{2026}", part.trim_end()) } else { part }, &[]));
             probe(&format!("cloudlast:{}", id), &r.response);
         }
+        self.cloud_work(ui, pid, run);
         // (what was sent and has not come back in the chat yet)
         for s in run["said"].as_array().into_iter().flatten().filter(|s| !chat.iter().any(|x| x["who"] == json!("you") && str_of(x, "text") == str_of(s, "text").trim())) {
             muted(ui, format!("You: {}", crate::projects::one_line(str_of(s, "text"), 160)), 12.0);
@@ -233,6 +234,31 @@ impl App {
                 self.cloud_do(pid, format!("say:{}", id), move |be| be.cloud_say(&p2, &i2, &words));
             }
         }
+    }
+    /// what the run changed: how it stands, and the page with the changes, where it is applied or thrown away
+    fn cloud_work(&mut self, ui: &mut egui::Ui, pid: &str, run: &Value) {
+        let Some((how, why)) = self.proj(pid).and_then(|p| crate::cloud::work_stands(p, run)).map(|(h, w)| (h, w.to_string())) else { return };
+        let files = plural(run["piece"]["files"].as_u64().unwrap_or(0) as usize, "file");
+        let (t, col) = match how {
+            "applied" => (format!("Its work is in your folder ({}).", files), OK()),
+            "discarded" => ("You threw its work away. The branch on GitHub is still there.".to_string(), MUTED()),
+            "sent" => (format!("Its work is in a pull request ({}).", files), OK()),
+            "testing" => (format!("It changed {}. Vabrik puts them together with your folder and tests them now.", files), TEXT()),
+            "failed" => (format!("It changed {}, but they do not go into your folder as it is now: {}", files, why), WARN()),
+            _ => (format!("It changed {}. Your folder stays as it is until you apply them.", files), TEXT()),
+        };
+        let id = str_of(run, "id");
+        ui.add_space(TIGHT);
+        let l = ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(col)).wrap());
+        probe(&format!("cloudwork:{}", id), &l);
+        if how != "discarded" {
+            let b = if how == "ready" { primary(ui, true, "Show the changes") } else { button(ui, true, "Show the changes") };
+            probe(&format!("cloudwork:open:{}", id), &b);
+            if b.clicked() {
+                self.select(str_of(&run["piece"], "sub"));
+            }
+        }
+        ui.add_space(TIGHT);
     }
     /// the warning before the first time: what it ends, who gets what, how it is turned back
     pub(super) fn cloud_dialog(&mut self, ctx: &egui::Context) {

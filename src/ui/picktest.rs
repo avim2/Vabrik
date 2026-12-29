@@ -8,7 +8,7 @@ static SHOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 impl App {
     pub(super) fn ut_pick(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PICK_STAGE.to_string());
-        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        let end = if only { END_STAGE } else { waytest::WAY_STAGE };
         let says = |w: &str| cleantest::words(ctx).iter().any(|x| x.contains(w));
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{

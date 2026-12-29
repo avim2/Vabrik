@@ -197,7 +197,74 @@ impl App {
             }
             25 => {
                 wait!(says("Show the whole chat"), "UI: cloud: the chat is closed again");
+                // (what it did there: the stand-in puts it on the run's branch at the next look)
+                let w = json!({"branch": "claude/add-basil-x1y2z3", "files": {"plants.txt": "tomato, sun\nbasil, sun\nmint, half shade\n", "beds/one.txt": "basil\nmint\n"}});
+                let _ = std::fs::write(self.be.cfg.claude_config.join("fake-work.json"), w.to_string());
+                scroll_to(&format!("cloudlook:{}", run), egui::Align::Center);
+                Some(CLOUD_STAGE + 40)
+            }
+            // ---- its work: on the card, and on a page like a worker's
+            40 => {
+                wait!(ut_still(&format!("cloudlook:{}", run)), "UI: cloud: a look again");
+                self.ut_click(&format!("cloudlook:{}", run), PointerButton::Primary);
                 next
+            }
+            41 => {
+                wait!(says("Your folder stays as it is until you apply them"), "UI: cloud: the card says what the run changed");
+                self.ut_check("UI: cloud: the card says what the run changed, and that the folder has none of it yet", says("It changed 2 files") && says("has answered"), format!("{:?}", cleantest::words(ctx)));
+                scroll_to(&format!("cloudwork:open:{}", run), egui::Align::Center);
+                next
+            }
+            42 => {
+                wait!(ut_still(&format!("cloudwork:open:{}", run)), "UI: cloud: a button leads to the changes");
+                whole(self, "UI: cloud: the card with the changes is whole");
+                self.ut_shoot("cloud-work.png");
+                self.ut_click(&format!("cloudwork:open:{}", run), PointerButton::Primary);
+                next
+            }
+            43 => {
+                wait!(says("mint, half shade") && probe_rect("subapply").is_some() && probe_rect("sub:review").is_some(), "UI: cloud: the page shows the changes, with Apply, Discard and a review");
+                self.ut_check("UI: cloud: the page shows the changes, with Apply, Discard and a review", says("Cloud run") && says("Open the run") && says("Discard") && !says("Transcript"), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: cloud: the page with the changes is whole");
+                self.ut_shoot("cloud-changes.png");
+                scroll_to("sub:review", egui::Align::Center);
+                next
+            }
+            44 => {
+                wait!(ut_still("sub:review"), "UI: cloud: a review can be asked for");
+                self.ut_shoot("cloud-changes2.png");
+                self.ut_click("sub:review", PointerButton::Primary);
+                next
+            }
+            45 => {
+                wait!(self.cur.as_deref() == Some(pid.as_str()) && self.msg.contains("review of sub-"), "UI: cloud: the question to the architect stands in the message box");
+                self.ut_check("UI: cloud: the question to the architect stands in the message box, not sent", self.msg.contains("Add basil to the plants"), self.msg.clone());
+                self.msg.clear();
+                let sub = self.proj(&pid).map(|p| str_of(&p["cloud"]["runs"][0]["piece"], "sub").to_string()).unwrap_or_default();
+                self.select(&sub);
+                scroll_to("subapply", egui::Align::Center);
+                next
+            }
+            46 => {
+                wait!(ut_still("subapply"), "UI: cloud: Apply");
+                self.ut_click("subapply", PointerButton::Primary);
+                next
+            }
+            47 => {
+                let there = std::fs::read_to_string(self.be.cfg.state_dir.join("cloud-test").join("garden").join("plants.txt")).unwrap_or_default();
+                wait!(says("Applied: 2 files") && ut_still("sub:parent"), "UI: cloud: Apply puts it into the folder");
+                self.ut_check("UI: cloud: Apply puts it into the folder", there.contains("mint, half shade"), there);
+                self.ut_click("sub:parent", PointerButton::Primary);
+                next
+            }
+            48 => {
+                wait!(says("Its work is in your folder (2 files)"), "UI: cloud: back at the run, the card says that it is in the folder");
+                self.ut_check("UI: cloud: back at the run, the card says that it is in the folder", self.cur.as_deref() == Some(pid.as_str()), String::new());
+                // (a new run starts only from a folder that is as GitHub has it)
+                for a in [&["add", "-A"][..], &["commit", "-q", "-m", "basil"], &["push", "-q"]] {
+                    let _ = crate::chain::git(&self.be.cfg, a, &self.be.cfg.state_dir.join("cloud-test").join("garden"));
+                }
+                Some(CLOUD_STAGE + 26)
             }
             // ---- a new chat: on this PC, or in the cloud
             26 => {

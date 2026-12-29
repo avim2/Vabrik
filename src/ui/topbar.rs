@@ -12,8 +12,10 @@ impl App {
         // (one of two halves has as little room as a narrow window)
         let narrow = win_w < 1000.0 || self.beside_shown(self.here.width() * 2.0);
         let mut go: Option<String> = None;
+        self.way_tick();
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
+            let whole = ui.max_rect();
             // the sidebar of a narrow window
             if win_w < super::NARROW {
                 let b = icon_button(ui, true, ic::MENU, self.side_open, "Chats and projects");
@@ -22,10 +24,11 @@ impl App {
                     self.side_open = !self.side_open;
                 }
             }
+            self.way_buttons(ui);
             // a page of its own stands in a column in the middle (centered), and its name on that column's left edge
             let page = self.desk.inbox || self.pj.upd.open || self.pj.res.open || self.pj.nodes.open;
             if page && win_w >= super::NARROW {
-                ui.add_space(((ui.available_width() - super::PAGE) / 2.0).max(0.0));
+                ui.add_space((whole.left() + (whole.width() - super::PAGE) / 2.0 - ui.cursor().left()).max(0.0));
             }
             // what is open, and under which project
             let row = self.cur_row().cloned();

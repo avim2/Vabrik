@@ -33,6 +33,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Ctrl+F", "Find in this chat", "w"),
     ("Ctrl+click", "Open a chat or a project beside the open one (in the list at the left)", "w"),
     ("F6", "Change to the other one, when two things are open side by side", "w"),
+    ("Alt+Left/Right", "Go back to the place you were at before, or forward again", "w"),
     ("Ctrl+wheel up/down (+/-)", "Zoom UI in and out", "w"),
     ("?", "Show this list (when the box is empty)", "w"),
 ];

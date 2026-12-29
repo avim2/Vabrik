@@ -35,7 +35,7 @@ pub fn starts_as(name: &str) -> &'static str {
 pub fn only_readers(roster: &Value) -> bool {
     roster.as_array().is_some_and(|l| !l.is_empty() && l.iter().all(|r| !matches!(str_of(r, "permission"), "write" | "run")))
 }
-const MAX_SUBS: usize = 300;
+pub(crate) const MAX_SUBS: usize = 300;
 const MAX_FILES: usize = 5000;
 
 /// note keys of the Claude entries before the adapter (moved to the real model ids on load)
@@ -299,6 +299,18 @@ impl Slots {
 /// words of a task, lower case, letters and digits only
 pub fn norm_words(t: &str) -> Vec<String> {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+/// the files between two commits: (path, created | changed | deleted)
+pub(crate) fn names_changed(cfg: &Config, dir: &Path, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
+    let names = git(cfg, &["diff", "--name-status", "-z", "--no-renames", from, to, "--"], dir)?;
+    let s = String::from_utf8_lossy(&names).into_owned();
+    let l: Vec<&str> = s.split('\0').collect();
+    let what = |k: &str| match k {
+        "A" => "created",
+        "D" => "deleted",
+        _ => "changed",
+    };
+    Ok(l.chunks_exact(2).map(|c| (c[1].to_string(), what(c[0]).to_string())).collect())
 }
 pub fn task_id(t: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -811,6 +823,8 @@ pub(crate) struct SubSpec {
     pub sess_dir: Option<PathBuf>,
     /// a writer's worktree starts from this commit (a merge-queue retry starts from the applied state), else HEAD
     pub base: Option<String>,
+    /// its files so far, from before a restart: a commit whose content its worktree begins with (pause.rs)
+    pub from: Option<String>,
     /// a subagent of a chat without a project works in that chat's folder, and there is no copy for it (subagents.rs)
     pub folder: Option<PathBuf>,
     /// the caller wants this one done with an empty head, whatever the role remembers (keeps.rs)
@@ -1464,7 +1478,7 @@ impl Shared {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_files(&self, pid: &str, base: &Path, changes: &[(String, String)], role: &str, model: &Value, label: &str, where_: &str, sub: Option<&str>) {
+    pub(crate) fn record_files(&self, pid: &str, base: &Path, changes: &[(String, String)], role: &str, model: &Value, label: &str, where_: &str, sub: Option<&str>) {
         let _ = self.with_proj(pid, |r| {
             let files = r["files"].as_array_mut().unwrap();
             for (rel, change) in changes {
@@ -1576,6 +1590,8 @@ impl Shared {
             Some(d) => self.run_tool_as(&crate::arch::ToolCtx::dispatcher(&pid, &parent, d), &p),
             None => self.run_tool_as(&crate::arch::ToolCtx::lead(self, &pid, &parent), &p),
         };
+        // (the project was paused meanwhile: the model hears of it when the project goes on)
+        self.pause_holds(&pid, lid, req);
         // a model may call several tools at once, and goes on when all of them are answered. The one that is done first must
         // not take the card back: the judge the other one asked may need it, and then each waits for the other (the owner's
         // run of 26 Dec 2026: "ask" and "run_tests" in one message, twenty minutes of standing still)
@@ -1771,7 +1787,7 @@ impl Shared {
                 let me = self.clone();
                 let tdone = if done.is_empty() { self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default() } else { done.clone() };
                 let spec = SubSpec { pid: pid.into(), parent: parent.into(), role: role.clone(), task: t.clone(), files: files.clone(), kind: tool.into(), call: str_of(p, "call").to_string(),
-                    via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None,
+                    via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None, from: None,
                     base: self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), stops, passed: vec![] };
                 std::thread::spawn(move || me.run_sub(spec))
             })
@@ -2056,6 +2072,10 @@ impl Shared {
         // (the subagents of one chat do not wait for those of another)
         let own = sp.kind == crate::subagents::NAME;
         let Some(_slot) = self.slots.role(if own { &sp.parent } else { &sp.pid }, &role_name, max, &stop) else { return Ok("stopped".into()) };
+        // (nothing starts in a project that is paused: pause.rs)
+        if !self.pause_over(&sp.pid, &stop) {
+            return Ok("stopped".into());
+        }
         // (a big round: past the owner's number nothing new starts)
         if let Some(why) = self.swarm_wait(sp, &stop) {
             return Err(why);
@@ -2116,6 +2136,10 @@ impl Shared {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let branch = format!("od/{}", id);
             git(&self.cfg, &["worktree", "add", "-q", "-b", &branch, &path.to_string_lossy(), &base], &folder).map_err(|e| format!("git worktree add failed: {}", e))?;
+            // (what it had written before a restart, as if it had written it here)
+            if let Some(f) = &sp.from {
+                git(&self.cfg, &["read-tree", "-u", "--reset", f], &path).map_err(|e| format!("its files from before could not be taken over: {}", e))?;
+            }
             wt = Some((path.clone(), branch.clone(), base.clone()));
             let wv = json!({"path": path.to_string_lossy(), "branch": branch, "base": base});
             self.sub_update(&sp.pid, id, |s| s["worktree"] = wv);
@@ -2131,7 +2155,7 @@ impl Shared {
         };
         let before = if writer && wt.is_none() { Some(snapshot(&self.cfg, &cwd, false)) } else { None };
         // a paused run (Windows asleep) starts nothing new until it continues (runs.rs)
-        if !self.runs_wait_unpaused(&stop) || stop() {
+        if !self.runs_wait_unpaused(&stop) || !self.pause_over(&sp.pid, &stop) || stop() {
             return Ok("stopped".into());
         }
         // (looked at again: it may have waited for hours for its turn to write, or for the PC to wake up)
@@ -2175,19 +2199,7 @@ impl Shared {
                 let hp = format!("core.hooksPath={}", hooks.to_string_lossy());
                 let _ = git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", &msg], path);
             }
-            let names = git(&self.cfg, &["diff", "--name-status", "-z", "--no-renames", base, "HEAD", "--"], path).unwrap_or_default();
-            let s = String::from_utf8_lossy(&names).into_owned();
-            let tok: Vec<&str> = s.split('\0').collect();
-            let mut i = 0;
-            while i + 1 < tok.len() {
-                let ch = match tok[i] {
-                    "A" => "created",
-                    "D" => "deleted",
-                    _ => "changed",
-                };
-                changed.push((tok[i + 1].to_string(), ch.to_string()));
-                i += 2;
-            }
+            changed = names_changed(&self.cfg, path, base, "HEAD").unwrap_or_default();
             if changed.is_empty() {
                 // nothing to review: the worktree and branch go again
                 let _ = git(&self.cfg, &["worktree", "remove", "--force", &path.to_string_lossy()], &folder);
@@ -2222,7 +2234,15 @@ impl Shared {
         self.tl_who(&who, &sp.pid, &sp.parent);
         // a model on another PC holds no model server here (that PC schedules its own)
         let node = str_of(card, "provider") == "node";
-        let lease = if node { None } else { Some(self.sched_acquire(&card_id, &who)?) };
+        let mut lease = if node { None } else { Some(self.sched_acquire(&card_id, &who)?) };
+        // (paused while it waited for its model)
+        while !stop() && self.project_paused(&sp.pid) {
+            drop(lease.take());
+            if !self.pause_over(&sp.pid, stop) {
+                return Ok("stopped".into());
+            }
+            lease = if node { None } else { Some(self.sched_acquire(&card_id, &who)?) };
+        }
         if stop() {
             return Ok("stopped".into());
         }
@@ -2373,6 +2393,9 @@ impl Shared {
         if !block.is_empty() {
             message = message.replacen("\nWhen done, reply with your report.", &format!("{}\nWhen done, reply with your report.", block), 1);
         }
+        if sp.from.is_some() {
+            message.push_str("\n\n(You began this task before; then the project was paused and Vabrik was closed. Your files so far are in your folder: look at them first, and go on from there.)");
+        }
         let mut send = json!({"message": message});
         if !past.is_empty() {
             // (a maker's adapter takes it apart from the message, as with a chat that changes its model; Pi knows only the message)
@@ -2386,14 +2409,38 @@ impl Shared {
             return Err(format!("The sub-agent did not take the brief: {}", e));
         }
         let parts: Vec<String> = sp.contract.as_ref().and_then(|c| c["parts"].as_array()).map(|a| a.iter().map(js_string).filter(|s| !s.trim().is_empty()).collect()).unwrap_or_default();
-        let end = now_ms() + self.cfg.sub_timeout_ms;
+        let mut end = now_ms() + self.cfg.sub_timeout_ms;
         let mut aborted_for_stop = false;
+        // (stopped in the middle by a pause of the project: it goes on in this same conversation)
+        let mut rests = false;
         let mut rx = rx;
         let mut asked = false;
         let mut first: Option<String> = None;
         let (text, stop_reason, last) = loop {
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(true) if rests && !stop() => {
+                        rests = false;
+                        let t0 = now_ms();
+                        self.worker_rests(sp, id);
+                        drop(lease.take());
+                        if !self.pause_over(&sp.pid, stop) {
+                            aborted_for_stop = true;
+                            break;
+                        }
+                        let on = if node { Ok(None) } else { self.sched_acquire(&card_id, &who).map(Some) }.and_then(|l| {
+                            lease = l;
+                            self.worker_on(lid, sp, id)
+                        });
+                        match on {
+                            Ok(r) => rx = r,
+                            Err(e) => {
+                                close(self);
+                                return Err(e);
+                            }
+                        }
+                        end += now_ms() - t0;
+                    }
                     Ok(cut_off) => {
                         // stopped from elsewhere (the owner's Stop, a provider switched off): a turn cut off half-way is not "done"
                         aborted_for_stop |= cut_off && stop();
@@ -2406,6 +2453,9 @@ impl Shared {
                     Err(RecvTimeoutError::Timeout) => {
                         if (stop() || now_ms() > end) && !aborted_for_stop {
                             aborted_for_stop = true;
+                            self.abort_live(lid);
+                        } else if !aborted_for_stop && !rests && self.paused_at_once(&sp.pid) {
+                            rests = true;
                             self.abort_live(lid);
                         }
                     }

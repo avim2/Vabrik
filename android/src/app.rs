@@ -110,6 +110,8 @@ enum Sheet {
     Rename(String),
     /// who the model of this chat hands pieces of its work to
     Subagents(String),
+    /// the two ways to let a project's team rest
+    Pause(String),
     NewProject,
     /// a yes is wanted first: what is asked, the request, its answer's name, and what the button for yes says ("": just yes)
     Ask(String, String, Value, String, String),
@@ -804,6 +806,7 @@ impl PhoneApp {
             "look" => self.look_was = None,
             // the chat hears of it by itself; loading it again would show the message twice on a PC without numbers
             "send" | "stop" | "queue" => {}
+            "pause" => self.net.call("projects", "projects", json!({})),
             "command" => {
                 let place = key.strip_prefix("command@").unwrap_or("").to_string();
                 self.command_done(&place, v);

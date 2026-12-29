@@ -62,6 +62,7 @@ pub struct ProjUi {
     pub note: HashMap<String, (String, bool)>,
     /// the note on screen and since when
     pub note_at: HashMap<String, (String, f64)>,
+    pub pause: super::pauseui::PauseUi,
     pub git: HashMap<String, Option<Result<Value, String>>>,
     pub commit_msg: String,
     pub pull_ask: Option<super::pullsui::Ask>,
@@ -150,6 +151,7 @@ pub enum POp {
     SubDiff { sub: String },
     SubAct { sub: String },
     Note { pid: String },
+    Paused { pid: String },
     ModelNote { key: String },
     ClaudeCheck,
     /// the updater was asked to fetch a maker's program
@@ -481,6 +483,12 @@ impl App {
                     }
                 }
             }
+            // (that it is paused, or goes on, is in sight by itself)
+            POp::Paused { pid } => {
+                if let Err(e) = r {
+                    self.pj.note.insert(pid, (e, true));
+                }
+            }
             POp::Note { pid } => {
                 self.pj.busy.remove(&pid);
                 match r {
@@ -699,6 +707,7 @@ impl App {
         // (the chats below keep room for four of them)
         let max_h = (ui.available_height() * 0.34).min(ui.available_height() - 190.0).clamp(68.0, 280.0);
         let mut beside: Option<String> = None;
+        let mut rest: Option<(String, bool)> = None;
         egui::ScrollArea::vertical().id_salt("projects").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for p in &list {
@@ -731,6 +740,9 @@ impl App {
                 } else if new > 0 {
                     right -= pill(pt, egui::pos2(right, y), &format!("{} new", new), OK());
                 }
+                if self.paused(&pid) {
+                    right -= pill(pt, egui::pos2(right, y), "paused", MUTED());
+                }
                 if local {
                     pt.text(egui::pos2(right - 7.0, y), egui::Align2::CENTER_CENTER, ic::LOCK, icons(10.5), alpha(MUTED(), 0.8));
                     right -= 18.0;
@@ -746,11 +758,18 @@ impl App {
                 let g = one_line(pt, str_of(p, "name"), sans(13.5), TEXT(), right - rect.left() - WORDS - TIGHT);
                 pt.galley(egui::pos2(rect.left() + WORDS, y - g.size().y / 2.0), g, TEXT());
                 let resp = resp.on_hover_text(format!("{}{}", str_of(p, "folder"), if local { "\nLocal models only: no text from this project goes to a cloud model" } else { "" }));
+                let held = self.paused(&pid);
                 resp.context_menu(|ui| {
                     let b = ui.button("Open beside");
                     probe("menu:beside", &b);
                     if b.clicked() {
                         beside = Some(pid.clone());
+                        ui.close();
+                    }
+                    let b = ui.button(if held { "Resume" } else { "Pause after this step" });
+                    probe("menu:pause", &b);
+                    if b.clicked() {
+                        rest = Some((pid.clone(), held));
                         ui.close();
                     }
                 });
@@ -767,6 +786,11 @@ impl App {
         });
         if let Some(p) = beside {
             self.beside_open(Some(&p), None);
+        }
+        match rest {
+            Some((p, true)) => self.pause_end(&p),
+            Some((p, false)) => self.pause_do(&p, false),
+            None => {}
         }
     }
 
@@ -860,7 +884,8 @@ impl App {
             let mut child = ui.new_child(UiBuilder::new().max_rect(inner.shrink2(egui::vec2(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)));
             child.style_mut().interaction.selectable_labels = false;
             child.spacing_mut().item_spacing.x = TIGHT;
-            let st = str_of(s, "status").to_string();
+            // (one that has not begun waits for the paused project)
+            let st = if str_of(s, "status") == "queued" && self.find_sub(&id).is_some_and(|x| self.paused(&x.0)) { "paused".to_string() } else { str_of(s, "status").to_string() };
             let dot_st = match st.as_str() {
                 "working" | "queued" => "working",
                 "waiting" => "waiting",
@@ -882,7 +907,7 @@ impl App {
                 self.select(&id);
             }
             // while it works or waits: which model it is, and that; the marks below are about finished work
-            if matches!(st.as_str(), "working" | "queued" | "waiting") {
+            if matches!(st.as_str(), "working" | "queued" | "paused" | "waiting") {
                 child.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (t, f) = if st == "waiting" { ("for you", bold(11.0)) } else { (st.as_str(), sans(11.0)) };
                     ui.label(RichText::new(t).font(f).color(col));
@@ -1101,6 +1126,7 @@ impl App {
                     self.start_page();
                     self.pick.place = Some(pid.into());
                 }
+                self.pause_button(ui, &p);
                 // where its text may go, and which PCs may work on it (nodes.rs)
                 if p["boundary"]["mode"] == json!("local-only") {
                     chip(ui, "local models only", None).on_hover_text(if p["forcedLocal"] == json!(true) { "Locked by where the folder is: nothing from this project goes to a cloud model" } else { "Nothing from this project goes to a cloud model" });
@@ -2111,12 +2137,17 @@ impl App {
     }
 
     /// sub-agents of a project that are working (queued or running), without the ones waiting on a card for the owner
+    pub(super) fn paused(&self, pid: &str) -> bool {
+        self.proj(pid).is_some_and(crate::pause::is)
+    }
     pub(super) fn project_working_count(&self, pid: &str) -> usize {
+        // (what waits for a paused project to go on is not at work)
+        let held = self.paused(pid);
         let waiting = self.waiting_for(pid);
         let wsubs: HashSet<&str> = waiting.iter().map(|w| w.sub.as_str()).collect();
         // (the architect's own turns count too)
-        let arch = self.sessions.iter().filter(|r| r["project"] == json!(pid) && matches!(str_of(&r["run"], "state"), "working" | "team")).count();
-        arch + self.proj(pid).and_then(|p| p["subs"].as_array().map(|a| a.iter().filter(|s| matches!(str_of(s, "status"), "working" | "queued") && !wsubs.contains(str_of(s, "id"))).count())).unwrap_or(0)
+        let arch = self.sessions.iter().filter(|r| r["project"] == json!(pid) && (str_of(&r["run"], "state") == "working" || !held && str_of(&r["run"], "state") == "team")).count();
+        arch + self.proj(pid).and_then(|p| p["subs"].as_array().map(|a| a.iter().filter(|s| (str_of(s, "status") == "working" || !held && str_of(s, "status") == "queued") && !wsubs.contains(str_of(s, "id"))).count())).unwrap_or(0)
     }
 
     // ---------------------------------------------------------------- sub-agent page
@@ -2126,6 +2157,8 @@ impl App {
             return;
         };
         let pname = self.proj(&pid).map(|p| str_of(p, "name").to_string()).unwrap_or_default();
+        // (the work of a run in the cloud: cloud.rs)
+        let cloud = s["cloudRun"].is_string();
         // (no project tells of a chat's own: it is read again when its row says something new)
         if pid == crate::chats::PLAIN && !matches!(self.pj.subs.get(sub), Some(None)) {
             // (one with a card is at work for the record)
@@ -2159,7 +2192,9 @@ impl App {
                 };
                 state_chip(ui, cls, st);
             }
-            chip(ui, &format!("may: {}", str_of(&s, "permission")), None);
+            if !cloud {
+                chip(ui, &format!("may: {}", str_of(&s, "permission")), None);
+            }
             if s["notesApplied"] == json!(true) {
                 chip(ui, "notes applied", Some(WARN()));
             }
@@ -2182,14 +2217,21 @@ impl App {
         ui.horizontal(|ui| {
             let at = ago(s["started"].as_u64().or(s["created"].as_u64()).unwrap_or(0));
             let own = s["kind"] == json!(crate::subagents::NAME);
-            muted(ui, if own { format!("One piece of a chat's work, started {}", at) } else { format!("{}, {}, started {}", pname, str_of(&s, "kind"), at) }, 12.0);
+            muted(ui, if own { format!("One piece of a chat's work, started {}", at) } else if cloud { format!("{}, sent to the cloud {}", pname, at) } else { format!("{}, {}, started {}", pname, str_of(&s, "kind"), at) }, 12.0);
             let parent = str_of(&s, "parent").to_string();
-            let l = tlink(ui, if own { "open the chat" } else { "Open the architect's chat" });
+            let l = tlink(ui, if own { "open the chat" } else if cloud { "Open the run" } else { "Open the architect's chat" });
             probe("sub:parent", &l);
-            if l.clicked() {
+            if l.clicked() && cloud {
+                self.select(&pid);
+                self.open_tab(&pid, Tab::Git);
+                self.scroll_probe = Some("cloud:card".into());
+            } else if l.clicked() {
                 self.select(&parent);
             }
         });
+        if s["newer"] == json!(true) {
+            notice(ui, "info", None, "The run went on after this. Its newer work took the place of this one.", &[]);
+        }
         ui.add_space(TIGHT);
         if !s["error"].is_null() {
             notice(ui, "error", None, str_of(&s, "error"), &[]);
@@ -2209,7 +2251,11 @@ impl App {
             heading(ui, "Report");
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(str_of(&s, "report")).font(sans(13.0)).color(TEXT())).wrap());
+                if cloud {
+                    ui.push_id(("cloudreport", sub), |ui| super::markdown::md(ui, str_of(&s, "report"), &[]));
+                } else {
+                    ui.add(egui::Label::new(RichText::new(str_of(&s, "report")).font(sans(13.0)).color(TEXT())).wrap());
+                }
             });
         }
         // changes: own branch with Apply, or written straight into the folder
@@ -2293,6 +2339,17 @@ impl App {
                         let s2 = sub.to_string();
                         self.op(Op::Proj(POp::SubAct { sub: sub.into() }), move |be| be.sub_discard(&s2));
                     }
+                    // (nobody here has looked at it yet: a role of the team can)
+                    if cloud {
+                        let b = button(ui, true, "Have it reviewed").on_hover_text("Writes the question to the architect into the message box. You send it");
+                        probe("sub:review", &b);
+                        if b.clicked() {
+                            self.msg = format!("Look at {} with inspect. It is work from the cloud, for this task: {}\n\nAsk a role that only reads, on another model, for a \"review of {}\" with its diff. Then tell me in plain words what is good, what is wrong, and whether I should apply it.", sub, one_line_ui(str_of(&s, "task"), 300), sub);
+                            self.pj.tab = Tab::Home;
+                            self.select(&pid);
+                            self.focus_msg = true;
+                        }
+                    }
                     if locked {
                         let b = danger(ui, !busy && s["status"] == json!("done"), "Override: apply without review");
                         probe("suboverride", &b);
@@ -2312,8 +2369,13 @@ impl App {
             }
         }
         ui.add_space(TIGHT);
-        heading(ui, "Brief");
+        heading(ui, if cloud { "Task" } else { "Brief" });
         code_block(ui, str_of(&s, "task"), 140.0, &[]);
+        // (its chat stands with the run)
+        if cloud {
+            ui.add_space(WIDE);
+            return;
+        }
         // transcript (live while it runs; its approvals are answered here)
         ui.add_space(GAP);
         heading(ui, "Transcript");

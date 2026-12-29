@@ -118,7 +118,9 @@ impl Shared {
         let why = self.waits_for(id);
         {
             let mut c = self.lock();
-            if at_work(&c, id) || c.index["chats"][id]["waiting"].is_object() {
+            // (in a paused project the messages wait too, except one that is sent by hand: pause.rs)
+            let held = qid.is_none() && c.projects.recs.values().any(|r| crate::pause::is(r) && r["sessions"].as_array().is_some_and(|l| l.iter().any(|s| s.as_str() == Some(id))));
+            if held || at_work(&c, id) || c.index["chats"][id]["waiting"].is_object() {
                 return false;
             }
             let Some(m) = take(&mut c, id, qid) else { return false };

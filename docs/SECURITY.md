@@ -598,6 +598,9 @@ What does not hold: any other program that runs as this Windows account can ask 
       this folder?" for the project itself ends it.
     - A new chat in the cloud says no to what cannot go along: files of this PC, "Don't remember this chat", subagents, a style.
     - Its chat is fetched into a copy of the project that belongs to Vabrik, never into the owner's folder. No project settings are read there and nothing is sent.
+    - What it changed is handled like a worker's work: a copy and a branch of its own, merged and tested beside the folder, and into the folder only by Apply (or by
+      the project's own setting "Apply it automatically"). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
+      knows which Claude it was, one such mark on any Claude locks it.
     Test: part `CLOUD` (with a stand-in for Claude's program and a bare repository in a folder), and the unit tests in `src/cloud.rs`.
 40. **"Let models use websites"** (`src/web`; the owner, 28 Dec 2026, item 24 of the agreed list). A chat's model works on websites, in a browser window that Vabrik
     starts for it. Off at first; only the owner switches it on, in the window. A phone or a terminal sees it, stops it and switches it off.

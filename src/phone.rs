@@ -44,10 +44,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// what the phone may ask for (anything else is refused and logged)
-pub const PHONE_OPS: [&str; 55] = [
+pub const PHONE_OPS: [&str; 56] = [
     "hello", "ping", "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "send", "new_session", "stop", "board", "timeline", "log", "upload", "files",
     // queue.rs
     "queue",
+    // pause.rs
+    "pause",
     // phoneask.rs
     "commands", "command",
     // shorts.rs
@@ -69,10 +71,10 @@ pub const PHONE_OPS: [&str; 55] = [
 ];
 /// those that may take long (a large page or picture, git, a push, a search through every chat): each is answered from a thread of its own, so that the
 /// device can go on asking meanwhile; at most this many at once
-const SLOW: [&str; 17] = ["names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
+const SLOW: [&str; 18] = ["pause", "names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
 const SLOW_MAX: usize = 4;
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 18] = ["weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 19] = ["pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -853,6 +855,24 @@ impl Shared {
                 self.phone_chat_keep(who, &sid, op, req)
             }
             "project_new" => self.phone_project_new(who, req),
+            // step (after what is in hand) | now | go (it carries on)
+            "pause" => {
+                if !self.phone_pid_visible(&pid) {
+                    self.phone_log(fp, op, false, "refused a pause of a project hidden on other devices".into());
+                    return Err(hidden);
+                }
+                let r = match str_of(req, "how") {
+                    "go" => self.project_resume(&pid),
+                    h @ ("step" | "now") => match str_of(req, "until").trim() {
+                        "" => Ok(None),
+                        t => crate::pause::moment(t, now_ms()).map(Some),
+                    }
+                    .and_then(|t| self.project_pause(&pid, h == "now", t)),
+                    _ => Err("That is no way to pause a project.".into()),
+                };
+                self.phone_log(fp, op, r.is_ok(), format!("{} {}", if str_of(req, "how") == "go" { "resumed" } else { "paused" }, pid));
+                r.map(|p| json!({"pid": pid, "paused": crate::pause::is(&p).then(|| crate::pause::say(&p, now_ms()))}))
+            }
             "new_session" => {
                 if !self.phone_pid_visible(&pid) {
                     return Err(hidden);
@@ -927,7 +947,7 @@ impl Shared {
             let escs = needs["escalations"].as_array().map(|a| a.iter().filter(|e| e["pid"] == json!(id)).count()).unwrap_or(0);
             let board = p["board"].as_array().cloned().unwrap_or_default();
             let open = board.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused")).count();
-            list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(), "away": p["away"],
+            list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(), "away": p["away"], "paused": crate::pause::is(&p).then(|| crate::pause::say(&p, now_ms())),
                 "working": mine.iter().any(|s| matches!(str_of(s, "status"), "working" | "queued" | "waiting")), "cards": cards, "escalations": escs,
                 "pages": p["pages"].as_array().map(|a| a.len()).unwrap_or(0), "newPages": p["pages"].as_array().map(|a| a.iter().filter(|x| x["seen"] != json!(true)).count()).unwrap_or(0),
                 "work": if p["forcedLocal"] == json!(true) { 0 } else { crate::phonework::waiting_work(&p) }, "model": self.name_of(&p["architect"], &p["architect"]["label"]),
@@ -1184,6 +1204,28 @@ mod tests {
         assert_eq!(d.be.phones.connected(&id), 0);
     }
 
+    /// the app offers what it asks `can` for only when the PC says so: a word that no PC says would be a button nobody ever sees (the
+    /// Pause button of 0.2.1 was one, until this test). The app's own tests may not suppose a word either that is not said
+    #[test]
+    fn every_word_the_app_asks_for_is_said() {
+        // (what phone_voice_can adds where the speech parts are there)
+        let said = |w: &str| CAN.contains(&w) || ["hear", "live", "speak"].contains(&w);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("android").join("src");
+        let (mut asked, mut unsaid) = (0, vec![]);
+        for f in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            let words = t.split("can(\"").skip(1).filter_map(|x| x.split_once("\")").map(|x| x.0));
+            let list = t.split_once("let can = [").and_then(|x| x.1.split_once(']')).map_or("", |x| x.0).split(',').map(|w| w.trim().trim_matches('"')).filter(|w| !w.is_empty());
+            for w in words.chain(list) {
+                asked += 1;
+                if !said(w) {
+                    unsaid.push(format!("{}: {}", f.file_name().unwrap().to_string_lossy(), w));
+                }
+            }
+        }
+        assert!(asked > 60, "{}", asked);
+        assert_eq!(unsaid, Vec::<String>::new());
+    }
     /// the project is hidden while a phone follows its session
     #[test]
     fn hiding_a_project_ends_its_live_transcript() {

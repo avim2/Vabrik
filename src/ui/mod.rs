@@ -34,6 +34,7 @@ pub mod convo;
 pub mod livetest;
 pub mod markdown;
 mod pbui;
+mod pauseui;
 mod pickui;
 mod planui;
 mod picui;
@@ -65,6 +66,7 @@ mod connectui;
 mod plugui;
 mod pointer;
 mod screenui;
+mod wayui;
 mod weavesui;
 mod skillui;
 mod noticesui;
@@ -311,6 +313,8 @@ pub struct App {
     connect: connectui::ConnectUi,
     plug: plugui::PlugUi,
     weaves: weavesui::WeavesUi,
+    /// where the person was before
+    way: wayui::WayUi,
     screen: screenui::ScreenUi,
     /// a second thing beside the open one, and where the one that is written in lies
     beside: Option<besideui::Beside>,
@@ -655,6 +659,7 @@ impl App {
             connect: Default::default(),
             plug: Default::default(),
             weaves: Default::default(),
+            way: Default::default(),
             screen: Default::default(),
             beside: None,
             here: Rect::NOTHING,
@@ -1713,6 +1718,7 @@ impl App {
         if self.alert.is_some() || self.confirm.is_some() || self.desk.pal.is_some() || self.large.is_some() || self.crash_shown {
             return;
         }
+        self.way_keys(ctx);
         if self.beside.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F6)) {
             self.beside_other();
         }
@@ -1841,7 +1847,10 @@ impl App {
             // the board has six columns to show
             let w = if matches!(self.pj.tab, projui::Tab::Board | projui::Tab::Home) { 1360.0 } else if self.timeline_shown() { f32::INFINITY } else { 960.0 };
             self.project_note(ui, &pid);
-            centered_w(ui, w, |ui| self.project_head(ui, &pid));
+            centered_w(ui, w, |ui| {
+                self.project_head(ui, &pid);
+                self.pause_strip(ui, &pid);
+            });
             if self.pj.tab == projui::Tab::Board && self.board_split(ui, &pid) {
                 return;
             }
@@ -1863,6 +1872,9 @@ impl App {
         if let Some(sub) = self.cur_sub() {
             // while it runs the page follows the transcript (its approval cards come at the end)
             let live = self.find_sub(&sub).is_some_and(|(_, s)| matches!(s["status"].as_str(), Some("working") | Some("waiting") | Some("queued")));
+            if let Some(pid) = self.find_sub(&sub).map(|x| x.0).filter(|p| self.paused(p)) {
+                centered_w(ui, COLUMN, |ui| self.pause_strip(ui, &pid));
+            }
             egui::ScrollArea::vertical().id_salt(("sub-scroll", &sub, live)).stick_to_bottom(live).auto_shrink([false, false]).show(ui, |ui| {
                 centered_w(ui, COLUMN, |ui| self.sub_view(ui, &sub));
             });
@@ -1891,6 +1903,9 @@ impl App {
             })
             .unwrap_or_default();
         // the architect's sub-agents that wait for the owner's approval (their cards are on their own pages)
+        if let Some(pid) = row["project"].as_str().filter(|p| self.paused(p)) {
+            centered_w(ui, COLUMN, |ui| self.pause_strip(ui, pid));
+        }
         let waits = App::row_waiting(&row);
         let mut go_sub: Option<String> = None;
         if !waits.is_empty() {

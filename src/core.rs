@@ -1258,6 +1258,7 @@ impl Shared {
                     t_timed = now;
                     let m2 = me.clone();
                     std::thread::spawn(move || {
+                        m2.pause_tick();
                         m2.timed_tick();
                         m2.hooks_tick(now_ms());
                     });

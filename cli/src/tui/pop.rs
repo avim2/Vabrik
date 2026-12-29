@@ -326,7 +326,7 @@ impl App {
     pub(super) fn pick_project(&mut self) {
         let mut rows = vec![Row::new("No project", String::new(), "Chats in the folder you are in".into(), json!(""))];
         for p in list(&self.projects, "list") {
-            let end = if p["cards"].as_u64().unwrap_or(0) > 0 { "waits for you".to_string() } else if p["working"] == json!(true) { "at work".into() } else { String::new() };
+            let end = if p["cards"].as_u64().unwrap_or(0) > 0 { "waits for you".to_string() } else if p["paused"].is_string() { "paused".into() } else if p["working"] == json!(true) { "at work".into() } else { String::new() };
             rows.push(Row::new(s(p, "name"), end, format!("{}, {} open tasks", s(p, "folder"), p["openTasks"].as_u64().unwrap_or(0)), json!(s(p, "id"))));
         }
         self.pop.push(Pop::list("Work in", Kind::Project, rows).at(&json!(self.pid.clone().unwrap_or_default())));

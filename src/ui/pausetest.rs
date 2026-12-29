@@ -1,0 +1,188 @@
+// UI test: pausing a project (pauseui.rs): the button with its two ways and a time, the line that says so on the project's pages and in
+// its chats, the marks in the lists, and Resume
+use super::*;
+use crate::pause;
+use crate::ui::projui::Tab;
+use crate::util::now_ms;
+pub(super) const PAUSE_STAGE: u32 = 1950;
+const HAND: &str = "sub-a0b0c0d011";
+const WAITS: &str = "sub-a0b0c0d012";
+static SHOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+impl App {
+    fn ut_pause_state(&self, pid: &str, which: &str) -> String {
+        super::super::atworkui::collect(&self.sessions, "", |p| self.paused(p)).iter().find(|a| a.page == which).map(|a| format!("{} {}", a.state, self.project_working_count(pid))).unwrap_or_default()
+    }
+    pub(super) fn ut_pause(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
+        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PAUSE_STAGE.to_string());
+        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        macro_rules! wait {
+            ($cond:expr, $name:expr) => {{
+                if !$cond {
+                    if el > 13.0 && SHOT.swap(stage, std::sync::atomic::Ordering::SeqCst) != stage {
+                        self.ut_shoot(&format!("fail-pause-{}.png", stage));
+                    }
+                    if el > 15.0 {
+                        let more = format!("timed out at stage {}: cur {:?} alert {:?} words {:?}", stage, self.cur, self.alert, cleantest::words(ctx).iter().take(80).collect::<Vec<_>>());
+                        self.ut_check($name, false, more);
+                        return Some(PAUSE_STAGE + 24);
+                    }
+                    ctx.request_repaint();
+                    return None;
+                }
+            }};
+        }
+        let next = Some(stage + 1);
+        let pid = PID.lock().unwrap().clone();
+        let words = || cleantest::words(ctx).join("\n");
+        match stage - PAUSE_STAGE {
+            0 => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 860.0)));
+                let dir = self.be.cfg.workspace.join("Rests");
+                let _ = std::fs::create_dir_all(&dir);
+                let p = self.be.project_create("Rests", &dir.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), None).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+                let sid = self.be.project_session_new(&p).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+                let one = |id: &str, role: &str, task: &str, st: &str, t: Value| json!({"id": id, "sid": null, "parent": sid, "role": role, "task": task, "status": st, "started": t, "model": {"provider": "local", "id": "fake-endpoint"}, "modelLabel": "Fake model"});
+                if let Some(r) = self.be.lock().projects.recs.get_mut(&p) {
+                    r["subs"] = json!([one(HAND, "coder", "Draw the garden plan", "working", json!(now_ms())), one(WAITS, "judge", "Look over the garden plan", "queued", Value::Null)]);
+                }
+                self.be.push_sessions();
+                self.be.emit_projects();
+                *PID.lock().unwrap() = p.clone();
+                self.select(&p);
+                self.pj.tab = Tab::Home;
+                next
+            }
+            1 => {
+                wait!(self.find_sub(WAITS).is_some() && ut_still("projpause"), "UI: pause: the project's head has a Pause button");
+                let n = self.project_working_count(&pid);
+                self.ut_check("UI: pause: (setup) two are at work", n == 2 && !self.paused(&pid), format!("{n}"));
+                self.ut_click("projpause", PointerButton::Primary);
+                next
+            }
+            2 => {
+                wait!(probe_rect("pause:step").is_some() && probe_rect("pause:now").is_some() && ut_still("pause:until"), "UI: pause: it offers both ways and a time");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pause: the panel is whole", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pause-panel.png");
+                self.ut_click("pause:until", PointerButton::Primary);
+                next
+            }
+            3 => {
+                wait!(self.inject.is_empty() && el > 0.3, "UI: pause: (setup) the field has the focus");
+                self.ut_text("every day at 9");
+                next
+            }
+            4 => {
+                wait!(self.pj.pause.until == "every day at 9", "UI: pause: a time can be written");
+                self.ut_click("pause:step", PointerButton::Primary);
+                next
+            }
+            5 => {
+                wait!(self.pj.pause.wrong.is_some(), "UI: pause: a time that comes again and again is not taken");
+                let said = self.pj.pause.wrong.clone().unwrap_or_default();
+                self.ut_check("UI: pause: and it says what to write instead, in the panel", !self.paused(&pid) && said.contains("Write one time") && self.pj.pause.open.is_some(), said);
+                self.pj.pause.until = "tomorrow at 9".into();
+                next
+            }
+            6 => {
+                wait!(ut_still("pause:step") && el > 0.3, "UI: pause: (setup) the panel again");
+                self.ut_click("pause:step", PointerButton::Primary);
+                next
+            }
+            7 => {
+                wait!(self.paused(&pid) && probe_rect("pausestrip").is_some() && ut_still("pause:resume"), "UI: pause: a press pauses it, and a line on the page says so");
+                let w = words();
+                self.ut_check("UI: pause: who has not begun is shown as paused", w.lines().filter(|x| *x == "paused").count() >= 4 && !w.lines().any(|x| x == "queued"), w.chars().take(900).collect());
+                self.ut_check("UI: pause: the line says since when, until when, and that one still finishes", w.contains("Paused since") && w.contains("It goes on tomorrow at") && w.contains("One model finishes its step."), w.chars().take(900).collect());
+                self.ut_check("UI: pause: the button and its panel are gone", probe_rect("projpause").is_none() && self.pj.pause.open.is_none(), String::new());
+                let at_once = self.proj(&pid).map(|p| p["paused"]["now"].clone());
+                self.ut_check("UI: pause: nobody was stopped", at_once == Some(json!(false)), format!("{:?}", at_once));
+                let (a, b) = (self.ut_pause_state(&pid, HAND), self.ut_pause_state(&pid, WAITS));
+                self.ut_check("UI: pause: the list of what is at work knows who waits for the project", a == "working 1" && b == "paused 1", format!("{a}, {b}"));
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pause: the page is whole with the line", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pause-page.png");
+                next
+            }
+            8 => {
+                wait!(el > 0.4, "UI: pause: (setup) the picture");
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(640.0, 560.0)));
+                next
+            }
+            9 => {
+                wait!(el > 0.6 && ctx.content_rect().width() < 700.0 && probe_rect("pause:resume").is_some() && ut_still("pause:stopnow"), "UI: pause: in a small window both buttons are there");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pause: and it is whole there", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pause-small.png");
+                next
+            }
+            10 => {
+                wait!(el > 0.4, "UI: pause: (setup) the second picture");
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 860.0)));
+                self.select(WAITS);
+                next
+            }
+            11 => {
+                wait!(self.cur.as_deref() == Some(WAITS) && ut_still("pausestrip"), "UI: pause: the chat of a worker says it too");
+                let sid = self.sessions.iter().find(|r| r["project"] == json!(pid)).map(|r| str_of(r, "id").to_string()).unwrap_or_default();
+                self.select(&sid);
+                next
+            }
+            12 => {
+                wait!(self.cur.is_some() && self.cur_sub().is_none() && probe_rect("pausestrip").is_some() && ut_still("pause:stopnow"), "UI: pause: and so does the architect's");
+                self.ut_shoot("pause-chat.png");
+                next
+            }
+            13 => {
+                wait!(el > 0.4, "UI: pause: (setup) the third picture");
+                self.ut_click("pause:stopnow", PointerButton::Primary);
+                next
+            }
+            14 => {
+                wait!(self.proj(&pid).is_some_and(|p| p["paused"]["now"] == json!(true) && p["paused"]["until"].is_u64()), "UI: pause: \"Stop now\" does not wait for the step, and keeps the time");
+                next
+            }
+            15 => {
+                wait!(probe_rect("pause:stopnow").is_none() && ut_still("pause:resume"), "UI: pause: after it only Resume is left");
+                self.ut_click("pause:resume", PointerButton::Primary);
+                next
+            }
+            16 => {
+                wait!(!self.paused(&pid) && probe_rect("pausestrip").is_none(), "UI: pause: Resume lets it go on, and the line is gone");
+                let b = self.ut_pause_state(&pid, WAITS);
+                self.ut_check("UI: pause: who waited is in the queue again", b == "queued 2", b);
+                self.select(&pid);
+                self.pj.tab = Tab::Home;
+                next
+            }
+            17 => {
+                wait!(ut_still("projpause"), "UI: pause: the button is back");
+                self.ut_click("projpause", PointerButton::Primary);
+                next
+            }
+            18 => {
+                wait!(ut_still("pause:now") && el > 0.3, "UI: pause: (setup) the panel once more");
+                self.ut_check("UI: pause: the time from before is not in it", self.pj.pause.until.is_empty(), self.pj.pause.until.clone());
+                self.ut_click("pause:now", PointerButton::Primary);
+                next
+            }
+            19 => {
+                wait!(self.proj(&pid).is_some_and(|p| pause::is(p) && p["paused"]["now"] == json!(true) && p["paused"]["until"].is_null()), "UI: pause: \"Right away\" stops them where they are");
+                self.pause_end(&pid);
+                Some(PAUSE_STAGE + 24)
+            }
+            _ => {
+                wait!(el > 0.5, "UI: pause: (setup) the end");
+                if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
+                    r["subs"] = json!([]);
+                }
+                let _ = self.be.project_delete(&pid);
+                self.alert = None;
+                self.start_page();
+                Some(end)
+            }
+        }
+    }
+}

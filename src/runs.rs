@@ -67,6 +67,10 @@ fn settings_file(cfg: &Config) -> PathBuf {
 pub fn defaults() -> Value {
     json!({"resumeOnOpen": true, "keepAwake": false, "awayMinutes": 20, "pauseOnSleep": true})
 }
+/// it waits for a paused project to go on (one that works on to the end of its step still counts)
+fn held(c: &crate::core::Core, l: &crate::core::Live) -> bool {
+    matches!(&l.kind, crate::core::LiveKind::Orch { pid } | crate::core::LiveKind::Disp { pid, .. } if !l.team.is_empty() && c.projects.recs.get(pid).is_some_and(crate::pause::is))
+}
 fn env_ms(k: &str, d: u64) -> u64 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
@@ -150,14 +154,14 @@ impl Shared {
             return Some("work is queued for a model".into());
         }
         let c = self.lock();
-        for r in c.projects.recs.values() {
+        for r in c.projects.recs.values().filter(|r| !crate::pause::is(r)) {
             // a dispatcher keeps the status "working" while it waits for the architect's sign-off, with no model in use:
             // it counts below, by its live session, only while it is answering
             if let Some(s) = r["subs"].as_array().and_then(|a| a.iter().find(|s| str_of(s, "kind") != "dispatch" && matches!(str_of(s, "status"), "queued" | "working"))) {
                 return Some(format!("{} is working in {}", str_of(s, "role"), str_of(r, "name")));
             }
         }
-        c.lives.values().any(|l| l.streaming && l.kind != crate::core::LiveKind::Plain).then(|| "a project chat is being answered".to_string())
+        c.lives.values().any(|l| l.streaming && l.kind != crate::core::LiveKind::Plain && !held(&c, l)).then(|| "a project chat is being answered".to_string())
     }
 
     /// a run is active: sub-agents queued or working, local work waiting for a model, or a project chat streaming
@@ -169,8 +173,8 @@ impl Shared {
             return true;
         }
         let c = self.lock();
-        c.lives.values().any(|l| l.streaming && l.kind != crate::core::LiveKind::Plain)
-            || c.projects.recs.values().any(|r| r["subs"].as_array().map(|a| a.iter().any(|s| matches!(str_of(s, "status"), "queued" | "working" | "waiting"))).unwrap_or(false))
+        c.lives.values().any(|l| l.streaming && l.kind != crate::core::LiveKind::Plain && !held(&c, l))
+            || c.projects.recs.values().filter(|r| !crate::pause::is(r)).any(|r| r["subs"].as_array().map(|a| a.iter().any(|s| matches!(str_of(s, "status"), "queued" | "working" | "waiting"))).unwrap_or(false))
     }
 
     /// the power notification and the keep-awake keeper (the app calls this once; tests call it on their backend)
@@ -377,6 +381,7 @@ impl Shared {
         let folder = PathBuf::from(str_of(&rec, "folder"));
         let writer = str_of(s, "permission") != "read";
         let mut base = None;
+        let mut from = None;
         let mut patch = Value::Null;
         if s["worktree"].is_object() {
             let wt = PathBuf::from(str_of(&s["worktree"], "path"));
@@ -397,7 +402,11 @@ impl Shared {
             let _ = crate::chain::git(&self.cfg, &["worktree", "prune"], &folder);
             let tip = crate::chain::git(&self.cfg, &["rev-parse", "--verify", &format!("{}^{{commit}}", branch)], &folder).map(|o| String::from_utf8_lossy(&o).trim().to_string()).ok();
             base = tip.or_else(|| s["worktree"]["base"].as_str().map(String::from));
-        } else if writer {
+            // stopped in the middle by a pause: all it wrote stands in that commit, and is still to be looked at as one change
+            if let Some(f) = s["rested"].as_str().filter(|f| *f != "folder") {
+                (from, base) = (Some(f.to_string()), s["worktree"]["base"].as_str().map(String::from));
+            }
+        } else if writer && s["started"].is_number() && s["rested"].is_null() {
             return Err("it wrote straight into the project folder (no git worktree): check the folder before you start it again".into());
         }
         let contract = crate::board::contract_for(&rec, str_of(&role, "name")).cloned();
@@ -419,6 +428,7 @@ impl Shared {
             contract,
             sess_dir: None,
             base: base.clone(),
+            from,
             folder: None,
             fresh: s["fresh"] == json!(true),
             stops: self.stops_of(str_of(s, "parent")),
