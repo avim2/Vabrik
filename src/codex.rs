@@ -39,6 +39,13 @@ pub const FEATURES_OFF: [&str; 29] = [
 /// (codex-rs/utils/cli/src/legacy_fields.rs) and ends at any other. Asked about before the first prompt like the rest.
 /// Whoever adds a setting here looks it up in that list first (test/fake-codex.mjs refuses what is not on it, as the real one does)
 pub const ONLY_ASKED: [&str; 1] = ["config_tools"];
+/// still given as off, but no longer asked about: Codex 0.180 says that this one is on whatever it was told, and offers it only together with
+/// its shell (codex-rs/core/src/tools/spec_plan.rs add_shell_tools). The shell itself must say that it is off, every time
+pub const WITH_SHELL: [&str; 1] = ["unified_exec"];
+/// what must say that it is off before anything is sent (codex-rpc.mjs checkCli, web-find.mjs, updates.py smoke_codex)
+pub fn must_be_off() -> Vec<&'static str> {
+    FEATURES_OFF.iter().copied().filter(|f| !WITH_SHELL.contains(f)).collect()
+}
 
 pub fn card_id(model: &str) -> String {
     format!("codex:{}", model)
@@ -57,10 +64,11 @@ pub fn card(model: &str) -> Option<Value> {
         "api": {"modelId": model, "contextWindow": ctx, "reasoning": true, "thinkingLevels": LEVELS, "effortDefault": "medium"}}))
 }
 
-/// the settings every role gets (the adapter adds, per turn: its tool server, web search, instruction files, folder trust)
+/// the settings every role gets (the adapter adds, per turn: its tool server, web search, instruction files, folder trust).
+/// Not among them: approval_policy="untrusted". Codex ends at it since some version before 0.170; it goes along with each conversation
+/// (thread/start), where it still counts, and Codex must say it back before anything is sent
 pub fn codex_args() -> Vec<String> {
     let mut kv: Vec<String> = [
-        "approval_policy=\"untrusted\"",
         "sandbox_mode=\"read-only\"",
         "allow_login_shell=false",
         "agents.enabled=false",
@@ -173,7 +181,7 @@ impl Shared {
         self.codex_ready()?;
         let empty = cfg.state_dir.join("codex-find");
         std::fs::create_dir_all(&empty).and_then(|_| std::fs::create_dir_all(&cfg.codex_home)).map_err(|e| e.to_string())?;
-        Ok(json!({"bin": cfg.codex_bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.codex_home.to_string_lossy(), "cwd": empty.to_string_lossy(), "model": MODELS[MODELS.len() - 1].0, "args": finder_args(), "featuresOff": FEATURES_OFF}))
+        Ok(json!({"bin": cfg.codex_bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.codex_home.to_string_lossy(), "cwd": empty.to_string_lossy(), "model": MODELS[MODELS.len() - 1].0, "args": finder_args(), "featuresOff": must_be_off()}))
     }
 
     /// the adapter child for a Codex card: node desk\extensions\codex-rpc.mjs, its settings in OD_CODEX_CONF
@@ -200,7 +208,7 @@ impl Shared {
         }
         let bash = crate::os::bash_in(&cfg.llm_root);
         let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": cfg.codex_bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.codex_home.to_string_lossy(),
-            "args": codex_args(), "featuresOff": FEATURES_OFF, "roots": rs, "levels": LEVELS, "bash": if bash.is_file() { json!(bash.to_string_lossy()) } else { Value::Null }, "cwd": cwd,
+            "args": codex_args(), "featuresOff": must_be_off(), "roots": rs, "levels": LEVELS, "bash": if bash.is_file() { json!(bash.to_string_lossy()) } else { Value::Null }, "cwd": cwd,
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"],
             "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400), "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(), "model": card["api"]["modelId"], "label": card["label"],
             "contextWindow": card["api"]["contextWindow"], "thinking": thinking.unwrap_or("medium"), "perm": rc["perm"]});
@@ -222,7 +230,7 @@ mod tests {
         let a = codex_args();
         assert_eq!(a.iter().filter(|x| *x == "-c").count() * 2, a.len());
         let has = |s: &str| a.iter().any(|x| x == s);
-        assert!(has("approval_policy=\"untrusted\"") && has("sandbox_mode=\"read-only\"") && has("agents.enabled=false"));
+        assert!(!a.iter().any(|x| x.contains("approval_policy")) && has("sandbox_mode=\"read-only\"") && has("agents.enabled=false"));
         for f in ["shell_tool", "unified_exec", "view_image", "multi_agent", "multi_agent_v2", "apps", "plugins", "hooks", "browser_use", "computer_use"] {
             assert!(has(&format!("features.{}=false", f)), "{}", f);
         }
@@ -230,6 +238,8 @@ mod tests {
         for f in ONLY_ASKED {
             assert!(FEATURES_OFF.contains(&f) && !a.iter().any(|x| x.contains(f)), "{}", f);
         }
+        // (one that says "on" whatever it is told, and is nothing without the shell)
+        assert!(must_be_off().contains(&"shell_tool") && must_be_off().len() == FEATURES_OFF.len() - 1 && !must_be_off().contains(&"unified_exec"));
         assert!(!a.iter().any(|x| x.contains("=true") || x.contains("danger") || x.contains("bypass") || x.contains("on-request") || x.contains("never")));
     }
 

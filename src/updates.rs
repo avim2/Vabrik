@@ -533,7 +533,7 @@ impl Shared {
         let l: Vec<Value> = crate::claude::models().iter().chain(crate::gemini::models().iter()).chain(crate::codex::models().iter()).map(|m| json!({"id": m.0})).collect();
         let _ = write_json(&dir(&self.cfg).join("known.json"), &json!(l));
         // (a new Codex is tried with exactly what Vabrik starts it with)
-        let _ = write_json(&dir(&self.cfg).join("codex.json"), &json!({"args": crate::codex::codex_args(), "off": crate::codex::FEATURES_OFF}));
+        let _ = write_json(&dir(&self.cfg).join("codex.json"), &json!({"args": crate::codex::codex_args(), "off": crate::codex::must_be_off()}));
     }
     /// put a newer cloud model on the list (or take it off). It is offered to roles; no role changes by itself
     pub fn updates_model(self: &Arc<Self>, provider: &str, id: &str, on: bool) -> Result<Value, String> {

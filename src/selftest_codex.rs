@@ -137,10 +137,12 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, forced_root: &Path, ho
     t.check(
         "Codex: every run has CODEX_HOME = state\\codex (Vabrik's), no key in the environment, its shell and other tools of its own off, read-only, the folder not trusted",
         runs_log(log).iter().all(|r| r["home"] == json!(home.to_string_lossy()) && r["apiKey"] == json!(false)) && crate::codex::FEATURES_OFF.iter().all(|f| has(&a["argv"], &format!("features.{}=false", f)) != crate::codex::ONLY_ASKED.contains(f))
-            && has(&a["argv"], "sandbox_mode=\"read-only\"") && has(&a["argv"], "approval_policy=\"untrusted\"") && args.contains("trust_level") && !args.contains("danger"),
+            && has(&a["argv"], "sandbox_mode=\"read-only\"") && !args.contains("approval_policy") && args.contains("trust_level") && !args.contains("danger"),
         args,
     );
     let rpc = std::fs::read_to_string(format!("{}.rpc", log.to_string_lossy())).unwrap_or_default();
+    let begun: Vec<Value> = rpc.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["m"]["method"] == json!("thread/start")).map(|v| v["m"]["params"].clone()).collect();
+    t.check("Codex: each conversation is told to run nothing by itself, and to change nothing", !begun.is_empty() && begun.iter().all(|p| p["approvalPolicy"] == json!("untrusted") && p["sandbox"] == json!("read-only")), format!("{:?}", begun.len()));
     let tools: Vec<String> = rpc.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["tools"].is_array()).map(|v| v["tools"].as_array().unwrap().iter().map(js_string).collect()).unwrap_or_default();
     t.check("Codex: the architect gets files, writing, commands and Vabrik's tools", ["read", "ls", "find", "grep", "edit", "write", "bash", "delegate", "sign_off"].iter().all(|x| tools.iter().any(|y| y == x)), format!("{:?}", tools));
     let (_, evs) = turn(be, ev, &sid, &call("bash", json!({"command": "echo from-the-architect"})), 60000);

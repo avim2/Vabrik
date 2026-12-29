@@ -629,7 +629,8 @@ def smoke_codex(home):
             if not cur: break
     except OSError: pass
     finally: t.cancel(); p.kill(); p.wait()
-    err.seek(0); said = re.search(r"unknown configuration field `([\w.]+)`", err.read(20000).decode("utf-8", "replace")); err.close()
+    err.seek(0); text = err.read(20000).decode("utf-8", "replace"); err.close()
+    said = re.search(r"unknown configuration field `([\w.]+)`", text) or re.search(r"Error: ([\w.]+)[^\n]{0,80} is no longer supported", text)
     if said: raise Fail("this version no longer takes a setting that Vabrik gives it (%s). A Vabrik update may be needed for it" % said[1])
     if shell is not False: raise Fail("this version does not let Vabrik switch its own shell off, so Vabrik could not use it")
     if on: raise Fail("this version keeps tools of its own on (%s), so Vabrik could not use it" % ", ".join(sorted(on)))

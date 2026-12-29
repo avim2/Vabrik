@@ -44,6 +44,8 @@ const TAKES = new Set(("approval_policy sandbox_mode allow_login_shell agents.en
   "in_app_local_automation browser_use browser_use_full_cdp_access browser_use_external computer_use goals memories external_agent_memory_import workspace_dependencies request_permissions_tool " +
   "sleep_tool artifact deferred_executor in_app_browser").split(" ").map((f) => "features." + f)));
 argv.forEach((a, i) => { const k = a === "-c" ? argv[i + 1].split("=")[0] : ""; if (k && !TAKES.has(k)) { console.error("Error: unknown configuration field `" + k + "` for -c/--config. Use a dedicated flag or set the key in config.toml."); process.exit(1); } });
+// (as the real one does since some version before 0.170: said per conversation it is still taken)
+if (argv.some((a) => /^approval_policy="?untrusted/.test(a))) { console.error('Error: approval_policy = "untrusted" is no longer supported; remove this setting'); process.exit(1); }
 
 const conf = {};
 argv.forEach((a, i) => { if (a === "-c") { const s = argv[i + 1], k = s.indexOf("="); conf[s.slice(0, k)] = s.slice(k + 1); } });
@@ -161,6 +163,7 @@ function answer(m, p) {
     case "experimentalFeature/list": {
       const on = { shell_tool: true, unified_exec: true, view_image: true, multi_agent: true, plugins: true, hooks: true, code_mode_host: true, fast_mode: true };
       for (const [k, v] of Object.entries(conf)) if (k.startsWith("features.") && k.slice(9) in on) on[k.slice(9)] = v === "true";
+      on.unified_exec = true; // (0.180 says so whatever it was told)
       if (mark("shell-on")) on.shell_tool = true;
       if (mark("no-shell-flag")) delete on.shell_tool;
       // (two pages, as a long list comes)

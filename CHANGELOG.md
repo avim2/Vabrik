@@ -2,6 +2,12 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.1.10, 29 December 2026
+
+Fixed
+- OpenAI's models work with today's Codex: it no longer took a setting that Vabrik gave it
+- "Use this PC": Stop also ends a second step that a model started beside the first one
+
 ## 0.1.9, 29 December 2026
 
 New

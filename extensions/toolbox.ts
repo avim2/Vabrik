@@ -54,6 +54,8 @@ export default function (pi: any) {
       label: t.label,
       description: t.description,
       defaultActive: false,
+      // (one after the other: both work with one mouse, and Stop belongs to the call at work)
+      ...(["screen", "browser"].includes(t.name) ? { executionMode: "sequential" as const } : {}),
       parameters: t.parameters,
       async execute(id: string, params: any, signal: any, _update: any, ctx: any) {
         const r = await ask(ctx, { ...(params ?? {}), tool: t.name, call: id }, signal);

@@ -149,7 +149,7 @@ ok("a source without its key, and the library without files, are not asked", (aw
   const planOf = (v) => {
     const c = { via: v, name: { claude: "Claude", gemini: "Gemini", codex: "Codex" }[v], node: process.execPath, home: homes[v], cwd: homes[v] };
     if (v === "claude") return { ...c, bin: at("fake-claude.mjs"), args: ["-p", "--tools", "WebSearch"] };
-    if (v === "codex") return { ...c, bin: at("fake-codex.mjs"), args: ["shell_tool", "unified_exec", "view_image", "multi_agent", "plugins", "hooks"].flatMap((x) => ["-c", "features." + x + "=false"]), model: "gpt-x", featuresOff: ["shell_tool", "unified_exec"] };
+    if (v === "codex") return { ...c, bin: at("fake-codex.mjs"), args: ["shell_tool", "unified_exec", "view_image", "multi_agent", "plugins", "hooks"].flatMap((x) => ["-c", "features." + x + "=false"]), model: "gpt-x", featuresOff: ["shell_tool"] }; // (without unified_exec: codex.rs, WITH_SHELL)
     const temp = join(dir, "find-" + ++made), own = join(temp, ".agents"), gate = join(own, "gate.json"); mkdirSync(own, { recursive: true }); writeFileSync(gate, "{\"denyAll\":true}");
     const cmd = "\"" + process.execPath + "\" \"" + at("../extensions/gemini-gate.mjs") + "\" \"" + gate + "\"", hook = (command) => [{ matcher: "*", hooks: [{ type: "command", command, timeout: 30 }] }];
     writeFileSync(join(own, "hooks.json"), JSON.stringify({ "vabrik-gate": { PreToolUse: hook(cmd), PostToolUse: hook(cmd + " after") } }));

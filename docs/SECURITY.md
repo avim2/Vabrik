@@ -607,7 +607,9 @@ brings work of others (AMD's libraries and the small model with its engine among
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.
 - A random secret without a known form is missed where a word before it says checksum ("sha256: ...", "etag"), and about one in 300 of 24 letters reads like words.
 - Codex's own tools are switched off through its settings and that is checked before every run (one of them, `config_tools`, is off as Codex
-  comes and no setting it takes on its command line, so that one is only checked: were it on, nothing would be sent); the program itself is trusted
+  comes and no setting it takes on its command line, so that one is only checked: were it on, nothing would be sent; another, `unified_exec`, says "on"
+  whatever it is told since 0.180 and is offered only together with the shell, so there the shell's own answer counts); that it runs nothing without a question
+  goes along with each conversation, and Codex must say it back before anything is sent; the program itself is trusted
   to keep to them. If it uses one anyway, the turn is stopped, after the fact.
 - Devin's own tools (files, commands, the web, the screen) are shut three times over, in a settings folder made for each run and deleted after it (one that a sudden end left, at a start of Devin a day later): by deny
   rules, by a guard that Devin asks before every tool call and that lets only Vabrik's tools and Devin's own to-do list through (`devin-hook.mjs`), and by the adapter, which stops

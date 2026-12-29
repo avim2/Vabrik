@@ -255,6 +255,9 @@ pub fn screen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = be.chat_send(&a, &call("go \"A small form\"\nwait 20\npress \"Save\"\nwrite \"never.docx\" in \"File name\""), &[]);
     wait_until(20000, || be.screen.busy().is_some_and(|b| b.step.contains("ait")));
     let second = turn(&be, &c, &call("go \"A small form\""));
+    // (a second call of the same chat, as a model may make them side by side: it would take the Stop away from the first)
+    let own = be.lock().lives.iter().find(|(_, l)| l.id.as_deref() == Some(a.as_str())).map(|(k, _)| *k).unwrap_or(0);
+    let twice = str_of(&be.screen_call(own, &json!({"do": "go \"A small form\""})), "text").to_string();
     let phone = be.set_screen().to_string();
     let from = now_ms();
     let stop = be.set_screen_do("stop");
@@ -262,7 +265,7 @@ pub fn screen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let (took, said) = (now_ms() - from, talk(&be, &a).last().cloned().unwrap_or_default());
     t.check(
         "screen: one chat at a time; a phone sees it and stops it at once, and nothing after that is done",
-        second.contains("Another chat works") && phone.contains("At work now") && stop.is_ok() && took < 5000 && said.contains("The person stopped it") && part(h, 2) != "never.docx" && be.screen.busy().is_none(),
+        second.contains("Another chat works") && twice.contains("still at work there") && phone.contains("At work now") && stop.is_ok() && took < 5000 && said.contains("The person stopped it") && part(h, 2) != "never.docx" && be.screen.busy().is_none(),
         format!("{} | {} | {:?} {} ms | {} | {}", second, phone, stop, took, said, part(h, 2)),
     );
 

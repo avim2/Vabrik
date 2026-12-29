@@ -248,8 +248,9 @@ impl Shared {
         let (window, find) = (str_of(p, "window").trim().to_string(), str_of(p, "find").trim().to_string());
         {
             let mut at = self.screen.at.lock().unwrap_or_else(|e| e.into_inner());
-            if at.as_ref().is_some_and(|b| b.lid != lid) {
-                return Err("Another chat works in the programs on this PC now. Try it again when it is done.".into());
+            // (a second call of the same chat waits as well: it would take the Stop away from the first)
+            if let Some(b) = at.as_ref() {
+                return Err(if b.lid != lid { "Another chat works in the programs on this PC now. Try it again when it is done." } else { "Your last call is still at work there. One call at a time: wait for its answer." }.into());
             }
             self.screen.stop.store(false, Ordering::SeqCst);
             *at = Some(Busy { lid, sid: sid.clone(), ..Default::default() });
