@@ -84,8 +84,10 @@ const MODES: [(&str, &str, &str); 4] = [
     ("auto", "Auto", "does the everyday work alone, asks before it sends, deletes or leaves its folder"),
     ("auto+", "Auto+", "never asks. It may delete, install, send and publish"),
 ];
+/// the one mode in place of the first three while its owner does not write code
+const ITSELF: (&str, &str, &str) = ("itself", "Works by itself", "works alone in its folder, asks before it goes online, sends, installs or deletes for good");
 pub(crate) fn mode_name(m: &str) -> &'static str {
-    MODES.iter().find(|x| x.0 == m).map_or("Manual", |x| x.1)
+    MODES.iter().chain([&ITSELF]).find(|x| x.0 == m).map_or("Manual", |x| x.1)
 }
 
 /// as long as a question has to be in sight before one letter answers it, and as long as nothing was typed before that letter
@@ -763,9 +765,13 @@ impl App {
             None => list(&self.model(), "levels").iter().filter_map(|x| x.as_str().map(String::from)).collect(),
         }
     }
+    /// does the owner of this chat not write code? Then there is one mode, and Auto+
+    fn nocode(&self) -> bool {
+        self.talk.as_ref().map_or(self.catalog["nocode"] == json!(true), |t| t.nocode)
+    }
     fn free(&self) -> String {
         let f = self.talk.as_ref().map_or(&self.fresh.free, |t| &t.free);
-        if f.is_empty() { s(&self.catalog["last"], "free").to_string() } else { f.clone() }
+        if f.is_empty() { crate::talk::free_word(if self.catalog["free"].is_string() { &self.catalog } else { &self.catalog["last"] }) } else { f.clone() }
     }
 
     /// what the open page shows is asked for anew
@@ -1129,6 +1135,9 @@ impl App {
     }
     fn next_mode(&mut self) {
         let now = self.free();
+        if self.nocode() {
+            return if now == "auto+" { self.put_mode("itself") } else { self.set_mode("auto+") };
+        }
         let i = MODES.iter().position(|m| m.0 == now).unwrap_or(0);
         let no_auto = self.talk.as_ref().is_some_and(|t| t.no_auto.is_some());
         let next = match i {

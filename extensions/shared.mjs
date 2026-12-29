@@ -108,11 +108,13 @@ export function makeRules(conf, cwd, state) {
   return { policy, webAllowed, holdoutHit, real, inside, judge };
 }
 export const DENIED = "The user denied this action. Do not retry the same call; choose another approach or ask the user how to proceed.";
+/// a no with its reason: Vabrik itself did not let it ("Deny:" and why, src\alone.rs), else the user's
+export const denied = (choice) => (typeof choice === "string" && choice.startsWith("Deny:") && choice.slice(5).trim() ? choice.slice(5).trim() : DENIED);
 
 // ---------------------------------------------------------------- Vabrik's own tools (each role gets its subset: arch.rs role_tools)
 export const SCHEMAS = {
-  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean" },
-  fan_out: { role: "string", tasks: "array", at_once: "number", step: "number", board_id: "string", done: "string", fresh: "boolean" },
+  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
+  fan_out: { role: "string", tasks: "array", at_once: "number", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
   ask: { role: "string", question: "string", step: "number", board_id: "string", fresh: "boolean" },
   dispatch: { plan: "string", tasks: "array" },
   answer: { escalation: "string", answer: "string", tasks: "array" },

@@ -162,7 +162,8 @@ impl App {
                 next
             }
             14 => {
-                wait!(file.is_file() && says(self).len() == 6 && probe_rect("back:undo").is_none(), "UI: going back: Undo brings both again");
+                // (the box moves when the line above it goes)
+                wait!(file.is_file() && says(self).len() == 6 && probe_rect("back:undo").is_none() && ut_still("msgbox"), "UI: going back: Undo brings both again");
                 self.ut_check("UI: going back: Undo brings the file and the chat again, and the box is empty", self.msg.is_empty(), format!("{:?}", self.msg));
                 // ---- the signs and keys of the box
                 self.ut_click("msgbox", PointerButton::Primary);

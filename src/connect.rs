@@ -474,7 +474,7 @@ pub fn goes(free: Freedom, read: bool, kept: &str) -> bool {
     match free {
         _ if kept == "go" => true,
         Freedom::Plus => true,
-        Freedom::Auto | Freedom::Edits => read,
+        Freedom::Alone | Freedom::Auto | Freedom::Edits => read,
         Freedom::Manual => false,
     }
 }

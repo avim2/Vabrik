@@ -153,7 +153,7 @@ impl Fake {
         } else if ask.contains("@hand") || ask.contains("@call") || ask.contains("@say") || ask.contains("@refuse") || ask.contains("@write") {
             let heard = msgs.last().map(|m| words(&m["content"])).unwrap_or_default();
             let t = if ask.contains("@hand") || ask.contains("@call") { format!("HEARD {}", heard) } else if declines { "DECLINED: this one is not for me".into() } else if let Some(x) = say.split("@refuse-by ").nth(1) { format!("TOOK OVER {}", x.lines().next().unwrap_or("")) } else if ask.contains("@write") { "It is written.".into() }
-                else { format!("REPORT {}", say.split("@say ").nth(1).and_then(|x| x.lines().next()).unwrap_or("")) };
+                else { let l = say.split("@say ").nth(1).and_then(|x| x.lines().next()).unwrap_or(""); if l.starts_with("BLOCKED:") { l.to_string() } else { format!("REPORT {}", l) } };
             ev("", &piece(json!({"role": "assistant", "content": t}), Value::Null))?;
             ev("", &piece(json!({}), json!("stop")))?;
         } else if ask.contains("@long") {

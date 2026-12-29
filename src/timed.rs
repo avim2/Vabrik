@@ -695,7 +695,7 @@ impl Shared {
             None => json!({"chat": sid}),
         };
         self.timed_fits(&to, &w)?;
-        if !matches!(free, Freedom::Auto | Freedom::Plus) {
+        if !matches!(free, Freedom::Auto | Freedom::Alone | Freedom::Plus) {
             let who = role.as_deref().map(|r| format!(", for {}", r)).unwrap_or_default();
             let card = json!({"id": format!("own-{}", rand_hex(6)), "tool": NAME, "input": {"question": format!("{}{}:\n{}", w.say(now), who, task.trim())}, "cwd": cwd, "at": now, "warn": [], "always": null,
                 "never": "A task for later is asked about each time, unless this chat is set to Auto."});

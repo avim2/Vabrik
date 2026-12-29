@@ -59,7 +59,7 @@ impl App {
                 next
             }
             3 => {
-                wait!(self.chosen().free == Freedom::Auto && self.free_all == Freedom::Manual && says("Auto"), "UI: no code: a new chat would begin in Auto, and the owner's own setting is as it was");
+                wait!(self.chosen().free == Freedom::Alone && self.free_all == Freedom::Manual && says("Works by itself"), "UI: no code: a new chat works by itself, and the owner's own setting is as it was");
                 let made = self.be.chat_new(None, Some(&dir.to_string_lossy()), Some(&json!({"provider": "claude", "id": "claude-sonnet-5-5"})), None, None).and_then(|id| {
                     self.be.chat_send(&id, "Make me a page\n@write index.html <h1>Cakes</h1>\n@say Here it is:\n@say ```html\n@say <h1>Cakes</h1>\n@say ```\n@say Have a look.", &[])?;
                     Ok(id)
@@ -123,8 +123,41 @@ impl App {
                 self.ut_check("UI: no code: with its warning, and the model's words as the model's", says("rm -rf build") && says("It deletes files.") && says("The model says: Clean up.") && probe_rect("plainmore:plain-rm").is_none(), format!("{:?}", cleantest::words(ctx)));
                 self.ut_shoot("plain-card-delete.png");
                 self.be.emit(json!({"t": "approval_done", "sid": c, "reqId": "plain-rm", "allow": false, "decision": "block"}));
-                self.open_dialog(false);
+                Some(PLAIN_STAGE + 33)
+            }
+            // ---- its one mode, and the question it asks (alone.rs)
+            33 => {
+                wait!(self.chosen().free == Freedom::Alone && says("Works by itself"), "UI: no code: the open chat works by itself");
+                self.msg = "/permissions".into();
+                self.ut_click("msgbox", PointerButton::Primary);
+                self.ut_key(egui::Key::Enter, egui::Modifiers::NONE);
                 next
+            }
+            34 => {
+                wait!(says("Auto+") && ut_still("fly"), "UI: no code: only this mode and Auto+ are there to choose");
+                self.ut_check("UI: no code: only this mode and Auto+ are there to choose", !says("Manual") && !cleantest::words(ctx).iter().any(|w| w == "Edits" || w == "Auto"), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: no code: that choice is whole");
+                self.ut_shoot("plain-modes.png");
+                Some(PLAIN_STAGE + 36)
+            }
+            // (a picture is taken with the next frame: what it shows goes away only after that)
+            36 => {
+                self.pick.open = None;
+                let q = json!({"what": "Send the finished work out (git push)", "hide": false, "said": "", "ask": "Put your work online?", "more": "It goes to github.com/anna/bakery. Other people may be able to see it there.", "yes": "Put it online", "no": "Not now"});
+                self.be.emit(json!({"t": "approval", "sid": c, "reqId": "plain-ask", "toolId": "plain-ask", "tool": "bash", "input": {"command": "git push origin main"}, "cwd": dir.to_string_lossy(), "warn": [], "always": {"label": "git push"}, "never": null, "plain": q}));
+                Some(PLAIN_STAGE + 35)
+            }
+            35 => {
+                wait!(ut_still("allow:plain-ask") && probe_rect("deny:plain-ask").is_some(), "UI: no code: it asks before it goes online");
+                self.ut_check("UI: no code: the question says what happens and so do its buttons, with the command in sight and no \"always\"", ["Put your work online?", "github.com/anna/bakery", "Put it online", "Not now", "git push origin main"].iter().all(|w| says(w)) && !says("Why it asks") && probe_rect("always:plain-ask").is_none() && probe_rect("plainbody:plain-ask").is_some(), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: no code: that question is whole");
+                self.ut_shoot("plain-ask.png");
+                Some(PLAIN_STAGE + 37)
+            }
+            37 => {
+                self.be.emit(json!({"t": "approval_done", "sid": c, "reqId": "plain-ask", "allow": false, "decision": "block"}));
+                self.open_dialog(false);
+                Some(PLAIN_STAGE + 11)
             }
             // ---- a project out of one question
             11 => {
@@ -277,9 +310,10 @@ impl App {
             32 => {
                 wait!(says("oven") && says("Back to the chat") && self.cur.as_deref() == Some(c.as_str()), "UI: all weaves: a press opens it where it was made");
                 self.ut_check("UI: all weaves: a press opens it where it was made", self.alert.is_none(), format!("{:?}", self.alert));
-                next
+                // (33 to 35 were already, after 10)
+                Some(PLAIN_STAGE + 49)
             }
-            33..=48 => Some(PLAIN_STAGE + 49),
+            38..=48 => Some(PLAIN_STAGE + 49),
             _ => {
                 let _ = self.be.mind_set("nocode", &json!(false));
                 self.tour_test_no();

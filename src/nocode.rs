@@ -6,7 +6,8 @@
 //   the model    is told to ask what the thing is for, never how it is made, to try its work itself, and to talk of what can be seen
 //   cards        say in everyday words what would happen; the command lies behind "Show the command" (android/src/plain.rs)
 //   an answer    that changed files ends in "Saved", with "Open it" and "Go back"; code in answers is folded
-//   a new chat   begins in Auto. Never in Auto+
+//   permissions  one mode in place of Manual, Edits and Auto: "Works by itself" (alone.rs). It asks nothing that needs knowledge of
+//                programming. Auto+ stays the owner's own choice
 //   a project    begins with one question; Vabrik makes the folder and the team, and finished work goes into the folder by itself
 //
 // Everything else holds as it did (SECURITY.md, rule 37): it opens no folder, sends nothing to a company the project may not use, and
@@ -27,6 +28,8 @@ const TOLD: &str = "The user does not write code. They know what they want, not 
 - Try your work before you call it done: open the page, run the program, look at the result. Say honestly what you could not try.
 - When something fails, leave out the error's text. Say in one sentence what does not work yet and what you do about it.
 - End with how to open or use what you made, and with one idea for what could come next.";
+/// ... where it works by itself (alone.rs)
+const ALONE: &str = "- Vabrik lets you work freely in the project's folder, and stops what goes beyond it without asking the user: other folders, Windows, other programs. So keep the tools you need inside the folder, as versions that need no installing. Asked about are only putting something online, sending, signing in, installing for the whole PC and deleting what cannot be brought back: give each of these a command of its own.";
 /// ... and what is added for the architect of a project
 const LEADS: &str = "- Your roles do the building, and what you write to them may be as technical as it needs to be. Have finished work looked at by the checking role, then sign it off yourself: Vabrik puts signed-off work into the project's folder by itself, so do not ask the user to apply or approve anything.";
 
@@ -126,16 +129,18 @@ impl Shared {
         if !self.nocode_of(sid) {
             return String::new();
         }
+        let itself = kind.is_some() && self.freedom_of(&self.lock(), kind, sid) == Freedom::Alone;
+        let more = if itself { format!("\n{}", ALONE) } else { String::new() };
         match kind {
-            Some(LiveKind::Orch { .. }) => format!("{}\n{}", TOLD, LEADS),
-            Some(LiveKind::Plain) => TOLD.into(),
+            Some(LiveKind::Orch { .. }) => format!("{}{}\n{}", TOLD, more, LEADS),
+            Some(LiveKind::Plain) => format!("{}{}", TOLD, more),
             _ => String::new(),
         }
     }
-    /// how much a new chat may do by itself: with this on at least everyday work. Never Auto+, which only the owner's press gives
+    /// how much a new chat may do by itself. Never Auto+, which only the owner's press gives
     pub fn freedom_new(&self) -> Freedom {
         let all = self.freedom_all();
-        if self.nocode_all() { all.max(Freedom::Auto) } else { all }
+        if self.nocode_all() { all.max(Freedom::Alone) } else { all }
     }
     /// a new, empty folder of the workspace with git in it and a first commit, so that a team's writers can work on branches from the start
     pub(crate) fn fresh_folder(&self, name: &str) -> Result<PathBuf, String> {

@@ -66,6 +66,8 @@ pub struct Approval {
     pub node: Option<String>,
     /// for somebody who does not write code (nocode.rs): what would happen, may the command wait behind a press, and what the model said
     pub plain: Option<(String, bool, String)>,
+    /// ... and a question that says what happens, a line about it, and the words of its yes and its no (alone.rs)
+    pub asks: Option<[String; 4]>,
 }
 
 #[derive(Clone)]
@@ -1784,6 +1786,7 @@ impl Approval {
             freer: ev["freer"] == json!(true),
             own: ev["own"].is_object().then(|| (str_of(&ev["own"], "title").into(), str_of(&ev["own"], "text").into(), str_of(&ev["own"], "yes").into())),
             node: ev["node"].as_str().filter(|s| !s.is_empty()).map(String::from),
+            asks: ev["plain"]["ask"].is_string().then(|| ["ask", "more", "yes", "no"].map(|k| str_of(&ev["plain"], k).to_string())),
             plain: ev["plain"].is_object().then(|| (str_of(&ev["plain"], "what").into(), ev["plain"]["hide"] == json!(true), str_of(&ev["plain"], "said").into())),
         }
     }
@@ -1871,17 +1874,19 @@ fn render_plain(ui: &mut Ui, rc: &mut Rc, a: &Approval, path: &str, what: &str, 
     ask_card(a.answer.is_some(), WAIT()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if let Some(allow) = a.answer {
+            let what = if what.is_empty() { a.asks.as_ref().map_or("", |x| x[0].trim_end_matches('?')) } else { what };
             answered_line(ui, allow, &format!("You said {}: {}", if allow { "yes" } else { "no" }, what));
             return;
         }
         ui.spacing_mut().item_spacing.y = GAP;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("May it do this?").font(display(15.5)).color(WAIT()));
+            ui.label(RichText::new(a.asks.as_ref().map_or("May it do this?", |x| &x[0])).font(display(15.5)).color(WAIT()));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add(egui::Label::new(RichText::new(place(rc.home, &a.cwd)).font(sans(12.0)).color(MUTED())).truncate()).on_hover_text(&a.cwd);
             });
         });
-        let r = ui.add(egui::Label::new(RichText::new(what).font(bold(15.0)).color(TEXT())).wrap());
+        // (a question that says what happens needs no second line of it)
+        let r = ui.add(egui::Label::new(RichText::new(a.asks.as_ref().map_or(what, |x| &x[1])).font(bold(15.0)).color(TEXT())).wrap());
         super::uitest::probe(&format!("plain:{}", a.req_id), &r);
         if !said.is_empty() {
             muted(ui, format!("The model says: {}.", said), 13.0);
@@ -1895,8 +1900,10 @@ fn render_plain(ui: &mut Ui, rc: &mut Rc, a: &Approval, path: &str, what: &str, 
         if let Some(n) = &a.node {
             chip(ui, &format!("runs on {} (paired PC)", n), Some(LOGO2()));
         }
-        let why = a.why.as_deref().map_or("this chat asks before every change".to_string(), |w| w.trim_end_matches('.').to_string());
-        muted(ui, format!("Why it asks: {}.", why), 13.0);
+        if a.asks.is_none() {
+            let why = a.why.as_deref().map_or("this chat asks before every change".to_string(), |w| w.trim_end_matches('.').to_string());
+            muted(ui, format!("Why it asks: {}.", why), 13.0);
+        }
         // (a change that cannot be shown is never behind a press)
         let edit = matches!(a.tool.as_str(), "edit" | "write");
         let hide = hide && !(edit && approval_view(&a.tool, &a.input).1.is_some());
@@ -1917,19 +1924,19 @@ fn render_plain(ui: &mut Ui, rc: &mut Rc, a: &Approval, path: &str, what: &str, 
         }
         let busy = rc.busy_approvals.contains(&a.req_id);
         ui.horizontal_wrapped(|ui| {
-            let b = primary(ui, !busy, "Yes, this once");
+            let b = primary(ui, !busy, a.asks.as_ref().map_or("Yes, this once", |x| &x[2]));
             super::uitest::probe(&format!("allow:{}", a.req_id), &b);
             if b.clicked() {
                 rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
             }
-            if let Some(label) = &a.always {
+            if let Some(label) = a.always.as_ref().filter(|_| a.asks.is_none()) {
                 let b = button(ui, !busy, if a.here { "Yes, always in this folder" } else { "Yes, always in this project" }).on_hover_text(label);
                 super::uitest::probe(&format!("always:{}", a.req_id), &b);
                 if b.clicked() {
                     rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                 }
             }
-            let b = button(ui, !busy, "No");
+            let b = button(ui, !busy, a.asks.as_ref().map_or("No", |x| &x[3]));
             super::uitest::probe(&format!("deny:{}", a.req_id), &b);
             if b.clicked() {
                 rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
@@ -1942,7 +1949,7 @@ fn render_plain(ui: &mut Ui, rc: &mut Rc, a: &Approval, path: &str, what: &str, 
                 }
             }
         });
-        muted(ui, "Not sure? Press No. It then looks for another way, or asks you.", 12.5);
+        muted(ui, format!("Not sure? Press {}. It then looks for another way, or asks you.", a.asks.as_ref().map_or("No".into(), |x| format!("\"{}\"", x[3]))), 12.5);
     });
 }
 

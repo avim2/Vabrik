@@ -420,6 +420,25 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
         ans.is_ok() && wrote && rule["by"] == json!(who) && rule["role"] == json!("coder"),
         format!("{:?} wrote={} rule={} | {}", ans.err(), wrote, rule, str_of(&r, "text")),
     );
+    // its chat, now that it is over, by the name its row gives; and what is only for the owner's own chats
+    let wsid = str_of(&sub, "sid").to_string();
+    let v = s.call("transcript", json!({"sid": wsid, "watch": true}), 20000);
+    let no: Vec<String> = [("send", json!({"sid": wsid, "text": "hello"})), ("chat_rename", json!({"sid": wsid, "title": "x"})), ("chat_delete", json!({"sid": wsid}))].into_iter().map(|(op, r)| s.call(op, r, 10000).err().unwrap_or_default()).collect();
+    let list = s.call("sessions", json!({"pid": pid}), 10000).unwrap_or_default();
+    let one = s.call("set_page", json!({"page": format!("p:sub:{}", str_of(&sub, "id")), "pid": pid}), 10000).unwrap_or_default();
+    t.check(
+        "phone: the chat of a role's work opens, also when it is over, with what it was asked and did, its project and its state; nothing is written, renamed or deleted there",
+        !wsid.is_empty() && v.as_ref().is_ok_and(|v| v["title"] == json!("Coder") && v["project"] == json!(pid) && v["worker"]["id"] == sub["id"] && v["worker"]["status"] == json!("done") && v["worker"]["parent"] == json!(sid) && v["streaming"] == json!(false)
+            && v["history"].to_string().contains("make the third file") && v["history"].to_string().contains("qd-test3") && str_of(&v["model"], "label").len() > 1 && !v.to_string().contains("\"cwd\""))
+            && no.iter().all(|e| e.contains("helpers")) && list.to_string().contains(&wsid) && one["items"].to_string().contains(&wsid),
+        format!("{} | {:?} | {}", v.map(|v| v.to_string().chars().take(900).collect::<String>()).unwrap_or_else(|e| e), no, one.to_string().chars().take(300).collect::<String>()),
+    );
+    let _ = s.call("unwatch", json!({}), 10000);
+    // (a hidden project's work is as hidden as its chats)
+    let _ = a.project_phone_set(&pid, false);
+    let dark = [s.call("transcript", json!({"sid": wsid, "watch": false}), 10000), s.call("send", json!({"sid": wsid, "text": "hello"}), 10000)];
+    let _ = a.project_phone_set(&pid, true);
+    t.check("phone: the work of a role in a hidden project does not open", dark.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("hidden"))), format!("{:?}", dark));
     std::thread::sleep(Duration::from_millis(400));
     let log = a.phone_log_read(50);
     let tl = std::fs::read_to_string(crate::timeline::tl_file(&a.cfg, &pid)).unwrap_or_default();
@@ -821,6 +840,8 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     let f = v["history"][0]["files"][0].clone();
     let small = whole(s, json!({"sid": psid, "file": f["id"], "max": 320}));
     let big = whole(s, json!({"sid": psid, "file": f["id"], "max": 1600}));
+    // (looked at closely: all the dots the picture has, and none that it has not)
+    let near = whole(s, json!({"sid": psid, "file": f["id"], "max": 3200}));
     let decoded = big.as_ref().ok().and_then(|(w, h, b)| {
         let f = fb.join("got.png");
         std::fs::write(&f, b).ok()?;
@@ -829,9 +850,9 @@ fn chats_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, fb: &
     let wrong = s.call("pic", json!({"sid": sid, "file": f["id"], "max": 320}), 10000);
     let no_place = !v.to_string().contains("attach\\\\");
     t.check(
-        "phone pictures: a picture goes with a new chat; the transcript names it, and its small and its large form come back whole, in pieces, never larger than asked",
+        "phone pictures: a picture goes with a new chat; the transcript names it, and its small, its large and its sharp form come back whole, in pieces, never larger than asked or than it is",
         str_of(&look, "state") == "ready" && f["pic"] == json!(true) && f["kind"] == json!("picture") && v["history"][0]["words"].as_str().is_some_and(|w| w.starts_with("What is this?") && !w.contains("Attached"))
-            && own.as_ref().is_ok_and(|x| (x.0, x.1) == (320, 120)) && small.as_ref().is_ok_and(|x| (x.0, x.1) == (320, 120)) && big.as_ref().is_ok_and(|x| (x.0, x.1) == (1600, 600)) && decoded == Some(true) && no_place,
+            && own.as_ref().is_ok_and(|x| (x.0, x.1) == (320, 120)) && small.as_ref().is_ok_and(|x| (x.0, x.1) == (320, 120)) && big.as_ref().is_ok_and(|x| (x.0, x.1) == (1600, 600)) && near.as_ref().is_ok_and(|x| (x.0, x.1) == (2400, 900)) && decoded == Some(true) && no_place,
         format!("{} {} {:?} {:?} {:?} {:?} {}", look, f, own.as_ref().map(|x| (x.0, x.1)), small.as_ref().map(|x| (x.0, x.1)), big.as_ref().map(|x| (x.0, x.1, x.2.len())), decoded, no_place),
     );
     t.check("phone pictures: another device's upload, and a picture of another chat, are refused", theirs.is_err() && wrong.as_ref().is_err_and(|e| e.contains("not in this chat")), format!("{:?} {:?}", theirs.err(), wrong.err()));

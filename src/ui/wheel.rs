@@ -33,6 +33,8 @@ pub struct Wheel {
     held: Option<Held>,
     /// what to say about the size, once
     pub say: bool,
+    /// a picture is open: the wheel and the keys are for it (attachui.rs, large)
+    pub away: bool,
 }
 struct Held {
     at: Pos2,
@@ -47,7 +49,7 @@ impl Wheel {
     pub fn load(state: &Path) -> Wheel {
         let file = state.join("zoom.json");
         let size = crate::store::read_state(&file, Value::is_object).and_then(|v| v["size"].as_u64()).filter(|s| (60..=250).contains(s)).unwrap_or(100) as u32;
-        Wheel { size, file, left: 0.0, held: None, say: false }
+        Wheel { size, file, left: 0.0, held: None, say: false, away: false }
     }
     pub fn set(&mut self, size: u32) {
         self.say = true;
@@ -62,6 +64,10 @@ impl Wheel {
     }
     /// what the window gets to see of the mouse and the keys (App::raw_input_hook)
     pub fn input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.away {
+            self.held = None;
+            return;
+        }
         let mut out = Vec::with_capacity(raw.events.len());
         for e in std::mem::take(&mut raw.events) {
             match &e {

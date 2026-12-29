@@ -144,8 +144,8 @@ impl App {
                 l.iter().filter(|x| x.starts_with(&q)).map(|x| pick("effort", x, "", *x == now)).collect()
             }
             Some("permissions") => {
-                let now = self.chosen().free;
-                FREE.iter().filter(|f| f.1.to_lowercase().starts_with(&q)).map(|f| pick("permissions", &f.1.to_lowercase(), f.2, f.0 == now)).collect()
+                let (now, plain) = (self.chosen().free, self.free_plain());
+                FREE.into_iter().filter(|x| !plain || x.0 == super::Freedom::Plus).chain(plain.then_some(super::pickui::ITSELF)).filter(|f| f.1.to_lowercase().starts_with(&q)).map(|f| pick("permissions", &f.1.to_lowercase(), f.2, f.0 == now)).collect()
             }
             _ => vec![],
         }
@@ -541,10 +541,11 @@ impl App {
                     None => self.slash_say(format!("This model knows: {}.", l.join(", "))),
                 }
             }
-            "permissions" => match commands::freedom_like(rest) {
+            // (while its owner does not write code there is one mode in place of the first three)
+            "permissions" => match commands::freedom_like(rest).map(|f| if self.free_plain() && f < super::Freedom::Plus { super::Freedom::Alone } else { f }) {
                 Some(f) => {
                     self.set_free(f);
-                    let (_, n, what) = FREE.iter().find(|x| x.0 == f).copied().unwrap_or(FREE[0]);
+                    let (_, n, what) = super::pickui::free_words(f);
                     self.slash_say(format!("{}: {}", n, what));
                 }
                 None => self.pick.open = Some(Fly::Free),

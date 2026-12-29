@@ -135,7 +135,7 @@ pub fn asks(free: crate::freedom::Freedom, what: Asks, seen: bool) -> bool {
         // (`seen`: it stood on the card of this call word for word, or the program has its yes)
         (_, Asks::Program | Asks::Last) => !seen,
         (Manual | Edits, Asks::Steps) => true,
-        (Auto, Asks::Steps) => false,
+        (Auto | Alone, Asks::Steps) => false,
     }
 }
 

@@ -252,6 +252,13 @@ pub(super) const FREE: [(Freedom, &str, &str); 4] = [
     (Freedom::Auto, "Auto", crate::os::says("Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows.", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes this PC.")),
     (Freedom::Plus, "Auto+", "Never asks. It may delete, install, send and publish on its own."),
 ];
+pub(super) const ITSELF: (Freedom, &str, &str) = (Freedom::Alone, crate::freedom::ITSELF.0, crate::freedom::ITSELF.1);
+/// ... where it is not there: a folder that stays on this PC, or one that holds more than one piece of work
+const ASKS: &str = "Asks first";
+/// a mode with its name and what it means
+pub(super) fn free_words(f: Freedom) -> (Freedom, &'static str, &'static str) {
+    FREE.iter().find(|x| x.0 == f).copied().unwrap_or(ITSELF)
+}
 /// Auto+ is pressed twice: after the first press its line says this
 const SURE: (&str, &str) = ("Press again for Auto+", "Never asks. It may delete, install, send and publish on its own. The secrets check then only tells you afterwards.");
 /// one of a few choices, with a line or two below its name
@@ -376,7 +383,18 @@ impl App {
     }
     /// what a new chat may do by itself (nocode.rs, freedom_new). The tutorial shows what everybody else sees
     pub(super) fn free_new(&self) -> Freedom {
-        if self.nocode && !self.tour_on() { self.free_all.max(Freedom::Auto) } else { self.free_all }
+        if self.nocode && !self.tour_on() { self.free_all.max(Freedom::Alone) } else { self.free_all }
+    }
+    /// does the owner of this chat not write code? Then one mode takes the place of the first three
+    pub(super) fn free_plain(&self) -> bool {
+        // (the tutorial shows all of them)
+        if self.tour_on() {
+            return false;
+        }
+        match self.cur_session() {
+            Some(_) => self.cur_row().map_or(self.nocode, |r| r["nocode"].as_bool().unwrap_or(self.nocode)),
+            None => self.nocode,
+        }
     }
     /// the model that answers the next message, with its effort: the open chat's, else the one chosen for the new chat, a
     /// project's architect, or the last choice
@@ -388,8 +406,8 @@ impl App {
             model = v["model"].clone();
             levels = texts(&v["levels"]);
             effort = str_of(v, "thinking").to_string();
-            free = Freedom::of(v);
             no_auto = str_of(v, "noAuto").to_string();
+            free = Freedom::of(v).map(|f| if f == Freedom::Alone && !no_auto.is_empty() { Freedom::Manual } else { f });
             no_plus = str_of(v, "noPlus").to_string();
         } else {
             let next = self.next();
@@ -523,6 +541,12 @@ impl App {
     /// (it would say yes to the cards that wait)
     pub(super) fn next_free(&mut self) {
         let ch = self.chosen();
+        // (there is one mode, and no other to go to)
+        if self.free_plain() {
+            self.toast_good = "This chat works by itself".into();
+            self.toast = Some((self.toast_good.clone(), self.now() + 3.0));
+            return;
+        }
         let to = match ch.free {
             Freedom::Manual => Freedom::Edits,
             Freedom::Edits if ch.no_auto.is_empty() => Freedom::Auto,
@@ -550,7 +574,7 @@ impl App {
     }
     fn put_free(&mut self, to: Freedom) {
         self.set_free(to);
-        let say = format!("{}: {}", FREE[to as usize].1, FREE[to as usize].2);
+        let say = format!("{}: {}", free_words(to).1, free_words(to).2);
         // (the one that never asks keeps the warning sign)
         if to != Freedom::Plus {
             self.toast_good = say.clone();
@@ -783,7 +807,19 @@ impl App {
             return;
         }
         let ch = self.chosen();
-        let name = FREE[ch.free as usize].1;
+        // (one mode in place of the four: said, and nothing to press)
+        if self.free_plain() && ch.free < Freedom::Plus {
+            let itself = ch.free == Freedom::Alone;
+            let g = ui.painter().layout_no_wrap(if itself { ITSELF.1 } else { ASKS }.into(), sans(13.5), MUTED());
+            let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 36.0), Sense::hover());
+            ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, MUTED());
+            probe("free", &resp);
+            resp.on_hover_text(if itself { format!("{}\nYou can change this in Settings, Models and chats", ITSELF.2) } else { ch.no_auto.clone() });
+            // (/permissions still shows what there is to choose)
+            self.free_panel(ui.ctx(), rect, &ch);
+            return;
+        }
+        let name = free_words(ch.free).1;
         let g = ui.painter().layout_no_wrap(name.into(), sans(13.5), MUTED());
         let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 42.0, 36.0), Sense::click());
         let open = self.pick.open == Some(Fly::Free);
@@ -796,7 +832,7 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Permissions: {}", name)));
         probe("free", &resp);
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nPermission mode: how much this chat asks before it does something", FREE[ch.free as usize].2)) };
+        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nPermission mode: how much this chat asks before it does something", free_words(ch.free).2)) };
         if resp.clicked() {
             self.fly_toggle(Fly::Free);
         }
@@ -807,9 +843,11 @@ impl App {
         let (mut set, mut every) = (None, false);
         let mut sure = self.pick.sure && open;
         let shut = flyout(ctx, Id::new("fly-free"), open, anchor, 392.0, |ui| {
-            for (f, name, under) in FREE {
+            // (Auto+ with "I don't write code": back to its one mode)
+            let plain = self.free_plain();
+            for (f, name, under) in FREE.into_iter().filter(|x| !plain || x.0 == Freedom::Plus).chain(plain.then_some(ITSELF)) {
                 let no = match f {
-                    Freedom::Auto => ch.no_auto.as_str(),
+                    Freedom::Auto | Freedom::Alone => ch.no_auto.as_str(),
                     Freedom::Plus => ch.no_plus.as_str(),
                     _ => "",
                 };
@@ -830,7 +868,7 @@ impl App {
                 ui.add_space(TIGHT);
                 ui.horizontal(|ui| {
                     ui.add_space(GAP);
-                    let b = button(ui, true, &format!("{} in every chat", FREE[ch.free as usize].1));
+                    let b = button(ui, true, &format!("{} in every chat", free_words(ch.free).1));
                     probe("freeall", &b);
                     every = b.on_hover_text("A chat with a stricter mode of its own keeps it").clicked();
                 });

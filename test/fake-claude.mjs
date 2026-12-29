@@ -85,7 +85,9 @@ if (argv.includes("--teleport")) {
     for (const [f, t] of Object.entries(w.files)) { if (t === null) rmSync(f); else { mkdirSync(path.dirname(path.resolve(f)), { recursive: true }); writeFileSync(f, t); } }
     g("add", "-A"); g("commit", "-q", "--allow-empty", "-m", "Work in the cloud");
   }
-  const chat = "  Claude Code v2.1.358\n\n" + l.map((x) => "\u276f " + x.text.replaceAll("\n", "\n  ") + "   \n  \u23bf  No machine is attached right now.\n     Say so.\n\n\u25cf Bash(echo work >> plants.txt)\n  \u23bf  (No content)\n\n\u25cf Done with **" + x.text.split("\n")[0].replaceAll("*", "") + "**.\n\n  - the first thing\n  - Error: is only a word here\n\n").join("") + "\u2237 Session resumed\n";
+  // (it still works: something new stands there at every look)
+  const busy = existsSync(path.join(cfgDir, "fake-busy")) ? "\u25cf Bash(sleep " + Date.now() + ")\n  \u23bf  (No content)\n\n" : "";
+  const chat = "  Claude Code v2.1.358\n\n" + l.map((x) => "\u276f " + x.text.replaceAll("\n", "\n  ") + "   \n  \u23bf  No machine is attached right now.\n     Say so.\n\n\u25cf Bash(echo work >> plants.txt)\n  \u23bf  (No content)\n\n\u25cf Done with **" + x.text.split("\n")[0].replaceAll("*", "") + "**.\n\n  - the first thing\n  - Error: is only a word here\n\n").join("") + busy + "\u2237 Session resumed\n";
   say("\x1b[2J\x1b[H" + chat + "\u276f ");
   let t = "", over = false;
   // (a notice of its own comes up while something is being typed, as on 29 Dec 2026: what was typed waits behind it, and Enter would choose)

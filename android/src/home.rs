@@ -75,7 +75,8 @@ impl PhoneApp {
             });
         }
         // the palette behind the message box: brighter while a model works, and then it breathes slowly
-        if self.has_box() {
+        let worker = paired && matches!(&self.screen, Screen::Session(sid) if self.is_worker(sid));
+        if self.has_box() || worker {
             let works = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working);
             let lit = ctx.animate_bool_with_time(egui::Id::NULL.with("glow"), works, 0.9);
             let wave = if works && look().shows_gradient() {
@@ -93,6 +94,8 @@ impl PhoneApp {
         egui::Panel::top("top").frame(Frame::new().inner_margin(m(if wide { side } else { STEP }, top + 6.0, if wide { side } else { STEP }, 6.0))).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
         if self.has_box() {
             egui::Panel::bottom("composer").frame(Frame::new().inner_margin(m(side - GAP, 4.0, side - GAP, 8.0))).show_separator_line(false).show(ui, |ui| self.composer(ui));
+        } else if worker {
+            egui::Panel::bottom("worker").frame(Frame::new().inner_margin(m(side, GAP, side, STEP))).show_separator_line(false).show(ui, |ui| self.worker_bar(ui));
         }
         // a page fades in and settles, so that the eye sees where it went
         let t = ((now - self.turned) / 0.16).clamp(0.0, 1.0) as f32;
@@ -206,7 +209,7 @@ impl PhoneApp {
             };
             let cy = ui.max_rect().center().y;
             let p = ui.painter().clone();
-            let mut right = chat.as_ref().map_or(ui.max_rect().right() - TIGHT, |sid| self.chat_keys(ui, sid, &title));
+            let mut right = chat.as_ref().filter(|sid| !self.is_worker(sid)).map_or(ui.max_rect().right() - TIGHT, |sid| self.chat_keys(ui, sid, &title));
             // (in a chat that word stands under its name)
             if let Some((t, c)) = state.filter(|_| chat.is_none()) {
                 let g = galley(&p, t, strong(13.0), c, 140.0);
@@ -287,7 +290,7 @@ impl PhoneApp {
         let Some((t, c, ic)) = under else {
             name.paint(&p, pos2(r.left(), r.center().y - name.size().y / 2.0));
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-            if resp.clicked() {
+            if resp.clicked() && !self.is_worker(sid) {
                 self.open_sheet(Sheet::Chat(sid.into(), title.into()));
             }
             return;
@@ -310,6 +313,7 @@ impl PhoneApp {
         if resp.clicked() {
             match of.filter(|_| state.is_none()) {
                 Some((pid, _)) => self.go(Screen::Project(pid)),
+                None if state.is_none() => {}
                 None => self.go(Screen::Pc),
             }
         }
@@ -719,6 +723,19 @@ impl PhoneApp {
         }
     }
 
+    /// the chat of one piece of work; one that has not begun, or that runs at its maker's, has a page that says what it was asked
+    pub(super) fn open_worker(&mut self, pid: &str, x: &Value) {
+        let sid = s(x, "sid");
+        if !sid.is_empty() {
+            self.workers.insert(sid.into());
+            self.go(Screen::Session(sid.into()));
+        } else if self.can("settings") {
+            self.go(Screen::Set(format!("p:sub:{}", s(x, "id")), pid.into()));
+        } else {
+            self.toast("It has not begun yet.", true);
+        }
+    }
+
     // ---------------------------------------------------------------- one project
     fn project_page(&mut self, ui: &mut Ui, pid: &str) {
         let info = self.project(pid).unwrap_or(json!({}));
@@ -773,7 +790,17 @@ impl PhoneApp {
         let busy: Vec<Value> = sess.iter().flatten().flat_map(|x| list(&x["subs"])).filter(|x| matches!(s(x, "status"), "working" | "running" | "waiting" | "queued")).take(5).collect();
         if !busy.is_empty() {
             ui.add_space(GAP);
-            self.crew(ui, info["architect"].as_str().unwrap_or("not set"), &busy);
+            match self.crew(ui, short_model(info["architect"].as_str().unwrap_or("not set")), &busy) {
+                Some(0) => {
+                    // the chat that has them at work
+                    let has = |x: &&Value| list(&x["subs"]).iter().any(|y| y["id"] == busy[0]["id"]);
+                    if let Some(x) = sess.iter().flatten().find(has) {
+                        self.go(Screen::Session(s(x, "id").into()));
+                    }
+                }
+                Some(i) => self.open_worker(pid, &busy[i - 1]),
+                None => {}
+            }
         }
         // what waits in this project is answered here
         let (cards, escs) = self.waiting_list();

@@ -150,6 +150,15 @@ impl LiveKind {
     }
 }
 
+impl Live {
+    /// one line to its program
+    pub(crate) fn say(&mut self, v: &Value) {
+        if let Some(w) = self.stdin.as_mut() {
+            write_line(w, v);
+        }
+    }
+}
+
 /// how to start a Pi child; `Default` = a plain session on the running card (the old behaviour)
 #[derive(Clone)]
 pub struct SpawnOpts {
@@ -708,7 +717,9 @@ impl Shared {
                 "status": status, "live": l.is_some(), "run": l.and_then(crate::atwork::run_of), "unread": c.index["unread"][&r.id], "levels": l.map(|l| l.levels.clone()), "thinking": l.map(|l| l.thinking_level.clone()),
                 "last": r.last, "model": self.row_model(c, &r.id, &r.by, l), 
             }));
-            crate::freedom::Freedom::of(&c.index["chats"][&r.id]).unwrap_or(all).put(out.last_mut().unwrap());
+            let free = crate::freedom::Freedom::of(&c.index["chats"][&r.id]).unwrap_or(all);
+            let itself = free < crate::freedom::Freedom::Plus && !r.research && c.index["chats"][&r.id]["nocode"].as_bool().unwrap_or(plain);
+            if itself { crate::freedom::Freedom::Alone } else { free }.put(out.last_mut().unwrap());
             // a chat that was made and never got a message: list_sessions leaves it out
             if r.first.is_empty() && l.is_none() && crate::chats::unused(c, &r.id) {
                 out.last_mut().unwrap()["unused"] = json!(true);
@@ -1724,6 +1735,7 @@ impl Shared {
         let mut tl_ag: Option<(String, Value)> = None;
         let mut tl_out: Vec<Value> = vec![];
         let mut tl_card: Option<(String, Value)> = None;
+        let mut deleting: Option<(String, Value, Vec<PathBuf>, crate::freedom::Known)> = None;
         // what the owner has not seen yet (atwork.rs): a turn that began takes the mark away, one that ended sets it
         let (mut unmark, mut over): (Option<String>, Option<bool>) = (None, None);
         {
@@ -1981,6 +1993,12 @@ impl Shared {
                             // the project's approval rules (rules.rs): a match is answered here and logged; otherwise the
                             // card carries what "Always allow for this project" would make, or why it is never automatic
                             let mut p = p;
+                            // (the chat of somebody who does not write code: what goes beyond its folder is no question, alone.rs)
+                            let itself = (free == crate::freedom::Freedom::Alone && l.remote.is_none()).then(|| crate::alone::judge(&self.cfg, &c.projects, &l.kind, &l.cwd, &p));
+                            let refused = match &itself {
+                                Some(crate::alone::Step::No(w)) => Some(w.clone()),
+                                _ => None,
+                            };
                             let ruled = if let Some(k) = own {
                                 p["own"] = crate::own::words(k);
                                 p["never"] = json!("It changes Vabrik itself.");
@@ -1999,8 +2017,18 @@ impl Shared {
                                     write_line(w, &r);
                                 }
                                 auto_yes = Some((ctx, rule, p, l.id.clone()));
+                            } else if let Some(w) = refused {
+                                l.say(&json!({"type": "extension_ui_response", "id": req, "value": format!("Deny:{}", w)}));
+                                if let Some((_, st)) = &tl_ag {
+                                    let what = crate::rules::card_what(&p);
+                                    let x = format!("{} {}", str_of(&p, "tool"), what.rsplit(['/', '\\']).next().unwrap_or(&what));
+                                    tl_out.push(crate::timeline::mark(st, "deny", &x, json!({"tool": p["tool"], "what": what, "toolId": p["id"], "by": "Vabrik", "sid": sid})));
+                                }
+                            } else if let Some(crate::alone::Step::Look(to, known)) = itself {
+                                l.odtool.push(req.clone());
+                                deleting = Some((req.clone(), p, to, known));
                             } else {
-                                let go = if l.remote.is_none() { crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, free) } else { Err(None) };
+                                let go = if let Some(crate::alone::Step::Go(by)) = itself { Ok(by) } else if itself.is_some() { Err(None) } else if l.remote.is_none() { crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, free) } else { Err(None) };
                                 if let Ok(by) = go {
                                     let r = json!({"type": "extension_ui_response", "id": req, "value": "Allow"});
                                     if let Some(w) = l.stdin.as_mut() {
@@ -2016,7 +2044,7 @@ impl Shared {
                                     if let Err(Some(w)) = go {
                                         p["why"] = json!(w);
                                     }
-                                    if l.remote.is_none() && self.many_by_hand(&l.kind, l.id.as_deref()) && crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, crate::freedom::Freedom::Auto).is_ok() {
+                                    if l.remote.is_none() && itself.is_none() && self.many_by_hand(&l.kind, l.id.as_deref()) && crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, crate::freedom::Freedom::Auto).is_ok() {
                                         p["freer"] = json!(true);
                                     }
                                     if let Some((pid, st)) = &tl_ag {
@@ -2025,8 +2053,11 @@ impl Shared {
                                         tl_card = Some((pid.clone(), json!({"req": req, "stub": st, "p": p})));
                                     }
                                     // (its owner does not write code: the same card in everyday words, android/src/plain.rs)
-                                    if p["own"].is_null() && self.nocode_in(&c.index, &l.kind, l.id.as_deref()) && let Some(x) = vabrik_phone::plain::card(str_of(&p, "tool"), &p["input"]) {
-                                        p["plain"] = json!({"what": x.what, "hide": x.hide, "said": x.said});
+                                    if p["own"].is_null() && self.nocode_in(&c.index, &l.kind, l.id.as_deref()) {
+                                        crate::alone::plain(&mut p);
+                                    }
+                                    if let Some(crate::alone::Step::Ask(w)) = &itself {
+                                        crate::alone::put(&mut p, w);
                                     }
                                     p["at"] = json!(now_ms());
                                     l.pending.push((req.clone(), p.clone()));
@@ -2041,7 +2072,7 @@ impl Shared {
                         let req = str_of(&ev, "id").to_string();
                         l.odtool.push(req.clone());
                         sendcheck = Some((req, p));
-                    } else if let Some(p) = title.filter(|_| method == "input" && matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })).and_then(|t| t.strip_prefix("ODTOOL:")).and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|p| p["tool"] == json!(crate::subagents::NAME)) {
+                    } else if let Some(p) = title.filter(|_| method == "input" && matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. } | LiveKind::Sub { .. })).and_then(|t| t.strip_prefix("ODTOOL:")).and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|p| p["tool"] == json!(crate::subagents::NAME)) {
                         // the chat's own subagents (subagents.rs): its model waits for them as an architect does for its team
                         let req = str_of(&ev, "id").to_string();
                         l.odtool.push(req.clone());
@@ -2148,6 +2179,10 @@ impl Shared {
             // (said in the owner's own chats, not in a role's work)
             let (me, maker, id) = (self.clone(), str_of(&ev, "provider").to_string(), id.filter(|_| matches!(kind, LiveKind::Plain | LiveKind::Orch { .. })));
             std::thread::spawn(move || me.plans_after(&maker, id));
+        }
+        if let Some((req, p, to, known)) = deleting {
+            let me = self.clone();
+            std::thread::spawn(move || me.alone_look(lid, &req, p, &to, known));
         }
         if let Some((req, p)) = sendcheck {
             let me = self.clone();

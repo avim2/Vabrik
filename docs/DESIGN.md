@@ -67,7 +67,7 @@ page in a light palette too.
   the dots. Behind the dots what the project has stands first, side by side: project, weaves, changes, board, team. While the PC is not
   there, that is said in place of the project.
 - A chat's name begins with a large letter, unless its first word is a name of its own (`util.rs capital`).
-- A model, an effort and permissions (Manual, Edits, Auto, Auto+; a button of its own beside the model) belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat
+- A model, an effort and permissions (Manual, Edits, Auto, Auto+; a button of its own beside the model; for somebody who does not write code only the words "Works by itself") belong to one chat (`src/chats.rs`; the phone uses the same functions). A new chat
   begins with the last choice. A message whose model is not loaded yet stands in the chat and says what it waits for.
 - A message for a chat that is at work goes into its queue (`src/queue.rs`; `composer.rs queue_rows`, on the phone `compose.rs queue_rows`):
   one row each above the box, with one button in words ("Send now", "Stop and send", or "Send" when nothing works), a pencil and a cross.

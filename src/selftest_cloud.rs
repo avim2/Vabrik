@@ -282,3 +282,139 @@ pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     t.check("cloud: a folder that is locked to this PC never gets it", no(l.clone(), "locked to this PC"), format!("{:?}", l));
     desk_end(&be, pids);
 }
+
+/// a role of the team with a place in the cloud (cloudwork.rs): the architect sends a task there, waits for the answer, and the work comes here
+pub fn cloud_team_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
+    let ab = base.join("cloud-team");
+    let (be, _rx, cfg) = desk(&ab, llm, &[]);
+    let (dir, bare, conf) = (ab.join("ws").join("garden"), ab.join("garden.git"), cfg.claude_config.clone());
+    for d in [&dir, &bare] {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let g = |a: &[&str]| git(&cfg, a, &dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_else(|e| format!("! {}", e));
+    let _ = git(&cfg, &["init", "-q", "--bare", "-b", "main"], &bare);
+    let _ = std::fs::write(conf.join("fake-cloud.json"), "{\"mode\":\"\"}");
+    let _ = std::fs::write(dir.join("plants.txt"), "tomato, sun\n");
+    let map = format!("url.{}.insteadOf", bare.to_string_lossy().replace('\\', "/"));
+    const URL: &str = "https://github.com/somebody/garden.git";
+    for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Owner Test"], &["config", "user.email", "owner@example.invalid"], &["config", "core.autocrlf", "false"], &["add", "-A"], &["commit", "-q", "-m", "first"],
+        &["remote", "add", "origin", URL], &["config", &map, URL], &["push", "-q", "-u", "origin", "main"]] {
+        g(a);
+    }
+    let begun = || std::fs::read_to_string(conf.join("fake-cloud.log")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|c| c["argv"].as_array().is_some_and(|a| !a.contains(&json!("-p")))).count();
+    let work = |files: Value| {
+        let _ = std::fs::write(conf.join("fake-work.json"), json!({"branch": format!("claude/work-{}", rand_hex(3)), "files": files}).to_string());
+    };
+    let p = be.project_create("Garden", &dir.to_string_lossy(), &claude(), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]}))).unwrap_or_default();
+    let pid = str_of(&p, "id").to_string();
+    let rec = || be.lock().projects.recs.get(&pid).cloned().unwrap_or_default();
+    let role = |n: &str, may: &str, there: u64| json!({"name": n, "model": claude(), "permission": may, "maxCopies": 1, "inCloud": there, "thinking": "low", "job": "looks after the plants"});
+    let made = be.project_set_roster(&pid, &[role("coder", "write", 1), role("reader", "read", 3), role("painter", "write", 0)]);
+    let there: Vec<Value> = rec()["roster"].as_array().into_iter().flatten().map(|r| r["inCloud"].clone()).collect();
+    let told = |r: &Value| crate::projects::roster_text(r, &std::collections::HashMap::new());
+    let quiet = told(&rec());
+    let on = be.cloud_set(&pid, true);
+    let loud = told(&rec());
+    t.check(
+        "cloud, the team: only a role that writes with Claude keeps places there, and the architect hears of them only while the cloud is on",
+        made.is_ok() && on.is_ok() && there == [json!(1), Value::Null, json!(0)].map(|x| if x == json!(0) { Value::Null } else { x }) && !quiet.contains("in the cloud") && loud.contains("up to 1 at once, and 1 more in the cloud") && loud.contains("cloud: true"),
+        format!("{:?} {:?} {:?} {}", made.err(), on, there, loud.lines().filter(|l| l.contains("cloud")).collect::<Vec<_>>().join(" / ")),
+    );
+    let c = be.chat_new(Some(&pid), None, Some(&claude()), None, Some(crate::freedom::Freedom::Plus)).unwrap_or_default();
+    let subs = || rec()["subs"].as_array().cloned().unwrap_or_default();
+    let last = || subs().last().cloned().unwrap_or_default();
+    let how = |s: &str| str_of(&last(), "status") == s;
+    let idle = || !crate::queue::at_work(&be.lock(), &c);
+    let ask = |tool: &str, p: Value| {
+        let _ = be.chat_send(&c, &format!("Go.\n@call {} {}\n@say noted", tool, p), &[]);
+    };
+    // what the tool answered the architect last
+    let answered = || {
+        let h = be.chat_history(&c).unwrap_or_default();
+        h["history"].as_array().into_iter().flatten().rev().find(|e| e["role"] == json!("toolResult")).map(|e| e.to_string()).unwrap_or_default()
+    };
+
+    // ---- what cannot go is said at once, and nothing is sent
+    let _ = std::fs::write(dir.join("plants.txt"), "tomato, shade\n");
+    ask("delegate", json!({"role": "coder", "task": "Add basil", "cloud": true}));
+    let dirty = wait_until(30_000, || answered().contains("not committed"));
+    let _ = wait_until(20_000, idle);
+    g(&["checkout", "-q", "--", "plants.txt"]);
+    ask("delegate", json!({"role": "painter", "task": "Paint the fence", "cloud": true}));
+    let nowhere = wait_until(30_000, || answered().contains("has no place in the cloud"));
+    let _ = wait_until(20_000, idle);
+    t.check(
+        "cloud, the team: a folder that is not as on GitHub, or a role without a place there: the architect is told why and what to do, and nothing is sent",
+        dirty && nowhere && subs().is_empty() && begun() == 0,
+        format!("{} {} {} {} {}", dirty, nowhere, subs().len(), begun(), answered()),
+    );
+
+    // ---- one goes there and comes back
+    work(json!({"plants.txt": "tomato, sun\nbasil, sun\n"}));
+    ask("delegate", json!({"role": "coder", "task": "Add basil to the plants", "done": "basil stands in plants.txt", "cloud": true}));
+    let done = wait_until(60_000, || how("done"));
+    let s = last();
+    let run = rec()["cloud"]["runs"][0].clone();
+    let green = wait_until(20_000, || rec_stands(&rec()) == "ready");
+    let back = wait_until(20_000, || answered().contains("Done with"));
+    let brief = str_of(&run, "task").to_string();
+    t.check(
+        "cloud, the team: a task goes there with its brief, and nothing in it names a folder of this PC",
+        done && s["inCloud"] == json!(true) && s["cloudRun"] == run["id"] && run["sub"] == s["id"] && run["role"] == json!("coder") && run["title"] == json!("Add basil to the plants") && brief.contains("You work in the cloud") && brief.contains("looks after the plants")
+            && brief.contains("basil stands in plants.txt") && !brief.contains(&*dir.to_string_lossy()) && !brief.contains("sessions") && str_of(&s, "modelLabel").ends_with("in the cloud")
+            && rec()["egress"].as_array().is_some_and(|l| l.iter().any(|e| e["kind"] == json!("cloud run") && e["sub"] == s["id"])),
+        format!("{} {} {}", done, s, run),
+    );
+    t.check(
+        "cloud, the team: the answer reaches the architect as a report, and the work waits here like everybody else's; the folder stays as it is",
+        green && back && s["worktree"].is_object() && s["changed"].as_array().is_some_and(|c| c.len() == 1) && s["board"].is_string() && run["piece"]["sub"] == s["id"] && subs().len() == 1 && std::fs::read_to_string(dir.join("plants.txt")).unwrap_or_default() == "tomato, sun\n",
+        format!("{} {} {} {} {}", green, back, s["worktree"], subs().len(), answered()),
+    );
+    let _ = wait_until(20_000, idle);
+
+    // ---- stopped here: it goes on there, and nothing of it comes here by itself
+    let _ = std::fs::write(conf.join("fake-busy"), "");
+    work(json!({"plants.txt": "tomato, sun\nmint, shade\n"}));
+    ask("delegate", json!({"role": "coder", "task": "Add mint to the plants", "cloud": true}));
+    let looked = wait_until(60_000, || how("working") && rec()["cloud"]["runs"][0]["looked"].is_u64() && rec()["cloud"]["runs"].as_array().is_some_and(|a| a.len() == 2));
+    let page = last();
+    be.stop_subs_of(&c);
+    let off = wait_until(20_000, || how("stopped"));
+    let _ = wait_until(20_000, idle);
+    let _ = std::fs::remove_file(conf.join("fake-busy"));
+    let id = str_of(&rec()["cloud"]["runs"][0], "id").to_string();
+    let _ = (be.cloud_look(&pid, &id), be.cloud_look(&pid, &id));
+    let left = (rec()["cloud"]["runs"][0]["piece"].clone(), subs().len());
+    // (the owner writes to it: it is theirs from now on)
+    let _ = be.cloud_say(&pid, &id, "show me");
+    let _ = (be.cloud_look(&pid, &id), be.cloud_look(&pid, &id));
+    let mine = rec()["cloud"]["runs"][0]["piece"]["sub"].is_string();
+    t.check(
+        "cloud, the team: Stop ends the waiting and says that it goes on there; its work comes here only when the owner writes to it",
+        looked && page["cloudRun"] == json!(id) && off && str_of(&subs()[1], "error").contains("goes on there") && left.0.is_null() && left.1 == 2 && mine,
+        format!("{} {} {:?} {} {}", looked, off, left, mine, subs().get(1).cloned().unwrap_or_default()),
+    );
+
+    // ---- closed in the middle: the same run is waited for, and nothing is sent twice
+    let _ = std::fs::write(conf.join("fake-busy"), "");
+    ask("delegate", json!({"role": "coder", "task": "Water the plants", "cloud": true}));
+    let going = wait_until(60_000, || how("working") && rec()["cloud"]["runs"].as_array().is_some_and(|a| a.len() == 3 && a[0]["looked"].is_u64()));
+    let (n, id) = (begun(), rec()["cloud"]["runs"][0]["id"].clone());
+    drop((work, ask));
+    desk_end(&be, pids);
+    let (be, _rx, _cfg) = desk(&ab, llm, &[]);
+    let _ = be.claude_check();
+    let _ = be.runs_resume_on_open();
+    let rec = || be.lock().projects.recs.get(&pid).cloned().unwrap_or_default();
+    let last = || rec()["subs"].as_array().and_then(|a| a.last().cloned()).unwrap_or_default();
+    let again = wait_until(30_000, || str_of(&last(), "status") == "working" && last()["cloudRun"] == id);
+    let _ = std::fs::write(conf.join("fake-work.json"), json!({"branch": "claude/water-a1b2c3", "files": {"water.txt": "twice a week\n"}}).to_string());
+    let _ = std::fs::remove_file(conf.join("fake-busy"));
+    let done = wait_until(60_000, || str_of(&last(), "status") == "done");
+    t.check(
+        "cloud, the team: after a restart the same run is waited for, nothing is sent twice, and its work arrives",
+        going && again && done && begun() == n && last()["changed"][0]["path"] == json!("water.txt") && rec()["cloud"]["runs"][0]["sub"] == last()["id"],
+        format!("{} {} {} {} {} {}", going, again, done, n, begun(), last()),
+    );
+    desk_end(&be, pids);
+}

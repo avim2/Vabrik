@@ -373,11 +373,12 @@ impl App {
     pub(super) fn pick_mode(&mut self) {
         let t = self.talk.as_ref();
         let no = |m: &str| match m {
-            "auto" => t.and_then(|t| t.no_auto.clone()),
+            "auto" | "itself" => t.and_then(|t| t.no_auto.clone()),
             "auto+" => t.and_then(|t| t.no_plus.clone()),
             _ => None,
         };
-        let rows = MODES.iter().map(|m| Row::new(m.1, String::new(), no(m.0).unwrap_or_else(|| m.2.into()), json!(m.0))).collect();
+        let plain = self.nocode();
+        let rows = plain.then_some(&super::ITSELF).into_iter().chain(MODES.iter().filter(|m| !plain || m.0 == "auto+")).map(|m| Row::new(m.1, String::new(), no(m.0).unwrap_or_else(|| m.2.into()), json!(m.0))).collect();
         let now = self.free();
         self.pop.push(Pop::list("Permission mode", Kind::Mode, rows).at(&json!(now)));
     }

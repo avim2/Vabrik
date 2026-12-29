@@ -66,35 +66,72 @@ pub fn nocode_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     turn(&be, &c, "@say hello");
     let e = be.chat_new(None, Some(&at), Some(&claude()), None, Some(Freedom::Manual)).unwrap_or_default();
     let of_new = (free(&c), free(&e), free(&a));
+    let holds = |c: &str| be.freedom_of(&be.lock(), None, c);
+    let (hc, he, ha, hb) = (holds(&c), holds(&e), holds(&a), be.freedom_new());
     be.chat_off_record(&e, true);
     turn(&be, &e, "@say hello");
     t.check(
-        "nocode: switched on, a new chat begins in Auto and never in Auto+; one that the owner began otherwise stays so, older ones too; a chat that is not remembered is told as well",
-        set.is_ok() && of_new == (Some(Freedom::Auto), Some(Freedom::Manual), None) && now(&c).contains(TOLD) && now(&e).contains(TOLD) && be.settings_view()["nocode"] == json!(true),
-        format!("{:?} {:?} {}", set, of_new, now(&e).contains(TOLD)),
+        "nocode: switched on, every chat works by itself, new or old, whatever it had; none is written down as such, so what the owner chose is there again without it; a chat that is not remembered is told as well",
+        set.is_ok() && of_new == (None, Some(Freedom::Manual), None) && [hc, he, ha, hb] == [Freedom::Alone; 4] && now(&c).contains(TOLD) && now(&c).contains("without asking the user") && now(&e).contains(TOLD) && be.settings_view()["nocode"] == json!(true),
+        format!("{:?} {:?} {:?} {}", set, of_new, [hc, he, ha, hb], now(&e).contains(TOLD)),
+    );
+    let plus = be.chat_set(&c, None, None, Some(Freedom::Plus)).map(|v| Freedom::of(&v));
+    let back = be.chat_set(&c, None, None, Some(Freedom::Alone)).map(|v| Freedom::of(&v));
+    t.check(
+        "nocode: Auto+ stays the owner's own choice, and from there it goes back to the one mode",
+        plus == Ok(Some(Freedom::Plus)) && back == Ok(Some(Freedom::Alone)) && free(&c).is_none(),
+        format!("{:?} {:?} {:?}", plus, back, free(&c)),
     );
 
-    // ---- what a card says
-    let mut card = |say: &str| -> Value {
+    // ---- it works by itself (alone.rs): what goes, what is refused, what is asked
+    let far = if cfg!(windows) { "C:/Users/somebody/Documents" } else { "/home/somebody/documents" };
+    for (f, n) in [("old/note.txt", 5u64), ("clips/long.bin", 9_000_000)] {
+        let f = d.join(f);
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::File::create(&f).and_then(|x| x.set_len(n));
+    }
+    // (its cards, all of them answered with a no; and what the model heard)
+    let mut asked = |say: &str| -> (Vec<Value>, String) {
         let _ = be.chat_send(&e, say, &[]);
-        let k = ev.wait(30000, |v| v["t"] == json!("approval") && v["sid"] == json!(e)).unwrap_or_default();
-        let _ = be.session_approval(&e, str_of(&k, "reqId"), false);
-        wait_until(30000, || still(&be, &e));
-        k
+        let mut l: Vec<Value> = vec![];
+        let end = now_ms() + 30000;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        while now_ms() < end && !(still(&be, &e) && !crate::queue::at_work(&be.lock(), &e)) {
+            if let Some(k) = ev.wait(200, |v| v["t"] == json!("approval") && v["sid"] == json!(e)) {
+                let _ = be.session_approval(&e, str_of(&k, "reqId"), false);
+                l.push(k);
+            }
+        }
+        (l, be.chat_history(&e).map(|h| h.to_string()).unwrap_or_default())
     };
-    let (w, rm, odd) = (card("@write page.html <p>hi"), card("@bash rm -rf old"), card("@bash node -e 1"));
-    let _ = be.command(Some(&e), None, "/nocode");
-    let off = card("@write page.html <p>hi");
+    let (w, wt) = asked("@write page.html <p>hi\n@bash npm install\n@bash rm -rf old\n@say all of it");
     t.check(
-        "nocode: a card says in everyday words what would happen; what deletes, or what Vabrik cannot read, stands there openly; and with it off a card is as it was",
-        w["plain"] == json!({"what": "Write the file page.html", "hide": true, "said": ""})
-            && rm["plain"]["what"] == json!("Delete old")
-            && rm["plain"]["hide"] == json!(false)
-            && str_of(&odd["plain"], "what").contains("cannot put into words")
-            && odd["plain"]["hide"] == json!(false)
-            && [&w, &rm, &odd].iter().all(|k| !k["input"].is_null() && k["own"].is_null())
-            && off["plain"].is_null(),
-        format!("{} | {} | {} | {}", w["plain"], rm["plain"], odd["plain"], off["plain"]),
+        "nocode: in its folder it works without a card: a file, a package, and deleting what \"Go back\" would bring back",
+        w.is_empty() && d.join("page.html").exists() && wt.matches("bash allowed").count() == 2 && !wt.contains("bash refused"),
+        format!("{:?} {} | {}", w, d.join("page.html").exists(), wt.chars().rev().take(700).collect::<String>().chars().rev().collect::<String>()),
+    );
+    let (no, not) = asked(&format!("@bash ls {}\n@write {}/x.txt hi\n@bash taskkill /IM explorer.exe /F", far, far));
+    t.check(
+        "nocode: what goes beyond its folder is no question to the owner: the model hears why, and that it is to look for another way",
+        no.is_empty() && not.contains("it names a place outside its folder") && not.contains("x.txt is outside the project's folder") && not.matches("Vabrik did not do this").count() == 3 && not.contains("another way inside the project"),
+        format!("{:?} {} | {}", no, not.matches("Vabrik did not do this").count(), not.chars().rev().take(1500).collect::<String>().chars().rev().collect::<String>()),
+    );
+    let (yes, _) = asked("@bash git push origin main\n@bash rm -rf clips\n@bash winget install Git.Git");
+    let of = |k: usize, w: &str| yes.get(k).map(|v| str_of(&v["plain"], w).to_string()).unwrap_or_default();
+    t.check(
+        "nocode: going online, deleting for good and installing for the whole PC are asked, each in words anybody can answer, with the command in sight",
+        yes.len() == 3 && !of(0, "what").is_empty() && [of(0, "yes"), of(1, "yes"), of(2, "yes")] == ["Put it online", "Delete them", "Install it"] && of(1, "more").contains("clips/long.bin") && yes.iter().all(|k| k["plain"]["hide"] == json!(false) && k["input"]["command"].is_string()),
+        format!("{:?}", yes.iter().map(|k| k["plain"].clone()).collect::<Vec<_>>()),
+    );
+
+    // ---- with the switch off, what the owner chose for this chat is there again
+    let _ = be.command(Some(&e), None, "/nocode");
+    let was = holds(&e);
+    let (off, _) = asked("@write late.html <p>hi");
+    t.check(
+        "nocode: with the switch off the chat has its own mode again, and a card is as it was",
+        was == Freedom::Manual && off.len() == 1 && off[0]["plain"].is_null() && off[0]["tool"] == json!("write") && !d.join("late.html").exists(),
+        format!("{:?} {:?}", was, off),
     );
 
     // ---- what an answer made

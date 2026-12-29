@@ -47,6 +47,8 @@
    No model can switch it on, change it, or hand a declined task on by itself, and a maker's own fallback stays off. Never where work stays
    on this PC (`pass_list`): not in a private folder, nor in a chat that names one, and a checker with hidden checks is replaced by nobody. Without the
    list, or when all of it declined, only the owner gives the task to another model, by hand, with the refusal in view. Tests: "Declined: ..." in part `SUBS`.
+   A worker that says something is missing ("BLOCKED:", such as an empty folder) declined nothing: the model that gave it the task hears what is missing and
+   may hand it out again. Words that refuse stay a refusal behind that word too, and so does a stop by the maker (`blocked_reason`, with its tests).
 4. **`git push` is the owner's button**, in the window or on their phone, or their switch: a project can open pull requests by itself, repair
    them, and merge them (rule 32; each of these steps is off until the owner turns it on).
    No tool of Vabrik's pushes, and in a project no model gets git's own commands that change something, with one exception: while the owner has the chat
@@ -407,6 +409,9 @@ What does not hold: any other program that runs as this Windows account can ask 
     that was closed since gets no company's model. They know their brief only, have the chat's freedom and no more, only read unless the call
     says that they may change files, and every change goes through the owner's card as the chat's own do. They have no subagents. A task that
     one declined is handed on only by the owner's own list (rule 3). What goes to a company is looked at and written down as for a role of a team.
+    A role of a team can have them too, on the model the owner chose on the Team page: allowed for the project when the role is saved and again at every call. They
+    work in the worker's own copy, may do no more than the worker, never read the project's folder as theirs, and end with the worker, by Stop too. What they change is
+    part of the worker's work and waits for Apply with it; one of theirs on a model marked always verify locks the whole of it until the owner has looked.
     Tests: part `SUBS` of `--selftest`.
 21. **Vabrik's own new versions** (`src/renew.rs`) come from its releases on GitHub and from nowhere else, and only when the list of the release carries the
     signature of a key that is not on GitHub. The program knows the public halves of two such keys (`installer/release-key-1.txt`, `-2.txt`): the everyday
@@ -561,9 +566,21 @@ What does not hold: any other program that runs as this Windows account can ask 
     - A connector that would start a program on this PC is shown and not used.
     Test: part `SKILLS`, the checks that begin with "plugins:", and the unit tests in `src/plugins.rs`.
 37. **"I don't write code"** (`src/nocode.rs`, `android/src/plain.rs`; the owner, 29 Dec 2026). One switch on the Notes page, off at first; `/nocode` for one chat. It
-    widens two things, and its text names both: a new chat begins in Auto, and in a project made out of one question (or on "Do everything", as before) work that the
+    widens two things, and its text names both: a chat works by itself, and in a project made out of one question (or on "Do everything", as before) work that the
     architect signed off goes into the project's folder and is committed there. Everything else holds as it did.
-    - It never begins a chat in Auto+, and changes no chat that is there. What Auto asks about is asked: sending, deleting, other folders, rules 1 to 36.
+    - **"Works by itself"** (`src/alone.rs`). One mode in place of Manual, Edits and
+      Auto, for every chat whose owner does not write code and for the roles it sends out. It holds of itself while the switch is on and is never written into a
+      chat: with the switch off, what the owner chose is there again. Vabrik reads the command as Auto does, with every reason against it and not only the first:
+      - what Auto lets go goes, and deleting goes too where "Go back" brings all of it back. Looked up for each command: the last point has to hold every file that
+        was there before the message. What a build makes again does not count.
+      - what goes beyond the chat's folder is refused without a card: other folders, Windows and its settings, other programs, containers, git's settings, commands
+        that cannot be read, and Vabrik's own files. The model hears why. A reason that `WHAT` in `alone.rs` does not know is refused.
+      - putting something online, sending, working on another computer, signing in, installing for the whole PC and deleting for good are asked, one at a time, with
+        the command in sight. Two such things in one command are refused, so that no question hides a second one.
+      - it is not there where Auto is not there (folders that stay on this PC, the home folder, other computers): every step asks there, as in Manual.
+      - a rule the owner made for a project counts first, as in every mode. Auto+ stays the owner's own press, and no switch gives it.
+      Like Auto it is trust in the model, not a wall: what a program does that the model wrote is not seen.
+      Test: the unit tests in `src/alone.rs` (`every_reason_is_known` fails when a new reason is not sorted), and part `NOCODE`.
     - With a repository host nothing goes by itself. A test command that is set has to pass; only a project without one goes by the architect's word.
     - A card's plain words are Vabrik's own reading of the command, never the model's description of it. The command waits behind "Show the command" only where
       Vabrik read all of it and none of it deletes, sends or fetches a program to run; all else stands there openly, warnings always do. Cards of rule 23, the
@@ -601,7 +618,11 @@ What does not hold: any other program that runs as this Windows account can ask 
     - What it changed is handled like a worker's work: a copy and a branch of its own, merged and tested beside the folder, and into the folder only by Apply (or by
       the project's own setting "Apply it automatically"). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
       knows which Claude it was, one such mark on any Claude locks it.
-    Test: part `CLOUD` (with a stand-in for Claude's program and a bare repository in a folder), and the unit tests in `src/cloud.rs`.
+    - A role of the team may have places there (`src/cloudwork.rs`). The owner gives them, a number for each role, and only while the switch is on; in "I don't write
+      code" the switch gives one to each role that writes with Claude, and the warning says so. The architect then sends a task there by itself. Everything above
+      holds for that too: the brief is looked through and listed, the folder must be exactly what GitHub has, and the work comes into the folder only by Apply.
+      The brief names no folder of this PC. Stopped here, a run goes on at the maker, and what it did is not fetched unless the owner writes to it.
+    Test: part `CLOUD` (with a stand-in for Claude's program and a bare repository in a folder), and the unit tests in `src/cloud.rs` and `src/cloudwork.rs`.
 40. **"Let models use websites"** (`src/web`; the owner, 28 Dec 2026, item 24 of the agreed list). A chat's model works on websites, in a browser window that Vabrik
     starts for it. Off at first; only the owner switches it on, in the window. A phone or a terminal sees it, stops it and switches it off.
     - The browser is the one on this PC with a profile of its own (`state\browser\profile`): nothing of the owner's own browser is in it. Vabrik talks with it over a pipe

@@ -3,6 +3,8 @@
 //   Edits   changes to files in the chat's folder go ahead; commands ask
 //   Auto    the work of a project goes ahead: commands, git, packages, downloads, clearing what a build made. It asks before
 //           something reaches others (a push, publishing, signing in, sending), before what cannot be taken back, and outside its folder
+//   Alone   "Works by itself": the one mode of a chat whose owner does not write code. It is never chosen: it holds in place of the first
+//           three while that switch is on. What Auto asks about is refused, or asked in everyday words (alone.rs)
 //   Auto+   nothing asks. Only Vabrik's own files and the folders that stay on this PC still do (`guarded`)
 // What a chat sends out (the roles of its team) follows the chat. Auto reads the command as text (freecmd.rs says what each program
 // means), and asks where the text ends another program, changes Windows, starts another model, hides what it does, or names a place
@@ -25,24 +27,29 @@ pub enum Freedom {
     Manual,
     Edits,
     Auto,
+    Alone,
     Plus,
 }
+/// the one mode in place of the first three while its owner does not write code (alone.rs): its name, and what it does
+pub const ITSELF: (&str, &str) = ("Works by itself", "Does the work in its folder without asking, and leaves everything else on this PC alone. Asks before it puts something online, sends, signs in, installs for the whole PC or deletes for good.");
 impl Freedom {
     pub fn word(self) -> &'static str {
         match self {
             Freedom::Manual => "manual",
             Freedom::Edits => "edits",
             Freedom::Auto => "auto",
+            Freedom::Alone => "itself",
             Freedom::Plus => "auto+",
         }
     }
     pub fn from_word(w: &str) -> Option<Freedom> {
-        [Freedom::Manual, Freedom::Edits, Freedom::Auto, Freedom::Plus].into_iter().find(|f| f.word() == w)
+        [Freedom::Manual, Freedom::Edits, Freedom::Auto, Freedom::Alone, Freedom::Plus].into_iter().find(|f| f.word() == w)
     }
     /// what a chat's record or a phone's request says; a word nobody knows is Manual. (A Vabrik or a phone from before has
     /// only "auto": edits files without asking)
     pub fn of(r: &Value) -> Option<Freedom> {
         match r["free"].as_str() {
+            Some(_) if r["itself"] == json!(true) => Some(Freedom::Alone),
             Some("auto") if r["plus"] == json!(true) => Some(Freedom::Plus),
             Some(w) => Some(Freedom::from_word(w).unwrap_or_default()),
             None => r["auto"].as_bool().map(|on| if on { Freedom::Edits } else { Freedom::Manual }),
@@ -52,6 +59,10 @@ impl Freedom {
     pub fn put(self, r: &mut Value) {
         r["free"] = json!(self.min(Freedom::Auto).word());
         r["auto"] = json!(self >= Freedom::Edits);
+        match r.as_object_mut() {
+            Some(o) if self != Freedom::Alone => drop(o.remove("itself")),
+            _ => r["itself"] = json!(true),
+        }
         match r.as_object_mut() {
             Some(o) if self < Freedom::Plus => drop(o.remove("plus")),
             _ => r["plus"] = json!(true),
@@ -76,7 +87,10 @@ pub fn no_plus(cfg: &Config, dir: &Path, locked: bool) -> Option<&'static str> {
 pub fn holds(cfg: &Config, dir: &Path, locked: bool, f: Freedom) -> Freedom {
     match f {
         Freedom::Plus if no_plus(cfg, dir, locked).is_none() => f,
-        f => f.min(if no_auto(cfg, dir).is_some() { Freedom::Edits } else { Freedom::Auto }),
+        // (a choice that nobody made gives nothing where Auto is not there)
+        Freedom::Alone => if no_auto(cfg, dir).is_some() { Freedom::Manual } else { f },
+        f if no_auto(cfg, dir).is_some() => f.min(Freedom::Edits),
+        f => f.min(Freedom::Auto),
     }
 }
 /// a project the owner keeps on this PC
@@ -226,9 +240,7 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
     if free == Freedom::Manual || *kind == LiveKind::Research {
         return Err(None);
     }
-    let ctx = approval_ctx(projects, kind, None).or_else(|| {
-        (*kind == LiveKind::Plain && !cwd.is_empty()).then(|| ApprovalCtx { pid: String::new(), role: "chat".into(), model: Value::Null, label: String::new(), sub: None, folder: PathBuf::from(cwd), worktree: crate::place::copy_top(cfg, Path::new(cwd)), test_cmd: None })
-    });
+    let ctx = ctx_of(cfg, projects, kind, cwd);
     let Some(ctx) = ctx else { return Err(None) };
     let locked = locked(projects, &ctx.pid);
     let tool = str_of(p, "tool");
@@ -250,10 +262,12 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
             return Err(Some(w.into()));
         }
         let cmd = crate::rules::card_cmd(p).unwrap_or_default();
-        // (PowerShell takes a \ for a / on Linux too, and to everything that is read here it is a sign of bash)
-        let ps = |c: &str| c.to_ascii_lowercase().split(|x: char| !x.is_ascii_alphanumeric()).any(|w| matches!(w, "pwsh" | "powershell"));
-        if cfg!(unix) && cmd.contains('\\') && (tool == "powershell" || ps(&cmd)) {
-            return Err(Some("PowerShell can name another folder with its \\ here".into()));
+        if slashed(&cmd, tool) {
+            return Err(Some(SLASHED.into()));
+        }
+        if free == Freedom::Alone {
+            // (all of its reasons are read there: `whys`)
+            return Err(None);
         }
         return command_asks(&read(&cmd, &installed()), &ctx, str_of(p, "cwd"), tool == "powershell", locked).map_or(Ok("Auto"), |w| Err(Some(w)));
     }
@@ -280,6 +294,127 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
         },
         _ => Err(None),
     }
+}
+
+/// a command with every reason there is against it, for the mode that decides by itself (alone.rs)
+pub(crate) struct Whys {
+    pub why: Vec<String>,
+    pub cmd: String,
+    /// the chat's folder or the role's copy, and where in it the command runs
+    pub folder: PathBuf,
+    pub at: PathBuf,
+    /// a copy of its own: what is deleted there is still in the project
+    pub copy: bool,
+    pub locked: bool,
+}
+/// None: it is no command, or it runs where Auto is not there
+pub(crate) fn whys(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value) -> Option<Whys> {
+    let tool = str_of(p, "tool");
+    if !matches!(tool, "bash" | "powershell") || *kind == LiveKind::Research {
+        return None;
+    }
+    let ctx = ctx_of(cfg, projects, kind, cwd)?;
+    if no_auto(cfg, &ctx.folder).is_some() {
+        return None;
+    }
+    let locked = locked(projects, &ctx.pid);
+    let raw = crate::rules::card_cmd(p).unwrap_or_default();
+    let cmd = elsewheres(&read(&raw, &installed()));
+    let run = str_of(p, "cwd");
+    let mut why: Vec<String> = crate::rules::warned(p).into_iter().chain(crate::rules::elsewhere(&ctx, p)).chain(guarded_card(cfg, &ctx, p).map(|_| OUTSIDE.to_string())).collect();
+    if slashed(&raw, tool) {
+        why.push(SLASHED.into());
+    }
+    why.extend(reasons(&cmd, &ctx, run, tool == "powershell", locked, true));
+    let folder = ctx.own_dir().to_path_buf();
+    let at = if run.is_empty() || !within(Path::new(run), &folder) { folder.clone() } else { PathBuf::from(run) };
+    Some(Whys { why, cmd, folder, at, copy: ctx.worktree.is_some(), locked })
+}
+/// `scp site.zip anna@example.com:/www`: the place behind the colon is on the other computer, which is asked about, and none on this PC
+fn elsewheres(cmd: &str) -> String {
+    if !cmd.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ["scp", "rsync", "sftp"].iter().any(|p| w.eq_ignore_ascii_case(p))) {
+        return cmd.into();
+    }
+    let short = |w: &str| {
+        let (a, b) = w.split_once(':')?;
+        let (who, host) = a.trim_start_matches(['"', '\'']).split_once('@')?;
+        let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        // (nothing but a path behind it: no second command, no word of a variable)
+        (plain(who) && plain(host) && b.chars().all(|c| c.is_ascii_alphanumeric() || "-_./~\"'".contains(c))).then(|| format!("{}@{}", who, host))
+    };
+    cmd.split_inclusive(char::is_whitespace).map(|w| { let t = w.trim_end(); short(t).map_or(w.to_string(), |s| s + &w[t.len()..]) }).collect()
+}
+const OUTSIDE: &str = "it names a place outside its folder";
+const SLASHED: &str = "PowerShell can name another folder with its \\ here";
+/// (PowerShell takes a \ for a / on Linux too, and to everything that is read here it is a sign of bash)
+fn slashed(cmd: &str, tool: &str) -> bool {
+    let ps = |c: &str| c.to_ascii_lowercase().split(|x: char| !x.is_ascii_alphanumeric()).any(|w| matches!(w, "pwsh" | "powershell"));
+    cfg!(unix) && cmd.contains('\\') && (tool == "powershell" || ps(cmd))
+}
+/// how well the places are known that a command deletes
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Known {
+    /// these and what is in them
+    These,
+    /// some of what is in the folder: a pattern of `find`, a place that is not clear
+    Some,
+    /// what git takes: never a file that the folder's own .gitignore leaves out
+    Git,
+}
+/// the places that a command deletes; `all`: it may take more than its text names
+pub(crate) fn taken(cmd: &str, own: &Path, at: &Path, all: bool) -> (Vec<PathBuf>, Known) {
+    let (cmd, _) = carried(cmd);
+    let mut at = at.to_path_buf();
+    let (mut to, mut whole, mut git): (Vec<PathBuf>, bool, bool) = (vec![], false, false);
+    for c in &commands(&cmd, 0) {
+        let Some((p, rest)) = called(&c.low) else { continue };
+        let raw = &c.raw[c.raw.len() - rest.len()..];
+        whole |= c.low.iter().any(|w| matches!(prog(w), "xargs" | "parallel"));
+        match p {
+            "cd" | "chdir" | "set-location" | "sl" => {
+                let w: Vec<&str> = raw.iter().map(|w| w.trim_matches(['"', '\''])).filter(|w| !matches!(*w, "/d" | "/D" | "--") && !w.to_lowercase().starts_with("-path")).collect();
+                match w[..] {
+                    [w] if !w.is_empty() && !w.contains(['$', '%', '`', '*', '~']) && w != "-" => at = normalize(&at.join(w)),
+                    _ => whole = true,
+                }
+            }
+            "pushd" | "popd" | "push-location" | "pop-location" => whole = true,
+            "git" if all => {
+                git = true;
+                // (-x and -X take what .gitignore leaves out as well)
+                whole |= rest.iter().any(|w| w == "clean") && raw.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains(['x', 'X']));
+            }
+            "find" | "fd" | "fdfind" => whole |= all,
+            p if crate::rules::deletes(p) || matches!(p, "ri" | "rimraf") => {
+                for w in raw.iter().filter(|w| !w.starts_with('-') && !w.contains('>')).flat_map(|w| w.split(',')) {
+                    let w = w.trim_matches(['"', '\'']);
+                    let part = w.split(['*', '?', '[']).next().unwrap_or("");
+                    let f = normalize(&at.join(part));
+                    // (src/*.png: some of what is in src)
+                    if w.len() == part.len() {
+                        to.push(f);
+                    } else {
+                        whole = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if whole || to.iter().any(|f| !within(f, own)) || (all && !git && to.is_empty()) {
+        return (vec![own.to_path_buf()], Known::Some);
+    }
+    if git {
+        return (vec![own.to_path_buf()], Known::Git);
+    }
+    to.retain(|f| std::fs::symlink_metadata(f).is_ok());
+    (to, Known::These)
+}
+/// whose work it is: a role's, a project's chat's, or that of a chat without one
+fn ctx_of(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str) -> Option<ApprovalCtx> {
+    approval_ctx(projects, kind, None).or_else(|| {
+        (*kind == LiveKind::Plain && !cwd.is_empty()).then(|| ApprovalCtx { pid: String::new(), role: "chat".into(), model: Value::Null, label: String::new(), sub: None, folder: PathBuf::from(cwd), worktree: crate::place::copy_top(cfg, Path::new(cwd)), test_cmd: None })
+    })
 }
 
 // ---------------------------------------------------------------- a command, read as text
@@ -951,10 +1086,27 @@ fn dotnet_asks(low: &str, locked: bool) -> Option<String> {
 
 /// why Auto asks about this command (None: it goes ahead). `locked`: a project that stays on this PC
 pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: bool) -> Option<String> {
+    reasons(cmd, ctx, cwd, ps, locked, false).into_iter().next()
+}
+/// every reason there is against this command, or the first alone. A card names one, and the owner judges the whole command; where Vabrik
+/// decides by itself (alone.rs) it has to know all of them: behind "it publishes something" may stand "and deletes another folder"
+fn reasons(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: bool, all_of_them: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    macro_rules! why {
+        ($w:expr) => {{
+            let w: String = $w;
+            if !out.contains(&w) {
+                out.push(w);
+            }
+            if !all_of_them {
+                return out;
+            }
+        }};
+    }
     const OUT: &str = "it names a place outside its folder";
     const HIDES: &str = "it hides what it does";
     if cmd.trim().is_empty() {
-        return Some("an empty command".into());
+        return vec!["an empty command".into()];
     }
     let (cmd, code) = carried(cmd);
     // (letters that a shell takes away again and a reader does not see: r^m, r`m)
@@ -963,26 +1115,26 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     let coded = code.to_lowercase();
     for (why, l) in SAYS {
         if l.iter().any(|t| (low.contains(t) || coded.contains(t)) && !(*t == "http.server" && !low.contains("0.0.0.0") && ["--bind 127.0.0.1", "-b 127.0.0.1", "--bind localhost"].iter().any(|w| low.contains(w)))) {
-            return Some((*why).into());
+            why!((*why).into());
         }
     }
     // (PowerShell calls what comes out of the brackets: & ("a" + "b"). `x && (y)` is something else)
     let bytes = low.as_bytes();
     if (0..bytes.len()).any(|i| bytes[i] == b'&' && (i == 0 || !matches!(bytes[i - 1], b'&' | b'>')) && low[i + 1..].trim_start_matches(' ').starts_with('(')) {
-        return Some(HIDES.into());
+        why!(HIDES.into());
     }
     if let Some(w) = dotnet_asks(&format!("{}\n{}", low, coded), locked) {
-        return Some(w);
+        why!(w);
     }
     // (a sign inside a word that a shell takes away: r^m, r`m)
     if cmd.as_bytes().windows(3).any(|w| matches!(w[1], b'^' | b'`') && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric()) {
-        return Some(HIDES.into());
+        why!(HIDES.into());
     }
     if numbered(&cmd) {
-        return Some(HIDES.into());
+        why!(HIDES.into());
     }
     if veiled(&cmd, ps) {
-        return Some("it runs something that only a variable names".into());
+        why!("it runs something that only a variable names".into());
     }
     let own = ctx.own_dir();
     let at = if cwd.is_empty() || !within(Path::new(cwd), own) { own.to_path_buf() } else { PathBuf::from(cwd) };
@@ -993,14 +1145,14 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     let fetched = all.iter().any(fetches);
     let shell = |c: &One| c.low.iter().any(|w| SHELLS.contains(&prog(w)));
     if fetched && all.iter().any(shell) && all.iter().any(|c| c.by == '(' && fetches(c)) {
-        return Some("it runs what it fetched straight away".into());
+        why!("it runs what it fetched straight away".into());
     }
     for c in &all {
         // (what comes through a pipe is run where a shell or a language gets nothing else)
         let first = c.low.first().map(|w| prog(w)).unwrap_or("");
         let nothing = c.low.iter().skip(1).all(|w| w.starts_with('-') && !matches!(w.as_str(), "-c" | "-e" | "-m" | "-command" | "-file") || w.contains('>'));
         if fetched && c.by == '|' && nothing && (SHELLS.contains(&first) || CODERS.contains(&first)) {
-            return Some("it runs what it fetched straight away".into());
+            why!("it runs what it fetched straight away".into());
         }
         let Some((p, rest)) = called(&c.low) else { continue };
         let raw = &c.raw[c.raw.len() - rest.len()..];
@@ -1009,17 +1161,20 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
         if c.low.iter().any(|w| matches!(prog(w), "xargs" | "parallel")) {
             for i in 0..rest.len() {
                 if let Says::Ask(w) = crate::freecmd::says(prog(&rest[i]), &rest[i + 1..], &raw[i + 1..], &here) {
-                    return Some(w);
+                    why!(w);
                 }
             }
         }
         // (a shell puts r"m" and r\m together)
         let whole = c.low.iter().find(|w| prog(w) == p).map(|w| w.replace('\\', "")).unwrap_or_default();
         if whole != p && !whole.contains([':', '/']) && crate::freecmd::says(&whole, rest, raw, &here) != Says::Pass {
-            return Some(HIDES.into());
+            why!(HIDES.into());
         }
         let known = match crate::freecmd::says(p, rest, raw, &here) {
-            Says::Ask(w) => return Some(w),
+            Says::Ask(w) => {
+                why!(w);
+                true
+            }
             Says::Go => true,
             Says::Pass => false,
         };
@@ -1028,7 +1183,7 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
             let to: Vec<&String> = rest.iter().filter(|w| !option(w)).collect();
             // (alone it goes to the owner's own folder)
             if to.is_empty() && !p.starts_with("pop") {
-                return Some(OUT.into());
+                why!(OUT.into());
             }
             let raw_to = raw.iter().find(|w| !option(w));
             now = now.take().zip(raw_to.filter(|w| to.len() == 1 && !w.contains(['$', '%', '*', '`']))).map(|(n, w)| match place(w, &n) {
@@ -1042,10 +1197,10 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
                 continue;
             }
             if locked {
-                return Some("it goes to the internet, and this project stays on this PC".into());
+                why!("it goes to the internet, and this project stays on this PC".into());
             }
             if !matches!(p, "echo" | "printf" | "write-output" | "write-host" | "grep" | "rg" | "sed" | "findstr" | "select-string") && (!web || !crate::freecmd::public(w)) {
-                return Some("it works with another computer".into());
+                why!("it works with another computer".into());
             }
         }
         if known {
@@ -1053,7 +1208,7 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
         }
         for (why, l) in CALLED {
             if l.contains(&p) && !(p == "kill" && own_child(rest, &low)) {
-                return Some(format!("{} ({})", why, p));
+                why!(format!("{} ({})", why, p));
             }
         }
         // (PowerShell only shows or compares what is in a variable, `if ($LASTEXITCODE -ne 0)`, unless & or a dot stands before it)
@@ -1064,25 +1219,25 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
         // calls that of each thing: `ls | % delete`)
         let each = ps && matches!(p, "%" | "foreach-object");
         if each && rest.iter().any(|w| !w.starts_with('-') || w.starts_with("-m")) {
-            return Some(HIDES.into());
+            why!(HIDES.into());
         }
         if (p.starts_with('$') && !shown) || (p.starts_with('%') && !each) || dotted {
-            return Some("it runs something that only a variable names".into());
+            why!("it runs something that only a variable names".into());
         }
         if CODERS.contains(&p) {
             if let Some(w) = code_asks(&format!("{}\n{}", low, coded), locked) {
-                return Some(w);
+                why!(w);
             }
         }
         if matches!(p, "gradle" | "gradlew") && rest.iter().any(|w| ["publish", "upload", "install", "uninstall"].iter().any(|v| w.trim_start_matches(':').rsplit(':').next().unwrap_or(w).starts_with(v))) {
-            return Some(format!("it publishes something or works with a phone ({})", p));
+            why!(format!("it publishes something or works with a phone ({})", p));
         }
         if VERBS.iter().any(|v| p.starts_with(v)) && !HARMLESS.contains(&p) {
-            return Some(format!("it changes something on this PC ({})", p));
+            why!(format!("it changes something on this PC ({})", p));
         }
     }
     if (low.contains(['$', '%']) && var_outside(&low, own)) || (coded.contains(['$', '%']) && var_outside(&coded, own)) {
-        return Some(OUT.into());
+        why!(OUT.into());
     }
     let moves = all.iter().filter_map(|c| called(&c.low)).any(|(p, _)| matches!(p, "cd" | "chdir" | "pushd" | "popd" | "set-location" | "sl"));
     let both = format!("{}\n{}", plain, code);
@@ -1094,24 +1249,27 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     for w in ws.iter().filter(|w| !w.contains("://") || w.starts_with("file:")) {
         let up = w.split(['/', '\\']).any(|s| s == "..");
         if w.starts_with("file:") || (w.starts_with('/') && !w.starts_with("/dev/") && (makes.contains(w) || (cfg!(unix) && lands(&low, &w.to_lowercase())))) {
-            return Some(OUT.into());
+            why!(OUT.into());
         }
         match place(w, &at) {
-            Err(()) => return Some(OUT.into()),
+            Err(()) => why!(OUT.into()),
             // (".." means something else once the command has gone to another folder, and behind a word that may be any place)
-            Ok(Some(p)) if (up && (moves || w.contains(['$', '%']))) || !within(&p, own) => return Some(OUT.into()),
+            Ok(Some(p)) if (up && (moves || w.contains(['$', '%']))) || !within(&p, own) => why!(OUT.into()),
             _ => {}
         }
         let w = &w.to_lowercase();
         if w.split(['/', '\\']).any(|s| [".git", ".agents", ".claude", ".codex", ".gemini", ".devin"].contains(&s)) {
             // (what lies there starts programs: git's hooks, and those of the makers' own programs)
-            return Some("it names a folder of settings that can start programs".into());
+            why!("it names a folder of settings that can start programs".into());
         }
         if let Some(k) = crate::egress::secret_name(w) {
-            return Some(format!("it names a {}", k));
+            why!(format!("it names a {}", k));
         }
     }
-    abs_paths(&both).iter().any(|a| !within(Path::new(a.trim_end_matches(['\\', '/'])), own)).then(|| OUT.into())
+    if abs_paths(&both).iter().any(|a| !within(Path::new(a.trim_end_matches(['\\', '/'])), own)) {
+        why!(OUT.into());
+    }
+    out
 }
 
 // ---------------------------------------------------------------- each chat's own, and everywhere
@@ -1125,8 +1283,29 @@ impl Shared {
             _ => Freedom::Manual,
         }
     }
+    /// a choice into a chat's record. "Works by itself" is never written there: it holds of itself while its owner does not write code, in
+    /// place of what the chat has. Chosen after Auto+ it takes that away
+    pub(crate) fn freedom_keep(&self, f: Freedom, r: &mut Value) {
+        if f != Freedom::Alone {
+            return f.put(r);
+        }
+        if let Some(o) = r.as_object_mut() {
+            for k in ["free", "auto", "plus", "itself"] {
+                o.remove(k);
+            }
+        }
+        if self.freedom_all() == Freedom::Plus {
+            Freedom::Auto.put(r);
+        }
+    }
     /// what a chat is set to: its own, else that of the chat that sent it out, else the one for every chat
     pub fn freedom_of(&self, c: &Core, kind: Option<&LiveKind>, id: &str) -> Freedom {
+        let got = self.freedom_set(c, kind, id);
+        // (whoever does not write code has one mode in place of the first three)
+        let itself = got < Freedom::Plus && *kind.unwrap_or(&LiveKind::Plain) != LiveKind::Research && self.nocode_in(&c.index, kind.unwrap_or(&LiveKind::Plain), Some(id));
+        if itself { Freedom::Alone } else { got }
+    }
+    fn freedom_set(&self, c: &Core, kind: Option<&LiveKind>, id: &str) -> Freedom {
         fn from(k: &LiveKind) -> Option<String> {
             match k {
                 LiveKind::Sub { parent, .. } | LiveKind::Disp { parent, .. } => Some(parent.clone()),
@@ -1190,7 +1369,7 @@ impl Shared {
             }
             self.save_index(&c);
         }
-        let v = self.set_settings(Some(match f { Freedom::Manual => "ask", Freedom::Edits => "auto-edits", Freedom::Auto => "auto", Freedom::Plus => "auto+" }), None);
+        let v = self.set_settings(Some(match f { Freedom::Manual | Freedom::Alone => "ask", Freedom::Edits => "auto-edits", Freedom::Auto => "auto", Freedom::Plus => "auto+" }), None);
         self.push_sessions();
         self.freedom_sweep();
         v
@@ -1204,7 +1383,14 @@ impl Shared {
                 let id = l.id.clone().unwrap_or_default();
                 let f = self.freedom_of(&c, Some(&l.kind), &id);
                 for (req, p) in l.pending.iter().filter(|(r, p)| !crate::egress::waits_here(r) && p["held"] != json!(true)) {
-                    if let Ok(by) = goes(&self.cfg, &c.projects, &l.kind, &l.cwd, p, f) {
+                    let by = match f {
+                        Freedom::Alone => match crate::alone::judge(&self.cfg, &c.projects, &l.kind, &l.cwd, p) {
+                            crate::alone::Step::Go(by) => Some(by),
+                            _ => None,
+                        },
+                        f => goes(&self.cfg, &c.projects, &l.kind, &l.cwd, p, f).ok(),
+                    };
+                    if let Some(by) = by {
                         v.push((id.clone(), req.clone(), by));
                     }
                 }

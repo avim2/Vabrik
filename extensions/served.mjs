@@ -6,7 +6,7 @@ import { kill } from "./procs.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, DENIED, gitAsk } from "./shared.mjs";
+import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import * as ft from "./filetools.mjs";
 
 export { kill };
@@ -102,7 +102,7 @@ async function fileTool(name, a, id) {
   if (j.deny) return content(j.deny, true);
   if (j.ask) {
     const choice = await ask("select", "H1APPROVE:" + JSON.stringify({ id, tool: name, input: { ...a }, cwd: CWD, warn: j.warn }), { options: ["Allow", "Deny"] });
-    if (choice !== "Allow") return content(DENIED, true);
+    if (choice !== "Allow") return content(denied(choice), true);
     // the owner allowed this path: it must still lead to the same file (a folder may have been swapped for a link meanwhile)
     if (name !== "bash" && real(j.abs).toLowerCase() !== j.abs.toLowerCase()) return content("Blocked by Vabrik: that path now leads somewhere else.", true);
   }

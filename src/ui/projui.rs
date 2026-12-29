@@ -1415,6 +1415,7 @@ impl App {
     fn team_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
         let cat = self.pj.catalogue.clone();
+        let away = p["away"].is_string();
 
         self.helm_section(ui, p, &cat);
         // roster
@@ -1486,12 +1487,51 @@ impl App {
                         r["maxCopies"] = json!(n);
                         changed = true;
                     }
+                    // (only where the project may use the cloud, and for a role that can work there)
+                    if away && crate::cloudwork::can(r) {
+                        let mut n = crate::cloudwork::places(r) as u32;
+                        let d = ui.add(egui::DragValue::new(&mut n).range(0..=crate::cloudwork::MOST as u32).suffix(" in the cloud"));
+                        probe(&format!("role:{}:cloud", i), &d);
+                        if d.on_hover_text("How many more of this role may work on Anthropic's computers at the same time. The architect decides which task goes there. 0: none").changed() {
+                            r["inCloud"] = json!(n);
+                            changed = true;
+                        }
+                    }
                     let keeps = crate::keeps::remembers(r);
                     let b = toggle(ui, keeps, "remembers").on_hover_text("On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.");
                     probe(&format!("role:{}:remembers", i), &b);
                     if b.clicked() {
                         r["remembers"] = json!(!keeps);
                         changed = true;
+                    }
+                    // (whom its workers may hand pieces of a task to: subagents.rs)
+                    let fits = |m: &Value| crate::subagents::fits(&r["model"], m).is_ok();
+                    let mut l: Vec<Value> = cat.iter().filter(|m| m["enabled"] == json!(true) && fits(m)).cloned().collect();
+                    let has = crate::subagents::of_role(r).map(mkey);
+                    if has.is_some() || !l.is_empty() {
+                        let b = toggle(ui, has.is_some(), "subagents").on_hover_text("On: each of them can hand pieces of its task to up to 4 subagents at the same time, which uses more of your plan. Off: each does all of its task itself.");
+                        probe(&format!("role:{}:helpers", i), &b);
+                        if b.clicked() {
+                            // (its own model first, else the first one that can)
+                            let own = mkey(&r["model"]);
+                            let to = l.iter().find(|m| mkey(m) == own).or(l.first()).filter(|_| has.is_none());
+                            r["helpers"] = to.map_or(Value::Null, |m| json!({"provider": m["provider"], "id": m["id"]}));
+                            changed = true;
+                        }
+                    }
+                    if let Some(was) = has {
+                        // (one that cannot work here any more still shows)
+                        if !l.iter().any(|m| mkey(m) == was) {
+                            l.extend(cat.iter().find(|m| mkey(m) == was).cloned());
+                        }
+                        let mut k = was.clone();
+                        model_combo(ui, &format!("role{}-help", i), &mut k, &l, false);
+                        if k != was {
+                            if let Some((p, id)) = k.split_once('/') {
+                                r["helpers"] = json!({"provider": p, "id": id});
+                                changed = true;
+                            }
+                        }
                     }
                     if icon_button(ui, true, ic::DELETE, false, "Remove this role").clicked() {
                         remove = Some(i);
@@ -2158,7 +2198,7 @@ impl App {
         };
         let pname = self.proj(&pid).map(|p| str_of(p, "name").to_string()).unwrap_or_default();
         // (the work of a run in the cloud: cloud.rs)
-        let cloud = s["cloudRun"].is_string();
+        let cloud = s["cloudRun"].is_string() || s["inCloud"] == json!(true);
         // (no project tells of a chat's own: it is read again when its row says something new)
         if pid == crate::chats::PLAIN && !matches!(self.pj.subs.get(sub), Some(None)) {
             // (one with a card is at work for the record)
@@ -2371,8 +2411,19 @@ impl App {
         ui.add_space(TIGHT);
         heading(ui, if cloud { "Task" } else { "Brief" });
         code_block(ui, str_of(&s, "task"), 140.0, &[]);
-        // (its chat stands with the run)
+        // (its chat comes from there every minute or so, and can only be read here)
         if cloud {
+            let run = self.proj(&pid).and_then(|p| p["cloud"]["runs"].as_array()?.iter().find(|r| r["id"] == s["cloudRun"]).cloned());
+            ui.add_space(GAP);
+            match run {
+                Some(r) if r["chat"].as_array().is_some_and(|c| !c.is_empty()) => {
+                    heading(ui, "Chat");
+                    super::cloudui::chat_lines(ui, &r);
+                }
+                Some(_) => _ = muted(ui, "Its first answer shows here in a minute or two.", 12.5),
+                None if matches!(str_of(&s, "status"), "queued" | "working") => _ = muted(ui, "Not sent yet.", 12.5),
+                None => {}
+            }
             ui.add_space(WIDE);
             return;
         }

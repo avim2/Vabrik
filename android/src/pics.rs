@@ -22,6 +22,8 @@ pub struct Pics {
 }
 pub const SMALL: u32 = 320;
 pub const LARGE: u32 = 1600;
+/// one that is looked at closely
+pub const SHARP: u32 = 3200;
 /// asked for at the same time
 const AT_ONCE: usize = 3;
 
@@ -38,7 +40,7 @@ impl Pics {
         matches!(self.all.get(&format!("{}|{}|{}", of, file, size)), Some((Pic::Here(_), _)))
     }
     fn tidy(&mut self) {
-        for (size, most) in [(SMALL, 80), (LARGE, 8)] {
+        for (size, most) in [(SMALL, 80), (LARGE, 8), (SHARP, 2)] {
             let end = format!("|{}", size);
             let mut l: Vec<(String, f64)> = self.all.iter().filter(|(k, (p, _))| k.ends_with(&end) && matches!(p, Pic::Here(_))).map(|(k, (_, t))| (k.clone(), *t)).collect();
             if l.len() > most {

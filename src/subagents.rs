@@ -6,6 +6,10 @@
 // The rules are those of the chat itself, looked at when one is chosen and again at every call: a company's model only where it
 // may answer (may_answer), nothing of what stays on this PC (may_hear), the same cards and the same freedom, the same check for
 // passwords and keys, the same limit of a paid service. One that declines a task ends it: it is not handed to another model.
+//
+// A role of a team can have them too: chosen for the role on
+// the Team page. Then each of its workers has the tool. Its subagents work in the worker's own copy, may do no more than the worker, end with it,
+// and what they change is part of the worker's work: one diff, one review, one Apply.
 use crate::chats::{PLAIN, short};
 use crate::core::{LiveKind, Shared};
 use crate::projects::{SubSpec, is_cloud_provider, mref_of, one_line, same_task};
@@ -42,9 +46,22 @@ pub const TOOL: Tool = Tool {
 pub fn rules(perm: &str) -> String {
     let may = if perm == "read" { "You only read: change nothing." } else { "You may change files in this folder where the brief asks for it; the owner is asked before each change." };
     format!(
-        "You are a subagent of a chat in Vabrik. Another model handed you one piece of its work. You see only the brief below, not the chat. Work only on that brief, in this folder. {} Nobody can answer a question of yours: decide what the brief leaves open and say so. When you are done, reply with a short plain-text report of what you found or changed, with the files and lines it stands on. If you will not or cannot do the task, reply with one line that starts with DECLINED: and the reason.",
+        "You are a subagent of a chat in Vabrik. Another model handed you one piece of its work. You see only the brief below, not the chat. Work only on that brief, in this folder. {} Nobody can answer a question of yours: decide what the brief leaves open and say so. When you are done, reply with a short plain-text report of what you found or changed, with the files and lines it stands on. If something you need is missing (a file, a right), reply with one line that starts with BLOCKED: and what is missing. If you will not do the task, reply with one line that starts with DECLINED: and the reason.",
         may
     )
+}
+/// the model a role's workers may hand pieces to: {provider, id}. None: they do all of it themselves
+pub fn of_role(role: &Value) -> Option<&Value> {
+    Some(&role["helpers"]).filter(|h| h["id"].as_str().is_some_and(|m| !m.is_empty()))
+}
+/// can workers on this model have subagents on that one? Two models of this PC would each wait for the graphics card that the other holds
+pub fn fits(lead: &Value, helper: &Value) -> Result<(), String> {
+    match (str_of(lead, "provider"), str_of(helper, "provider")) {
+        ("node", _) => Err("A role on another PC works without subagents.".into()),
+        (_, "node") => Err("A model on another PC cannot be a subagent. Choose a model on this PC or a company's.".into()),
+        ("local", "local") => Err("This role's own model needs the graphics card while its subagents work. Choose a company's model for them.".into()),
+        _ => Ok(()),
+    }
 }
 /// what a chat has chosen: { model: {provider, id}, thinking }
 pub fn chosen(chat: &Value) -> Option<&Value> {
@@ -69,7 +86,89 @@ fn briefs(p: &Value) -> Result<Vec<String>, String> {
 impl Shared {
     /// does this chat's model have the tool now?
     pub(crate) fn has_subagents(&self, kind: &LiveKind, sid: &str) -> bool {
-        matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && chosen(&self.lock().index["chats"][sid]).is_some()
+        match kind {
+            LiveKind::Plain | LiveKind::Orch { .. } => chosen(&self.lock().index["chats"][sid]).is_some(),
+            LiveKind::Sub { pid, sub, .. } => self.helpers_of(pid, sub).is_some(),
+            _ => false,
+        }
+    }
+    /// a worker of a team whose role has subagents: (its record, its role). A subagent has none itself, and a checker of hidden tests has none
+    fn helpers_of(&self, pid: &str, sub: &str) -> Option<(Value, Value)> {
+        let c = self.lock();
+        let rec = c.projects.recs.get(pid)?;
+        let s = rec["subs"].as_array()?.iter().find(|s| s["id"] == json!(sub))?;
+        if matches!(str_of(s, "kind"), NAME | "holdout") {
+            return None;
+        }
+        let role = rec["roster"].as_array()?.iter().find(|r| r["name"] == s["role"])?;
+        (of_role(role).is_some() && fits(&s["model"], &role["helpers"]).is_ok()).then(|| (s.clone(), role.clone()))
+    }
+    /// may this model work for the workers of a role? Asked when the role is saved, and at every call
+    pub(crate) fn helper_card(&self, rec: &Value, lead: &Value, m: &Value) -> Result<Value, String> {
+        fits(lead, m)?;
+        let card = self.check_model(&rec["boundary"], Path::new(str_of(rec, "folder")), m, "a subagent")?;
+        if crate::pictures::draws(&card) {
+            return Err(format!("{} makes pictures. It cannot be a subagent.", str_of(&card, "label")));
+        }
+        Ok(card)
+    }
+    /// a worker's turn is over, whatever ended it: its subagents end with it
+    pub(crate) fn helpers_end(&self, sub: &str) {
+        let lids: Vec<u64> = {
+            let mut c = self.lock();
+            let ids: Vec<String> = c.projects.recs.values().flat_map(|r| r["subs"].as_array().into_iter().flatten())
+                .filter(|s| s["via"] == json!(sub) && s["kind"] == json!(NAME) && matches!(str_of(s, "status"), "queued" | "working" | "waiting"))
+                .map(|s| str_of(s, "id").to_string()).collect();
+            let l = ids.iter().filter_map(|i| c.projects.sub_lids.get(i).copied()).collect();
+            c.projects.cancel.extend(ids);
+            l
+        };
+        lids.into_iter().for_each(|l| self.abort_live(l));
+    }
+    /// one call of the tool by a worker of a team
+    pub(crate) fn helpers_run(self: &Arc<Self>, pid: &str, parent: &str, sub: &str, cwd: &Path, p: &Value) -> Value {
+        let err = |t: String| json!({"text": t, "isError": true, "taskIds": []});
+        let tasks = match briefs(p) { Ok(t) => t, Err(e) => return err(e) };
+        let stops = self.stops_of(parent);
+        let Some((s, role)) = self.helpers_of(pid, sub) else { return err("The owner has switched subagents off for your role. Do it yourself.".into()) };
+        let Some(rec) = self.lock().projects.recs.get(pid).cloned() else { return err("The project is gone.".into()) };
+        let m = &role["helpers"];
+        if self.provider_off(pid, str_of(m, "provider")) {
+            return err("Your subagents' maker is switched off for this project. Do it yourself.".into());
+        }
+        let card = match self.helper_card(&rec, &s["model"], m) { Ok(c) => c, Err(e) => return err(format!("Your subagents cannot work here: {} Do it yourself.", e)) };
+        let (may, change) = (str_of(&s, "permission").to_string(), p["may_change"] == json!(true));
+        if change && !matches!(may.as_str(), "write" | "run") {
+            return err("Your role only reads, so your subagents only read too. Call again without may_change.".into());
+        }
+        let refused = rec["refused"].clone();
+        if let Some(x) = tasks.iter().find_map(|t| self.declined(pid, Path::new(str_of(&rec, "folder")), &refused, &|x: &Value| same_task(str_of(x, "task"), t))) {
+            return x;
+        }
+        let away = is_cloud_provider(str_of(&card, "provider"));
+        let own = json!({"name": ROLE, "model": crate::projects::mref_for(&card), "thinking": crate::cards::fit_level(Some(&card), str_of(&role, "thinking")), "permission": if change { may.as_str() } else { "read" },
+            "maxCopies": if away { AT_ONCE.0 } else { AT_ONCE.1 }, "job": format!("one piece of what the {} works on", str_of(&role, "name"))});
+        let spec = |t: &String| SubSpec { pid: pid.into(), parent: parent.into(), role: own.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: Some(sub.into()), step: None,
+            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: Some(cwd.to_path_buf()), fresh: true, stops, passed: vec![], cloud: None };
+        let outs = self.side_by_side(tasks.iter().map(spec).collect());
+        // (what a model wrote whose work the owner always looks at is in the worker's work now)
+        if outs.iter().any(|o| o["verify"] == json!(true) && o["changed"].as_array().is_some_and(|c| !c.is_empty())) {
+            self.sub_update(pid, sub, |s| s["verify"] = json!(true));
+        }
+        told(short(str_of(&card, "label")), &outs)
+    }
+    /// all of them at the same time, each when it gets a place; their records when the last one is through
+    fn side_by_side(self: &Arc<Self>, l: Vec<SubSpec>) -> Vec<Value> {
+        let work: Vec<_> = l.into_iter().map(|spec| {
+            let me = self.clone();
+            std::thread::spawn(move || me.run_sub(spec))
+        }).collect();
+        work.into_iter().map(|h| h.join().unwrap_or(json!({"status": "failed", "error": "it ended by itself"}))).collect()
+    }
+    /// a task that a model declined is tried with another one only by the owner's own list (the same rule as for a team's roles: passon.rs)
+    fn declined(&self, pid: &str, dir: &Path, refused: &Value, same: &dyn Fn(&Value) -> bool) -> Option<Value> {
+        let x = refused.as_array().into_iter().flatten().find(|x| same(x) && !x["passed"].is_object()).filter(|_| !self.pass_open(pid, dir, refused, same))?;
+        Some(json!({"text": format!("STOP. This task was declined by {}. Vabrik does not hand a declined task to another model. Tell the owner, who has seen the refusal, and stop.", str_of(x, "modelLabel")), "isError": true, "stop": true, "taskIds": [x["taskId"]]}))
     }
     /// the owner's choice for a chat; None: no subagents
     pub fn subagents_set(self: &Arc<Self>, id: &str, model: Option<&Value>, thinking: Option<&str>) -> Result<Value, String> {
@@ -119,15 +218,11 @@ impl Shared {
                 PLAIN.to_string()
             }
         };
-        // a task that a model declined is tried with another one only by the owner's own list (the same rule as for a team's roles: passon.rs)
         let refused = self.lock().projects.recs.get(&pid).map(|r| r["refused"].clone()).unwrap_or_default();
-        for t in &tasks {
-            let same = |x: &Value| same_task(str_of(x, "task"), t) && (pid != PLAIN || str_of(x, "parent") == sid);
-            let hit = refused.as_array().into_iter().flatten().find(|x| same(x) && !x["passed"].is_object()).filter(|_| !self.pass_open(&pid, Path::new(str_of(&row, "cwd")), &refused, same));
-            // (in a chat without a project: what this chat asked; the others that share the record are not its business)
-            if let Some(x) = hit {
-                return json!({"text": format!("STOP. This task was declined by {}. Vabrik does not hand a declined task to another model. Tell the owner, who has seen the refusal, and stop.", str_of(x, "modelLabel")), "isError": true, "stop": true, "taskIds": [x["taskId"]]});
-            }
+        // (in a chat without a project: what this chat asked; the others that share the record are not its business)
+        let mine = |x: &Value| pid != PLAIN || str_of(x, "parent") == sid;
+        if let Some(x) = tasks.iter().find_map(|t| self.declined(&pid, Path::new(str_of(&row, "cwd")), &refused, &|x: &Value| same_task(str_of(x, "task"), t) && mine(x))) {
+            return x;
         }
         let away = is_cloud_provider(str_of(&card, "provider"));
         let change = p["may_change"] == json!(true);
@@ -135,16 +230,9 @@ impl Shared {
             "job": "one piece of what the chat works on"});
         // (in a project it works like a role: with a copy of its own, and the owner applies what it changed)
         let folder = (pid == PLAIN).then(|| PathBuf::from(str_of(&row, "cwd")));
-        let work: Vec<_> = tasks
-            .iter()
-            .map(|t| {
-                let spec = SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
-                    board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: folder.clone(), fresh: true, stops, passed: vec![] };
-                let me = self.clone();
-                std::thread::spawn(move || me.run_sub(spec))
-            })
-            .collect();
-        let outs: Vec<Value> = work.into_iter().map(|h| h.join().unwrap_or(json!({"status": "failed", "error": "it ended by itself"}))).collect();
+        let spec = |t: &String| SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
+            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: folder.clone(), fresh: true, stops, passed: vec![], cloud: None };
+        let outs = self.side_by_side(tasks.iter().map(spec).collect());
         told(short(str_of(&card, "label")), &outs)
     }
 }

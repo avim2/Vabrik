@@ -23,6 +23,8 @@ enum End<'a> {
 enum Press {
     Do(String, Value),
     Open(String),
+    /// the chat of a role's work
+    Chat(String),
     Pick(String),
     Words(String),
     Plan(String),
@@ -238,7 +240,7 @@ impl PhoneApp {
                     if x["drop"].is_string() && (r.long_touched() || r.secondary_clicked()) {
                         *out = Some(Press::Drop(s(x, "drop").into(), t.into()));
                     } else if r.clicked() {
-                        *out = Some(if x["plan"].is_string() { Press::Plan(s(x, "plan").into()) } else { Press::Open(s(x, "page").into()) });
+                        *out = Some(if x["plan"].is_string() { Press::Plan(s(x, "plan").into()) } else if x["sid"].is_string() { Press::Chat(s(x, "sid").into()) } else { Press::Open(s(x, "page").into()) });
                     }
                 }
                 "line" => {
@@ -329,6 +331,7 @@ impl PhoneApp {
                 self.open_sheet(Sheet::Ask(format!("Delete \"{}\"? It cannot be brought back.", t), "set_do".into(), a, format!("setdo@{}", at), "Delete".into()));
             }
             Some(Press::Open(p)) => self.go(Screen::Set(p, pid.into())),
+            Some(Press::Chat(sid)) => self.open_worker(pid, &json!({"sid": sid})),
             Some(Press::Pick(k)) => self.open_sheet(Sheet::Pick(page.into(), pid.into(), k)),
             Some(Press::Words(k)) => {
                 self.field = self.set_item(&at, &k).map(|i| s(&i, "value").to_string()).unwrap_or_default();

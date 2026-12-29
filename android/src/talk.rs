@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 /// how much a chat may do without asking, as this app calls it. (The PC says it in two words: a phone from before reads Auto+ as Auto)
 pub fn free_word(v: &Value) -> String {
-    if v["plus"] == json!(true) { "auto+".into() } else { v["free"].as_str().unwrap_or("").to_string() }
+    if v["plus"] == json!(true) { "auto+".into() } else if v["itself"] == json!(true) { "itself".into() } else { v["free"].as_str().unwrap_or("").to_string() }
 }
 
 /// a file of a message
@@ -64,6 +64,15 @@ pub struct Waiting {
     pub why: String,
     pub failed: bool,
 }
+/// this is the work of a role of a team, or of a chat's own subagent: it is there to be read
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Worker {
+    pub id: String,
+    /// "working", "queued", "done", "failed" ...
+    pub status: String,
+    /// the chat that gave it the work
+    pub parent: String,
+}
 #[derive(Default)]
 pub struct Talk {
     pub sid: String,
@@ -79,8 +88,11 @@ pub struct Talk {
     pub free: String,
     pub no_auto: Option<String>,
     pub no_plus: Option<String>,
+    /// its owner does not write code: one mode, "Works by itself", takes the place of Manual, Edits and Auto (the PC's alone.rs)
+    pub nocode: bool,
     pub project: Option<String>,
     pub project_name: String,
+    pub worker: Option<Worker>,
     /// what its context holds and can hold, in tokens; None: the PC does not say (one from before 0.1.2)
     pub ctx: Option<(u64, u64)>,
     pub waiting: Option<Waiting>,
@@ -151,7 +163,8 @@ impl Talk {
             waiting: waiting(&v["waiting"]),
             queue: queued(&v["queue"]),
             queue_stops: g(&v["queue"], "how") == "stop",
-            wants: v["streaming"] != json!(true),
+            wants: v["streaming"] != json!(true) && !v["worker"].is_object(),
+            worker: v["worker"].is_object().then(|| Worker { id: g(&v["worker"], "id").into(), status: g(&v["worker"], "status").into(), parent: g(&v["worker"], "parent").into() }),
             ..Default::default()
         };
         t.set(v);
@@ -229,6 +242,7 @@ impl Talk {
             self.free = free_word(v);
             self.no_auto = v["noAuto"].as_str().map(String::from);
             self.no_plus = v["noPlus"].as_str().map(String::from);
+            self.nocode = v["nocode"] == json!(true);
         } else if let Some(x) = v["auto"].as_bool() {
             // (a Vabrik from before)
             self.free = if x { "edits" } else { "manual" }.into();

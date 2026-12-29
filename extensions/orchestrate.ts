@@ -111,6 +111,7 @@ export default function (pi: any) {
     board_id: Type.Optional(Type.String({ description: "the board task this work is for (t-...); without it Vabrik adds a task" })),
   });
   const fresh = () => ({ fresh: Type.Optional(Type.Boolean({ description: "true: the role does this one without its earlier tasks in mind (a role that remembers has them)" })) });
+  const cloud = () => ({ cloud: Type.Optional(Type.Boolean({ description: "true: done in the cloud, on the maker's computers; only for a role with places there, and for work that needs nothing of this PC" })) });
   const done = () => (disp ? {} : { done: Type.Optional(Type.String({ description: "this task's definition of done (goes into the brief and onto the board)" })) });
   const reg = (t: any) => {
     if (!want.has(t.name)) return;
@@ -131,6 +132,7 @@ export default function (pi: any) {
       ...step(),
       ...done(),
       ...fresh(),
+      ...cloud(),
     }),
   });
 
@@ -146,6 +148,7 @@ export default function (pi: any) {
       ...step(),
       ...done(),
       ...fresh(),
+      ...cloud(),
     }),
   });
 

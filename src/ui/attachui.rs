@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, Event, Key, Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use vabrik_phone::zoom::Zoom;
 
 pub struct Chip {
     n: u64,
@@ -93,41 +94,160 @@ pub fn wide(ui: &mut Ui, path: &str, name: &str, p: &Value) -> egui::Response {
     probe("seen", &r);
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show it large")
 }
-/// a picture over the whole window: a click beside it, or Esc, closes it. (closed, show it in Explorer)
+/// the open picture
+#[derive(Clone)]
+struct Open {
+    tex: Option<egui::TextureHandle>,
+    /// how many dots the file has, and how many of them are in `tex`
+    px: egui::Vec2,
+    has: f32,
+    zoom: Zoom,
+    /// a copy with more dots, made beside the window once it is looked at that closely
+    more: Option<Arc<Mutex<Option<egui::ColorImage>>>>,
+    /// the row below it is this wide
+    row: f32,
+}
+/// as many dots as the first copy has on its longer side, and as many as the sharper one has altogether
+const FIRST: u32 = 2048;
+const MOST: f32 = 36e6;
+fn read(path: &str, side: u32) -> Option<(egui::ColorImage, egui::Vec2)> {
+    let (p, w, h, _) = crate::media::picture(std::path::Path::new(path), side).ok()?;
+    Some((egui::ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.rgba), vec2(w as f32, h as f32)))
+}
+impl Open {
+    fn of(ctx: &egui::Context, a: &Value) -> Open {
+        // the file itself; the small copy when it is gone or cannot be read
+        let (tex, px) = match read(str_of(a, "path"), FIRST) {
+            Some((i, px)) => (Some(ctx.load_texture("att-large", i, egui::TextureOptions::LINEAR)), px),
+            None => pic(ctx, str_of(a, "small")).map_or((None, vec2(1.0, 1.0)), |t| (Some(t.clone()), t.size_vec2())),
+        };
+        Open { has: tex.as_ref().map_or(1.0, |t| t.size_vec2().x), tex, px, zoom: Zoom::default(), more: None, row: 0.0 }
+    }
+    /// `shown`: how wide it stands on the screen now, in the screen's own dots
+    fn sharper(&mut self, ctx: &egui::Context, path: &str, shown: f32) {
+        let Some(m) = &self.more else {
+            if shown > self.has * 1.1 && self.px.x > self.has * 1.1 {
+                let most = ctx.input(|i| i.max_texture_side).min(8192) as f32;
+                let side = (self.px * (MOST / (self.px.x * self.px.y)).sqrt().min(1.0)).max_elem().min(most) as u32;
+                let (to, ctx, path) = (Arc::new(Mutex::new(None)), ctx.clone(), path.to_string());
+                self.more = Some(to.clone());
+                std::thread::spawn(move || {
+                    if let Some((i, _)) = read(&path, side) {
+                        *to.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            return;
+        };
+        if let Some(i) = m.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.has = i.size()[0] as f32;
+            self.tex = Some(ctx.load_texture("att-sharp", i, egui::TextureOptions::LINEAR));
+        }
+    }
+}
+/// a picture over the whole window: the mouse wheel makes it larger where the pointer is, holding the button moves it, a double click goes
+/// to its own size and back; + and - and 0 do it by hand. A click beside it, or Esc, closes it. (closed, show it in Explorer)
 pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
     let (mut shut, mut show) = (false, false);
     let id = egui::Id::new(("att-large", str_of(a, "path")));
-    let tex = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)).unwrap_or_else(|| {
-        // the file itself; the small copy when it is gone or cannot be read
-        let t = crate::media::picture(std::path::Path::new(str_of(a, "path")), 2048).ok().map(|(p, ..)| ctx.load_texture("att-large", egui::ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.rgba), egui::TextureOptions::LINEAR)).or_else(|| pic(ctx, str_of(a, "small")));
-        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
-        t
-    });
+    let mut o = ctx.data(|d| d.get_temp::<Open>(id)).unwrap_or_else(|| Open::of(ctx, a));
+    let ppp = ctx.pixels_per_point();
     let r = egui::Modal::new(egui::Id::new("picture")).backdrop_color(dim(200)).frame(egui::Frame::new()).show(ctx, |ui| {
-        let room = ctx.content_rect().size() - vec2(64.0, 120.0);
-        if let Some(t) = &tex {
-            let s = t.size_vec2();
-            let k = (room.x / s.x).min(room.y / s.y).min(1.0);
-            let r = ui.add(egui::Image::new((t.id(), s * k)).corner_radius(BOX));
-            probe("picture", &r);
+        let room = (ctx.content_rect().size() - vec2(64.0, 120.0)).max(vec2(80.0, 80.0));
+        let (area, r) = ui.allocate_exact_size(room, Sense::click_and_drag());
+        let from = area.center();
+        // the whole of it, never larger than it is
+        let whole = o.px * (room.x / o.px.x).min(room.y / o.px.y).min(1.0);
+        let own = o.px.x / (whole.x * ppp);
+        let most = (own * 8.0).max(4.0);
+        let step = |o: &mut Open, f: f32| o.zoom.go((o.zoom.k * f).min(most), egui::Vec2::ZERO);
+        if let Some(t) = o.tex.clone() {
+            let (turn, pinch, dt, at) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta(), i.stable_dt, i.pointer.hover_pos()));
+            if let Some(at) = at.filter(|_| r.contains_pointer()) {
+                let f = pinch * (turn / 200.0).exp();
+                if f != 1.0 {
+                    o.zoom.by(f, at - from, most);
+                }
+            }
+            if r.dragged() {
+                o.zoom.moved(r.drag_delta());
+            }
+            let shown = |o: &Open| Rect::from_center_size(from + o.zoom.mid, whole * o.zoom.k);
+            if let Some(at) = r.interact_pointer_pos().filter(|_| r.clicked()) {
+                if r.double_clicked() {
+                    o.zoom.go(if o.zoom.on() { 1.0 } else if own > 1.05 { own } else { 2.5 }, at - from);
+                } else {
+                    shut |= !shown(&o).contains(at);
+                }
+            }
+            for k in ui.input(|i| i.events.iter().filter_map(|e| if let Event::Key { key, pressed: true, .. } = e { Some(*key) } else { None }).collect::<Vec<_>>()) {
+                match k {
+                    Key::Plus | Key::Equals => step(&mut o, 1.5),
+                    Key::Minus => step(&mut o, 1.0 / 1.5),
+                    Key::Num0 => o.zoom.go(1.0, egui::Vec2::ZERO),
+                    _ => {}
+                }
+            }
+            if o.zoom.tick(dt, most, whole, area.translate(-from.to_vec2())) {
+                ctx.request_repaint();
+            }
+            o.sharper(ctx, str_of(a, "path"), whole.x * o.zoom.k * ppp);
+            let b = shown(&o);
+            let mut on = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            on.set_clip_rect(area);
+            let round = f32::from(BOX) * (2.0 - o.zoom.k).clamp(0.0, 1.0);
+            egui::Image::new((o.tex.as_ref().unwrap_or(&t).id(), b.size())).corner_radius(round).paint_at(&on, b);
+            probe("picture", &ui.interact(b.intersect(area), ui.scope_id().with("shown"), Sense::hover()));
+            if o.zoom.on() && r.contains_pointer() {
+                ctx.set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            }
         }
         ui.add_space(GAP);
         ui.horizontal(|ui| {
-            // (the trial picture of a setup is nobody's file)
-            if !str_of(a, "id").is_empty() {
-                let b = button(ui, true, crate::os::SHOW);
-                probe("picture:show", &b);
-                show = b.clicked();
+            ui.add_space(((room.x - o.row) / 2.0).max(0.0));
+            let row = ui.horizontal(|ui| {
+                if o.tex.is_some() {
+                    // (on a ground of their own, as the buttons have: what lies under the veil still shows a little)
+                    egui::Frame::new().fill(BG3()).corner_radius(SHEET).show(ui, |ui| {
+                        let b = icon_button(ui, o.zoom.k > 1.0, ic::MINUS, false, "Make the picture smaller. The mouse wheel does it too");
+                        probe("picture:less", &b);
+                        if b.clicked() {
+                            step(&mut o, 1.0 / 1.5);
+                        }
+                        let now = format!("{:.0}%", 100.0 * o.zoom.k / own);
+                        ui.add_sized(vec2(44.0, 20.0), egui::Label::new(egui::RichText::new(now).font(sans(12.5)).color(TEXT())).selectable(false));
+                        let b = icon_button(ui, o.zoom.k < most, ic::ADD, false, "Make the picture larger. The mouse wheel does it too, and holding the mouse button moves the picture");
+                        probe("picture:more", &b);
+                        if b.clicked() {
+                            step(&mut o, 1.5);
+                        }
+                    });
+                    let b = button(ui, o.zoom.on(), "Whole picture");
+                    probe("picture:whole", &b);
+                    if b.clicked() {
+                        o.zoom.go(1.0, egui::Vec2::ZERO);
+                    }
+                }
+                // (the trial picture of a setup is nobody's file)
+                if !str_of(a, "id").is_empty() {
+                    let b = button(ui, true, crate::os::SHOW);
+                    probe("picture:show", &b);
+                    show = b.clicked();
+                }
+                let b = button(ui, true, "Close");
+                probe("picture:close", &b);
+                shut |= b.clicked();
+            });
+            let w = row.response.rect.width();
+            if (w - o.row).abs() > 0.5 {
+                o.row = w;
+                ctx.request_repaint();
             }
-            let b = button(ui, true, "Close");
-            probe("picture:close", &b);
-            shut = b.clicked();
         });
     });
     shut |= r.should_close();
-    if shut {
-        ctx.data_mut(|d| d.remove_temp::<Option<egui::TextureHandle>>(id));
-    }
+    ctx.data_mut(|d| if shut { d.remove::<Open>(id) } else { _ = d.insert_temp(id, o) });
     (shut, show)
 }
 /// how wide a file's chip is

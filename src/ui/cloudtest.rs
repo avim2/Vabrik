@@ -4,6 +4,8 @@ use super::*;
 use crate::ui::projui::Tab;
 use std::path::Path;
 pub(super) const CLOUD_STAGE: u32 = 1850;
+/// the team in the cloud: its steps have numbers of their own, up to 1999
+pub(super) const CLOUD_TEAM: u32 = 1980;
 static SHOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static MADE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static CHAT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -55,6 +57,8 @@ impl App {
             let f = cleantest::faults(ctx);
             a.ut_check(name, f.is_empty(), format!("{:?}", f));
         };
+        // (the number and the words after it are two texts)
+        let there = |n: &str| cleantest::words(ctx).windows(2).any(|w| w[0] == n && w[1].trim() == "in the cloud");
         let away = |a: &App| a.proj(&pid).is_some_and(|p| p["away"].is_string());
         let run = self.proj(&pid).map(|p| str_of(&p["cloud"]["runs"][0], "id").to_string()).unwrap_or_default();
         match stage - CLOUD_STAGE {
@@ -264,6 +268,101 @@ impl App {
                 for a in [&["add", "-A"][..], &["commit", "-q", "-m", "basil"], &["push", "-q"]] {
                     let _ = crate::chain::git(&self.be.cfg, a, &self.be.cfg.state_dir.join("cloud-test").join("garden"));
                 }
+                Some(CLOUD_TEAM)
+            }
+            // ---- a role that works here and there (cloudwork.rs)
+            130 => {
+                let r = self.be.project_set_roster(&pid, &[json!({"name": "coder", "model": {"provider": "claude", "id": "claude-sonnet-5-5"}, "maxCopies": 2, "permission": "write", "job": "writes the garden's lists"}),
+                    json!({"name": "judge", "model": {"provider": "claude", "id": "claude-sonnet-5-5"}, "maxCopies": 1, "permission": "read", "job": "judges"})]);
+                self.ut_check("UI: cloud, the team: (setup) two roles", r.is_ok(), format!("{:?}", r.err()));
+                self.pages_away();
+                self.select(&pid);
+                self.open_tab(&pid, Tab::Team);
+                next
+            }
+            131 => {
+                wait!(probe_rect("role:0:name").is_some() || el > 2.0, "UI: cloud, the team: a role that writes has a number for the cloud");
+                scroll_to("role:0:cloud", egui::Align::Center);
+                next
+            }
+            132 => {
+                wait!(ut_still("role:0:cloud"), "UI: cloud, the team: a role that writes has a number for the cloud");
+                self.ut_check("UI: cloud, the team: a role that writes has a number for the cloud, one that reads has none", there("0") && probe_rect("role:1:cloud").is_none(), format!("{:?}", cleantest::words(ctx)));
+                self.ut_click("role:0:cloud", PointerButton::Primary);
+                next
+            }
+            133 => {
+                self.ut_text("1");
+                next
+            }
+            134 => {
+                self.ut_key(egui::Key::Enter, egui::Modifiers::NONE);
+                next
+            }
+            135 => {
+                wait!(there("1"), "UI: cloud, the team: 1 in the cloud");
+                whole(self, "UI: cloud, the team: the Team page is whole");
+                self.ut_shoot("cloud-team.png");
+                Some(CLOUD_TEAM + 12)
+            }
+            // (142) a role's workers may have subagents of their own: subagents.rs
+            142 => {
+                wait!(ut_still("role:0:helpers"), "UI: the team: a role can have subagents");
+                self.ut_click("role:0:helpers", PointerButton::Primary);
+                next
+            }
+            143 => {
+                wait!(self.pj.drafts.get(&pid).and_then(|r| r.first()).is_some_and(|r| r["helpers"]["provider"] == json!("claude")), "UI: the team: one press gives them, on the role's own model");
+                whole(self, "UI: the team: with that model beside it the page is whole");
+                self.ut_shoot("team-subagents.png");
+                scroll_to("saveroster", egui::Align::Center);
+                Some(CLOUD_TEAM + 6)
+            }
+            136 => {
+                wait!(ut_still("saveroster"), "UI: cloud, the team: Save roles");
+                self.ut_click("saveroster", PointerButton::Primary);
+                next
+            }
+            137 => {
+                wait!(self.proj(&pid).is_some_and(|p| p["roster"][0]["inCloud"] == json!(1)), "UI: cloud, the team: the number is saved");
+                self.ut_check("UI: cloud, the team: the number is saved, and whom its workers may ask", self.proj(&pid).is_some_and(|p| p["roster"][1]["inCloud"].is_null() && p["roster"][0]["helpers"]["provider"] == json!("claude")), String::new());
+                let conf = self.be.cfg.claude_config.clone();
+                let _ = std::fs::write(conf.join("fake-busy"), "");
+                let _ = std::fs::write(conf.join("fake-work.json"), json!({"branch": "claude/chives-a1b2c3", "files": {"beds/two.txt": "chives\n"}}).to_string());
+                let sent = self.be.chat_new(Some(&pid), None, None, None, Some(crate::freedom::Freedom::Plus)).and_then(|c| {
+                    let a = json!({"role": "coder", "task": "Plant chives in the second bed", "done": "beds/two.txt says so", "cloud": true});
+                    self.be.chat_send(&c, &format!("Go.\n@call delegate {}\n@say noted", a), &[])?;
+                    *CHAT.lock().unwrap() = c;
+                    Ok(())
+                });
+                self.ut_check("UI: cloud, the team: (setup) the architect gives a task to the cloud", sent.is_ok(), format!("{:?}", sent.err()));
+                next
+            }
+            138 => {
+                let sub = self.proj(&pid).and_then(|p| p["subs"].as_array()?.last().cloned()).unwrap_or_default();
+                wait!(sub["inCloud"] == json!(true) && sub["cloudRun"] == json!(run) && self.proj(&pid).is_some_and(|p| p["cloud"]["runs"][0]["chat"].as_array().is_some_and(|c| c.len() > 1)), "UI: cloud, the team: a worker is at it there");
+                self.select(str_of(&sub, "id"));
+                next
+            }
+            139 => {
+                wait!(says("You work in the cloud") && says("Open the run"), "UI: cloud, the team: the worker's page shows what is said there");
+                self.ut_check("UI: cloud, the team: the worker's page shows what is said there, and where it works", says("coder") && says("in the cloud") && says("Chat") && says("working") && !says("Not started yet"), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: cloud, the team: the worker's page is whole");
+                self.ut_shoot("cloud-worker.png");
+                let _ = std::fs::remove_file(self.be.cfg.claude_config.join("fake-busy"));
+                next
+            }
+            140 => {
+                wait!(says("Changes (1)") && probe_rect("subapply").is_some() && says("chives"), "UI: cloud, the team: its changes stand on its page when it is done");
+                self.ut_check("UI: cloud, the team: its changes stand on its page when it is done", says("done"), format!("{:?}", cleantest::words(ctx)));
+                self.ut_shoot("cloud-worker2.png");
+                next
+            }
+            141 => {
+                let c = CHAT.lock().unwrap().clone();
+                wait!(!crate::queue::at_work(&self.be.lock(), &c), "UI: cloud, the team: the architect has its report");
+                CHAT.lock().unwrap().clear();
+                let _ = self.be.session_delete(&c, true);
                 Some(CLOUD_STAGE + 26)
             }
             // ---- a new chat: on this PC, or in the cloud
@@ -299,7 +398,7 @@ impl App {
             }
             31 => {
                 let n = self.proj(&pid).map_or(0, |p| p["cloud"]["runs"].as_array().map_or(0, Vec::len));
-                wait!(n == 2 && self.cur.as_deref() == Some(pid.as_str()) && says("Water the basil"), "UI: cloud: Enter sends it there, and the project's page shows it");
+                wait!(n == 3 && self.cur.as_deref() == Some(pid.as_str()) && says("Water the basil"), "UI: cloud: Enter sends it there, and the project's page shows it");
                 self.ut_check("UI: cloud: Enter sends it there, and the project's page shows it", self.msg.is_empty() && self.cloud_aim().is_none(), format!("{:?} {:?}", self.msg, self.cloudui.note));
                 self.ut_shoot("cloud-sent.png");
                 scroll_to("cloud:off", egui::Align::Center);

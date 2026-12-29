@@ -225,12 +225,15 @@ impl Shared {
             l.push(go("max", "Max mode", if self.max_on() { "on" } else { "off" }));
         }
         l.push(head("In every chat"));
-        l.push(pick("free", "Permissions", "A chat with a stricter mode of its own keeps it.", json!(self.freedom_all().word()), vec![
+        l.push(pick("free", "Permissions", "A chat with a stricter mode of its own keeps it.", json!(if self.nocode_all() { self.freedom_new() } else { self.freedom_all() }.word()), if self.nocode_all() { vec![
+            opt("itself", crate::freedom::ITSELF.0, crate::freedom::ITSELF.1),
+            opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
+        ] } else { vec![
             opt("manual", "Manual", "Asks before every change and every command."),
             opt("edits", "Edits", "Edits files in its folder without asking. Asks before commands."),
             opt("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
             opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
-        ]));
+        ] }));
         l.push(sw("guard", "Stop the model when it repeats itself", "Stops a local model that repeats itself.", self.guard_enabled()));
         json!({"title": "Settings", "items": l})
     }
@@ -472,7 +475,7 @@ impl Shared {
     fn set_mind(&self) -> Value {
         use crate::toolbox::mind::STYLES;
         let v = self.mind_page();
-        let mut l = vec![sw("nocode", "I don't write code", "On: models ask what you want to make, decide the technical part themselves and show no code. New chats start in Auto, and a new project saves its finished work without asking you.", v["nocode"] == json!(true))];
+        let mut l = vec![sw("nocode", "I don't write code", "On: models ask what you want to make, decide the technical part themselves and show no code. Chats work by themselves in their folder and ask only before something goes online, is sent, installed or deleted for good. A new project saves its finished work without asking you.", v["nocode"] == json!(true))];
         l.push(words("you", "About you", "Every model reads this before it answers: what you do, how you like to work.", str_of(&v, "you"), 1500, 5));
         let own = str_of(&v, "style");
         let mut o: Vec<(Value, String, String)> = STYLES.iter().map(|s| (json!(if s.2.is_empty() { "" } else { s.0 }), s.0.to_string(), s.1.to_string())).collect();
@@ -964,6 +967,17 @@ impl Shared {
                 l.push(words("job", "Its job", "", str_of(r, "job"), 300, 3));
                 l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "Reads files and answers. Best for judges and reviewers"), opt("write", "Read and write", "Changes files too, but cannot build or test them"), opt("run", "Read, write and run commands", "Can also build, test and start things. The project's permission mode decides what asks you")]));
                 l.push(pick("maxCopies", "At once", "How many of it may work at the same time.", r["maxCopies"].clone(), (1..=8u64).map(|n| (json!(n), n.to_string(), String::new())).collect()));
+                if self.cloud_on(rec) && crate::cloudwork::can(r) {
+                    let n = |n: u64| (json!(n), if n == 0 { "None".to_string() } else { n.to_string() }, String::new());
+                    l.push(pick("inCloud", "In the cloud", "How many more of it may work on Anthropic's computers at the same time. The architect decides which task goes there.", json!(crate::cloudwork::places(r)), (0..=crate::cloudwork::MOST).map(n).collect()));
+                }
+                let fits: Vec<Value> = crate::models::in_order(self.catalogue()).into_iter().filter(|m| m["enabled"] == json!(true) && crate::subagents::fits(&r["model"], m).is_ok() && self.helper_card(rec, &r["model"], m).is_ok()).collect();
+                let has = crate::subagents::of_role(r).map(crate::notes::mkey);
+                if has.is_some() || !fits.is_empty() {
+                    let mut o = vec![opt("", "None", "")];
+                    o.extend(fits.iter().map(|m| (json!(crate::notes::mkey(m)), str_of(m, "label").to_string(), String::new())));
+                    l.push(pick("helpers", "Subagents", "Each of them can hand pieces of its task to up to 4 subagents at the same time, which uses more of your plan.", json!(has.unwrap_or_default()), o));
+                }
                 l.push(sw("remembers", "Remembers its tasks", "On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.", crate::keeps::remembers(r)));
                 let c = crate::board::contract_for(rec, str_of(r, "name")).cloned().unwrap_or_else(|| crate::board::default_contract(r));
                 l.push(words("done", "It is done when", "", str_of(&c, "done"), 600, 3));
@@ -1202,6 +1216,12 @@ impl Shared {
                 let x = list(&rec["subs"]).iter().find(|x| str_of(x, "id") == &p[4..]).ok_or("That piece of work is not there any more.")?;
                 let took = x["ended"].as_u64().zip(x["started"].as_u64()).map(|(b, a)| b.saturating_sub(a) / 1000).map(|s| if s < 90 { format!("{} s", s) } else { format!("{} min", (s + 30) / 60) });
                 l.push(card(vec![line(&capital(str_of(x, "role")), str_of(x, "status"), [crate::chats::short(str_of(x, "modelLabel")).to_string(), ago_of(&x["created"]), took.unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))]));
+                // (a phone app from before 0.2.2 knows no way there, and opens this page again)
+                if !str_of(x, "sid").is_empty() {
+                    let mut g = go(p, "Open its chat", "");
+                    (g["page"], g["sid"]) = (json!(format!("p:{}", p)), x["sid"].clone());
+                    l.push(g);
+                }
                 let files = list(&x["changed"]).iter().filter_map(|f| f.as_str().or_else(|| f["path"].as_str())).take(60).collect::<Vec<_>>().join("\n");
                 for (name, text) in [("What went wrong", str_of(x, "error")), ("What it was asked", str_of(x, "task")), ("What it reported", str_of(x, "report")), ("Files it changed", files.as_str())] {
                     if !text.trim().is_empty() {
@@ -1271,6 +1291,9 @@ impl Shared {
                     "job" => l[i]["job"] = json!(text()?),
                     "permission" => l[i]["permission"] = v.clone(),
                     "maxCopies" => l[i]["maxCopies"] = v.clone(),
+                    // (whether this project may use the cloud at all is decided at the PC, after the warning there)
+                    "inCloud" if self.cloud_on(rec) => l[i]["inCloud"] = v.clone(),
+                    "helpers" => l[i]["helpers"] = v.as_str().and_then(|k| k.split_once('/')).map_or(Value::Null, |(p, m)| json!({"provider": p, "id": m})),
                     "remembers" => l[i]["remembers"] = json!(on(v)?),
                     "remove" => {
                         l.remove(i);

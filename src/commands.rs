@@ -281,6 +281,7 @@ pub fn freedom_like(w: &str) -> Option<Freedom> {
         "ask" | "default" | "manual" => Some(Freedom::Manual),
         "edit" | "accept" | "acceptedits" | "edits" => Some(Freedom::Edits),
         "auto" | "automatic" => Some(Freedom::Auto),
+        "works by itself" | "itself" => Some(Freedom::Alone),
         "auto+" | "auto +" | "autoplus" | "auto plus" | "auto-plus" => Some(Freedom::Plus),
         _ => None,
     }

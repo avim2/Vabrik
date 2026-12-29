@@ -351,6 +351,13 @@ const AGAIN: [&str; 40] = [
 ];
 /// ... and files of that kind
 const LEFT: [&str; 20] = ["log", "tmp", "temp", "pyc", "pyo", "o", "obj", "class", "pdb", "ilk", "exp", "exe", "dll", "apk", "aab", "swp", "gcda", "gcno", "tsbuildinfo", "map"];
+/// a folder that a build makes again, by its name in small letters; and a file of that kind
+pub fn made_again(name: &str) -> bool {
+    AGAIN.contains(&name) || name.ends_with(".egg-info")
+}
+pub fn left_over(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| LEFT.contains(&e))
+}
 fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
     const UNTOLD: &str = "it deletes something that cannot be told from its text";
     if matches!(p, "shred" | "format" | "cipher") {

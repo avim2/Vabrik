@@ -5,7 +5,7 @@ use super::files::Origin;
 use crate::platform::Kind;
 use crate::rich;
 use crate::theme::*;
-use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 /// the models of the PC's list under their headings
 fn groups(c: &Value) -> Vec<(String, Vec<Value>)> {
@@ -149,6 +149,8 @@ const FREE: &[(&str, &str, &str)] = &[
     ("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
     ("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
 ];
+/// the one mode in place of the first three while the chat's owner does not write code (the PC's alone.rs)
+const ITSELF: (&str, &str, &str) = ("itself", "Works by itself", "Does the work in its folder without asking, and leaves everything else on the PC alone. Asks before it puts something online, sends, signs in, installs for the whole PC or deletes for good.");
 
 impl PhoneApp {
     // ---------------------------------------------------------------- who answers
@@ -235,6 +237,7 @@ impl PhoneApp {
             Screen::Home if self.mode == Mode::Web => Some(("new:chat".into(), "What do you want to know?".into())),
             Screen::Home => self.place().map(|p| (p, if self.mode == Mode::Plan { "What should it plan?".into() } else if self.draws() { PICTURE.into() } else { "Ask or tell it anything".into() })),
             Screen::Project(pid) => Some((format!("pid:{}", pid), if self.mode == Mode::Plan { "What should it plan?".into() } else { "What should it do?".into() })),
+            Screen::Session(sid) if self.is_worker(sid) => None,
             Screen::Session(sid) => {
                 let next = self.tx.as_ref().is_some_and(|t| t.sid == *sid && t.working);
                 Some((format!("sid:{}", sid), if next { "The next message".into() } else if self.draws() { PICTURE.into() } else { "Message".into() }))
@@ -825,7 +828,10 @@ impl PhoneApp {
     fn free_now(&self) -> &'static (&'static str, &'static str, &'static str) {
         let own = self.pick().map(|p| p.free).filter(|f| !f.is_empty());
         let f = own.unwrap_or_else(|| self.catalog.as_ref().map(crate::talk::free_word).unwrap_or_default());
-        FREE.iter().find(|x| x.0 == f).unwrap_or(&FREE[0])
+        FREE.iter().chain([&ITSELF]).find(|x| x.0 == f).unwrap_or(&FREE[0])
+    }
+    fn free_plain(&self) -> bool {
+        if let Screen::Session(_) = self.screen { self.tx.as_ref().is_some_and(|t| t.nocode) } else { self.catalog.as_ref().is_some_and(|c| c["nocode"] == json!(true)) }
     }
     fn free_sheet(&mut self, ui: &mut Ui) {
         let now = self.free_now().0;
@@ -833,9 +839,10 @@ impl PhoneApp {
         heading(ui, "Permissions");
         let at = ui.input(|i| i.time);
         // (a Vabrik from before has no Auto+)
-        for (f, name, say) in FREE.iter().filter(|x| x.0 != "auto+" || self.can("free+")).collect::<Vec<_>>() {
+        let plain = self.free_plain();
+        for (f, name, say) in plain.then_some(&ITSELF).into_iter().chain(FREE.iter().filter(|x| if x.0 == "auto+" { self.can("free+") } else { !plain })).collect::<Vec<_>>() {
             let off = match *f {
-                "auto" => no.as_deref(),
+                "auto" | "itself" => no.as_deref(),
                 "auto+" => no_plus.as_deref(),
                 _ => None,
             };
@@ -993,47 +1000,108 @@ impl PhoneApp {
             self.open_sheet(Sheet::Ask(format!("Delete \"{}\"? It cannot be brought back.", title), "chat_delete".into(), json!({"sid": sid}), format!("gone@{}", sid), String::new()));
         }
     }
-    /// a picture as large as the screen
+    /// a picture as large as the screen: two fingers make it larger and move it, two taps go to a part of it and back, and one tap goes
+    /// back to the whole picture, or away from it (zoom.rs)
     fn photo(&mut self, ctx: &egui::Context, screen: Rect, t: f32, of: &str, id: &str) {
-        let small = match self.pic(of, id, pics::SMALL) {
-            Some(pics::Pic::Here(x)) => Some((x.id(), x.resolution_vec2())),
-            _ => None,
-        };
+        let here = |p: Option<&pics::Pic>| if let Some(pics::Pic::Here(x)) = p { Some((x.id(), x.resolution_vec2())) } else { None };
+        let small = here(self.pic(of, id, pics::SMALL));
         let (large, why) = match self.pic(of, id, pics::LARGE) {
-            Some(pics::Pic::Here(x)) => (Some((x.id(), x.resolution_vec2())), None),
             Some(pics::Pic::None(e)) => (None, Some(e.clone())),
-            _ => (None, None),
+            p => (here(p), None),
         };
         // what can be saved is the file itself, not the picture the PC made of it
         let (made, sid) = (of.starts_with("made:"), of.split_once(':').map_or("", |x| x.1));
         let talk = self.tx.as_ref().filter(|t| t.sid == sid && self.saves.known);
         let file = talk.and_then(|t| if made { t.made_file(id) } else { t.file(id) }).map(|f| (sid, f));
-        egui::Area::new(egui::Id::NULL.with("photo")).order(egui::Order::Foreground).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(screen, Sense::click());
-            ui.set_opacity(t);
-            if let Some((tex, z)) = large.or(small) {
-                let room = screen.shrink2(vec2(8.0, if file.is_some() { 112.0 } else { 60.0 }));
-                let k = (room.width() / z.x).min(room.height() / z.y) * (0.94 + 0.06 * t);
-                let b = Rect::from_center_size(screen.center(), z * k);
-                egui::Image::new((tex, b.size())).corner_radius(SMALL).paint_at(ui, b);
+        let row = file.is_some();
+        // (as many points as it has in this room)
+        let room = screen.shrink2(vec2(8.0, if row { 112.0 } else { 60.0 }));
+        let whole = |px: Vec2| px * (room.width() / px.x).min(room.height() / px.y);
+        // looked at more closely than the large one has dots: the PC has more of them, when it had to make that one smaller
+        let (mut tex, mut going) = (large.or(small), large.is_none() && why.is_none() && self.can("pics"));
+        if let Some((_, px)) = large.filter(|(_, px)| px.max_elem() >= pics::LARGE as f32 && self.can("sharp")) {
+            if self.near.zoom.k * whole(px).x * ctx.pixels_per_point() > px.x * 1.1 {
+                let p = self.pic(of, id, pics::SHARP);
+                going |= !matches!(p, Some(pics::Pic::Here(_) | pics::Pic::None(_)));
+                tex = here(p).or(tex);
             }
-            let below = pos2(screen.center().x, screen.bottom() - if file.is_some() { 100.0 } else { 40.0 });
+        }
+        egui::Area::new(egui::Id::NULL.with("photo")).order(egui::Order::Foreground).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
+            let r = ui.allocate_rect(screen, Sense::click_and_drag());
+            ui.set_opacity(t);
+            if let Some((tex, px)) = tex {
+                let whole = whole(px);
+                let free = Rect::from_min_max(screen.min, screen.max - vec2(0.0, if row { 100.0 } else { 0.0 }));
+                self.sheet_off |= self.near.fingers(ui, &r, whole, free, (3.0 * px.x / (whole.x * ctx.pixels_per_point())).max(5.0));
+                let z = self.near.zoom;
+                let b = Rect::from_center_size(screen.center() + z.mid, whole * z.k * (0.94 + 0.06 * t));
+                let mut on = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+                // (the row below keeps its own ground)
+                on.set_clip_rect(if z.k > 1.0 { free } else { screen });
+                egui::Image::new((tex, b.size())).corner_radius(SMALL * (2.0 - z.k).clamp(0.0, 1.0)).paint_at(&on, b);
+            } else if r.clicked() {
+                self.sheet_off = true;
+            }
+            let below = pos2(screen.center().x, screen.bottom() - if row { 100.0 } else { 40.0 });
             match why {
                 Some(e) => _ = ui.painter().text(below, egui::Align2::CENTER_CENTER, e, sans(14.0), MUTED()),
                 // (the sharp one is on its way)
-                None if large.is_none() && self.can("pics") => {
+                None if going => {
                     ui.painter().circle_filled(below, 4.0, alpha(ACCENT(), chat::breath(ui)));
                 }
                 None => {}
             }
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close the picture"));
-            if r.clicked() {
-                self.sheet_off = true;
-            }
             if let Some((sid, f)) = &file {
                 self.photo_row(ui, pos2(screen.center().x, screen.bottom() - 58.0), sid, made, f);
             }
         });
+    }
+}
+/// a second tap within this time belongs to the first (egui's own rule)
+const TWICE: f64 = 0.3;
+/// the open picture: how close it is looked at, and what the fingers did
+#[derive(Default)]
+pub(super) struct Near {
+    pub zoom: crate::zoom::Zoom,
+    /// a tap that may be the first of two
+    tap: Option<f64>,
+    /// two fingers were on it since the last press: when the first of them leaves, that is no tap
+    two: bool,
+}
+impl Near {
+    /// true: it is to be closed. `whole`: the size of the whole picture; `free`: where it can be seen
+    fn fingers(&mut self, ui: &Ui, r: &egui::Response, whole: Vec2, free: Rect, most: f32) -> bool {
+        let from = r.rect.center();
+        let (now, dt, two, pressed) = ui.input(|i| (i.time, i.stable_dt, i.multi_touch(), i.pointer.any_pressed()));
+        if let Some(m) = two {
+            self.zoom.by(m.zoom_delta, m.center_pos - from, most);
+            self.zoom.moved(m.translation_delta);
+            (self.two, self.tap) = (true, None);
+        } else {
+            self.two &= !pressed;
+            if r.dragged() {
+                self.zoom.moved(r.drag_delta());
+            }
+        }
+        if r.clicked() && !self.two {
+            match self.tap.take() {
+                Some(t) if now - t < TWICE => self.zoom.go(if self.zoom.on() { 1.0 } else { 2.5 }, r.interact_pointer_pos().unwrap_or(from) - from),
+                _ => self.tap = Some(now),
+            }
+        }
+        let mut shut = false;
+        if let Some(t) = self.tap {
+            if now - t >= TWICE {
+                self.tap = None;
+                if self.zoom.on() { self.zoom.go(1.0, Vec2::ZERO) } else { shut = true }
+            }
+            ui.ctx().request_repaint();
+        }
+        if self.zoom.tick(dt, most, whole, free.translate(-from.to_vec2())) {
+            ui.ctx().request_repaint();
+        }
+        shut
     }
 }
 

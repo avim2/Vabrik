@@ -1500,6 +1500,7 @@ fn save_png(file: &PathBuf, img: &egui::ColorImage) -> Result<(), String> {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.test_input(ctx, raw_input);
+        self.wheel.away = self.large.is_some();
         self.wheel.input(ctx, raw_input);
     }
 

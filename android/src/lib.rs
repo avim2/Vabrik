@@ -46,6 +46,7 @@ mod typing;
 mod viewer;
 #[cfg(any(target_os = "android", test))]
 mod worn;
+pub mod zoom;
 
 pub use app::{PhoneApp, Shots};
 pub use app::fit::{APP_FILE, Fit, VERSION, fit};

@@ -127,6 +127,34 @@ impl PhoneApp {
         self.tx = Some(t);
     }
 
+    /// where a chat has its box, the work of a role says who does it and how it stands, and has the ways to what belongs to it
+    pub(super) fn worker_bar(&mut self, ui: &mut Ui) {
+        let Some((t, w)) = self.tx.as_ref().filter(|t| self.screen == Screen::Session(t.sid.clone())).and_then(|t| Some((t, t.worker.clone()?))) else { return };
+        let (project, who) = (t.project.clone(), t.model.as_ref().map_or("The model".to_string(), |m| short_model(&m.label).to_string()));
+        // (it says itself when it is over: its record comes with the next look)
+        let st = if t.working { "is at work" } else { match w.status.as_str() {
+            "done" => "is done",
+            "queued" => "waits for its turn",
+            "waiting" => "waits for you",
+            "failed" => "failed",
+            "refused" => "declined this",
+            "working" | "running" => "is at work",
+            _ => "was stopped",
+        } };
+        ui.spacing_mut().item_spacing.y = GAP;
+        muted(ui, format!("{} {}. To tell it something, write to {}.", who, st, if project.is_some() { "the architect" } else { "the chat it works for" }), 14.0);
+        let (mut up, mut told) = (false, false);
+        buttons(ui, |ui| {
+            up = !w.parent.is_empty() && soft(ui, Some(Ic::Chat), if project.is_some() { "The architect's chat" } else { "The chat it works for" }, "", TEXT()).clicked();
+            told = project.is_some() && self.can("settings") && soft(ui, None, "Its report", "", TEXT()).clicked();
+        });
+        if up {
+            self.go(Screen::Session(w.parent));
+        } else if let (true, Some(pid)) = (told, project) {
+            self.go(Screen::Set(format!("p:sub:{}", w.id), pid));
+        }
+    }
+
     fn talk(&mut self, ui: &mut Ui, sid: &str, t: &mut Talk) {
         ui.spacing_mut().item_spacing.y = STEP;
         let now = self.now();

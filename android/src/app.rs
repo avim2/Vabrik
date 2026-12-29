@@ -154,6 +154,10 @@ pub struct PhoneApp {
     signs: Option<bool>,
     /// the sheet is on its way down
     sheet_off: bool,
+    /// how close the open picture is looked at (compose.rs)
+    /// chats that are the work of a role: known before the PC has answered, so that no box to write in comes and goes
+    workers: std::collections::HashSet<String>,
+    near: compose::Near,
     /// in the sheet of the models: the maker whose whole list stands there ("": the favorites)
     maker: String,
     // pairing
@@ -400,6 +404,8 @@ impl PhoneApp {
             sheet: None,
             signs: None,
             sheet_off: false,
+            workers: Default::default(),
+            near: Default::default(),
             maker: String::new(),
             pair_addr,
             pair_code,
@@ -608,6 +614,7 @@ impl PhoneApp {
         self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
         self.sheet = Some(s);
         self.sheet_off = false;
+        self.near = Default::default();
         self.maker.clear();
     }
     /// ask for something to be done; its answer comes back under `key`
@@ -931,6 +938,10 @@ impl PhoneApp {
             Screen::Set(page, pid) => self.sets.get(&settings::place(page, pid)).map(|v| s(v, "title").to_string()).unwrap_or_else(|| "Settings".into()),
             Screen::Colours => "Colours".into(),
         }
+    }
+    /// this chat is the work of a role or a subagent (talk.rs Worker): nothing is written there
+    fn is_worker(&self, sid: &str) -> bool {
+        self.workers.contains(sid) || self.tx.as_ref().is_some_and(|t| t.sid == sid && t.worker.is_some())
     }
     fn project(&self, pid: &str) -> Option<Value> {
         self.projects.as_ref()?["list"].as_array()?.iter().find(|x| s(x, "id") == pid).cloned()

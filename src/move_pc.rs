@@ -37,7 +37,7 @@ const MAX_ITEMS: usize = 100;
 const KEYS: [&str; 10] = ["format", "version", "about", "saved", "look", "updates", "voice", "templates", "playbooks", "models"];
 /// not in here: which engine, because that is the graphics card's business
 const UPDATES: [&str; 11] = ["check", "autoEngine", "autoCli", "autoMine", "autoNew", "anyLicence", "pictures", "when", "awayMinutes", "monthlyGb", "maxFileGb"];
-const ROLE: [&str; 7] = ["name", "model", "maxCopies", "permission", "thinking", "job", "remembers"];
+const ROLE: [&str; 8] = ["name", "model", "maxCopies", "permission", "thinking", "job", "remembers", "inCloud"];
 const PLAYBOOK: [&str; 11] = ["name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "queueMode", "notesRefs", "flow", "notes"];
 /// how the voice sounds and reads. Not in here: whether it is on, hands-free, the microphone, kept audio, the graphics card
 const VOICE_NUM: [(&str, f64, f64); 5] = [("speed", 0.8, 1.3), ("pitch", -3.0, 3.0), ("metal", 0.0, 1.5), ("human", 0.0, 1.0), ("clarity", 0.0, 1.0)];

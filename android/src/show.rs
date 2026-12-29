@@ -213,6 +213,10 @@ const SCENES: &[Scene] = &[
         a.answer_as("pic:sid:s-1|f1|1600", png(1600, 1200, true));
         a.open_sheet(Sheet::Photo("sid:s-1".into(), "f1".into()));
     }),
+    ("chat-photo-near", |a| {
+        let mid = egui::vec2(120.0, 90.0);
+        a.near.zoom.by(3.2, mid, 8.0);
+    }),
     ("chat-menu", |a| {
         a.pic("sid:s-1", "f1", pics::LARGE);
         a.open_sheet(Sheet::Chat("s-1".into(), "Holiday photo page".into()));
@@ -278,7 +282,19 @@ const SCENES: &[Scene] = &[
             {"role": "tester", "model": {"provider": "local", "id": "qwen", "label": "Qwen4 35B"}, "thinking": "medium", "levels": ["off", "low", "medium"], "may": "run"},
             {"role": "reviewer", "model": null, "thinking": "", "levels": [], "may": "read"}]}));
     }),
-    ("files", |a| a.files_show("pid:p-1")),
+    // the chat of a model that was pressed there
+    ("project-work", |a| {
+        a.open_worker("p-1", &json!({"id": "sub-1", "sid": "s-9"}));
+        let mut v = talk(json!({}));
+        (v["sid"], v["title"], v["project"], v["projectName"], v["ctx"]) = (json!("s-9"), json!("Coder"), json!("p-1"), json!("Family site"), Value::Null);
+        v["model"] = json!({"provider": "claude", "id": "sonnet", "label": "Claude Sonnet 5.6"});
+        v["worker"] = json!({"id": "sub-1", "status": "working", "parent": "s-1"});
+        a.answer_as("transcript:s-9", v);
+    }),
+    ("files", |a| {
+        a.go_root(Screen::Project("p-1".into()));
+        a.files_show("pid:p-1")
+    }),
     ("pages", |a| {
         a.files_clear();
         a.go(Screen::Pages("p-1".into()));
@@ -557,6 +573,12 @@ const SCENES: &[Scene] = &[
     ("card-own", |a| {
         a.answer_as("needs", json!({"cards": [{"reqId": "r-1", "sid": "s-7", "project": "p-3", "projectName": "A game about bees", "role": "coder", "tool": "write", "what": "D:/Vabrik/Vabrik.exe", "input": {"path": "D:/Vabrik/extensions/toolbox.ts", "content": "// mine"}, "always": null, "never": "It changes Vabrik itself.", "own": {"kind": "program", "title": "This changes Vabrik itself.", "text": "Vabrik may become unstable, or not start any more. The next update of Vabrik puts its own files back: this change is then gone and has to be made again.", "yes": "Change Vabrik anyway"}}], "escalations": []}));
     }),
+    // for somebody who does not write code: a question that says what happens, with buttons that say it too (the PC's alone.rs)
+    ("card-asks", |a| {
+        a.answer_as("needs", json!({"cards": [{"reqId": "r-1", "sid": "s-7", "project": "p-3", "projectName": "A game about bees", "role": "coder", "tool": "bash", "what": "git push origin main", "input": {"command": "git push origin main"}, "always": {"label": "git push"}, "never": null,
+            "plain": {"what": "Send the finished work out (git push)", "hide": false, "said": "", "ask": "Put your work online?", "more": "It goes to github.com/anna/bees. Other people may be able to see it there.", "yes": "Put it online", "no": "Not now"}}], "escalations": []}));
+        a.open_sheet(Sheet::Needs);
+    }),
     // a model asks: answers to tap, room for own words, and "You decide"
     ("question", |a| {
         a.answer_as("needs", json!({"cards": [{"reqId": "own-ask-1", "sid": "s-1", "role": "session", "tool": "ask_owner", "what": "Where shall the photos be kept?", "at": 5, "input": {"question": "Where shall the photos be kept?", "several": false, "choices": [
@@ -608,7 +630,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
+        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "sharp", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));
@@ -1008,6 +1030,45 @@ mod tests {
         assert!(matches!(&b.app.sheet, Some(Sheet::Chat(id, _)) if id == "s-4") && !has(&mut b, "Project") && !has(&mut b, "Changes"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// a press on a model of a project's graph opens its chat: the architect's, a worker's while it runs. A worker's is for
+    /// reading: no box to write in, nothing to rename or delete, and ways to the chat and to the report
+    #[test]
+    fn a_model_in_the_graph_opens_its_chat() {
+        let dir = std::env::temp_dir().join(format!("vabrik-crew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "project").unwrap());
+        let press = |b: &mut Bench, name: &str| {
+            let l = b.controls();
+            let at = l.iter().find(|(n, _)| n.starts_with(name)).unwrap_or_else(|| panic!("no \"{}\" among {:?}", name, l)).1;
+            b.press(at);
+            b.rest();
+        };
+        let home = Screen::Project("p-1".into());
+        assert!(b.app.screen == home);
+        press(&mut b, "Architect, ");
+        assert!(b.app.screen == Screen::Session("s-1".into()) && b.app.has_box());
+        b.app.go_back();
+        b.rest();
+        press(&mut b, "Coder, ");
+        // (nothing of it is here yet, and there is no box already)
+        assert!(b.app.screen == Screen::Session("s-9".into()) && !b.app.has_box());
+        let mut v = talk(json!({}));
+        (v["sid"], v["title"], v["project"], v["projectName"]) = (json!("s-9"), json!("Coder"), json!("p-1"), json!("Family site"));
+        v["worker"] = json!({"id": "sub-1", "status": "done", "parent": "s-1"});
+        b.app.answer_as("transcript:s-9", v);
+        b.app.workers.clear();
+        b.rest();
+        let names: Vec<String> = b.controls().into_iter().map(|(n, _)| n).collect();
+        assert!(!b.app.has_box() && !b.app.tx.as_ref().unwrap().wants && !names.iter().any(|n| n.starts_with("What can be done") || n.starts_with("Context")), "{:?}", names);
+        press(&mut b, "The architect's chat");
+        assert!(b.app.screen == Screen::Session("s-1".into()));
+        b.app.go_back();
+        b.rest();
+        // one that has not begun has no chat: its page says what it was asked
+        b.app.open_worker("p-1", &json!({"id": "sub-2", "sid": null}));
+        assert!(b.app.screen == Screen::Set("p:sub:sub-2".into(), "p-1".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// an app that is older than the PC's Vabrik says so on its first page, and takes the right one from the PC. One that fits says nothing there
     #[test]
     fn an_app_that_is_not_the_right_one_says_so_and_takes_it_from_the_pc() {
@@ -1376,6 +1437,73 @@ mod tests {
         press(&mut b, "Save A quiet beach in the evening.png");
         let l: Vec<Value> = asked.try_iter().filter_map(|c| if let crate::net::Cmd::Call { op, args, .. } = c { (op == "file").then_some(args) } else { None }).collect();
         assert_eq!(l, [json!({"sid": "s-1", "made": "w1", "at": 0})]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    ///. Two fingers, moving it, two taps, one tap; and a copy with more dots
+    /// is asked for as soon as it is looked at that closely
+    #[test]
+    fn a_picture_is_looked_at_closely() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-zoom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chat-photo").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        b.rest();
+        let sharp = || asked.try_iter().any(|c| matches!(c, crate::net::Cmd::Call { op, args, .. } if op == "pic" && args["max"] == json!(3200)));
+        let k = |b: &Bench| (b.app.near.zoom.k * 10.0).round() / 10.0;
+        let touch = |id: u64, phase, x: f32, y: f32| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: egui::pos2(x, y), force: None };
+        let (c, first) = (egui::pos2(206.0, 457.0), |x: f32, y: f32, pressed| egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        assert_eq!((k(&b), sharp()), (1.0, false));
+        // as winit tells of two fingers: both touches, and a pointer that goes with the first
+        b.frame(vec![touch(1, egui::TouchPhase::Start, c.x, c.y - 40.0), egui::Event::PointerMoved(egui::pos2(c.x, c.y - 40.0)), first(c.x, c.y - 40.0, true)]);
+        b.frame(vec![touch(2, egui::TouchPhase::Start, c.x, c.y + 40.0)]);
+        for n in 1..=4 {
+            let d = 40.0 + 20.0 * n as f32;
+            b.frame(vec![touch(1, egui::TouchPhase::Move, c.x, c.y - d), egui::Event::PointerMoved(egui::pos2(c.x, c.y - d)), touch(2, egui::TouchPhase::Move, c.x, c.y + d)]);
+        }
+        b.frame(vec![touch(2, egui::TouchPhase::End, c.x, c.y + 120.0)]);
+        b.frame(vec![touch(1, egui::TouchPhase::End, c.x, c.y - 120.0), first(c.x, c.y - 120.0, false), egui::Event::PointerGone]);
+        b.rest();
+        assert!((2.6..3.4).contains(&k(&b)) && b.app.sheet.is_some() && !b.app.sheet_off, "two fingers three times as far apart: {}", k(&b));
+        // (a screen with one dot a point: the copy that is here has enough for this)
+        assert!(!sharp(), "no sharper copy is needed yet");
+        b.app.near.zoom.by(1.7, egui::Vec2::ZERO, 8.0);
+        b.rest();
+        assert!(sharp(), "a sharper copy is asked for");
+        // one finger moves it, no farther than its edge
+        let was = b.app.near.zoom.mid;
+        let drag = |b: &mut Bench, by: f32| {
+            b.frame(vec![egui::Event::PointerMoved(c)]);
+            b.frame(vec![first(c.x, c.y, true)]);
+            for n in 1..=4 {
+                b.frame(vec![egui::Event::PointerMoved(egui::pos2(c.x + by * n as f32 / 4.0, c.y))]);
+            }
+            b.frame(vec![first(c.x + by, c.y, false)]);
+            b.rest();
+        };
+        drag(&mut b, 60.0);
+        let now = b.app.near.zoom.mid;
+        assert!((now.x - was.x - 60.0).abs() < 12.0 && k(&b) > 2.0, "{:?} {:?}", was, now);
+        // one tap: the whole picture again; two: close to where they were; two again: whole; one: it is closed
+        b.press(c);
+        assert!(k(&b) > 2.0, "a tap may be the first of two");
+        b.rest();
+        assert!(k(&b) == 1.0 && b.app.sheet.is_some(), "{}", k(&b));
+        let tap = |b: &mut Bench| {
+            b.frame(vec![egui::Event::PointerMoved(c), first(c.x, c.y, true)]);
+            b.frame(vec![first(c.x, c.y, false)]);
+        };
+        for want in [2.5, 1.0] {
+            tap(&mut b);
+            tap(&mut b);
+            (0..3).for_each(|_| drop(b.rest()));
+            assert!(k(&b) == want && b.app.sheet.is_some() && !b.app.sheet_off, "{} {}", want, k(&b));
+        }
+        tap(&mut b);
+        b.rest();
+        assert!(b.app.sheet.is_none() || b.app.sheet_off, "one tap on the whole picture closes it");
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// a file goes from the card into the phone's Downloads piece by piece; a piece that is lost, a link that goes and a PC that

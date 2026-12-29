@@ -406,7 +406,7 @@ impl Shared {
             if let Some(f) = s["rested"].as_str().filter(|f| *f != "folder") {
                 (from, base) = (Some(f.to_string()), s["worktree"]["base"].as_str().map(String::from));
             }
-        } else if writer && s["started"].is_number() && s["rested"].is_null() {
+        } else if writer && s["inCloud"] != json!(true) && s["started"].is_number() && s["rested"].is_null() {
             return Err("it wrote straight into the project folder (no git worktree): check the folder before you start it again".into());
         }
         let contract = crate::board::contract_for(&rec, str_of(&role, "name")).cloned();
@@ -433,6 +433,8 @@ impl Shared {
             fresh: s["fresh"] == json!(true),
             stops: self.stops_of(str_of(s, "parent")),
             passed: s["passedFrom"].as_array().cloned().unwrap_or_default(),
+            // (what was sent goes on there: only the waiting begins again)
+            cloud: (s["inCloud"] == json!(true)).then(|| str_of(s, "cloudRun").to_string()),
         };
         // the old record: never resumable again, its branch can never be applied
         let at = now_ms();

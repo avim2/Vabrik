@@ -118,15 +118,26 @@ impl PhoneApp {
     }
 
     /// who is at work, as the PC draws it: the architect, and a line to every sub-agent that is busy or waits
-    pub(super) fn crew(&self, ui: &mut Ui, architect: &str, subs: &[Value]) {
+    /// ... and which of them was pressed: 0 is the architect
+    pub(super) fn crew(&self, ui: &mut Ui, architect: &str, subs: &[Value]) -> Option<usize> {
         let h = 56.0 + 64.0 * subs.len() as f32;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let p = ui.painter().with_clip_rect(r);
-        let node = |b: Rect, name: &str, under: &str, col: Option<Color32>| {
-            p.rect_filled(b, BOX, col.map(|c| over(BG2(), c, 0.10)).unwrap_or(BG2()));
-            let g = galley(&p, name, strong(15.5), TEXT(), b.width() - 32.0);
+        let mut out = None;
+        let mut node = |i: usize, b: Rect, name: &str, under: &str, col: Option<Color32>| {
+            let resp = ui.interact(b, egui::Id::NULL.with(("crew", i)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", name, under)));
+            self.spots.borrow_mut().insert(format!("crew{}", i), b);
+            if resp.clicked() {
+                out = Some(i);
+            }
+            let fill = col.map(|c| over(BG2(), c, 0.10)).unwrap_or(BG2());
+            p.rect_filled(b, BOX, if resp.is_pointer_button_down_on() { over(fill, TEXT(), 0.07) } else { fill });
+            // (a press opens its chat)
+            icon(&p, Ic::Next, pos2(b.right() - 18.0, b.center().y), 16.0, MUTED());
+            let g = galley(&p, name, strong(15.5), TEXT(), b.width() - 72.0);
             p.galley(pos2(b.left() + EDGE, b.center().y - g.size().y), g, TEXT());
-            let g = galley(&p, under, sans(13.0), MUTED(), b.width() - 32.0);
+            let g = galley(&p, under, sans(13.0), MUTED(), b.width() - 72.0);
             p.galley(pos2(b.left() + EDGE, b.center().y + 1.0), g, MUTED());
         };
         let a = Rect::from_min_size(r.min, vec2(r.width(), 56.0));
@@ -143,15 +154,16 @@ impl PhoneApp {
                 p.line(vec![pos2(trunk, a.bottom()), pos2(trunk, y), pos2(a.left() + 40.0, y)], Stroke::new(1.6, c));
             }
         }
-        node(a, "Architect", architect, None);
+        node(0, a, "Architect", architect, None);
         for (i, sub) in subs.iter().enumerate() {
             let b = Rect::from_min_max(pos2(a.left() + 40.0, a.bottom() + GAP + 64.0 * i as f32), pos2(r.right(), a.bottom() + 64.0 + 64.0 * i as f32));
             let wait = s(sub, "status") == "waiting";
-            node(b, &capital(s(sub, "role")), &if wait { "waits for you".to_string() } else { short_model(s(sub, "model")).to_string() }, wait.then_some(WAIT()));
+            node(i + 1, b, &capital(s(sub, "role")), &if wait { "waits for you".to_string() } else { short_model(s(sub, "model")).to_string() }, wait.then_some(WAIT()));
             if wait {
-                icon(&p, Ic::Flag, pos2(b.right() - 20.0, b.center().y), 17.0, WAIT());
+                icon(&p, Ic::Flag, pos2(b.right() - 40.0, b.center().y), 17.0, WAIT());
             }
         }
+        out
     }
 
     // ---------------------------------------------------------------- what waits for the owner
@@ -194,7 +206,9 @@ impl PhoneApp {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = GAP;
             let plain = c["plain"].is_object();
-            ui.add(egui::Label::new(RichText::new(if plain { "May it do this?".to_string() } else { card_title(c) }).font(display(19.0)).color(WAIT())).wrap());
+            // (a question that says what happens, with its own buttons: the PC's alone.rs)
+            let asks = c["plain"]["ask"].is_string();
+            ui.add(egui::Label::new(RichText::new(if asks { s(&c["plain"], "ask").to_string() } else if plain { "May it do this?".to_string() } else { card_title(c) }).font(display(19.0)).color(WAIT())).wrap());
             muted(ui, format!("{}{}{}", c["projectName"].as_str().unwrap_or("A chat"), c["role"].as_str().map(|r| format!(", {}", r)).unwrap_or_default(), c["node"].as_str().map(|n| format!(", runs on {}", n)).unwrap_or_default()), 14.0);
             if c["secrets"] == json!(true) {
                 chip(ui, "secrets check", Some(BAD()));
@@ -202,11 +216,13 @@ impl PhoneApp {
             // (for somebody who does not write code: in everyday words, the command behind a press. What Vabrik could not read whole, and
             // what deletes or sends, is shown right away: plain.rs)
             if plain {
-                ui.add(egui::Label::new(RichText::new(s(&c["plain"], "what")).font(strong(16.5)).color(TEXT())).wrap());
+                ui.add(egui::Label::new(RichText::new(s(&c["plain"], if asks { "more" } else { "what" })).font(strong(16.5)).color(TEXT())).wrap());
                 if !s(&c["plain"], "said").is_empty() {
                     muted(ui, format!("The model says: {}.", s(&c["plain"], "said")), 14.0);
                 }
-                muted(ui, format!("Why it asks: {}.", c["why"].as_str().map_or("this chat asks before every change", |w| w.trim_end_matches('.'))), 14.0);
+                if !asks {
+                    muted(ui, format!("Why it asks: {}.", c["why"].as_str().map_or("this chat asks before every change", |w| w.trim_end_matches('.'))), 14.0);
+                }
             }
             let folded = c["plain"]["hide"] == json!(true) && !self.opened.contains(&req);
             if folded && fit(ui, true, Button::new(RichText::new("Show the details").font(strong(14.0)))).clicked() {
@@ -264,7 +280,7 @@ impl PhoneApp {
             let busy = self.busy.contains(&req);
             buttons(ui, |ui| {
                 let own = s(&c["own"], "yes");
-                if (if own.is_empty() { primary(ui, !busy, if plain { "Yes, this once" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
+                if (if own.is_empty() { primary(ui, !busy, if asks { s(&c["plain"], "yes") } else if plain { "Yes, this once" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
                 let t = if plain {
@@ -276,17 +292,17 @@ impl PhoneApp {
                 } else {
                     "Always allow in this project"
                 };
-                if c["always"].is_object() && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
+                if c["always"].is_object() && !asks && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
-                if fit(ui, !busy, if plain { Button::new(RichText::new("No").font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
+                if fit(ui, !busy, if plain { Button::new(RichText::new(if asks { s(&c["plain"], "no") } else { "No" }).font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
                     self.answer(&sid, &req, "deny");
                 }
             });
             if let Some(w) = c["why"].as_str().filter(|_| !c["own"].is_object()) {
                 muted(ui, format!("Auto asks here: {}.", w.trim_end_matches('.')), 13.0);
             }
-            if c["always"].is_object() {
+            if c["always"].is_object() && !asks {
                 muted(ui, format!("\"Always\" {}: {}", if c["always"]["folder"].is_string() { "means, in this folder" } else { "adds the rule" }, s(&c["always"], "label")), 13.0);
             } else if let (Some(nv), None) = (c["never"].as_str(), c["why"].as_str().or(c["own"]["title"].as_str())) {
                 muted(ui, format!("Never automatic: {}", nv), 13.0);

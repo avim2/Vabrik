@@ -2,7 +2,28 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
-## 0.2.1, 30 December 2026
+## 0.2.2, 29 December 2026
+
+New
+- A role can work here and in the cloud at once, such as 2 coders here and 1 there
+- You set both numbers on the Team page, once the project may use the cloud
+- The architect sends only tasks there that need nothing of this PC
+- With "I don't write code" on, the project's cloud switch sets this by itself
+- A role can have subagents: its workers hand them pieces of a task, on a model you choose
+- The page of such a worker shows its chat in the cloud, and its changes when it is done
+- With "I don't write code" on, a chat now works by itself and asks almost nothing
+- It stays in its folder; what goes beyond it is not done, and the model finds another way
+- It asks before it goes online, sends, installs for the whole PC or deletes for good
+- Those questions say what happens, such as "Put it online" or "Not now"
+- An open picture can be zoomed: two fingers on the phone, the mouse wheel on the PC
+- It gets sharper as you go closer, and a double tap or double click goes there and back
+- On the phone a tap on a model at work in a project opens its chat, to read along
+- A worker's chat opens there when it is done too: Team, What each helper did
+
+Fixed
+- A helper that lacks something, such as a file, no longer ends the whole run
+
+## 0.2.1, 29 December 2026
 
 New
 - An arrow at the top left leads back to the place you were at before, and forward again

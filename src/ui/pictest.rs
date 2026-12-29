@@ -9,7 +9,7 @@ const PROMPT: &str = "SLOW a lighthouse at dusk, wide";
 impl App {
     pub(super) fn ut_pic(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
-        const END: u32 = PIC_STAGE + 8;
+        const END: u32 = PIC_STAGE + 12;
         let was = egui::Id::unique("ut-pic-was");
         let file = self.be.cfg.cards.join("painter.json");
         let key = "made-pic:slow a lighthouse at dusk.png";
@@ -83,10 +83,43 @@ impl App {
                 wait!(probe_rect("picture").is_some() && ut_still("picture:close"), "UI: pictures: a press shows it large");
                 self.ut_check("UI: pictures: a press shows it large, with the way to its file", probe_rect("picture:show").is_some(), String::new());
                 self.ut_shoot("pic-large.png");
-                self.ut_click("picture:close", PointerButton::Primary);
+                let r = probe_rect("picture").unwrap_or(Rect::NOTHING);
+                ctx.data_mut(|d| d.insert_temp(was.with("rect"), r));
+                // (at the place a quarter from its left and top)
+                self.ut_wheel(r.min + r.size() * 0.25, 4.0);
                 next
             }
             6 => {
+                let r: Rect = ctx.data(|d| d.get_temp(was.with("rect"))).unwrap_or(Rect::NOTHING);
+                let now = probe_rect("picture").unwrap_or(Rect::NOTHING);
+                let pct = cleantest::words(ctx).iter().filter_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
+                wait!(frames > 40 && pct > 180, "UI: pictures: the mouse wheel makes the large picture larger");
+                self.ut_check("UI: pictures: the mouse wheel makes the large picture larger, and the window stays as large as it was", now.width() > r.width() * 1.2 && self.wheel.size == 100, format!("{:?} {:?} {}% {}", r, now, pct, self.wheel.size));
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pictures: nothing below it is cut off", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pic-near.png");
+                ctx.data_mut(|d| d.insert_temp(was.with("pct"), pct));
+                self.ut_drag(now.center(), now.center() + egui::vec2(-60.0, -40.0));
+                self.ut_key(egui::Key::Plus, egui::Modifiers::COMMAND);
+                next
+            }
+            7 => {
+                let pct = cleantest::words(ctx).iter().filter_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
+                let old: u32 = ctx.data(|d| d.get_temp(was.with("pct"))).unwrap_or(0);
+                wait!(self.inject.is_empty() && frames > 40 && pct > old, "UI: pictures: Ctrl and + do too, and leave the window alone");
+                self.ut_check("UI: pictures: Ctrl and + do too, and leave the window alone", self.wheel.size == 100 && self.large.is_some(), format!("{} {} {}", old, pct, self.wheel.size));
+                self.ut_click("picture:whole", PointerButton::Primary);
+                next
+            }
+            8 => {
+                let r: Rect = ctx.data(|d| d.get_temp(was.with("rect"))).unwrap_or(Rect::NOTHING);
+                let now = probe_rect("picture").unwrap_or(Rect::NOTHING);
+                wait!(self.inject.is_empty() && frames > 30 && (now.width() - r.width()).abs() < 1.0, "UI: pictures: \"Whole picture\" shows all of it again");
+                self.ut_check("UI: pictures: \"Whole picture\" shows all of it again, where it was", (now.center() - r.center()).length() < 1.0, format!("{:?} {:?}", r, now));
+                self.ut_click("picture:close", PointerButton::Primary);
+                next
+            }
+            9 => {
                 wait!(self.large.is_none(), "UI: pictures: and closes again");
                 if let Some(id) = self.cur.clone() {
                     self.convs.remove(&id);
@@ -95,7 +128,7 @@ impl App {
                 }
                 next
             }
-            7 => {
+            10 => {
                 wait!(ut_still(key) && frames > 30, "UI: pictures: it is there again when the chat is loaded");
                 self.ut_check("UI: pictures: it is there again when the chat is loaded", true, String::new());
                 self.start_page();

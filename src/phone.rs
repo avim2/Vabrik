@@ -73,8 +73,10 @@ pub const PHONE_OPS: [&str; 56] = [
 /// device can go on asking meanwhile; at most this many at once
 const SLOW: [&str; 18] = ["pause", "names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
 const SLOW_MAX: usize = 4;
+/// what is only there for a chat of the owner's, not for the work of a role or a subagent (its page is for reading)
+const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "suggest"];
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 19] = ["pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 20] = ["sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -288,6 +290,17 @@ impl Shared {
         }
         let cwd = c.by_sid.get(sid).and_then(|lid| c.lives.get(lid)).map(|l| l.cwd.clone());
         drop(c);
+        // the work of a role, also when it is over: its project's. That of a chat's own subagent: where its chat is
+        if let Some((pid, s)) = self.sub_of_sid(sid) {
+            if pid != crate::chats::PLAIN {
+                let folder = self.lock().projects.recs.get(&pid).map(|r| str_of(r, "folder").to_string()).unwrap_or_default();
+                return (Some(pid), folder);
+            }
+            let chat = str_of(&s, "parent");
+            if !chat.is_empty() && chat != sid {
+                return self.phone_sid_place(chat);
+            }
+        }
         let cwd = cwd.unwrap_or_else(|| self.row_of(sid).map(|s| str_of(&s, "cwd").to_string()).unwrap_or_default());
         (None, cwd)
     }
@@ -553,6 +566,9 @@ impl Shared {
         let sid = str_of(req, "sid").to_string();
         let pid = str_of(req, "pid").to_string();
         let hidden = "That project is hidden on your other devices (turn on \"Show on my other devices\" for it on the PC).".to_string();
+        if CHATS_ONLY.contains(&op) && self.phone_sid_visible(&sid) && self.sub_of_sid(&sid).is_some() {
+            return Err("This is the work of one of your chat's helpers. Write to the chat that gave it the work.".into());
+        }
         match op {
             "hello" | "ping" => {
                 if let Some(v) = req["app"].as_str() {

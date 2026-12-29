@@ -160,9 +160,11 @@ impl Shared {
         self.context_view(sid).map(|v| json!({"tokens": v["total"], "window": v["window"]})).unwrap_or(Value::Null)
     }
     pub(crate) fn phone_transcript(self: &Arc<Self>, sid: &str) -> Result<Value, String> {
-        let h = self.chat_history(sid)?;
-        let mut v = self.chat_view(sid)?;
-        v["ctx"] = self.phone_ctx(sid);
+        let (h, mut v) = match self.sub_of_sid(sid) {
+            Some((pid, s)) => self.phone_worker(sid, &pid, &s)?,
+            None => (self.chat_history(sid)?, self.chat_view(sid)?),
+        };
+        v["ctx"] = if v["worker"].is_object() { Value::Null } else { self.phone_ctx(sid) };
         let locked = self.phone_sid_locked(sid);
         let all = h["history"].as_array().cloned().unwrap_or_default();
         let n = all.len();
@@ -200,6 +202,22 @@ impl Shared {
         // (a place on this PC)
         v.as_object_mut().map(|m| m.remove("cwd"));
         Ok(v)
+    }
+
+    /// the chat of a role of a team, or of a chat's own subagent, while it works and when it is over: (its history, what its page says of it)
+    fn phone_worker(self: &Arc<Self>, sid: &str, pid: &str, s: &Value) -> Result<(Value, Value), String> {
+        let seq = self.txseq.load(std::sync::atomic::Ordering::SeqCst);
+        let h = self.chat_history(sid).or_else(|_| self.sub_open(str_of(s, "id")).map(|v| json!({"history": v["history"], "seq": seq})))?;
+        let mut v = self.chat_view(sid).unwrap_or_else(|_| json!({"sid": sid, "thinking": s["thinking"], "levels": [], "changed": [], "undo": false}));
+        let role = str_of(s, "role");
+        let mut c = role.chars();
+        v["title"] = json!(c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| "Subagent".into()));
+        v["model"] = json!({"provider": s["model"]["provider"], "id": s["model"]["id"], "label": self.name_of(&s["model"], &s["modelLabel"])});
+        if pid != crate::chats::PLAIN {
+            (v["project"], v["projectName"]) = (json!(pid), self.lock().projects.recs.get(pid).map(|r| r["name"].clone()).unwrap_or_default());
+        }
+        v["worker"] = json!({"id": s["id"], "status": s["status"], "parent": s["parent"], "started": s["started"], "ended": s["ended"]});
+        Ok((h, v))
     }
 
     // ---------------------------------------------------------------- new, change
@@ -339,7 +357,12 @@ impl Shared {
             _ => None,
         };
         let src = PathBuf::from(src.ok_or("The PC has no picture of this file.")?);
-        let max = if req["max"].as_u64().unwrap_or(320) > 320 { 1600 } else { 320 };
+        // (three sizes: in the chat, large, and looked at closely)
+        let max = match req["max"].as_u64().unwrap_or(320) {
+            0..=320 => 320,
+            321..=1600 => 1600,
+            _ => 3200,
+        };
         // (a made file can be written again under its name: its size is part of the copy's name)
         let f = match (req["made"].is_string() || req["seen"].is_string()) && req["up"].is_null() {
             true => self.cfg.state_dir.join("made-pics").join(format!("{}-{}-{}.png", str_of(&a, "id"), a["bytes"], max)),

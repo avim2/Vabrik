@@ -10,6 +10,37 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// the whole chat of a run: what was asked, what it did, what it said
+pub(super) fn chat_lines(ui: &mut egui::Ui, run: &Value) {
+    // (the brief of a worker is Vabrik's and the architect's, not the owner's)
+    let asks = if run["role"].is_string() { "Asked" } else { "You" };
+    // (it stands there first and whole; its lines come back from there in pieces)
+    let plain = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let brief = run["role"].as_str().map(|_| plain(str_of(run, "task")));
+    if brief.is_some() {
+        ui.add_space(TIGHT);
+        eyebrow(ui, asks);
+        ui.add(egui::Label::new(RichText::new(str_of(run, "task")).font(sans(13.0)).color(MUTED())).wrap());
+    }
+    for (i, x) in run["chat"].as_array().into_iter().flatten().enumerate() {
+        if brief.as_ref().is_some_and(|b| b.contains(plain(str_of(x, "text")).trim_end_matches(['.', '\u{2026}']))) {
+            continue;
+        }
+        match str_of(x, "who") {
+            "you" => {
+                ui.add_space(TIGHT);
+                eyebrow(ui, asks);
+                ui.add(egui::Label::new(RichText::new(str_of(x, "text")).font(sans(13.5)).color(TEXT())).wrap());
+            }
+            "claude" => {
+                ui.add_space(TIGHT);
+                eyebrow(ui, "Claude");
+                ui.push_id(("cloudchat", str_of(run, "id"), i), |ui| super::markdown::md(ui, str_of(x, "text"), &[]));
+            }
+            _ => _ = ui.add(egui::Label::new(RichText::new(str_of(x, "text")).font(mono(12.0)).color(MUTED())).truncate()).on_hover_text(str_of(x, "text")),
+        }
+    }
+}
 /// so many letters of its last answer stand on the card
 const LAST: usize = 700;
 /// who gets it, in words
@@ -150,6 +181,9 @@ impl App {
         });
         let chat = run["chat"].as_array().cloned().unwrap_or_default();
         let whole = self.cloudui.all.contains(&id);
+        if let Some(role) = run["role"].as_str() {
+            muted(ui, format!("A task of the role \"{}\", sent by the architect.", role), 12.0);
+        }
         // how it stands, in one line
         ui.horizontal_wrapped(|ui| {
             let rests = run["state"] == json!("rests");
@@ -165,21 +199,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(format!("The last look did not work: {}", why)).font(sans(12.0)).color(WARN())).wrap());
         }
         if whole {
-            for (i, x) in chat.iter().enumerate() {
-                match str_of(x, "who") {
-                    "you" => {
-                        ui.add_space(TIGHT);
-                        eyebrow(ui, "You");
-                        ui.add(egui::Label::new(RichText::new(str_of(x, "text")).font(sans(13.5)).color(TEXT())).wrap());
-                    }
-                    "claude" => {
-                        ui.add_space(TIGHT);
-                        eyebrow(ui, "Claude");
-                        ui.push_id(("cloudchat", &id, i), |ui| super::markdown::md(ui, str_of(x, "text"), &[]));
-                    }
-                    _ => _ = ui.add(egui::Label::new(RichText::new(str_of(x, "text")).font(mono(12.0)).color(MUTED())).truncate()).on_hover_text(str_of(x, "text")),
-                }
-            }
+            chat_lines(ui, run);
         } else if let Some(x) = chat.iter().rev().find(|x| x["who"] == json!("claude")) {
             // (the last thing it said, as far as it goes on a card)
             let t = str_of(x, "text");
@@ -269,7 +289,11 @@ impl App {
             ui.set_max_width(460.0);
             notice(ui, "warn", Some(&format!("{}.", crate::cloud::WARNS)), &format!("{} gets the files of \"{}\" from GitHub and the words of every task you send, and works with them on its computers.", WHO, name), &[]);
             ui.add_space(GAP);
-            for t in ["Nothing is sent now. A task goes only when you press \"Run in the cloud\".", "What was sent cannot be called back, but you can turn this off again on the same page.", "Runs count toward the limits of your Claude plan.", "Your other projects are not changed."] {
+            let when = match self.nocode {
+                true => "Nothing is sent now. A task goes when you press \"Run in the cloud\", and the team may send one of its tasks there by itself.",
+                false => "Nothing is sent now. A task goes when you press \"Run in the cloud\", or when you give a role of the team places there (on the Team page).",
+            };
+            for t in [when, "What was sent cannot be called back, but you can turn this off again on the same page.", "Runs count toward the limits of your Claude plan.", "Your other projects are not changed."] {
                 ui.add(egui::Label::new(RichText::new(t).font(sans(13.5)).color(TEXT())).wrap());
             }
             ui.add_space(PAD);

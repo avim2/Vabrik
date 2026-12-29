@@ -98,6 +98,9 @@ pub(super) fn card_whole(c: &Value, l: &Look, w: usize) -> Vec<Line> {
     if !s(c, "cwd").is_empty() {
         put(&format!("In {}", s(c, "cwd")), Style::fg(l.muted));
     }
+    if !s(&c["plain"], "ask").is_empty() {
+        put(&format!("{} {}", s(&c["plain"], "ask"), s(&c["plain"], "more")), Style::fg(l.text));
+    }
     if !s(c, "why").is_empty() {
         put(s(c, "why"), Style::fg(l.text));
     }
@@ -450,7 +453,12 @@ impl App {
                 out.push(vec![bar.clone(), span(format!("{} more {}: e shows everything", more, if more == 1 { "line" } else { "lines" }), Style::fg(l.warn))]);
             }
         };
-        put(&one(&title), Style::fg(l.wait).bold(), 3);
+        // (a question that says what happens, for somebody who does not write code)
+        let asks = &c["plain"];
+        put(&one(if s(asks, "ask").is_empty() { &title } else { s(asks, "ask") }), Style::fg(l.wait).bold(), 3);
+        if !s(asks, "ask").is_empty() {
+            put(&one(s(asks, "more")), Style::fg(l.text), 3);
+        }
         if own.is_object() {
             put(&one(s(own, "text")), Style::fg(l.text), 8);
         }
@@ -473,8 +481,8 @@ impl App {
                 out.push(vec![bar.clone(), span(format!("{} more lines", more), Style::fg(l.muted))]);
             }
         }
-        let mut keys: Vec<(char, &str)> = vec![('y', if own.is_object() { "change Vabrik anyway" } else if secret { "let it go once" } else { "yes" }), ('n', "no")];
-        if s(c, "never").is_empty() && !own.is_object() && !secret && !c["always"].is_null() {
+        let mut keys: Vec<(char, &str)> = vec![('y', if own.is_object() { "change Vabrik anyway" } else if secret { "let it go once" } else if !s(asks, "yes").is_empty() { s(asks, "yes") } else { "yes" }), ('n', if s(asks, "no").is_empty() { "no" } else { s(asks, "no") })];
+        if s(asks, "ask").is_empty() && s(c, "never").is_empty() && !own.is_object() && !secret && !c["always"].is_null() {
             keys.push(('a', "always here"));
         }
         keys.push(('e', "everything about it"));

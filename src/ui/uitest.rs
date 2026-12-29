@@ -3371,7 +3371,7 @@ impl App {
                     next!(s);
                 }
             }
-            pictest::PIC_STAGE..=1040 => {
+            pictest::PIC_STAGE..=1049 => {
                 if let Some(s) = self.ut_pic(ctx, stage, el) {
                     next!(s);
                 }
@@ -3421,7 +3421,7 @@ impl App {
                     next!(s);
                 }
             }
-            cloudtest::CLOUD_STAGE..=1899 => {
+            cloudtest::CLOUD_STAGE..=1899 | cloudtest::CLOUD_TEAM..=1999 => {
                 if let Some(s) = self.ut_cloud(ctx, stage, el) {
                     next!(s);
                 }

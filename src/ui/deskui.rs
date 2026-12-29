@@ -424,7 +424,8 @@ impl App {
         add(50, "Updates and new models", act(ic::REFRESH, "Updates and new models", Do::Updates));
         add(50, "Set up this PC", act(ic::PC, "Set up this PC", Do::Setup));
         add(50, "Colours: look, light or dark", act(ic::LOOK, "Colours, light or dark", Do::Look));
-        for (f, t, _) in super::pickui::FREE {
+        let plain = self.free_plain();
+        for (f, t, _) in super::pickui::FREE.into_iter().filter(|x| !plain || x.0 == super::Freedom::Plus).chain(plain.then_some(super::pickui::ITSELF)) {
             add(45, "Permission mode: how much this chat asks first", act(ic::CHECK, &format!("Permissions: {}", t), Do::Free(f)));
         }
         add(45, "Loop guard", act(ic::REFRESH, if self.guard_on { "Turn the loop guard off" } else { "Turn the loop guard on" }, Do::Guard));

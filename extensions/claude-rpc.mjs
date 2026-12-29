@@ -23,7 +23,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, DENIED, gitAsk } from "./shared.mjs";
+import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import { kill } from "./procs.mjs";
 
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
@@ -116,7 +116,7 @@ async function permission(toolName, input, toolUseId) {
   if (isFile && typeof raw === "string") shown.path = raw;
   const payload = { id: toolUseId || randomUUID(), tool: name, input: shown, cwd: CWD, warn: j.warn };
   const choice = await ask("select", "H1APPROVE:" + JSON.stringify(payload), { options: ["Allow", "Deny"] });
-  if (choice !== "Allow") return deny(DENIED);
+  if (choice !== "Allow") return deny(denied(choice));
   return { behavior: "allow", updatedInput: input };
 }
 

@@ -105,6 +105,9 @@ stands whole on the subagent's own page.
 
 In a chat without a project they work in its folder itself, those that may change files one after the other. In a project they work like a role: in a copy, and the owner applies it.
 
+A role's workers have the tool when the owner chose a model for it on the Team page (29 Dec 2026). Their subagents work in the worker's own copy, writers one after the other. Two models
+of this PC cannot be a worker and its subagent: the worker keeps the graphics card while it waits.
+
 ## ask_owner (`src/question.rs`), 28 Dec 2026
 
 A question with answers to tap. It is the only tool that waits for the owner, so it is never answered by a mode and never runs out by itself. Its

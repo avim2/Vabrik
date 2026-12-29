@@ -221,6 +221,11 @@ impl Store {
     fn hold(&self, tree: &str) -> Result<(), String> {
         self.run(&["update-ref", &format!("refs/points/{}", tree), tree], &[], b"", false).map(|_| ())
     }
+    /// every file that a state holds
+    fn files(&self, tree: &str) -> Result<HashSet<String>, String> {
+        let out = self.run(&["ls-tree", "-r", "-z", "--name-only", tree], &[], b"", false)?;
+        Ok(out.split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| spelled(&String::from_utf8_lossy(b))).collect())
+    }
     /// what differs between two states: (path, "created" | "changed" | "deleted")
     fn between(&self, a: &str, b: &str) -> Result<Vec<(String, &'static str)>, String> {
         if a == b {
@@ -268,6 +273,11 @@ pub const LARGE: &str = "This folder is too large to go back in.";
 // ------------------------------------------------------------------------------------------------ the points of a chat
 
 /// state\points\chats\<chat>.json: { folder, list: [{at, tree, end}], undo: {..} }
+/// a name in the folder, so that two spellings of one file are one
+fn spelled(rel: &str) -> String {
+    let t = rel.replace('\\', "/");
+    if cfg!(windows) { t.to_lowercase() } else { t }
+}
 fn book(cfg: &Config, sid: &str) -> PathBuf {
     let clean: String = sid.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
     cfg.state_dir.join("points").join("chats").join(format!("{}.json", clean))
@@ -368,6 +378,46 @@ impl Shared {
         let mut c = self.lock();
         let l = c.live_by_sid(sid)?;
         (matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. }) && l.remote.is_none()).then(|| PathBuf::from(&l.cwd))
+    }
+    /// the files under these places that were there before this message and that going back would not bring back: too large, left out by
+    /// the folder's .gitignore, or no point was taken. `git`: git deletes, which leaves alone what .gitignore names. What programs make again is not counted, and nothing the answer made itself
+    pub(crate) fn not_kept(&self, sid: &str, folder: &Path, to: &[PathBuf], git: bool) -> Vec<String> {
+        const MANY: usize = 20_000;
+        let b = read(&self.cfg, sid);
+        // (the point of this message has no end yet)
+        let now = b["list"].as_array().and_then(|l| l.last()).filter(|p| p["end"].is_null() && same_path(Path::new(str_of(&b, "folder")), folder));
+        let since = now.and_then(|p| p["at"].as_u64()).unwrap_or(u64::MAX);
+        let held = now.and_then(|p| Store::of(&self.cfg, folder).and_then(|s| s.files(str_of(p, "tree"))).ok()).unwrap_or_default();
+        let own = normalize(folder);
+        let (mut l, mut todo, mut seen) = (vec![], to.to_vec(), 0usize);
+        while let Some(f) = todo.pop() {
+            seen += 1;
+            if seen > MANY || l.len() > 200 {
+                l.push("more files than can be looked at".into());
+                break;
+            }
+            let Ok(m) = std::fs::symlink_metadata(&f) else { continue };
+            let name = f.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let rel = normalize(&f).strip_prefix(&own).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| f.to_string_lossy().into_owned());
+            if m.is_dir() {
+                if name == ".git" && f.parent().is_some_and(|p| same_path(p, &own)) && !to.contains(&f) {
+                    // (a pattern does not take it, nor does git itself)
+                    continue;
+                }
+                if !crate::freecmd::made_again(&name) {
+                    todo.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|e| e.path()));
+                }
+                continue;
+            }
+            let born = m.created().or_else(|_| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+            // (a point that holds something leaves a small file out only for .gitignore's sake)
+            let not_gits = git && !held.is_empty() && m.len() <= ONE;
+            if born < since && !not_gits && !held.contains(&spelled(&rel)) && !crate::freecmd::left_over(&name) {
+                l.push(rel);
+            }
+        }
+        l.sort();
+        l
     }
     /// before a message goes out. It costs a moment; a folder that takes longer has no point this time, and is ready the next
     pub(crate) fn point_before(self: &Arc<Self>, sid: &str) {

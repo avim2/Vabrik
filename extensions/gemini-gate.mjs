@@ -175,7 +175,7 @@ async function main() {
     const far = conf.ownerChat === true && !conf.mainFolder && !ok && !abs.some(hidden);
     if (far) {
       const r = await post("/approve", { tool: /search|grep/.test(tool) ? "grep" : /list|dir|find/.test(tool) ? "ls" : "read", input: { path: abs[0] }, warn: ["outside the working folder: " + abs.join(", ")] }, 24 * 3600 * 1000);
-      if (!r || r.allow !== true) { deny(r ? "the owner denied this read." : "no answer from Vabrik in time."); await event({ tool, args, paths: abs }); return; }
+      if (!r || r.allow !== true) { deny(r ? r.reason || "the owner denied this read." : "no answer from Vabrik in time."); await event({ tool, args, paths: abs }); return; }
     } else if (!ok) { deny("only files inside your working folder can be read (not .agents, .git or credentials)."); await event({ tool, args, paths: abs }); return; }
     // the content goes to Google: Vabrik's egress check first (provider switch, secrets scan, the owner's card)
     // (the gate canary has no adapter behind it: port 0; it reads a file Vabrik wrote itself)
@@ -198,7 +198,7 @@ async function main() {
     try { auto = JSON.parse(readFileSync(path.join(conf.stateDir || "", "approval.json"), "utf8")).mode === "auto-edits"; } catch {}
     if (!auto) {
       const r = await post("/approve", { tool: /replace|edit/.test(tool) ? "edit" : "write", input: { ...args, path: far[0] || abs[0] }, warn: far.length ? ["outside the working folder: " + far.join(", ")] : [] }, 24 * 3600 * 1000);
-      if (!r || r.allow !== true) { deny(r ? "the owner denied this write." : "no answer from Vabrik in time."); await event({ tool, args, paths: abs }); return; }
+      if (!r || r.allow !== true) { deny(r ? r.reason || "the owner denied this write." : "no answer from Vabrik in time."); await event({ tool, args, paths: abs }); return; }
     }
     answer("allow");
     await event({ tool, args, paths: abs });
@@ -225,7 +225,7 @@ async function main() {
     if (/holdouts[\\/]/i.test(cmd)) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
     if (gitBlocked(cmd) && conf.ownerChat !== true && !(conf.gitCommit === true && conf.mainFolder && commitOk(cmd)) && (await post("/approve", { tool: "bash", input: { command: cmd }, git: true }, 60 * 1000))?.allow !== true) { deny("git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik."); await event({ tool, args }); return; }
     const r = await post("/approve", { tool: "bash", input: { command: cmd } }, 24 * 3600 * 1000);
-    if (!r || r.allow !== true) { deny(r ? "the owner denied this command." : "no answer from Vabrik in time."); await event({ tool, args }); return; }
+    if (!r || r.allow !== true) { deny(r ? r.reason || "the owner denied this command." : "no answer from Vabrik in time."); await event({ tool, args }); return; }
     answer("allow");
     await event({ tool, args });
     return;

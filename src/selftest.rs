@@ -399,6 +399,10 @@ pub fn run() -> i32 {
         if res.is_err() {
             t.check("running in the cloud end-to-end ran without a panic", false, "panic");
         }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cloud_t::cloud_team_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a role in the cloud end-to-end ran without a panic", false, "panic");
+        }
     }
     if want("PICK") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| models_t::models_e2e(&mut t, &llm, &base, &mut pids_started)));

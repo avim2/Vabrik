@@ -85,6 +85,12 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     t.check("Subagents: one that may change files asks the owner first, and the chat shows that it waits", sid != c && none && waits["status"] == json!("waiting") && waits["subs"].as_array().is_some_and(|l| l.iter().any(|s| s["status"] == json!("waiting") && s["approvals"][0]["what"] == json!("made.txt"))), format!("{:?} {}", card, waits));
     t.check("Subagents: ... and after the yes the file is in the chat's folder, and the chat's model knows of it", here.join("made.txt").is_file() && said.contains("made.txt (created)"), said);
 
+    // one lacks something: no refusal, so the chat's model hears what, and may hand it out again
+    let n = f.posts().len();
+    let a = turn(&c, &hand(json!({"tasks": ["@say BLOCKED: the third drawer is not in this folder"]})));
+    let b = turn(&c, &hand(json!({"tasks": ["@say BLOCKED: the third drawer is not in this folder"]})));
+    t.check("Subagents: one that says something is missing ends nothing: the chat's model hears what, and may hand the task out again", a.contains("could not do the task: the third drawer is not in this folder (This is no refusal.") && !a.contains("STOP") && !b.contains("STOP") && b.contains("could not do the task") && posts_of(n, "a/b:free").len() == 2, format!("{} | {}", a, b));
+
     // one declines
     let n = f.posts().len();
     let a = turn(&c, &hand(json!({"tasks": ["@refuse the second drawer"]})));
@@ -149,7 +155,84 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let last = f.posts().last().map(|q| names(&q.body)).unwrap_or_default();
     let says = |r: &Result<Value, String>, w: &str| r.as_ref().is_ok_and(|v| str_of(v, "say").contains(w));
     t.check("Subagents: the command chooses them by name, tells who they are and takes them away", says(&on, "Subagents: B Free") && says(&now, "B Free") && says(&off, "No subagents") && !last.is_empty() && !last.iter().any(|n| n == "subagents"), format!("{:?} {:?} {:?} {:?}", on, now, off, last));
+    team(t, be, ev, cfg, &f, &sv, &ws);
     passes(t, be, ev, cfg, &f, &sv, &ws);
+}
+
+/// a role of a team whose workers hand pieces of a task to subagents of their own (the owner, 29 Dec 2026)
+fn team(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, f: &Fake, sv: &str, ws: &Path) {
+    use super::arch_t::{last_sub, proj, tool_allowing};
+    let model = |m: &str| json!({"provider": "service", "id": format!("{}/{}", sv, m)});
+    let local = |m: &str| json!({"provider": "local", "id": m});
+    let dir = ws.join("helped");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("note.txt"), "The kettle is red.\n");
+    for a in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "t@example.invalid"], &["config", "user.name", "T"], &["config", "core.autocrlf", "false"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+        let _ = crate::chain::git(cfg, a, &dir);
+    }
+    let pid = be.project_create("Helped", &dir.to_string_lossy(), &local("fake-endpoint"), Some(&json!({"mode": "cloud-ok", "providers": ["service"]}))).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+    let role = |name: &str, m: Value, perm: &str, h: Value| json!({"name": name, "model": m, "permission": perm, "maxCopies": 2, "job": "makes things", "helpers": h});
+    let two = [role("coder", model("deep-1"), "write", model("a/b:free")), role("reader", model("deep-1"), "read", model("a/b:free")), role("alone", model("deep-1"), "write", Value::Null),
+        role("other", model("deep-1"), "write", model("a/b:free"))];
+    let made = be.project_set_roster(&pid, &two);
+    let told = crate::projects::roster_text(&proj(be, &pid), &std::collections::HashMap::new());
+    let line = |n: &str| told.lines().find(|l| l.contains(n)).unwrap_or_default().to_string();
+    t.check("A role's subagents: chosen on the Team page, kept, and the architect knows which role has them",
+        made.is_ok() && proj(be, &pid)["roster"][0]["helpers"]["id"] == model("a/b:free")["id"] && line("coder").contains("subagents of its own") && !line("alone").contains("subagents"), format!("{:?} {}", made.err(), told));
+    let bad = be.project_set_roster(&pid, &[role("coder", local("fake-endpoint"), "write", local("loads"))]);
+    let bad2 = be.project_set_roster(&pid, &[role("coder", model("deep-1"), "write", json!({"provider": "claude", "id": "claude-haiku-5-5"}))]);
+    t.check("A role's subagents: two models of this PC cannot be a worker and its subagent, and a company the project may not use cannot be one", bad.as_ref().is_err_and(|e| e.contains("graphics card")) && bad2.is_err() && proj(be, &pid)["roster"].as_array().is_some_and(|l| l.len() == 4), format!("{:?} {:?}", bad, bad2));
+
+    // one that writes: its subagent works in its copy, and what that one made is the worker's work
+    let lead = be.chat_new(Some(&pid), None, None, None, None).unwrap_or_default();
+    let ctx = || crate::arch::ToolCtx::lead(be, &pid, &lead);
+    let give = |role: &str, v: Value| json!({"tool": "delegate", "role": role, "task": format!("@hand {}", v)});
+    let n = f.posts().len();
+    let out = tool_allowing(be, ev, ctx(), give("coder", json!({"tasks": ["@write made.txt PIECE-A"], "may_change": true})));
+    let (w, h) = (last_sub(be, &pid, "coder"), last_sub(be, &pid, "subagent"));
+    let diff = be.sub_diff(str_of(&w, "id")).map(|d| str_of(&d, "diff").to_string()).unwrap_or_default();
+    let posts: Vec<Value> = f.posts()[n..].iter().map(|q| q.body.clone()).collect();
+    let names = |b: &Value| b["tools"].as_array().into_iter().flatten().filter_map(|x| x["function"]["name"].as_str().map(String::from)).collect::<Vec<_>>();
+    let of = |m: &str| posts.iter().filter(|b| b["model"] == json!(m)).cloned().collect::<Vec<_>>();
+    t.check("A role's subagents: the worker hands a piece out, and gets the report", w["status"] == json!("done") && h["status"] == json!("done") && h["via"] == w["id"] && str_of(&out, "text").contains("HEARD"), format!("{} {} {}", out, w["status"], h));
+    t.check("A role's subagents: what one made is part of the worker's work, and the project's folder is as it was", diff.contains("made by a subagent") && !dir.join("made.txt").exists() && h["worktree"].is_null() && w["changed"].as_array().is_some_and(|l| l.iter().any(|x| x.to_string().contains("made.txt"))), format!("{} {} {}", diff, h["worktree"], w["changed"]));
+    t.check("A role's subagents: a subagent has none of its own, knows only its piece, and has no tool of the team",
+        of("deep-1").first().is_some_and(|b| names(b).iter().any(|x| x == "subagents")) && !of("a/b:free").is_empty() && of("a/b:free").iter().all(|b| !names(b).iter().any(|x| ["subagents", "delegate", "ask_owner", "bash"].contains(&x.as_str())) && !b.to_string().contains("@hand")),
+        format!("{:?}", posts.iter().map(names).collect::<Vec<_>>()));
+    let applied = be.sub_apply(str_of(&w, "id"));
+    t.check("A role's subagents: Apply on the worker brings it into the project, and the subagent has nothing to apply", applied.is_ok() && dir.join("made.txt").is_file() && be.sub_apply(str_of(&h, "id")).is_err(), format!("{:?}", applied));
+
+    // one that only reads cannot have a piece written, and a role without them has no such tool
+    let before = proj(be, &pid)["subs"].as_array().map_or(0, |l| l.len());
+    let out = tool_allowing(be, ev, ctx(), give("reader", json!({"tasks": ["@write other.txt"], "may_change": true})));
+    let after = proj(be, &pid)["subs"].as_array().map_or(0, |l| l.len());
+    t.check("A role's subagents: the subagents of a role that only reads change nothing either", str_of(&out, "text").contains("only read") && after == before + 1 && !dir.join("other.txt").exists(), format!("{} {} {}", before, after, out));
+    let n = f.posts().len();
+    tool_allowing(be, ev, ctx(), json!({"tool": "delegate", "role": "alone", "task": "@say on my own"}));
+    let l = f.posts()[n..].iter().map(|q| names(&q.body)).collect::<Vec<_>>();
+    t.check("A role's subagents: a role without them has no such tool", !l.is_empty() && !l.iter().any(|x| x.iter().any(|y| y == "subagents")), format!("{:?}", l));
+
+    // stopped with its worker: the worker is stopped, and nobody goes on for it
+    let (be2, c2) = (be.clone(), ctx());
+    // (a role that has done nothing yet: the coder remembers its task from before)
+    let p = give("other", json!({"tasks": ["@long one"]}));
+    let th = std::thread::spawn(move || be2.run_tool_as(&c2, &p));
+    let began = wait_until(40000, || last_sub(be, &pid, "subagent")["status"] == json!("working") && f.posts().last().is_some_and(|q| q.body["model"] == json!("a/b:free") && q.sent > 3));
+    let wid = str_of(&last_sub(be, &pid, "other"), "id").to_string();
+    // (only the worker is named: its subagent has to go with it)
+    let lid = { let mut c = be.lock(); c.projects.cancel.insert(wid.clone()); c.projects.sub_lids.get(&wid).copied() };
+    lid.into_iter().for_each(|l| be.abort_live(l));
+    let ended = wait_until(20000, || last_sub(be, &pid, "subagent")["status"] == json!("stopped") && last_sub(be, &pid, "other")["status"] == json!("stopped"));
+    let end = th.join().unwrap_or_default();
+    t.check("A role's subagents: Stop on the worker stops them too", began && lid.is_some() && ended, format!("{} {:?} {} {} {}", began, lid, end, last_sub(be, &pid, "subagent")["status"], last_sub(be, &pid, "other")["status"]));
+
+    // the owner takes them away, or the company: asked again at the call
+    let r = be.project_provider_switch(&pid, "service", true);
+    let v = be.helpers_run(&pid, &lead, &wid, &dir, &json!({"tasks": ["@say hello"]}));
+    let _ = be.project_provider_switch(&pid, "service", false);
+    let off = be.project_set_roster(&pid, &[role("other", model("deep-1"), "write", Value::Null)]);
+    let v2 = be.helpers_run(&pid, &lead, &wid, &dir, &json!({"tasks": ["@say hello"]}));
+    t.check("A role's subagents: none once the owner switched the company or the role's subagents off", r.is_ok() && off.is_ok() && v["isError"] == json!(true) && v2["isError"] == json!(true), format!("{} {}", v, v2));
 }
 
 /// what one model declines goes to the next one of the owner's list, or stops (passon.rs)

@@ -401,7 +401,9 @@ pub fn approval_ctx(projects: &Projects, kind: &LiveKind, labels: Option<&std::c
     match (sub, role_hint) {
         (Some(sid), _) => {
             let s = rec["subs"].as_array()?.iter().find(|s| s["id"] == json!(sid))?;
-            let wt = if s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) { Some(PathBuf::from(str_of(&s["worktree"], "path"))) } else { None };
+            // (a worker's subagent works in the worker's copy: subagents.rs)
+            let of = rec["subs"].as_array()?.iter().find(|x| s["kind"] == json!(crate::subagents::NAME) && x["id"] == s["via"]).unwrap_or(s);
+            let wt = if of["worktree"].is_object() && of["worktree"]["discarded"] != json!(true) { Some(PathBuf::from(str_of(&of["worktree"], "path"))) } else { None };
             Some(ApprovalCtx { pid, role: str_of(s, "role").to_string(), model: s["model"].clone(), label: str_of(s, "modelLabel").to_string(), sub: Some(sid), folder, worktree: wt, test_cmd })
         }
         (None, Some(r)) => {

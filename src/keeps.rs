@@ -127,6 +127,14 @@ pub fn with(r: &Value, mut to: Value) -> Value {
     if !v.is_null() {
         to["remembers"] = v;
     }
+    // (how many of it may work in the cloud: cloudwork.rs)
+    if r["inCloud"].is_u64() {
+        to["inCloud"] = r["inCloud"].clone();
+        match (crate::cloudwork::places(&to), to.as_object_mut()) {
+            (0, Some(o)) => _ = o.remove("inCloud"),
+            (n, _) => to["inCloud"] = json!(n),
+        }
+    }
     to
 }
 

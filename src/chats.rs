@@ -486,6 +486,7 @@ impl Shared {
         });
         let mut v = json!({"list": list, "last": last});
         self.freedom_new().put(&mut v);
+        v["nocode"] = json!(self.nocode_all());
         v
     }
 
@@ -696,13 +697,11 @@ impl Shared {
         let level = thinking.map(String::from).or(t).map(|t| fit_level(Some(&card), &t)).unwrap_or_else(|| default_level(Some(&card)));
         let m = mref_for(&card);
         let (id, _) = begin(&self.cfg.sessions_dir, &dir.to_string_lossy())?;
-        let (new, all) = (self.freedom_new(), self.freedom_all());
         {
             let mut c = self.lock();
             let mut r = json!({"model": m, "thinking": level, "made": now_ms()});
-            // (for somebody who does not write code a chat begins in Auto: nocode.rs)
-            if let Some(f) = free.or_else(|| Some(new).filter(|f| *f != all)) {
-                f.put(&mut r);
+            if let Some(f) = free {
+                self.freedom_keep(f, &mut r);
             }
             c.index["chats"][&id] = r;
             // (a picture model is no default for the next chat, nor is the one of the tutorial)
@@ -759,7 +758,7 @@ impl Shared {
                 r["thinking"] = json!(l);
             }
             if let Some(f) = free {
-                f.put(r);
+                self.freedom_keep(f, r);
             }
         });
         if free.is_some() {
@@ -809,7 +808,7 @@ impl Shared {
         if model.is_object() && model["label"].is_null() {
             model["label"] = json!(self.chat_label(str_of(&model, "provider"), str_of(&model, "id")));
         }
-        let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held, "noPlus": held_plus, "cap": chat["cap"],
+        let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held, "noPlus": held_plus, "cap": chat["cap"], "nocode": chat["nocode"].as_bool().unwrap_or_else(|| self.nocode_all()),
             "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "subagents": helpers, "changed": self.point_marks(id), "undo": self.point_can_undo(id)});
         free.put(&mut v);
         Ok(v)

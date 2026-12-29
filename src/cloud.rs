@@ -30,13 +30,15 @@ pub const WARNS: &str = "This turns off \"Stays on this PC\" for this project";
 /// what stands as the role on work that came from there
 pub(crate) const ROLE: &str = "Cloud run";
 const TASK: usize = 8000;
+/// a brief for a worker, with its contract
+const BRIEF: usize = 16_000;
 const RUNS: usize = 40;
 /// a run is looked after by itself for so long; later only when the person presses "Look now"
 const DAYS: u64 = 14;
 /// so much of a chat is kept here; all of it stands on claude.ai
 const KEPT: (usize, usize) = (160, 12_000);
 /// is it time to look after this run again? Every minute while it works, seldom once it has answered or gone quiet
-fn due(run: &Value, now: u64) -> bool {
+pub(crate) fn due(run: &Value, now: u64) -> bool {
     let at = |k: &str| run[k].as_u64().unwrap_or(0);
     let began = at("at").max(run["said"].as_array().and_then(|a| a.last()).and_then(|s| s["at"].as_u64()).unwrap_or(0));
     let (since, quiet) = (now.saturating_sub(at("looked").max(began)), now.saturating_sub(began.max(at("changed"))));
@@ -132,6 +134,10 @@ fn read(screen: &str, dir: &Path) -> Sees {
 /// is this answer the one that Enter takes now?
 fn chosen(screen: &str, words: &str) -> bool {
     screen.lines().any(|l| l.trim_start().strip_prefix('\u{276f}').is_some_and(|r| r.trim_start().starts_with(words)))
+}
+/// does a worker of the team wait for this run right now?
+pub(crate) fn waited_for(rec: &Value, run: &Value) -> bool {
+    run["sub"].is_string() && rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| s["id"] == run["sub"] && matches!(str_of(s, "status"), "queued" | "working" | "waiting" | "interrupted")))
 }
 /// where the work of a run stands, for its card: (how, why not)
 pub fn work_stands<'a>(rec: &'a Value, run: &Value) -> Option<(&'static str, &'a str)> {
@@ -384,6 +390,7 @@ impl Shared {
         if on {
             self.cloud_may(&rec)?;
         }
+        let simple = self.nocode_all();
         self.with_proj(pid, |r| {
             // (what it allows may have changed since)
             if on {
@@ -393,6 +400,12 @@ impl Shared {
                 r["cloud"] = json!({"runs": []});
             }
             r["cloud"]["on"] = json!(on);
+            // (who does not write code is not asked for numbers: the switch, and the warning before it, are for the team too)
+            if on && simple {
+                for x in r["roster"].as_array_mut().into_iter().flatten().filter(|x| crate::cloudwork::can(x) && x["inCloud"].is_null()) {
+                    x["inCloud"] = json!(1);
+                }
+            }
             r["cloud"]["at"] = json!(now_ms());
             Ok(())
         })?;
@@ -402,7 +415,7 @@ impl Shared {
         Ok(json!({"ok": true}))
     }
     /// is the folder exactly what GitHub has? (its address, the branch, the commit)
-    fn cloud_ready(&self, dir: &Path) -> Result<(Remote, String, String), String> {
+    pub(crate) fn cloud_ready(&self, dir: &Path) -> Result<(Remote, String, String), String> {
         let say = |a: &[&str]| git(&self.cfg, a, dir).map(|o| String::from_utf8_lossy(&o).trim().to_string());
         if !self.git_top(dir) {
             return Err("The cloud can only give work back through GitHub, and this folder is not a git repository yet.".into());
@@ -427,12 +440,17 @@ impl Shared {
     }
     /// one task goes there. Blocks for some seconds: called beside the window
     pub fn cloud_run(self: &Arc<Self>, pid: &str, task: &str, model: &str) -> Result<Value, String> {
+        self.cloud_send(pid, task, model, None)
+    }
+    /// `who`: a worker of the team, its role and its task without the brief around it (cloudwork.rs); None: the owner sends it
+    pub(crate) fn cloud_send(self: &Arc<Self>, pid: &str, task: &str, model: &str, who: Option<(&str, &str, &str)>) -> Result<Value, String> {
         let task = task.trim();
         if task.is_empty() {
             return Err("Say what is to be done.".into());
         }
-        if task.chars().count() > TASK {
-            return Err(format!("A task for the cloud has at most {} letters.", TASK));
+        let most = if who.is_some() { BRIEF } else { TASK };
+        if task.chars().count() > most {
+            return Err(format!("A task for the cloud has at most {} letters.", most));
         }
         let (rec, dir) = self.pull_rec(pid)?;
         self.cloud_may(&rec)?;
@@ -447,7 +465,7 @@ impl Shared {
         let (r, branch, head) = self.cloud_ready(&dir)?;
         let before: Vec<String> = self.cloud_heads(&dir)?.into_iter().map(|h| h.0).collect();
         // (in the list of what left this PC before it leaves: whatever happens to the program or to this one, it stands there)
-        let log = |how: &str, why: &str| self.egress_log(pid, None, None, "owner", "claude", model, "cloud run", task, task.len() as u64, vec![], vec![], how, why);
+        let log = |how: &str, why: &str| self.egress_log(pid, None, who.map(|w| w.0), who.map_or("owner", |w| w.1), "claude", model, "cloud run", task, task.len() as u64, vec![], vec![], how, why);
         log("sent", &format!("a task for the cloud; it works with {} on {}", branch, r.slug));
         let (id, url) = begin(&self.cfg, &dir, task, model, &self.cloud_still(pid)).map_err(|e| match e {
             Not::Begun(e) => {
@@ -458,7 +476,8 @@ impl Shared {
         })?;
         self.with_proj(pid, |r| {
             let a = r["cloud"]["runs"].as_array().cloned().unwrap_or_default();
-            let mut l = vec![json!({"id": id, "url": url, "task": task, "title": title_of(task), "model": model, "at": now_ms(), "branch": branch, "head": head, "state": "runs", "before": before, "said": []})];
+            let mut l = vec![json!({"id": id, "url": url, "task": task, "title": title_of(who.map_or(task, |w| w.2)), "model": model, "at": now_ms(), "branch": branch, "head": head, "state": "runs", "before": before, "said": [],
+                "sub": who.map(|w| w.0), "role": who.map(|w| w.1)})];
             l.extend(a);
             l.truncate(RUNS);
             r["cloud"]["runs"] = json!(l);
@@ -466,8 +485,12 @@ impl Shared {
         }).map(|l| self.cloud_tidy(pid, &dir, &l))?;
         Ok(json!({"ok": true, "id": id, "url": url}))
     }
-    /// one more message for a run
+    /// one more message for a run, from the owner
     pub fn cloud_say(self: &Arc<Self>, pid: &str, id: &str, words: &str) -> Result<Value, String> {
+        self.cloud_say_as(pid, id, words, None)
+    }
+    /// `sub`: the worker whose run it is asks for something (cloudwork.rs)
+    pub(crate) fn cloud_say_as(self: &Arc<Self>, pid: &str, id: &str, words: &str, sub: Option<&str>) -> Result<Value, String> {
         let words = words.trim();
         let (rec, _) = self.pull_rec(pid)?;
         if !self.cloud_on(&rec) {
@@ -479,12 +502,13 @@ impl Shared {
         if !crate::egress::scan_text(words, self.entropy_of(pid)).is_empty() {
             return Err("There is what looks like a password or a key in it, so it was not sent.".into());
         }
+        let waits = rec["cloud"]["runs"].as_array().into_iter().flatten().any(|r| r["id"] == json!(id) && waited_for(&rec, r));
         let mut c = crate::claude::cli_command(&self.cfg);
         // (in a folder with nothing in it: should the program ever read a file that a message names, there is none)
         let room = self.cfg.state_dir.join("cloud-say");
         std::fs::create_dir_all(&room).map_err(|e| e.to_string())?;
         c.args(["-p", &format!("{}{}", if words.starts_with('-') { " " } else { "" }, words), "--cloud", id, "--output-format", "json"]).current_dir(&room);
-        self.egress_log(pid, None, None, "owner", "claude", "", "cloud run", words, words.len() as u64, vec![], vec![], "sent", "a message to a run in the cloud");
+        self.egress_log(pid, None, sub, if sub.is_some() { "vabrik" } else { "owner" }, "claude", "", "cloud run", words, words.len() as u64, vec![], vec![], "sent", "a message to a run in the cloud");
         let (_, out) = crate::claude::run_with_timeout(c, 60_000).map_err(|_| "Claude's program did not answer in time.".to_string())?;
         let v: Value = out.lines().find_map(|l| serde_json::from_str(l.trim()).ok()).unwrap_or(Value::Null);
         if v["ok"] != json!(true) {
@@ -493,6 +517,10 @@ impl Shared {
         self.cloud_mark(pid, id, |r| {
             r["said"].as_array_mut().map(|a| a.push(json!({"at": now_ms(), "text": words})));
             r["state"] = json!("runs");
+            // (a run whose worker was stopped: from here on it is the owner's own, and what it does comes here again)
+            if sub.is_none() && !waits {
+                r["sub"] = Value::Null;
+            }
         })?;
         Ok(json!({"ok": true}))
     }
@@ -565,7 +593,10 @@ impl Shared {
         if run["state"] != json!("rests") || tip.is_empty() || run["piece"]["tip"] == json!(tip) {
             return Ok(());
         }
-        let say = |a: &[&str], d: &Path| git(&self.cfg, a, d).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        // (a worker's run: the worker brings it here itself. Stopped or failed, it is left there: cloudwork.rs)
+        if run["sub"].is_string() && run["piece"].is_null() {
+            return Ok(());
+        }
         let last = rec["subs"].as_array().into_iter().flatten().find(|s| s["id"] == run["piece"]["sub"] && s["id"].is_string()).cloned();
         let sent = |s: &Value| {
             let q: Vec<&Value> = rec["queue"]["items"].as_array().into_iter().flatten().filter(|i| i["sub"] == s["id"]).map(|i| &i["id"]).collect();
@@ -574,40 +605,34 @@ impl Shared {
         let base = match &last {
             Some(s) if s["applied"].is_object() || sent(s) => str_of(&run["piece"], "tip").to_string(),
             Some(s) => str_of(&s["worktree"], "base").to_string(),
-            // (what others pushed meanwhile and it took in is not its work)
-            None => {
-                let (head, there) = (str_of(&run, "head").to_string(), say(&["merge-base", &tip, "HEAD"], dir).unwrap_or_default());
-                if !there.is_empty() && git(&self.cfg, &["merge-base", "--is-ancestor", &head, &there], dir).is_ok() { there } else { head }
-            }
+            None => self.cloud_base(dir, &run, &tip),
         };
-        let changed = crate::projects::names_changed(&self.cfg, dir, &base, &tip)?;
-        let mut piece = json!({"tip": tip, "sub": null, "files": changed.len()});
+        // (a worker's task stays the same task when more was done for it)
+        let of = last.clone().filter(|s| s["cloudRun"].is_string()).unwrap_or(json!({}));
         // what waited here is not the newest any more. The run's own branch on GitHub has all of it
         if let Some(s) = last.filter(|s| s["worktree"].is_object() && !s["applied"].is_object() && s["worktree"]["discarded"] != json!(true) && !sent(s)) {
             self.sub_discard(str_of(&s, "id"))?;
             self.sub_update(pid, str_of(&s, "id"), |x| x["newer"] = json!(true));
         }
-        if changed.is_empty() {
-            return self.cloud_mark(pid, id, |r| r["piece"] = piece);
-        }
         let sid = format!("sub-{}", rand_hex(5));
-        let (path, branch) = (self.cfg.state_dir.join("worktrees").join(pid).join(&sid), format!("od/{}", sid));
-        std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
-        // (none of the repository's own hooks runs because of what came from there)
-        let hooks = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
-        say(&["-c", &hooks, "worktree", "add", "-q", "-b", &branch, &path.to_string_lossy(), &tip], dir)?;
         let model = json!({"provider": "claude", "id": run["model"].as_str().unwrap_or("")});
         // (it ran with the model of the person's own setting: which one that was is not known here)
         let notes = self.model_notes();
         let verify = if str_of(&model, "id").is_empty() { notes.iter().any(|(k, v)| k.starts_with("claude/") && v["trust"] == json!("verify")) } else { crate::notes::note_of(&notes, &crate::notes::mkey(&model)).1 };
         let label = self.labels().get(&crate::notes::mkey(&model)).cloned().unwrap_or("Claude".into());
-        let task = str_of(&run, "task");
+        let task = str_of(if of["task"].is_string() { &of } else { &run }, "task");
+        let role = of["role"].as_str().unwrap_or(ROLE);
+        let (wt, changed) = self.cloud_copy(pid, &sid, dir, &base, &tip, (role, &model, &label))?;
+        let n = changed.as_array().map_or(0, Vec::len);
+        let mut piece = json!({"tip": tip, "sub": null, "files": n});
+        if n == 0 {
+            return self.cloud_mark(pid, id, |r| r["piece"] = piece);
+        }
         let report = run["chat"].as_array().and_then(|a| a.iter().rev().find(|x| x["who"] == json!("claude"))).map(|x| str_of(x, "text").to_string()).unwrap_or_default();
-        let s = json!({"id": sid, "parent": "", "role": ROLE, "model": model, "modelLabel": label, "task": task, "files": [], "kind": "cloud", "cloudRun": id,
+        let s = json!({"id": sid, "parent": str_of(&of, "parent"), "role": role, "model": model, "modelLabel": label, "task": task, "files": [], "kind": "cloud", "cloudRun": id,
             "taskId": crate::projects::task_id(task), "permission": "write", "status": "done", "created": run["at"], "started": run["at"], "ended": now_ms(), "report": report,
-            "sid": null, "file": null, "worktree": {"path": path.to_string_lossy(), "branch": branch, "base": base}, "applied": null, "error": null,
-            "changed": changed.iter().map(|(p, c)| json!({"path": p, "change": c})).collect::<Vec<_>>(), "notesApplied": false, "verify": verify, "review": null,
-            "override": null, "reviewAttempts": [], "board": null, "fresh": true, "earlier": [], "node": null});
+            "sid": null, "file": null, "worktree": wt, "applied": null, "error": null, "changed": changed, "notesApplied": false, "verify": verify, "review": null,
+            "override": null, "reviewAttempts": [], "board": of["board"], "fresh": true, "earlier": [], "node": null});
         self.with_proj(pid, |r| {
             let a = r["subs"].as_array_mut().ok_or("The project's record has no list of work.")?;
             a.push(s.clone());
@@ -615,13 +640,32 @@ impl Shared {
             a.drain(..n.saturating_sub(crate::projects::MAX_SUBS));
             Ok(())
         })?;
-        self.record_files(pid, &path, &changed, ROLE, &s["model"], &label, "worktree", Some(&sid));
         piece["sub"] = json!(sid);
         self.cloud_mark(pid, id, |r| r["piece"] = piece)?;
         self.mq_enqueue(pid, &s);
-        let n = changed.len();
         self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("The work from the cloud is here ({} file{}): {}", n, if n == 1 { "" } else { "s" }, title_of(task))}));
         Ok(())
+    }
+    /// where the work of a run begins: what others pushed meanwhile and it took in is not its work
+    pub(crate) fn cloud_base(&self, dir: &Path, run: &Value, tip: &str) -> String {
+        let there = git(&self.cfg, &["merge-base", tip, "HEAD"], dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
+        let head = str_of(run, "head").to_string();
+        if !there.is_empty() && git(&self.cfg, &["merge-base", "--is-ancestor", &head, &there], dir).is_ok() { there } else { head }
+    }
+    /// a copy and a branch of its own for what was done there: (its place, the files it changed). Nothing changed: no copy
+    pub(crate) fn cloud_copy(&self, pid: &str, sid: &str, dir: &Path, base: &str, tip: &str, (role, model, label): (&str, &Value, &str)) -> Result<(Value, Value), String> {
+        let changed = crate::projects::names_changed(&self.cfg, dir, base, tip)?;
+        if changed.is_empty() {
+            return Ok((Value::Null, json!([])));
+        }
+        let (path, branch) = (self.cfg.state_dir.join("worktrees").join(pid).join(sid), format!("od/{}", sid));
+        std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
+        // (none of the repository's own hooks runs because of what came from there)
+        let hooks = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
+        git(&self.cfg, &["-c", &hooks, "worktree", "add", "-q", "-b", &branch, &path.to_string_lossy(), tip], dir)?;
+        self.record_files(pid, &path, &changed, role, model, label, "worktree", Some(sid));
+        let l: Vec<Value> = changed.iter().map(|(p, c)| json!({"path": p, "change": c})).collect();
+        Ok((json!({"path": path.to_string_lossy(), "branch": branch, "base": base}), json!(l)))
     }
     /// the runs of every project where the cloud is on: one after the other, and only one round at a time
     pub(crate) fn cloud_tick(self: &Arc<Self>) {
@@ -637,7 +681,7 @@ impl Shared {
                 let _ = self.cloud_set(pid, false);
                 continue;
             }
-            for run in r["cloud"]["runs"].as_array().into_iter().flatten().filter(|x| due(x, now_ms())) {
+            for run in r["cloud"]["runs"].as_array().into_iter().flatten().filter(|x| due(x, now_ms()) && !waited_for(r, x)) {
                 if self.quitting.load(SeqCst) {
                     break;
                 }
@@ -646,7 +690,7 @@ impl Shared {
         }
         AT_IT.store(false, SeqCst);
     }
-    fn cloud_mark(self: &Arc<Self>, pid: &str, id: &str, f: impl FnOnce(&mut Value)) -> Result<(), String> {
+    pub(crate) fn cloud_mark(self: &Arc<Self>, pid: &str, id: &str, f: impl FnOnce(&mut Value)) -> Result<(), String> {
         self.with_proj(pid, |r| {
             f(r["cloud"]["runs"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == json!(id))).ok_or("No such run.")?);
             Ok(())

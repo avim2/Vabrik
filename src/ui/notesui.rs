@@ -51,7 +51,7 @@ fn from(e: &Value) -> String {
 }
 
 /// what the switch does (nocode.rs), here and at the first start
-pub(super) const NOCODE_ON: &str = "On: models ask what you want to make, decide the technical part themselves and show no code. New chats start in Auto: they work in their folder without asking, and ask before they send something, delete work or touch other folders. A new project starts with one question, and its finished work is saved in its folder without asking you.";
+pub(super) const NOCODE_ON: &str = "On: models ask what you want to make, decide the technical part themselves and show no code. Chats work by themselves: they do the work in their folder without asking, leave the rest of this PC alone, and ask only before something goes online, is sent, installed or deleted for good. This takes the place of Manual, Edits and Auto. A new project starts with one question, and its finished work is saved in its folder without asking you.";
 const NOCODE_OFF: &str = "Off: chats, projects and permissions work as you set them. For a single chat, write /nocode in it.";
 
 impl App {
