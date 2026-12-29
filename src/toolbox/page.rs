@@ -724,9 +724,8 @@ mod tests {
         let out = r#"<img id="a" src="../o.svg"><img id="b" src=".env.svg"><img id="c" src="way/o.svg"><img id="own" src="in.svg"><img src="way/none.svg"><img src="none.svg"><iframe src="../s.txt"></iframe><object data="../s.txt"></object><link rel="stylesheet" href="../o.css"><style>@import "../i.css";@font-face{font-family:f;src:url(../f.woff)}p{font-family:f}</style><p>x</p><script src="../o.js"></script><video src="../v.mp4"></video><button onclick="window.open('../s.txt')">Window</button><a href="../s.txt">Go there</a><img src="file://127.0.0.1/c$/x.png">"#;
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\"><rect width=\"30\" height=\"30\"/></svg>";
         page("page-shut", &[("p.html", &whole(out)), ("in.svg", svg), (".env.svg", svg), ("../o.svg", svg), ("../o.css", "p{color:red}"), ("../i.css", "p{margin:77px}"), ("../o.js", "window.got = 1; document.title = 'got'"), ("../s.txt", "SECRET")], 0, |h, d| {
-            // ("ws/way" in one piece: cmd takes "/way" for a switch, and there is no link)
             let link = d.join("ws").join("way");
-            exec_out("cmd.exe", &["/c", "mklink", "/J", &link.to_string_lossy(), &d.to_string_lossy()], 20000);
+            crate::os::way_to(&link, d);
             assert!(link.join("o.svg").is_file(), "the link was not made");
             let mut w = Window::open(h, 60).unwrap();
             w.go(&pagewin::file_url(&d.join("ws/p.html")).unwrap(), 1280).unwrap();

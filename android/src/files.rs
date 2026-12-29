@@ -202,7 +202,7 @@ impl PhoneApp {
                 let t = format!("The Vabrik on {} is too old to take files from here. Update it there first.", name);
                 self.toast(t, false);
             }
-            _ => self.toast("Not connected to the PC. A file can go when the link is back.", false),
+            _ => self.toast("Not connected to the PC. Files can be sent when it is connected again.", false),
         }
     }
     pub(super) fn add_file(&mut self, place: &str, p: Picked) {
@@ -398,7 +398,7 @@ impl PhoneApp {
                             At::Going(b) => bytes.map_or_else(|| size(*b), |n| format!("{} of {}", size(*b), size(n))),
                             At::Reading(now) => now.clone(),
                             At::Ready(_) => bytes.map(size).unwrap_or_default(),
-                            At::Failed { lost: true, .. } => "goes again when the link is back".into(),
+                            At::Failed { lost: true, .. } => "sent when the PC is connected again".into(),
                             At::Failed { .. } => "not sent, press to try again".into(),
                         };
                         let g = p.layout(name.clone(), strong(13.5), TEXT(), w - 78.0);
@@ -426,7 +426,7 @@ impl PhoneApp {
                     }
                     let xr = Rect::from_center_size(pos2(r.right() - 16.0, r.top() + 16.0), vec2(38.0, 38.0));
                     let x = ui.interact(xr, resp.id.with("x"), Sense::click());
-                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Take {} off the message", name)));
+                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {} from the message", name)));
                     p.circle_filled(xr.center(), 11.0, if tex.is_some() { Color32::from_black_alpha(150) } else { LINE() });
                     icon(&p, Ic::Close, xr.center(), 15.0, TEXT());
                     let _ = Align2::CENTER_CENTER;

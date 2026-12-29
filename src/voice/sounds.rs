@@ -217,7 +217,7 @@ mod tests {
         let of = |p: &Path| name(p).unwrap().0;
         let said = |l: &[Named]| l.iter().map(crate::listen::name_line).collect::<Vec<_>>();
         // people who speak: speech, and nothing else (a laugh or a quack would be wrong)
-        let voices = dir(&cfg).join(r"..\..\samples\card");
+        let voices = dir(&cfg).join(crate::os::rel(r"..\..\samples\card"));
         for f in ["UK_George-long.wav", "US_Emma-long.wav", "US_James-long.wav"].iter().map(|f| voices.join(f)).filter(|f| f.is_file()) {
             let l = of(&f);
             assert!(l.iter().all(|n| n.what.starts_with("speech")) && l.iter().any(|n| n.to - n.from > 5.0), "{:?} {:?}", f, said(&l));
@@ -252,7 +252,7 @@ mod tests {
     #[ignore]
     fn dump_the_prints() {
         let root = PathBuf::from(r"D:\Vabrik");
-        let mut m = Model::load(&root.join(r"voice\sounds\ced-base"), &crate::voice::ort_dll(&root)).unwrap();
+        let mut m = Model::load(&root.join(crate::os::rel(r"voice\sounds\ced-base")), &crate::voice::ort_dll(&root)).unwrap();
         let mut out = std::io::BufWriter::new(std::fs::File::create(std::env::var("OD_OUT").unwrap()).unwrap());
         let hop: f64 = std::env::var("OD_HOP").unwrap_or("1".into()).parse().unwrap();
         let mut l: Vec<PathBuf> = std::fs::read_dir(std::env::var("OD_PRINTS").unwrap()).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
@@ -278,7 +278,7 @@ mod tests {
     #[ignore]
     fn try_the_names() {
         let root = PathBuf::from(r"D:\Vabrik");
-        let d = root.join(r"voice\sounds\ced-base");
+        let d = root.join(crate::os::rel(r"voice\sounds\ced-base"));
         let t = std::time::Instant::now();
         let mut m = Model::load(&d, &crate::voice::ort_dll(&root)).unwrap();
         println!("load {:?}; {} names", t.elapsed(), m.labels.len());

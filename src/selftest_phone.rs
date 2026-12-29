@@ -29,7 +29,7 @@ pub(super) fn backend(dir: &Path, llm: &Path, cards: &Path, roots: &Path) -> (Ba
     // (a stand-in for the owner's switch, there only while its own check runs: selftest_phoneset.rs)
     over.insert("QD_MODE_SCRIPT", dir.join("mode.ps1").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
     over.insert("QD_LOCAL_ONLY_ROOTS", roots.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
@@ -97,7 +97,7 @@ pub fn phone_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
 /// the owner's relay (relay\): the real server program as its own process on 127.0.0.1, this PC not listening at all, the
 /// phone and a second Vabrik reaching it only through the relay
 pub fn relay_exe(llm: &Path) -> Option<std::path::PathBuf> {
-    let exe = ["relay\\od-relay.exe", "desk\\relay\\target\\release\\od-relay.exe", "desk-next\\relay\\target\\release\\od-relay.exe"].iter().map(|p| llm.join(p)).find(|p| p.is_file());
+    let exe = ["relay\\od-relay", "desk\\relay\\target\\release\\od-relay", "desk-next\\relay\\target\\release\\od-relay"].iter().map(|p| llm.join(crate::os::rel(&format!("{}{}", p, crate::os::EXE)))).find(|p| p.is_file());
     std::env::var("QD_RELAY_EXE").ok().map(std::path::PathBuf::from).or(exe)
 }
 fn relay_body(t: &mut T, a: &Backend, llm: &Path, fb: &Path, cards: &Path, pids: &mut Vec<u32>) {
@@ -481,7 +481,7 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
     let _ = a.session_abort(&sid);
     let done = next_ev(&s, 5000, |v| v["ev"] == json!("card_done") && v["reqId"] == card["reqId"]).is_some();
     let got = job.join().unwrap_or_default();
-    t.check("phone: a secrets card that ends because its session was stopped leaves the phone too", card["reqId"].is_string() && done && got == "block" && count(&card["reqId"]) == 0, format!("{} {} {}", card["reqId"], done, got));
+    t.check("phone: a secrets card that ends because its session was stopped leaves the phone too", card["reqId"].is_string() && done && got == "gone" && count(&card["reqId"]) == 0, format!("{} {} {}", card["reqId"], done, got));
 
     // ---------------------------------------------------------------- board and timeline
     let board = s.call("board", json!({"pid": pid}), 10000).unwrap_or(json!({}));
@@ -930,6 +930,17 @@ fn talks(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession) {
     let text = two.as_ref().map(|v| str_of(v, "text").to_lowercase()).unwrap_or_default();
     t.check("phone voice: what was said comes back as words", one.is_ok() && text.contains("photos") && (text.contains("nine") || text.contains('9')), format!("{:?} {:?}", one, two));
     t.check("phone voice: another device cannot go on with this one's recording", other.is_err(), format!("{:?}", other));
+    // the words come while it is still being said: piece after piece, and the last piece only adds the rest
+    let step = y.len() / 6 / 2 * 2;
+    let (mut said, mut at) = (vec![], 0);
+    while at + step < y.len() {
+        let v = s.call_with("hear", json!({"n": 7, "at": at, "last": false, "look": true}), &y[at..at + step], 120_000).unwrap_or_default();
+        said.push(format!("{} {}", str_of(&v, "words"), str_of(&v, "open")).trim().to_lowercase());
+        at += step;
+    }
+    let end = hear(s, 7, at, true, &y[at..]).map(|v| str_of(&v, "text").to_lowercase()).unwrap_or_default();
+    let grew = said.iter().any(|x| x.contains("yes") || x.contains("allow")) && said.iter().filter(|x| !x.is_empty()).count() > 1;
+    t.check("phone voice: the words come while the phone still records, and what it gets in the end is whole", can.iter().any(|x| x == "live") && grew && end.contains("allow") && end.contains("photos") && end.matches("allow").count() == 1, format!("{:?} {}", said, end));
     let quiet = hear(s, 2, 0, true, &vec![0u8; 64_000]);
     t.check("phone voice: silence is no words", quiet.as_ref().is_ok_and(|v| str_of(v, "text").is_empty()), format!("{:?}", quiet));
     let gap = hear(s, 3, 5000, true, &y);
@@ -946,7 +957,7 @@ fn walk(d: &Path) -> Vec<String> {
 /// in the chat once
 fn sent_again(t: &mut T, a: &Backend, s: &PhoneSession) {
     use super::chats_t::{claude, flat};
-    let py = a.cfg.llm_root.join(r"runtime\python\python.exe").to_string_lossy().into_owned();
+    let py = crate::os::python_in(&a.cfg.llm_root).to_string_lossy().into_owned();
     let card = json!({"id": "breaks", "label": "Broken Qwen", "description": "ends at once", "kind": "llama-server",
         "server": {"command": py, "args": ["-X", "utf8", a.cfg.cards.join("no-such.py").to_string_lossy()], "env": {}, "port": super::port(8129)},
         "api": super::fake_card(&a.cfg.llm_root)["api"], "guard": {"budgetChars": 40000}, "roles": ["executor"], "notes": "test only"});
@@ -1014,7 +1025,7 @@ fn commands(t: &mut T, a: &Backend, s: &PhoneSession, hidden: &str) {
     t.check(
         "phone commands: they do what they do in the window; no place on this PC is told; what the app opens has a name it knows",
         names.contains(&"compact") && !names.contains(&"bring") && copy.as_ref().is_ok_and(|v| v["copy"] == json!("FIRST")) && name.is_ok() && titled
-            && ex.as_ref().is_ok_and(|v| v["file"].is_null() && !v.to_string().contains(":\\")) && to[0]["show"] == json!("context") && to[1]["page"] == json!("max") && str_of(&to[2], "send").contains("this") && to[3]["send"] == json!("/etc/hosts") && to[4]["page"] == json!("models") && to[5]["show"] == json!("look") && to[6].is_null(),
+            && ex.as_ref().is_ok_and(|v| v["file"].is_null() && !v.to_string().contains(":\\")) && to[0]["show"] == json!("context") && (to[1]["page"] == json!("max") || !crate::maxmode::HERE) && str_of(&to[2], "send").contains("this") && to[3]["send"] == json!("/etc/hosts") && to[4]["page"] == json!("models") && to[5]["show"] == json!("look") && to[6].is_null(),
         format!("{:?} {:?} {:?} {} {:?} {:?}", names, copy, name, titled, ex, to),
     );
     let page = format!("room:{}", sid);
@@ -1066,6 +1077,10 @@ fn commands(t: &mut T, a: &Backend, s: &PhoneSession, hidden: &str) {
     let _ = s.call("unwatch", json!({}), 5000);
     t.check("phone: what is answered beside the work comes live and stays in the chat", go.is_ok() && ev["e"]["a"] == json!("Half of it.") && kept, format!("{:?} {} {}", go, ev, kept));
     // max mode is started at the PC only; the flame and the way back are here too
+    if !crate::maxmode::HERE {
+        t.check("phone max mode: where there is none, a phone hears of none", s.call("set_page", json!({"page": "max"}), 10000).is_err() && !names.contains(&"max"), format!("{:?}", names));
+        return;
+    }
     let page = s.call("set_page", json!({"page": "max"}), 10000).unwrap_or_default();
     let start = ["go", "on", "enter"].iter().all(|k| s.call("set_do", json!({"page": "max", "key": k}), 10000).is_err());
     let _ = crate::store::write_json(&a.cfg.state_dir.join("max-test.json"), &json!({"real": true, "tasks": [], "open": [], "links": []}));
@@ -1109,7 +1124,7 @@ fn files_made(t: &mut T, a: &Backend, s: &PhoneSession, q: &PhoneSession, (hidde
         let _ = std::fs::write(p, b);
     }
     let old = std::fs::File::options().write(true).open(cwd.join("old.txt")).and_then(|f| f.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)));
-    let _ = crate::util::hidden(&mut std::process::Command::new("cmd")).args(["/c", "mklink", "/J"]).arg(cwd.join("way")).arg(&out).output();
+    crate::os::way_to(&cwd.join("way"), &out);
     let say = format!(
         "Made\n@say The app is `{}`. Also {} and {} and {} and {} and {} and {}",
         made.display(), cwd.join("old.txt").display(), cwd.join("new.txt").display(), cwd.join("id_rsa.zip").display(), cwd.join(".git").join("x.zip").display(), cwd.join("way").join("theirs.zip").display(), out.join("theirs.zip").display()

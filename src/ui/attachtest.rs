@@ -201,7 +201,7 @@ impl App {
             // ---- a small model for the processor, in the list of models: loaded and stopped by hand, and the one on the graphics card stays
             15 => {
                 let c = json!({"id": SMALL_ONE, "label": "A small one", "description": "Came along. Runs on the processor", "kind": "llama-server", "device": "cpu", "packed": true,
-                    "server": {"command": llm.join(r"runtime\python\python.exe").to_string_lossy(), "args": ["-X", "utf8", llm.join(r"app\test\fake.py").to_string_lossy()], "env": {"FAKE_PORT": "8149"}, "port": 8149},
+                    "server": {"command": crate::os::python_in(&llm).to_string_lossy(), "args": ["-X", "utf8", llm.join(crate::os::rel(r"app\test\fake.py")).to_string_lossy()], "env": {"FAKE_PORT": "8149"}, "port": 8149},
                     "api": {"modelId": "fake", "contextWindow": 32768, "maxTokens": 4096, "reasoning": false}, "guard": {"budgetChars": 12000}});
                 std::fs::write(&small, c.to_string()).ok();
                 // (as when a model is added while the window is open: updates.rs)

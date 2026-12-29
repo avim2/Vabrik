@@ -31,7 +31,7 @@ impl Shared {
         let cards: Vec<(String, String, Value)> = {
             let c = self.lock();
             let mine = |l: &&crate::core::Live| l.id.as_deref() == Some(chat) || crate::egress::chat_of(&l.kind, l.id.as_deref()).as_deref() == Some(chat);
-            c.lives.values().filter(mine).filter_map(|l| l.id.clone().map(|s| (s, l))).flat_map(|(s, l)| l.pending.iter().map(move |(r, p)| (s.clone(), r.clone(), p.clone()))).collect()
+            c.lives.values().filter(mine).filter_map(|l| l.id.clone().map(|s| (s, l))).flat_map(|(s, l)| l.pending.iter().map(move |(r, p)| (s.clone(), r.clone(), p.clone()))).filter(|x| !x.1.starts_with(crate::question::REQ)).collect()
         };
         if cards.is_empty() || super::text::command(text, true) != super::text::Command::CardWord && yes_no(text).is_none() {
             return None;

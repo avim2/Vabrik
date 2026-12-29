@@ -211,22 +211,22 @@ impl App {
             ui.add_space(TIGHT);
             let r = card_edge(BAD()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("Withheld from {}: files the scan flagged, {} in the folder (Read is denied for them)", crate::projects::provider_name(str_of(&p["egressWithheld"], "provider")), wh.len())).font(bold(12.5)).color(BAD()));
+                ui.label(RichText::new(format!("{} kept from {}, because {} may hold a secret", if wh.len() == 1 { "1 file is".into() } else { format!("{} files are", wh.len()) }, crate::projects::provider_name(str_of(&p["egressWithheld"], "provider")), if wh.len() == 1 { "it" } else { "they" })).font(bold(12.5)).color(BAD()));
                 for (i, w) in wh.iter().enumerate().take(40) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(str_of(w, "rel")).font(mono(11.5)).color(TEXT()));
                         for h in w["hits"].as_array().cloned().unwrap_or_default().iter().take(3) {
                             ui.label(RichText::new(format!("{} {}", str_of(h, "label"), str_of(h, "masked"))).font(sans(11.5)).color(WARN()));
                         }
-                        let b = ui.small_button("Allow once");
+                        let b = ui.small_button("Let it be read once");
                         probe(&format!("egress:allowonce:{}", i), &b);
-                        if b.on_hover_text("Readable in the next Claude turn of this project only").clicked() {
+                        if b.on_hover_text("Lets the model read this file in its next answer, once").clicked() {
                             let (p2, path, sha) = (pid.clone(), str_of(w, "path").to_string(), str_of(w, "sha").to_string());
                             self.op(Op::Proj(POp::Ext(XOp::Act { pid: pid.clone() })), move |be| be.project_egress_allow_file(&p2, &path, &sha));
                         }
-                        let b = ui.small_button("False positive");
+                        let b = ui.small_button("Not a secret");
                         probe(&format!("egress:fp:{}", i), &b);
-                        if b.on_hover_text("Remember these matches as harmless for this project").clicked() {
+                        if b.on_hover_text("Lets every model of this project read this file from now on. Undo it in the list below.").clicked() {
                             let (p2, hits) = (pid.clone(), w["hits"].as_array().cloned().unwrap_or_default());
                             self.op(Op::Proj(POp::Ext(XOp::Act { pid: pid.clone() })), move |be| be.project_egress_fp(&p2, &hits));
                         }
@@ -238,7 +238,7 @@ impl App {
         let fps = p["egressFp"].as_array().cloned().unwrap_or_default();
         if !fps.is_empty() {
             ui.add_space(TIGHT);
-            ui.collapsing(format!("False positives for this project ({})", fps.len()), |ui| {
+            ui.collapsing(format!("Marked as not a secret ({})", fps.len()), |ui| {
                 for f in &fps {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{} {} in {}", str_of(f, "rule"), str_of(f, "masked"), str_of(f, "where"))).font(sans(11.5)).color(MUTED()));
@@ -468,9 +468,9 @@ impl App {
     pub(super) fn testpack_row(&mut self, ui: &mut egui::Ui, pid: &str, roster_len: usize) {
         let default = crate::util::find_llmroot().join("desk").join("testpacks").join("example").to_string_lossy().into_owned();
         let mut path = self.pj.ext.pack_path.get(pid).cloned().unwrap_or(default);
-        setting(ui, "Test pack", "Try these roles on small tasks with known answers.", "A folder of task folders, each with a TASK.md and a check.cmd. The results also feed the scoreboard and the model suggestions.", |ui| {
+        setting(ui, "Test pack", "Try these roles on small tasks with known answers.", crate::os::says("A folder of task folders, each with a TASK.md and a check.cmd. The results also feed the scoreboard and the model suggestions.", "A folder of task folders, each with a TASK.md and a check.sh. The results also feed the scoreboard and the model suggestions."), |ui| {
         ui.horizontal_wrapped(|ui| {
-            let te = ui.add(fit_field(ui, &mut path, "", "folder of task folders (TASK.md + check.cmd)"));
+            let te = ui.add(fit_field(ui, &mut path, "", crate::os::says("folder of task folders (TASK.md + check.cmd)", "folder of task folders (TASK.md + check.sh)")));
             probe("testpack:path", &te);
             let busy = self.pj.busy.contains(pid);
             let b = button(ui, !busy && roster_len > 0 && !path.trim().is_empty(), "Try the team on it");
@@ -512,7 +512,7 @@ impl App {
         heading(ui, "Long runs, in every project");
         let r = card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let mut row = |ui: &mut egui::Ui, key: &str, label: &str, tip: &str| {
+            let row = |ui: &mut egui::Ui, key: &str, label: &str, tip: &str| {
                 let on = s[key] == json!(true);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
@@ -527,8 +527,8 @@ impl App {
                 });
             };
             row(ui, "resumeOnOpen", "Resume on open", "Work the app was closed on starts again from its branch's last commit; half-written files are kept as a patch, never applied.");
-            row(ui, "pauseOnSleep", "Pause when Windows sleeps, continue on wake", "No new model swap or sub-agent start while the PC sleeps; on wake the run continues and work cut by the sleep starts again.");
-            row(ui, "keepAwake", "Keep the PC awake while a run is active", "Asks Windows not to sleep (SetThreadExecutionState) only while work is queued or running; the display may still turn off.");
+            row(ui, "pauseOnSleep", crate::os::says("Pause when Windows sleeps, continue on wake", "Pause when the PC sleeps, continue on wake"), "No new model swap or sub-agent start while the PC sleeps; on wake the run continues and work cut by the sleep starts again.");
+            row(ui, "keepAwake", "Keep the PC awake while a run is active", crate::os::says("Asks Windows not to sleep (SetThreadExecutionState) only while work is queued or running; the display may still turn off.", "Asks the system not to sleep only while work is queued or running; the display may still turn off."));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Away after {} min without input (morning summary)", s["awayMinutes"].as_u64().unwrap_or(20))).font(sans(12.0)).color(MUTED()));
             });

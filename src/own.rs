@@ -5,7 +5,7 @@
 //   program   what the setup file and an update put there: gone with the next update
 //   data      settings, chats and sign-ins: an update leaves them, but a wrong change can lose them
 // It sees the file a tool names and the places a command names. A program that a model wrote and starts is not seen (SECURITY.md, 5).
-use crate::rules::within;
+use crate::rules::kept;
 use crate::util::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ fn one_line(s: &str, most: usize) -> String {
 }
 
 /// folders and files of the program in Vabrik's folder, as the setup file puts them there
-const PARTS: [&str; 10] = ["desk", "bin", "pi", "phone", "chain", "bench", "runtime", "llmroot.py", "app\\extensions", "app\\cards"];
+const PARTS: [&str; 10] = ["desk", "bin", "pi", "phone", "chain", "bench", "runtime", "llmroot.py", "app/extensions", "app/cards"];
 /// ... and engines, whose folders bear their version
 const ENGINES: [&str; 3] = ["llama.cpp", "rocm-", "sd.cpp"];
 
@@ -33,22 +33,22 @@ pub fn data(cfg: &Config) -> impl Iterator<Item = &PathBuf> {
 }
 /// which of the two a place belongs to
 pub fn of(cfg: &Config, p: &Path) -> Option<&'static str> {
-    if data(cfg).any(|d| within(p, d)) {
+    if data(cfg).any(|d| kept(p, d)) {
         return Some(DATA);
     }
-    if cfg.llm_root.as_os_str().is_empty() || !within(p, &cfg.llm_root) {
+    if cfg.llm_root.as_os_str().is_empty() || !kept(p, &cfg.llm_root) {
         return None;
     }
     let real = crate::rules::real_near(p);
     let engine = |f: &Path| f.strip_prefix(crate::rules::real_near(&cfg.llm_root)).ok().and_then(|r| r.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase())).is_some_and(|n| ENGINES.iter().any(|e| n.starts_with(e)));
-    (PARTS.iter().any(|x| within(&real, &cfg.llm_root.join(x))) || engine(&real)).then_some(PROGRAM)
+    (PARTS.iter().any(|x| kept(&real, &cfg.llm_root.join(crate::os::native(x)))) || engine(&real)).then_some(PROGRAM)
 }
 /// does this folder hold one of Vabrik's own? (what deletes or moves it takes them along)
 pub fn holds(cfg: &Config, dir: &Path) -> Option<&'static str> {
-    if data(cfg).any(|d| within(d, dir)) {
+    if data(cfg).any(|d| kept(d, dir)) {
         return Some(DATA);
     }
-    (!cfg.llm_root.as_os_str().is_empty() && within(&cfg.llm_root.join("desk"), dir)).then_some(PROGRAM)
+    (!cfg.llm_root.as_os_str().is_empty() && kept(&cfg.llm_root.join("desk"), dir)).then_some(PROGRAM)
 }
 /// what the card says about it: a headline and the words below it
 pub fn words(kind: &str) -> Value {
@@ -140,7 +140,7 @@ mod tests {
         for (f, k) in [("desk/extensions/a.ts", Some(PROGRAM)), ("desk/new.txt", Some(PROGRAM)), ("app/extensions/x.ts", Some(PROGRAM)), ("llama.cpp-cpu-b5/x.dll", Some(PROGRAM)), ("app/state/s.json", Some(DATA)), ("pi/agent/auth.json", Some(DATA)), ("models/m.gguf", None), ("my own/desk/a.ts", None), ("desk-other/a", None)] {
             assert_eq!(of(&cfg, &d.join(f)), k, "{}", f);
         }
-        assert_eq!((of(&cfg, Path::new("C:\\elsewhere\\desk\\a")), holds(&cfg, &d), holds(&cfg, &d.join("models"))), (None, Some(DATA), None));
+        assert_eq!((of(&cfg, Path::new(&crate::os::placed("C:\\elsewhere\\desk\\a"))), holds(&cfg, &d), holds(&cfg, &d.join("models"))), (None, Some(DATA), None));
         assert!(told(&cfg).is_none());
         // a yes to a card that changes it is written down once for each file; another card is not
         let card = |k: Value, f: &str| json!({"tool": "edit", "cwd": d.to_string_lossy(), "input": {"path": f}, "own": k});

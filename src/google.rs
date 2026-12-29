@@ -6,13 +6,9 @@
 //   - an answer is reported in our own words: nothing of what Google wrote back goes into a log or onto a page.
 // The self-test talks to a stand-in on 127.0.0.1. Only its own code can name one (Way::StandIn): no file, setting or variable.
 use crate::util::*;
+use crate::service::Place;
 use serde_json::{Value, json};
-use std::ffi::c_void;
-use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::LocalFree;
-use windows_sys::Win32::Networking::WinHttp::*;
-use windows_sys::Win32::Security::Cryptography::*;
 
 const TOKEN: (&str, &str) = ("oauth2.googleapis.com", "/token");
 const SEND: &str = "fcm.googleapis.com";
@@ -31,22 +27,11 @@ pub enum Way {
     StandIn(u16),
 }
 
-pub(crate) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 pub fn b64url(b: &[u8]) -> String {
     crate::attach::base64(b).trim_end_matches('=').replace('+', "-").replace('/', "_")
 }
 
 // ---------------------------------------------------------------- https
-pub(crate) struct Handle(pub(crate) *mut c_void);
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
-}
 struct Answer {
     status: u16,
     body: Value,
@@ -54,198 +39,23 @@ struct Answer {
     wait: Option<u64>,
 }
 fn post(way: Way, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<Answer, String> {
-    let no = || format!("Google could not be reached (Windows error {}).", std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
-    let until = Instant::now() + WHOLE;
-    let (at, port, proxy, flags) = match way {
-        Way::Google => (host, 443, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE),
-        Way::StandIn(p) => ("127.0.0.1", p, WINHTTP_ACCESS_TYPE_NO_PROXY, 0),
+    let at = match way {
+        Way::Google => Place { host: host.into(), port: 443, path: String::new(), secure: true },
+        Way::StandIn(p) => Place { host: "127.0.0.1".into(), port: p, path: String::new(), secure: false },
     };
-    unsafe {
-        let s = Handle(WinHttpOpen(wide("Vabrik").as_ptr(), proxy, null(), null(), 0));
-        if s.0.is_null() {
-            return Err(no());
-        }
-        let set = |h: &Handle, what: u32, v: u32| WinHttpSetOption(h.0, what, &v as *const u32 as *const c_void, 4) != 0;
-        WinHttpSetTimeouts(s.0, 10_000, 10_000, 10_000, 15_000);
-        // (an older Windows does not know TLS 1.3 here and refuses both together)
-        if way == Way::Google && !set(&s, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3) && !set(&s, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2) {
-            return Err(no());
-        }
-        let c = Handle(WinHttpConnect(s.0, wide(at).as_ptr(), port, 0));
-        if c.0.is_null() {
-            return Err(no());
-        }
-        let r = Handle(WinHttpOpenRequest(c.0, wide("POST").as_ptr(), wide(path).as_ptr(), null(), null(), null(), flags));
-        if r.0.is_null() || !set(&r, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER) || !set(&r, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION) {
-            return Err(no());
-        }
-        if WinHttpSendRequest(r.0, wide(headers).as_ptr(), u32::MAX, body.as_ptr() as *const c_void, body.len() as u32, body.len() as u32, 0) == 0 || WinHttpReceiveResponse(r.0, null_mut()) == 0 {
-            return Err(no());
-        }
-        let number = |what: u32| {
-            let (mut v, mut n) = (0u32, 4u32);
-            (WinHttpQueryHeaders(r.0, what | WINHTTP_QUERY_FLAG_NUMBER, null(), &mut v as *mut u32 as *mut c_void, &mut n, null_mut()) != 0).then_some(v)
-        };
-        let status = number(WINHTTP_QUERY_STATUS_CODE).ok_or_else(no)? as u16;
-        // (as text: Windows gives this one as a number to nobody)
-        let (mut t, mut n) = ([0u16; 64], 126u32);
-        let wait = (WinHttpQueryHeaders(r.0, WINHTTP_QUERY_CUSTOM, wide("Retry-After").as_ptr(), t.as_mut_ptr() as *mut c_void, &mut n, null_mut()) != 0)
-            .then(|| String::from_utf16_lossy(&t[..n as usize / 2]))
-            .and_then(|t| t.trim().parse().ok());
-        let mut got = vec![];
-        while got.len() < ANSWER && Instant::now() < until {
-            let (mut b, mut n) = ([0u8; 8192], 0u32);
-            if WinHttpReadData(r.0, b.as_mut_ptr() as *mut c_void, b.len() as u32, &mut n) == 0 {
-                return Err(no());
-            }
-            if n == 0 {
-                break;
-            }
-            got.extend_from_slice(&b[..n as usize]);
-        }
-        Ok(Answer { status, body: serde_json::from_slice(&got).unwrap_or(Value::Null), wait })
-    }
+    let until = Instant::now() + WHOLE;
+    let (mut a, mut got) = (Answer { status: 0, body: Value::Null, wait: None }, vec![]);
+    crate::service::send(&at, "POST", path, headers, body, Duration::from_secs(15), &mut |h, b| {
+        (a.status, a.wait) = (h.status, h.wait.as_deref().and_then(|t| t.trim().parse().ok()));
+        got.extend_from_slice(b);
+        got.len() < ANSWER && Instant::now() < until
+    })?;
+    a.body = serde_json::from_slice(&got).unwrap_or(Value::Null);
+    Ok(a)
 }
 
 // ---------------------------------------------------------------- the key
-/// a private RSA key as Windows wants it. Nothing prints it
-pub struct Key(Vec<u8>);
-struct Local(*mut c_void);
-impl Drop for Local {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { LocalFree(self.0) };
-        }
-    }
-}
-struct Rsa {
-    alg: BCRYPT_ALG_HANDLE,
-    key: BCRYPT_KEY_HANDLE,
-}
-impl Drop for Rsa {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.key.is_null() {
-                BCryptDestroyKey(self.key);
-            }
-            if !self.alg.is_null() {
-                BCryptCloseAlgorithmProvider(self.alg, 0);
-            }
-        }
-    }
-}
-fn sha256(b: &[u8]) -> [u8; 32] {
-    use sha2::Digest;
-    sha2::Sha256::digest(b).into()
-}
-const PAD: BCRYPT_PKCS1_PADDING_INFO = BCRYPT_PKCS1_PADDING_INFO { pszAlgId: BCRYPT_SHA256_ALGORITHM };
-fn rsa(blob: &[u8], kind: windows_sys::core::PCWSTR) -> Option<Rsa> {
-    let mut k = Rsa { alg: null_mut(), key: null_mut() };
-    unsafe {
-        let ok = BCryptOpenAlgorithmProvider(&mut k.alg, BCRYPT_RSA_ALGORITHM, null(), 0) == 0 && BCryptImportKeyPair(k.alg, null_mut(), kind, &mut k.key, blob.as_ptr(), blob.len() as u32, 0) == 0;
-        ok.then_some(k)
-    }
-}
-fn decode(kind: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Local, usize)> {
-    let (mut p, mut n) = (null_mut::<c_void>(), 0u32);
-    let ok = unsafe { CryptDecodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, kind, der.as_ptr(), der.len() as u32, CRYPT_DECODE_ALLOC_FLAG, null(), &mut p as *mut *mut c_void as *mut c_void, &mut n) };
-    (ok != 0 && !p.is_null()).then(|| (Local(p), n as usize))
-}
-impl Key {
-    /// from the text in a key file ("-----BEGIN PRIVATE KEY-----", PKCS#8)
-    pub fn read(pem: &str) -> Option<Key> {
-        // (the whole first line as one text in the program would stop installer\make.py, which looks for keys)
-        let head = pem.trim_start();
-        if !head.starts_with("-----") || !head.trim_start_matches('-').starts_with("BEGIN PRIVATE KEY-") || pem.len() > 1 << 16 {
-            return None;
-        }
-        let mut der = vec![0u8; pem.len()];
-        let mut n = der.len() as u32;
-        if unsafe { CryptStringToBinaryA(pem.as_ptr(), pem.len() as u32, CRYPT_STRING_BASE64HEADER, der.as_mut_ptr(), &mut n, null_mut(), null_mut()) } == 0 {
-            return None;
-        }
-        let (info, size) = decode(PKCS_PRIVATE_KEY_INFO, &der[..n as usize])?;
-        if size < size_of::<CRYPT_PRIVATE_KEY_INFO>() {
-            return None;
-        }
-        let inner = unsafe {
-            let i = &*(info.0 as *const CRYPT_PRIVATE_KEY_INFO);
-            // (another kind of key does not decode as this one)
-            std::slice::from_raw_parts(i.PrivateKey.pbData, i.PrivateKey.cbData as usize)
-        };
-        let (blob, size) = decode(CNG_RSA_PRIVATE_KEY_BLOB, inner)?;
-        let k = Key(unsafe { std::slice::from_raw_parts(blob.0 as *const u8, size) }.to_vec());
-        // (2048 bits or more, and it signs)
-        k.sign(b"x").filter(|s| s.len() >= 256).map(|_| k)
-    }
-    /// RSA, PKCS#1 v1.5, SHA-256
-    pub fn sign(&self, b: &[u8]) -> Option<Vec<u8>> {
-        let k = rsa(&self.0, BCRYPT_RSAPRIVATE_BLOB)?;
-        let (h, mut sig, mut n) = (sha256(b), vec![0u8; 1024], 0u32);
-        let r = unsafe { BCryptSignHash(k.key, &PAD as *const _ as *const c_void, h.as_ptr(), 32, sig.as_mut_ptr(), sig.len() as u32, &mut n, BCRYPT_PAD_PKCS1) };
-        sig.truncate(n as usize);
-        (r == 0).then_some(sig)
-    }
-    /// the public half: the same head without the two primes, the exponent and the modulus
-    fn public(&self) -> Option<Vec<u8>> {
-        let at = |i: usize| self.0.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-        let mut b = self.0.get(..24 + at(8)?.checked_add(at(12)?)?)?.to_vec();
-        b[..4].copy_from_slice(&BCRYPT_RSAPUBLIC_MAGIC.to_le_bytes());
-        b[16..24].fill(0);
-        Some(b)
-    }
-    /// is `sig` this key's? Asked with the public half alone, as Google does
-    pub fn signed(&self, b: &[u8], sig: &[u8]) -> bool {
-        let Some(k) = self.public().and_then(|p| rsa(&p, BCRYPT_RSAPUBLIC_BLOB)) else { return false };
-        let h = sha256(b);
-        unsafe { BCryptVerifySignature(k.key, &PAD as *const _ as *const c_void, h.as_ptr(), 32, sig.as_ptr(), sig.len() as u32, BCRYPT_PAD_PKCS1) == 0 }
-    }
-    /// a new key as the text of a key file, for the self-test: none lies in the source
-    pub fn made() -> Option<String> {
-        let mut k = Rsa { alg: null_mut(), key: null_mut() };
-        unsafe {
-            if BCryptOpenAlgorithmProvider(&mut k.alg, BCRYPT_RSA_ALGORITHM, null(), 0) != 0 || BCryptGenerateKeyPair(k.alg, &mut k.key, 2048, 0) != 0 || BCryptFinalizeKeyPair(k.key, 0) != 0 {
-                return None;
-            }
-            let (mut blob, mut n) = (vec![0u8; 4096], 0u32);
-            if BCryptExportKey(k.key, null_mut(), BCRYPT_RSAFULLPRIVATE_BLOB, blob.as_mut_ptr(), blob.len() as u32, &mut n, 0) != 0 {
-                return None;
-            }
-            let (mut p, mut n) = (null_mut::<c_void>(), 0u32);
-            if CryptEncodeObjectEx(X509_ASN_ENCODING, CNG_RSA_PRIVATE_KEY_BLOB, blob.as_ptr() as *const c_void, CRYPT_ENCODE_ALLOC_FLAG, null(), &mut p as *mut *mut c_void as *mut c_void, &mut n) == 0 {
-                return None;
-            }
-            let inner = Local(p);
-            let inner = std::slice::from_raw_parts(inner.0 as *const u8, n as usize).to_vec();
-            // the envelope: number 0, "an RSA key", the key
-            let part = |tag: u8, b: &[u8]| [&[tag, 0x82, (b.len() >> 8) as u8, b.len() as u8][..], b].concat();
-            let kind = [0x30, 13, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 13, 1, 1, 1, 5, 0];
-            let der = part(0x30, &[&[2, 1, 0][..], &kind, &part(4, &inner)].concat());
-            let lines: Vec<String> = crate::attach::base64(&der).as_bytes().chunks(64).map(|l| String::from_utf8_lossy(l).into_owned()).collect();
-            // (a name of its own: a text written into the braces is put in when the program is built, and then stands in it like the start of a real key)
-            let kind = "PRIVATE KEY";
-            Some(format!("-----BEGIN {0}-----\n{1}\n-----END {0}-----\n", kind, lines.join("\n")))
-        }
-    }
-}
-
-// ---------------------------------------------------------------- locked away for this Windows account
-fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 }
-}
-/// so that only this Windows account on this PC can open it again
-pub fn lock_up(b: &[u8]) -> Option<Vec<u8>> {
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
-    let ok = unsafe { CryptProtectData(&blob(b), null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) };
-    let p = Local(out.pbData as *mut c_void);
-    (ok != 0).then(|| unsafe { std::slice::from_raw_parts(p.0 as *const u8, out.cbData as usize) }.to_vec())
-}
-pub fn unlock(b: &[u8]) -> Option<Vec<u8>> {
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
-    let ok = unsafe { CryptUnprotectData(&blob(b), null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) };
-    let p = Local(out.pbData as *mut c_void);
-    (ok != 0).then(|| unsafe { std::slice::from_raw_parts(p.0 as *const u8, out.cbData as usize) }.to_vec())
-}
+pub use crate::os::{Key, lock_up, unlock};
 
 // ---------------------------------------------------------------- the two requests
 /// who sends: the address of the sender at Google, the number of its key, and the key
@@ -375,7 +185,14 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let t = std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
-            let _ = c.read(&mut [0u8; 4096]);
+            // (all of it: a connection that ends with something unread takes the answer along)
+            let (mut all, mut b) = (vec![], [0u8; 4096]);
+            while let Ok(n) = c.read(&mut b) {
+                all.extend_from_slice(&b[..n]);
+                if n == 0 || all.ends_with(b"{}") {
+                    break;
+                }
+            }
             let _ = c.write_all(answer.as_bytes());
         });
         let a = post(Way::StandIn(port), SEND, "/x", "Content-Type: application/json\r\n", b"{}").unwrap();

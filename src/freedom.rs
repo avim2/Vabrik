@@ -13,7 +13,7 @@
 use crate::freecmd::{literal, one_stroke, scratch, temp_names, Here, Says};
 use crate::core::{Core, Live, LiveKind, Shared};
 use crate::projects::Projects;
-use crate::rules::{abs_paths, approval_ctx, never_reason, prog, real_near, within, words, ApprovalCtx};
+use crate::rules::{abs_paths, approval_ctx, kept, never_reason, prog, real_near, within, words, ApprovalCtx};
 use crate::util::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ pub fn no_plus(cfg: &Config, dir: &Path, locked: bool) -> Option<&'static str> {
     }
     let real = real_near(dir);
     // (such a folder, one inside it, or one that holds it; as it is written and as it really is)
-    if cfg.local_only_roots.iter().any(|r| same_path(&normalize(dir), r) || inside(&normalize(dir), r) || within(&real, r) || within(r, &real)) {
+    if cfg.local_only_roots.iter().any(|r| under(&normalize(dir), r) || kept(&real, r) || kept(r, &real)) {
         return Some("What is in this folder stays on this PC, so commands in it always ask.");
     }
     locked.then_some("This project stays on this PC, so what could send something out asks.")
@@ -90,16 +90,19 @@ pub fn no_auto(cfg: &Config, dir: &Path) -> Option<&'static str> {
     }
     let real = real_near(dir);
     let win = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let system = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].into_iter().filter_map(win);
+    let of_windows = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].into_iter().filter_map(win);
+    let of_linux = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run/systemd", "/run/user", "/sbin", "/sys", "/usr", "/var/cache", "/var/lib", "/var/log", "/var/spool"];
+    let system: Vec<PathBuf> = if cfg!(windows) { of_windows.collect() } else { of_linux.iter().map(PathBuf::from).collect() };
+    let home = if cfg!(windows) { win("USERPROFILE") } else { crate::os::home() };
     let own = [cfg.root.clone(), cfg.state_dir.clone(), cfg.sessions_dir.clone(), cfg.agent_dir.clone()];
-    if real.parent().is_none() || win("USERPROFILE").is_some_and(|h| within(&h, &real)) || own.iter().any(|p| !p.as_os_str().is_empty() && within(p, &real)) || system.into_iter().any(|p| within(&p, &real) || within(&real, &p)) {
-        return Some("This folder holds more than one piece of work (Windows, your own folders or Vabrik itself), so commands in it always ask.");
+    if real.parent().is_none() || home.is_some_and(|h| within(&h, &real)) || own.iter().any(|p| !p.as_os_str().is_empty() && kept(p, &real)) || system.into_iter().any(|p| kept(&p, &real) || kept(&real, &p)) {
+        return Some(if cfg!(windows) { "This folder holds more than one piece of work (Windows, your own folders or Vabrik itself), so commands in it always ask." } else { "This folder holds more than one piece of work (the system, your own folders or Vabrik itself), so commands in it always ask." });
     }
     None
 }
 /// Vabrik's own files: what a chat may do is written there, so no chat changes them without a yes
 fn ours(cfg: &Config, p: &Path) -> bool {
-    crate::own::data(cfg).any(|d| within(p, d))
+    crate::own::data(cfg).any(|d| kept(p, d))
 }
 /// In a project Git's own commands are the owner's buttons, and the adapters turn them away. They ask here first: in a chat on Auto+, and for
 /// the team it sends out, they go like any other command (the owner, 28 Dec 2026)
@@ -114,7 +117,7 @@ const LOOKS: [&str; 38] = [
 /// what a card would change of Vabrik itself (own.rs), whatever the mode: by the file it names, or by the places its command names
 pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value) -> Option<&'static str> {
     // (a role's own copy of the project is kept in Vabrik's folder)
-    let copy = approval_ctx(projects, kind, None).and_then(|x| x.worktree);
+    let copy = approval_ctx(projects, kind, None).and_then(|x| x.worktree).or_else(|| (*kind == LiveKind::Plain).then(|| crate::place::copy_top(cfg, Path::new(cwd))).flatten());
     let of = |f: &Path| if copy.as_ref().is_some_and(|w| within(f, w)) { None } else { crate::own::of(cfg, f) };
     if let Some(f) = crate::rules::card_path(p) {
         return if matches!(str_of(p, "tool"), "write" | "edit") { of(&f) } else { None };
@@ -148,7 +151,7 @@ pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str,
                 Ok(None) if !w.contains("://") => {
                     to.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
                     if w.contains(['/', '\\']) && !w.starts_with('-') {
-                        to.push(normalize(&at.join(w.replace('/', "\\"))));
+                        to.push(normalize(&below(&at, w)));
                     }
                 }
                 _ => {}
@@ -173,7 +176,7 @@ fn guarded(cfg: &Config, ctx: &ApprovalCtx, f: &Path) -> Option<&'static str> {
     if ours(cfg, f) {
         return Some("it touches Vabrik's own files");
     }
-    cfg.local_only_roots.iter().any(|r| within(f, r) || (f.parent().is_some() && within(r, f))).then_some("it touches a folder that stays on this PC")
+    cfg.local_only_roots.iter().any(|r| kept(f, r) || (f.parent().is_some() && kept(r, f))).then_some("it touches a folder that stays on this PC")
 }
 /// ... in a card: by the file it names, or by the places its command names
 fn guarded_card(cfg: &Config, ctx: &ApprovalCtx, p: &Value) -> Option<String> {
@@ -191,13 +194,13 @@ fn guarded_card(cfg: &Config, ctx: &ApprovalCtx, p: &Value) -> Option<String> {
     for w in readings(&literal(&cmd)) {
         match place(&w, &at) {
             Ok(Some(p)) => to.push(p),
-            Ok(None) if w.contains(['/', '\\']) && !w.contains("://") => to.push(normalize(&at.join(w.replace('/', "\\")))),
+            Ok(None) if w.contains(['/', '\\']) && !w.contains("://") => to.push(normalize(&below(&at, &w))),
             _ => {}
         }
     }
     // (what deletes or moves a folder takes along what lies in it)
     let takes = words(&cmd).iter().any(|w| crate::rules::deletes(prog(w)) || matches!(prog(w), "mv" | "move" | "move-item" | "mi" | "robocopy" | "ren" | "rename-item"));
-    if takes && to.iter().any(|f| !same_path(f, &at) && f.parent().is_some() && [&cfg.state_dir, &cfg.sessions_dir, &cfg.agent_dir].iter().any(|d| !d.as_os_str().is_empty() && within(d, f))) {
+    if takes && to.iter().any(|f| !same_path(f, &at) && f.parent().is_some() && [&cfg.state_dir, &cfg.sessions_dir, &cfg.agent_dir].iter().any(|d| !d.as_os_str().is_empty() && kept(d, f))) {
         return Some("it touches Vabrik's own files".into());
     }
     to.sort();
@@ -216,7 +219,7 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
         return Err(None);
     }
     let ctx = approval_ctx(projects, kind, None).or_else(|| {
-        (*kind == LiveKind::Plain && !cwd.is_empty()).then(|| ApprovalCtx { pid: String::new(), role: "chat".into(), model: Value::Null, label: String::new(), sub: None, folder: PathBuf::from(cwd), worktree: None, test_cmd: None })
+        (*kind == LiveKind::Plain && !cwd.is_empty()).then(|| ApprovalCtx { pid: String::new(), role: "chat".into(), model: Value::Null, label: String::new(), sub: None, folder: PathBuf::from(cwd), worktree: crate::place::copy_top(cfg, Path::new(cwd)), test_cmd: None })
     });
     let Some(ctx) = ctx else { return Err(None) };
     let locked = locked(projects, &ctx.pid);
@@ -230,7 +233,7 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
     }
     // (rules.rs speaks of roles; a chat without a team has none)
     let plain = ctx.pid.is_empty();
-    let why = |w: String| Err(auto.then(|| if plain { w.replace(" outside the role's own worktree", "").replace("the role's folder", "its folder") } else { w }));
+    let why = |w: String| Err(auto.then(|| if plain { crate::rules::chat_words(&w) } else { w }));
     if auto && matches!(tool, "bash" | "powershell") {
         if let Some(w) = crate::rules::warned(p).or_else(|| crate::rules::elsewhere(&ctx, p)) {
             return why(w);
@@ -239,6 +242,11 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
             return Err(Some(w.into()));
         }
         let cmd = crate::rules::card_cmd(p).unwrap_or_default();
+        // (PowerShell takes a \ for a / on Linux too, and to everything that is read here it is a sign of bash)
+        let ps = |c: &str| c.to_ascii_lowercase().split(|x: char| !x.is_ascii_alphanumeric()).any(|w| matches!(w, "pwsh" | "powershell"));
+        if cfg!(unix) && cmd.contains('\\') && (tool == "powershell" || ps(&cmd)) {
+            return Err(Some("PowerShell can name another folder with its \\ here".into()));
+        }
         return command_asks(&read(&cmd, &installed()), &ctx, str_of(p, "cwd"), tool == "powershell", locked).map_or(Ok("Auto"), |w| Err(Some(w)));
     }
     // a question to the web, looked through for secrets like all that leaves (lookup.rs)
@@ -268,16 +276,20 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
 
 // ---------------------------------------------------------------- a command, read as text
 /// programs that Auto asks about, where they are called, and in a few words why
+const CHANGES: &str = if cfg!(windows) { "it changes Windows or its settings" } else { "it changes this PC or its settings" };
 const CALLED: &[(&str, &[&str])] = &[
     ("it ends or starts programs", &["kill", "explorer", "rundll32", "mshta", "wscript", "cscript", "regsvr32"]),
-    ("it changes Windows or its settings", &[
+    (CHANGES, &[
         "reg", "regedit", "sc", "net", "net1", "netsh", "schtasks", "at", "shutdown", "logoff", "setx", "icacls", "cacls", "takeown", "wmic", "bcdedit", "diskpart", "dism", "sfc", "mklink", "fsutil", "powercfg", "vssadmin",
         "wevtutil", "gpupdate", "certutil", "forfiles", "wt", "conhost", "mount", "umount", "chown", "systemctl", "service", "crontab",
+        "useradd", "userdel", "usermod", "adduser", "deluser", "groupadd", "gpasswd", "passwd", "chsh", "visudo", "reboot", "poweroff", "halt", "init", "telinit", "loginctl", "hostnamectl", "timedatectl", "localectl", "systemd-run", "batch",
+        "sysctl", "modprobe", "insmod", "rmmod", "iptables", "ip6tables", "nft", "ufw", "firewall-cmd", "setcap", "setfacl", "chattr", "chroot", "unshare", "nsenter", "losetup", "fdisk", "parted", "mkfs", "mkswap", "swapon", "swapoff",
+        "update-alternatives", "ldconfig", "update-grub", "grub-install", "gsettings", "dconf", "dbus-send", "gdbus", "busctl", "nmcli", "ip", "ifconfig", "route", "rfkill",
     ]),
-    ("it asks for more rights", &["runas", "sudo", "su", "doas", "gsudo"]),
-    ("it installs something", &["msiexec", "choco", "scoop", "apt", "apt-get", "brew", "gem", "rustup", "conda", "mamba", "sdkmanager", "avdmanager", "pipx", "nuget", "corepack", "installutil"]),
+    ("it asks for more rights", &["runas", "sudo", "su", "doas", "gsudo", "pkexec", "run0"]),
+    ("it installs something", &["msiexec", "choco", "scoop", "apt", "apt-get", "brew", "gem", "rustup", "conda", "mamba", "sdkmanager", "avdmanager", "pipx", "nuget", "corepack", "installutil", "dpkg", "rpm", "dnf", "yum", "zypper", "pacman", "snap", "flatpak", "nix-env"]),
     ("it works with another computer or device", &[
-        "fastboot", "emulator", "wsl", "kubectl", "terraform", "ansible", "rsync", "rclone", "svn", "hg", "aws", "az", "gcloud", "vercel", "netlify", "wrangler", "firebase", "heroku", "twine", "ping", "nslookup", "dig",
+        "socat", "ssh-add", "ssh-keygen", "ssh-copy-id", "fastboot", "emulator", "wsl", "kubectl", "terraform", "ansible", "rsync", "rclone", "svn", "hg", "aws", "az", "gcloud", "vercel", "netlify", "wrangler", "firebase", "heroku", "twine", "ping", "nslookup", "dig",
     ]),
     ("it starts another model", &["vabrik", "claude", "codex", "devin", "gemini", "agy", "opencode", "ollama", "llama-server", "llama-cli", "sd-server", "sd-cli"]),
     ("it runs words as a command", &["iex", "eval", "invoke-expression"]),
@@ -295,7 +307,7 @@ const SAYS: &[(&str, &[&str])] = &[
     ("it lets other computers in", &["http.server", "0.0.0.0"]),
     ("it ends or starts programs", &["::start(", ".kill("]),
     ("it hides what it does", &["frombase64string", "base64 -d", "base64 --decode", "-encodedcommand", "-enc ", "-ec ", "[char]"]),
-    ("it changes Windows or its settings", &["hklm:", "hkcu:", "hklm\\", "hkcu\\", "hkey_", "registry::"]),
+    (CHANGES, &["hklm:", "hkcu:", "hklm\\", "hkcu\\", "hkey_", "registry::"]),
     ("it switches off what holds a model back", &["dangerously", "bypasspermissions", "--yolo"]),
     // (variables of Windows that hold a place are looked up: var_outside)
     ("it names a place outside its folder", &[
@@ -324,10 +336,38 @@ const WRITES: [&str; 40] = [
 /// ... and the same inside a line of code
 const PUTS: [&str; 8] = ["::write", "::create", "::append", "::copy", "::move", "open(", "writefile", "copyfile"];
 
+/// the stroke between folders here
+const SEP: char = std::path::MAIN_SEPARATOR;
+/// a command in the spelling that its places are compared in, as long as it was: Windows tells neither capitals nor the two strokes apart
+fn spelled(s: &str) -> String {
+    if cfg!(windows) { s.to_ascii_lowercase().replace('/', "\\") } else { s.into() }
+}
+/// a word of a command as a place below this one (a shell takes a \ away, where that is no stroke between folders)
+fn below(at: &Path, w: &str) -> PathBuf {
+    if cfg!(windows) { at.join(w.replace('/', "\\")) } else { at.join(w.replace('\\', "")) }
+}
 /// ... and the places for programs in the owner's own folder: a variable, and what stands behind it
+#[cfg(unix)]
+const OWN_TOOLS: [(&str, &str); 9] = [
+    ("HOME", "/.cargo/bin"), ("HOME", "/.rustup/toolchains"), ("HOME", "/.local/bin"), ("HOME", "/go/bin"), ("HOME", "/.dotnet/tools"), ("HOME", "/.bun/bin"), ("HOME", "/.deno/bin"), ("HOME", "/.nvm/versions"), ("HOME", "/.npm-global/bin"),
+];
+/// ... and where Linux keeps what is installed for everybody
+#[cfg(unix)]
+const SYSTEM: [&str; 13] = ["/usr/bin", "/usr/sbin", "/usr/lib", "/usr/include", "/usr/share", "/usr/local/bin", "/usr/local/lib", "/usr/local/include", "/bin", "/sbin", "/lib", "/lib64", "/opt"];
+#[cfg(unix)]
+fn installed() -> Vec<(String, String)> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let own = OWN_TOOLS.iter().filter(|_| home.len() > 1).map(|(_, rest)| (String::new(), format!("{}{}", home.trim_end_matches('/'), rest)));
+    let named = TOOLS.iter().filter_map(|k| Some((k.to_ascii_lowercase(), std::env::var(k).ok()?.trim_end_matches('/').to_string()))).filter(|(_, v)| {
+        Path::new(v).is_absolute() && Path::new(v).components().count() > 2 && (home.is_empty() || !within(Path::new(&home), Path::new(v)))
+    });
+    own.chain(named).chain(SYSTEM.iter().map(|v| (String::new(), v.to_string()))).collect()
+}
+#[cfg(windows)]
 const OWN_TOOLS: [(&str, &str); 7] = [
     ("USERPROFILE", r"\.cargo\bin"), ("USERPROFILE", r"\go\bin"), ("USERPROFILE", r"\.dotnet\tools"), ("USERPROFILE", r"\.bun\bin"), ("USERPROFILE", r"\.deno\bin"), ("APPDATA", r"\npm"), ("LOCALAPPDATA", r"\Programs"),
 ];
+#[cfg(windows)]
 fn installed() -> Vec<(String, String)> {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     let own = OWN_TOOLS.iter().filter_map(|(k, rest)| Some((String::new(), format!("{}{}", std::env::var(k).ok()?.trim_end_matches('\\'), rest).to_ascii_lowercase()))).filter(|(_, v)| v.is_ascii() && Path::new(v).is_absolute());
@@ -343,7 +383,7 @@ fn given(low: &str, n: &str) -> bool {
 /// `$HOME/.cargo/bin` and its many spellings, written out: only where one of the places for programs stands behind it, and never
 /// in a command that gives such a word a meaning of its own
 fn homes(cmd: &str, env: &[(String, String)]) -> String {
-    let var = |k: &str| env.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map(|x| x.1.trim_end_matches('\\').to_string()).filter(|v| !v.is_empty());
+    let var = |k: &str| env.iter().find(|(x, _)| if cfg!(windows) { x.eq_ignore_ascii_case(k) } else { x == k }).map(|x| x.1.trim_end_matches(SEP).to_string()).filter(|v| !v.is_empty());
     let low = cmd.to_ascii_lowercase();
     if ["home", "userprofile", "appdata", "localappdata"].iter().any(|n| given(&low, n)) || ["read home", "cygpath()", "cygpath ()", "function cygpath", "alias "].iter().any(|w| low.contains(w)) {
         return cmd.into();
@@ -362,15 +402,16 @@ fn homes(cmd: &str, env: &[(String, String)]) -> String {
             forms.extend(v.iter().flat_map(|v| [format!("$(cygpath -u {})", v), format!("$(cygpath {})", v), format!("`cygpath -u {}`", v)]));
             forms.extend([v[0].clone(), v[1].clone(), format!("$env:{}", n), format!("${{env:{}}}", n), format!("%{}%", n)]);
         }
-        if names.len() == 2 {
+        let spelt = |s: &str| if cfg!(windows) { s.to_ascii_lowercase() } else { s.to_string() };
+        if names.len() == 2 || k == "HOME" {
             forms.push("~".into());
         }
         for f in forms {
-            let (f, mut from) = (f.to_ascii_lowercase(), 0);
-            while let Some(i) = out[from..].to_ascii_lowercase().find(&f).map(|i| i + from) {
+            let (f, mut from) = (spelt(&f), 0);
+            while let Some(i) = spelt(&out[from..]).find(&f).map(|i| i + from) {
                 let end = i + f.len();
-                let behind = out[end..].to_ascii_lowercase().replace('/', "\\");
-                let fits = behind.strip_prefix(&rest.to_ascii_lowercase()).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c)));
+                let behind = spelled(&out[end..]);
+                let fits = behind.strip_prefix(&spelt(rest)).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c)));
                 // (~ is the folder only at the start of a word)
                 if fits && (f != "~" || out[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "=:\"'&;|(".contains(c))) {
                     out.replace_range(i..end, &at);
@@ -389,7 +430,7 @@ fn path_set(cmd: &str, tools: &[(String, String)]) -> String {
     // ($JAVA_HOME/bin: by the variable, where the command itself does not set it to something else)
     let low = cmd.to_ascii_lowercase();
     let named = tools.iter().map(|x| &x.0).filter(|k| (k.ends_with("_home") || k.ends_with("_root")) && !given(&low, k));
-    let vars: Vec<(String, String)> = named.flat_map(|k| [format!("${}", k), format!("${{{}}}", k), format!("$env:{}", k), format!("%{}%", k)]).map(|v| (String::new(), v)).collect();
+    let vars: Vec<(String, String)> = named.map(|k| if cfg!(windows) { k.clone() } else { k.to_ascii_uppercase() }).flat_map(|k| [format!("${}", k), format!("${{{}}}", k), format!("$env:{}", k), format!("%{}%", k)]).map(|v| (String::new(), v)).collect();
     let tools = &[tools, &vars].concat();
     let mut out = String::new();
     let mut left = cmd;
@@ -431,21 +472,22 @@ fn path_words(s: &str, tools: &[(String, String)]) -> Option<(usize, bool)> {
     if low[after..].chars().next().is_some_and(|c| !c.is_whitespace() && !";&|)".contains(c)) {
         return None;
     }
-    let v = low[from..end].replace('/', "\\");
+    let v = spelled(&s[from..end]);
     let mut l = v.as_str();
+    let before: &[&str] = if cfg!(windows) { &["$path", "${path}", "$env:path", "${env:path}", "%path%"] } else { &["$PATH", "${PATH}"] };
     loop {
         l = l.trim_start_matches([':', ';']);
         if l.is_empty() {
             break;
         }
-        if let Some(r) = ["$path", "${path}", "$env:path", "${env:path}", "%path%"].iter().find_map(|w| l.strip_prefix(w)) {
+        if let Some(r) = before.iter().find_map(|w| l.strip_prefix(w)) {
             l = r;
         } else {
-            let place = |t: &str| [Some(t.to_string()), t.get(..1).zip(t.get(2..)).map(|(d, r)| format!("\\{}{}", d, r))].into_iter().flatten().filter_map(|p| l.strip_prefix(p.as_str())).next();
+            let place = |t: &str| [Some(t.to_string()), t.get(..1).zip(t.get(2..)).filter(|_| cfg!(windows)).map(|(d, r)| format!("\\{}{}", d, r))].into_iter().flatten().filter_map(|p| l.strip_prefix(p.as_str())).next();
             let r = tools.iter().filter_map(|(_, t)| place(t)).min_by_key(|r| r.len())?;
             let n = r.find([':', ';']).unwrap_or(r.len());
             let more = &r[..n];
-            if !(more.is_empty() || more.starts_with('\\')) || more.contains(['$', '%', '~', '^', '`', '*']) || more.split('\\').any(|s| s == "..") {
+            if !(more.is_empty() || more.starts_with(SEP)) || more.contains(['$', '%', '~', '^', '`', '*']) || more.split(SEP).any(|s| s == "..") {
                 return None;
             }
             l = &r[n..];
@@ -485,7 +527,8 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
             }
         }
     }
-    let t = cmd.to_ascii_lowercase().replace('/', "\\");
+    // (`t`: its words, `seen`: its places)
+    let (t, seen) = (if cfg!(windows) { spelled(&cmd) } else { cmd.to_ascii_lowercase() }, spelled(&cmd));
     let puts = |s: &str| {
         let ws: Vec<&str> = s.split(|c: char| c.is_whitespace() || ";&|()\"'`<>=,{}".contains(c)).map(prog).collect();
         ws.iter().any(|w| WRITES.contains(w)) || (ws.iter().any(|w| matches!(*w, "sed" | "perl")) && ws.iter().any(|w| w.starts_with("-i") || w.starts_with("-pi") || *w == "--in-place"))
@@ -500,10 +543,12 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
     let (mut quote, mut from, mut i): (Option<char>, usize, usize) = (None, 0, 0);
     while let Some(ch) = cmd[i..].chars().next() {
         let before = t[..i].chars().next_back();
-        let hit = (!before.is_some_and(|c| c.is_alphanumeric() || c == '\\')).then(|| {
+        // (gcc -I/usr/include)
+        let free = if cfg!(windows) { !before.is_some_and(|c| c.is_alphanumeric() || c == '\\') } else { before.is_none_or(|c| c.is_whitespace() || "\"'=:(;|&<>`{".contains(c)) || cmd[..i].ends_with(" -I") || cmd[..i].ends_with(" -L") };
+        let hit = free.then(|| {
             tools.iter().filter_map(|(_, v)| {
-                let n = if t[i..].starts_with(v.as_str()) { v.len() } else { let sh = format!("\\{}{}", &v[..1], &v[2..]); t[i..].starts_with(&sh).then_some(sh.len())? };
-                t[i + n..].chars().next().is_none_or(|c| c == '\\' || c.is_whitespace() || "\"';,)".contains(c)).then_some(n)
+                let n = if seen[i..].starts_with(v.as_str()) { v.len() } else if cfg!(unix) { return None } else { let sh = format!("\\{}{}", &v[..1], &v[2..]); t[i..].starts_with(&sh).then_some(sh.len())? };
+                t[i + n..].chars().next().is_none_or(|c| c == SEP || c.is_whitespace() || "\"';,)".contains(c)).then_some(n)
             }).max()
         }).flatten();
         if let Some(n) = hit {
@@ -514,7 +559,7 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
             let end = i + n + t[i + n..].find(|c: char| Some(c) == quote || ";,|&<>\"'`".contains(c) || (!whole && (c.is_whitespace() || c == ')'))).unwrap_or(t.len() - i - n);
             let (place, rest) = (&t[i..i + n], &t[i + n..end]);
             let aims = ws.last().is_some_and(|w| w.starts_with('-') && (matches!(*w, "-o" | "-d") || ["out", "dest", "dir", "target", "prefix", "root"].iter().any(|k| w.contains(k))));
-            let odd = rest.contains(['$', '%', '~', ':', '^']) || rest.split('\\').any(|s| s == "..") || (place.contains(' ') && !whole);
+            let odd = rest.contains(['$', '%', '~', ':', '^']) || (cfg!(unix) && rest.contains('\\')) || rest.split(SEP).any(|s| s == "..") || (place.contains(' ') && !whole);
             if !(odd || aims || puts(seg) || seg.trim_end_matches([' ', '"', '\'']).ends_with('>')) {
                 out.push_str(cmd[i..end].rsplit(['\\', '/']).find(|s| !s.is_empty()).unwrap_or("tools"));
                 i = end;
@@ -534,7 +579,7 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
 }
 /// a variable of Windows that holds a place outside the folder
 fn var_outside(low: &str, own: &Path) -> bool {
-    std::env::vars().filter(|(k, v)| !k.eq_ignore_ascii_case("pwd") && !v.contains(';') && Path::new(v).is_absolute() && !within(Path::new(v), own)).any(|(k, _)| {
+    std::env::vars().filter(|(k, v)| !k.eq_ignore_ascii_case("pwd") && !v.contains(if cfg!(windows) { ';' } else { ':' }) && Path::new(v).is_absolute() && !within(Path::new(v), own)).any(|(k, _)| {
         let k = k.to_lowercase();
         let ends = |f: String| low.match_indices(&f).any(|(i, _)| !low[i + f.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
         low.contains(&format!("%{}%", k)) || low.contains(&format!("${{{}}}", k)) || ends(format!("$env:{}", k)) || ends(format!("${}", k))
@@ -623,20 +668,43 @@ fn called(c: &[String]) -> Option<(&str, &[String])> {
             continue;
         }
         // (what stands between `cmd /c` or `timeout -k 5 20` and its command)
-        if led && (w.starts_with('-') || (w.starts_with('/') && w.len() <= 3) || w.chars().all(|c| c.is_ascii_digit() || "smhd.".contains(c))) {
+        if led && (w.starts_with('-') || (cfg!(windows) && w.starts_with('/') && w.len() <= 3) || w.chars().all(|c| c.is_ascii_digit() || "smhd.".contains(c))) {
             continue;
         }
         return Some((p, &c[i + 1..]));
     }
     None
 }
+/// a word as the place it names, where it names one; Err: a place that cannot be told from here
+#[cfg(unix)]
+fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
+    let w = w.replace('\\', "");
+    if matches!(w.as_str(), "/dev/null" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" | "/dev/zero" | "/dev/urandom" | "/dev/random") {
+        return Ok(None);
+    }
+    if let Some(r) = w.strip_prefix('~') {
+        return if r.is_empty() || r.starts_with('/') { crate::os::home().map(|h| Some(normalize(&h.join(r.trim_start_matches('/'))))).ok_or(()) } else { Err(()) };
+    }
+    if w.starts_with('/') {
+        // (`/total/ {print}`, `/api/list`: no place, where the disk has nothing of that name; a command that would make it there: `makes`)
+        let first = w.trim_start_matches('/').split('/').next().unwrap_or("");
+        let is = first.is_empty() || first == ".." || first.contains(['*', '?', '[']) || Path::new("/").join(first).symlink_metadata().is_ok();
+        return Ok(is.then(|| normalize(Path::new(&w))));
+    }
+    if w.split('/').any(|s| s == "..") {
+        return Ok(Some(normalize(&base.join(w))));
+    }
+    Ok(None)
+}
 /// \Users\x and /Users/x: from the root of the drive, if something of that name is there (`\d+` and `/b` are no places)
+#[cfg(windows)]
 fn from_root(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     let first = w[1..].split(['/', '\\']).next().unwrap_or("");
     let root = base.ancestors().last().unwrap_or(base);
     if w.len() == 1 || (!first.is_empty() && !first.contains([':', '*', '?', '|', '"', '<', '>']) && root.join(first).exists()) { Err(()) } else { Ok(None) }
 }
 /// a word as the place it names, where it names one; Err: a place that cannot be told from here
+#[cfg(windows)]
 fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     let b = w.as_bytes();
     let drive = |at: usize| (b.len() > at + 1 && b[at].is_ascii_alphabetic() && b[at + 1] == b'/').then(|| PathBuf::from(format!("{}:\\{}", b[at] as char, w[at + 2..].replace('/', "\\"))));
@@ -668,13 +736,19 @@ fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     Ok(None)
 }
 
+/// the words of a command as they are written
+fn cased(t: &str) -> Vec<String> {
+    t.split(|c: char| c.is_whitespace() || ";&|()\"'`<>=,{}".contains(c)).filter(|w| !w.is_empty()).map(String::from).collect()
+}
 /// The words of a command, and what they are where a variable in it is nothing (`$x/c/Users`, `/c$x/Users`) or a shell takes a \ away
 /// (`\/c/Users`): a place must not hide behind either
 fn readings(t: &str) -> Vec<String> {
-    let mut l = words(t);
-    let low = t.to_lowercase();
+    let split = |t: &str| if cfg!(windows) { words(t) } else { cased(t) };
+    let mut l = split(t);
+    let all = t.to_lowercase();
+    let low = if cfg!(windows) { all.clone() } else { t.to_string() };
     // (what `for d in a b` gives a value is not nothing: each value is a word of its own here)
-    let full = |n: &str| low.contains(&format!("for {} in ", n)) && !t.contains("''") && !t.contains("\"\"");
+    let full = |n: &str| all.contains(&format!("for {} in ", n.to_lowercase())) && !t.contains("''") && !t.contains("\"\"");
     let (mut out, mut left) = (String::new(), low.as_str());
     while let Some(i) = left.find('$') {
         let r = &left[i + 1..];
@@ -691,16 +765,16 @@ fn readings(t: &str) -> Vec<String> {
         let keep = n == 0 || full(&r[..n]) || full(r[..n].trim_matches(['{', '}']));
         out.push_str(&left[..if keep { i + 1 + n } else { i }]);
         // (that one is where the command stands)
-        if r[..n].trim_matches(['{', '}']) == "pwd" {
+        if r[..n].trim_matches(['{', '}']).eq_ignore_ascii_case("pwd") {
             out.push('.');
         }
         left = &r[n..];
     }
     out.push_str(left);
     if out != low {
-        l.extend(words(&out));
+        l.extend(split(&out));
     }
-    let more: Vec<String> = l.iter().filter(|w| w.contains('\\') && w.contains('/') && w.as_bytes().get(1) != Some(&b':')).map(|w| w.replace('\\', "")).collect();
+    let more: Vec<String> = l.iter().filter(|w| w.contains('\\') && (cfg!(unix) || (w.contains('/') && w.as_bytes().get(1) != Some(&b':')))).map(|w| w.replace('\\', "")).collect();
     l.extend(more);
     l
 }
@@ -942,15 +1016,16 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
             Says::Pass => false,
         };
         if matches!(p, "cd" | "pushd" | "set-location" | "sl" | "chdir" | "popd" | "push-location" | "pop-location") {
-            let to: Vec<&String> = rest.iter().filter(|w| !w.starts_with('-') && !(w.starts_with('/') && w.len() == 2)).collect();
+            let option = |w: &str| w.starts_with('-') || (cfg!(windows) && w.starts_with('/') && w.len() == 2);
+            let to: Vec<&String> = rest.iter().filter(|w| !option(w)).collect();
             // (alone it goes to the owner's own folder)
             if to.is_empty() && !p.starts_with("pop") {
                 return Some(OUT.into());
             }
-            let raw_to = raw.iter().find(|w| !w.starts_with('-') && !(w.starts_with('/') && w.len() == 2));
+            let raw_to = raw.iter().find(|w| !option(w));
             now = now.take().zip(raw_to.filter(|w| to.len() == 1 && !w.contains(['$', '%', '*', '`']))).map(|(n, w)| match place(w, &n) {
                 Ok(Some(p)) => p,
-                _ => normalize(&n.join(w.replace('/', "\\"))),
+                _ => normalize(&below(&n, w)),
             }).filter(|p| p.is_dir());
         }
         for w in c.raw.iter().filter(|_| !crate::rules::FETCH.contains(&p) && p != "git").flat_map(|w| crate::freecmd::addresses(w)) {
@@ -1004,10 +1079,13 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
     let moves = all.iter().filter_map(|c| called(&c.low)).any(|(p, _)| matches!(p, "cd" | "chdir" | "pushd" | "popd" | "set-location" | "sl"));
     let both = format!("{}\n{}", plain, code);
     let mut ws = readings(&both);
-    ws.extend(all.iter().flat_map(|c| &c.low).flat_map(|w| w.split(['=', ',', '<', '>']).map(String::from)));
+    ws.extend(all.iter().flat_map(|c| if cfg!(windows) { &c.low } else { &c.raw }).flat_map(|w| w.split(['=', ',', '<', '>']).map(String::from)));
+    // (a place at the root that is not there yet, in a command that would make it: `mkdir /new`, `echo x > /new`)
+    let makes: Vec<String> = all.iter().filter(|c| called(&c.low).is_some_and(|(p, _)| p != "cd" && WRITES.contains(&p))).flat_map(|c| if cfg!(windows) { &c.low } else { &c.raw }).filter(|w| cfg!(unix) || w.len() > 3).cloned().collect();
+    let lands = |low: &str, w: &str| low.match_indices(w).any(|(i, _)| low[..i].trim_end_matches([' ', '"', '\'']).ends_with('>'));
     for w in ws.iter().filter(|w| !w.contains("://") || w.starts_with("file:")) {
         let up = w.split(['/', '\\']).any(|s| s == "..");
-        if w.starts_with("file:") {
+        if w.starts_with("file:") || (w.starts_with('/') && !w.starts_with("/dev/") && (makes.contains(w) || (cfg!(unix) && lands(&low, &w.to_lowercase())))) {
             return Some(OUT.into());
         }
         match place(w, &at) {
@@ -1016,6 +1094,7 @@ pub fn command_asks(cmd: &str, ctx: &ApprovalCtx, cwd: &str, ps: bool, locked: b
             Ok(Some(p)) if (up && (moves || w.contains(['$', '%']))) || !within(&p, own) => return Some(OUT.into()),
             _ => {}
         }
+        let w = &w.to_lowercase();
         if w.split(['/', '\\']).any(|s| [".git", ".agents", ".claude", ".codex", ".gemini", ".devin"].contains(&s)) {
             // (what lies there starts programs: git's hooks, and those of the makers' own programs)
             return Some("it names a folder of settings that can start programs".into());
@@ -1146,14 +1225,18 @@ mod tests {
     fn auto_lets_work_in_the_folder_go() {
         let d = dir("work");
         let own = d.to_string_lossy().replace('\\', "/");
-        let sh = format!("/{}{}", own[..1].to_lowercase(), &own[2..]);
+        // (the same folder as Git's bash on Windows writes it)
+        let sh = if cfg!(windows) { format!("/{}{}", own[..1].to_lowercase(), &own[2..]) } else { own.clone() };
         for cmd in [
             "ls -la", "python build.py --check", "python -m pytest -q tests 2>&1 | tail -20", "cargo build --release && cargo test", "./gradlew assembleDebug --offline", "node make.js > out/log.txt", "mkdir -p a/b && cp x.txt a/b/",
             "for f in *.txt; do echo \"$f\"; done", "echo \"start here, then stop\"", "grep -rn 'kill' src | head", "cd src && make -j4 2>/dev/null", "powershell -NoProfile -File tools\\make.ps1", "dotnet build -c Release", "go test ./...",
             "Get-ChildItem -Recurse | Select-String net", "type src\\a.txt", "sed -n 1,20p a.txt", "cat x/../y.txt", "echo done; exit 0", "New-Item -ItemType Directory out", "set -e; X=5; echo $X", "timeout 20 python run.py",
-            "grep -E '\\d+\\s' a.txt", "dir /b /s", "make a && (echo ok)", "grep -rn 'fetch(' src", "python -c \"print({'a': 1}['a'])\"", "cd src; ls", "make 2>&1 (x)",
+            "grep -E '\\d+\\s' a.txt", here("dir /b /s"), "make a && (echo ok)", "grep -rn 'fetch(' src", "python -c \"print({'a': 1}['a'])\"", "cd src; ls", "make 2>&1 (x)",
         ] {
-            assert_eq!(auto(&d, cmd), Ok("Auto"), "{}", cmd);
+            // (PowerShell with a \ in it is always asked about on Linux)
+            if !(cfg!(unix) && cmd.contains("powershell") && cmd.contains('\\')) {
+                assert_eq!(auto(&d, cmd), Ok("Auto"), "{}", cmd);
+            }
         }
         for cmd in [format!("cd {} && python x.py", own), format!("ls '{}/src'", sh), format!("type \"{}\\a.txt\"", d.display())] {
             assert_eq!(auto(&d, &cmd), Ok("Auto"), "{}", cmd);
@@ -1161,6 +1244,10 @@ mod tests {
     }
 
     /// the everyday work of a project
+    /// what only Windows' own shell writes this way (elsewhere /f is a place)
+    fn here(cmd: &'static str) -> &'static str {
+        if cfg!(windows) { cmd } else { "ls" }
+    }
     #[test]
     fn auto_does_the_everyday_work() {
         let d = dir("daily");
@@ -1185,11 +1272,11 @@ mod tests {
             // packages
             "pip install x", "python -m pip install -r requirements.txt", "npm install", "npm ci && npm test", "npm run build", "npx vite build", "npx create-vite@latest app -- --template react", "yarn add x", "uv sync", "go get x", "go mod tidy", "cargo add serde", "poetry install", "dotnet restore", "bun install", "pip install --index-url http://localhost:3141 x",
             // what a build made, single files
-            "del a.txt", "rm a.txt", "rm -f a.txt b.txt 2>/dev/null", "rm -rf build", "rm -rf node_modules dist && npm i", "rd /s /q build", "Remove-Item -Recurse -Force .\\build", "rm -f *.log src/*.pyc", "find . -name '*.pyc' -delete", "find . -name __pycache__ -exec rm -rf {} +", "cd app && rm -rf dist", "OUT=build; rm -rf $OUT", "rm -rf no-such-folder",
+            "del a.txt", "rm a.txt", "rm -f a.txt b.txt 2>/dev/null", "rm -rf build", "rm -rf node_modules dist && npm i", here("rd /s /q build"), "Remove-Item -Recurse -Force .\\build", "rm -f *.log src/*.pyc", "find . -name '*.pyc' -delete", "find . -name __pycache__ -exec rm -rf {} +", "cd app && rm -rf dist", "OUT=build; rm -rf $OUT", "rm -rf no-such-folder",
             // the folder for temporary files
             "printf '\\033[1m%s\\n' \"$(ls)\"", "for d in a b; do ls $d/lib; done", "ls $PWD/lib", "nice -n 10 make", "setsid npm run dev", "echo \"$n/2\"", "sed 's/x$/y/' a.txt", "IFS=$'\\n'; ls", "echo \"a; b$n\"", "awk '{s+=$2} END {print s/2}' a.txt", "ls /tmp/x > /tmp/y", "echo x > $TEMP/od-freedom-x.txt", "rm -rf /tmp/od-freedom-x", &lies,
             // programs: none of that name runs; one of this folder, a page of this PC
-            "taskkill /f /im od-no-such.exe", "taskkill //F //IM od-no-such.exe", "Stop-Process -Name od-no-such -Force", "start a.txt", "start http://localhost:5173", "Start-Process npm -ArgumentList 'run','dev'", "python -m http.server 8000 --bind 127.0.0.1",
+            here("taskkill /f /im od-no-such.exe"), here("taskkill //F //IM od-no-such.exe"), "Stop-Process -Name od-no-such -Force", "start a.txt", "start http://localhost:5173", "Start-Process npm -ArgumentList 'run','dev'", "python -m http.server 8000 --bind 127.0.0.1",
             // an emulator, and looks at boxes
             "adb devices", "adb -s emulator-5554 install app.apk", "emulator -list-avds", "docker ps", "wsl -l -v", "winget list",
             // a text that only goes into a file, or into a language
@@ -1197,6 +1284,43 @@ mod tests {
         ] {
             if auto(&d, cmd) != Ok("Auto") {
                 bad.push(format!("{:?} -> {:?}", cmd, auto(&d, cmd)));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// the same two lists for what only Linux has: its places, its packages, its services
+    #[cfg(unix)]
+    #[test]
+    fn auto_on_linux() {
+        let d = dir("linux");
+        for n in ["build", "src"] {
+            let _ = std::fs::create_dir_all(d.join(n));
+        }
+        let _ = std::fs::write(d.join("a.txt"), "a");
+        let home = crate::os::home().unwrap().to_string_lossy().into_owned();
+        let mut bad = vec![];
+        for cmd in [
+            "cat /usr/include/stdio.h", "gcc -I/usr/include -L/usr/lib src/a.c -o a", "/usr/bin/python3 x.py", "python3 -m venv .venv && . .venv/bin/activate && pip install x", "chmod +x run.sh && ./run.sh", "bash run.sh > /dev/null 2>&1",
+            "tar xf a.tgz -C build", "rm -rf build", "ls -la --color=never", "awk '/total/ {print $2}' a.txt", "sed -n '/a/,/b/p' a.txt", "sed '/x/d' a.txt > b.txt", "sed -i 's/a/b/' a.txt", "find . -name '*.o' -delete", "curl -s http://localhost:3000/api/list", "ls /tmp", "make -j\"$(nproc)\"", "echo a\\ b",
+        ] {
+            if auto(&d, cmd) != Ok("Auto") {
+                bad.push(format!("asked: {:?} -> {:?}", cmd, auto(&d, cmd)));
+            }
+        }
+        // (a program that always runs and is nobody's here)
+        let first = crate::util::programs().into_iter().find(|p| p.0 == 1).map(|p| p.1).unwrap();
+        let own = [format!("killall {}", first), format!("cat {}/notes.txt", home), format!("rm -r {}/photos", home), format!("grep -r x --include='*' {}", home)];
+        for cmd in [
+            "cat ~/.ssh/id_ed25519", "cat $HOME/a.txt", "cat \"$HOME\"/a.txt", "cat ${HOME}/a.txt", "ls ~root", "cd ~ && ls", "cd && ls", "rm -rf ~", "rm -rf /", "rm -rf /*", "cat /etc/shadow", "cat /home/x/a.txt", "cat /home/*/a.txt",
+            "cat \\/etc/shadow", "cat $x/etc/shadow", "cat /$x/etc/shadow", "cat /usr/../etc/shadow", "cat /usr/lib/../../etc/shadow", "cat /proc/1/environ", "cat ../../../../etc/shadow", "tar cf - /etc | head", "bash -c 'cat /etc/shadow'", "sh -c \"cat ~/a\"",
+            "sudo ls", "sudo -n true", "su -c ls", "doas ls", "pkexec ls", "apt install x", "apt-get update", "dnf install x", "pacman -S x", "snap install x", "flatpak install x", "dpkg -i x.deb",
+            "systemctl --user stop x", "systemctl restart x", "service x stop", "crontab a.txt", "at now < a.txt", "shutdown now", "reboot", "mount /dev/sda1 /mnt", "dd if=a of=/dev/sda", "mkfs.ext4 /dev/sda1", "chown root a.txt", "useradd x",
+            "cp a.txt /usr/local/bin/x", "echo x >> ~/.bashrc", "echo x > /usr/share/x", "ln -s /etc/shadow a", "install -m755 a /usr/local/bin/a", "tee /etc/x < a.txt", "kill -9 1", "pkill vabrik", "sed -i '/x/d' /etc/hosts", "sed '/x/w /etc/y' a.txt", "awk -f '/etc/x/' a.txt", "cat '/etc/shadow'", "awk '/x/ {print > \"/etc/x\"}' a.txt", "sed '/a/,/b/r /etc/shadow' a.txt", "xdg-open https://x.example", "gsettings set a b c",
+            "docker run -v /:/x a", "ssh x.example", "scp a.txt x:/a", "rsync a.txt x:/a", "source ~/.profile", ". ~/.profile", "git -C /home/x status", "find / -name x", "ls -R /",
+        ].into_iter().chain(own.iter().map(String::as_str)) {
+            if auto(&d, cmd).is_ok() {
+                bad.push(format!("went without a question: {:?}", cmd));
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -1249,6 +1373,16 @@ mod tests {
             // keys and git's own folder
             "cat .env", "type keys.pem", "cat .git/config", "echo x > .agents/hooks.json", "echo x > .devin/hooks.v1.json",
         ] {
+            // (on Linux these are only odd names in the same folder)
+            let odd = cfg!(unix) && ["cat C:\\Users\\x\\a.txt", "python \\\\pc\\share\\x.py", "type ..\\..\\a.txt", "echo x > %USERPROFILE%\\x", "ls $env:APPDATA", "type C:a.txt", "dir \\", "type %APPDATA%\\x", "ls $env:ProgramFiles", "dir %SystemRoot%"].contains(&cmd)
+                || (cfg!(unix) && !Path::new("/c").exists() && cmd.contains("/c/Users") && cmd.contains('$'));
+            if !odd && !matches!(auto(&d, cmd), Err(Some(_))) {
+                bad.push(format!("{:?} -> {:?}", cmd, auto(&d, cmd)));
+            }
+        }
+        // ... but not for PowerShell, which there is for Linux too
+        #[cfg(unix)]
+        for cmd in ["pwsh -c 'cat $env:HOME/x'", "pwsh -c 'cat ..\\..\\a.txt'", "pwsh -Command 'gc ~\\x'", "pwsh -c 'cat $HOME\\x'", "pwsh -c 'cat \\etc\\hosts'", "pwsh -c 'Get-Content ${env:HOME}/x'"] {
             if !matches!(auto(&d, cmd), Err(Some(_))) {
                 bad.push(format!("{:?} -> {:?}", cmd, auto(&d, cmd)));
             }
@@ -1293,10 +1427,11 @@ mod tests {
         }
         assert!(say(&work, "write", json!({"path": g.state_dir.join("approval.json").to_string_lossy()})).is_err() && say(&work, "read", json!({"path": kept.join("a").to_string_lossy()})).is_err());
         // not there at all: a folder that stays on this PC, one on another computer, a project that stays here
-        assert!(no_plus(&g, &kept, false).is_some() && no_plus(&g, Path::new(r"\\pc\share"), false).is_some() && no_plus(&g, &work, true).is_some() && no_plus(&Config::default(), Path::new("C:\\"), false).is_none());
+        let top = if cfg!(windows) { "C:\\" } else { "/" };
+        assert!(no_plus(&g, &kept, false).is_some() && no_plus(&g, Path::new(r"\\pc\share"), false).is_some() && no_plus(&g, &work, true).is_some() && no_plus(&Config::default(), Path::new(top), false).is_none());
         // (a folder that holds one which stays here)
         assert!(no_plus(&g, &base, false).is_some());
-        assert_eq!([holds(&g, &kept, false, Freedom::Plus), holds(&g, &work, true, Freedom::Plus), holds(&g, Path::new("C:\\"), false, Freedom::Auto), holds(&g, &work, false, Freedom::Manual)], [Freedom::Edits, Freedom::Auto, Freedom::Edits, Freedom::Manual]);
+        assert_eq!([holds(&g, &kept, false, Freedom::Plus), holds(&g, &work, true, Freedom::Plus), holds(&g, Path::new(top), false, Freedom::Auto), holds(&g, &work, false, Freedom::Manual)], [Freedom::Edits, Freedom::Auto, Freedom::Edits, Freedom::Manual]);
         assert!(run(&kept, "git push").is_err());
         assert!(goes(&g, &p, &LiveKind::Research, "", &json!({"tool": "bash", "input": {"command": "ls"}}), Freedom::Plus).is_err());
     }
@@ -1336,6 +1471,7 @@ mod tests {
     }
 
     /// what is installed may be used by its full place; what could put something there asks
+    #[cfg(windows)] // (Linux: auto_on_linux and auto_reads_a_path_on_linux)
     #[test]
     fn auto_uses_what_is_installed() {
         let tools: Vec<(String, String)> = [("programfiles", r"c:\program files"), ("programfiles(x86)", r"c:\program files (x86)"), ("android_home", r"d:\android\sdk")].map(|(a, b)| (a.into(), b.into())).into();
@@ -1378,6 +1514,7 @@ mod tests {
     }
 
     /// the owner's run of 26 Dec 2026: every build asked, for the line that puts Rust's own folder in front of PATH
+    #[cfg(windows)]
     #[test]
     fn auto_reads_a_path_that_only_adds_what_is_installed() {
         let d = dir("path");
@@ -1465,7 +1602,9 @@ mod tests {
         let p = Projects::default();
         let ls = |d: &Path, f: Freedom| goes(&g, &p, &LiveKind::Plain, &d.to_string_lossy(), &json!({"tool": "bash", "input": {"command": "ls"}, "cwd": d.to_string_lossy(), "warn": []}), f);
         assert_eq!(ls(&work, Freedom::Auto), Ok("Auto"));
-        for no in [locked.as_path(), &locked.join("one"), &base.join("locked"), &desk, &desk.join("app"), Path::new("C:\\"), Path::new("C:\\Windows"), Path::new("C:\\Windows\\System32"), Path::new("C:\\Users"), Path::new(r"\\pc\share\x")] {
+        let system: &[&str] = if cfg!(windows) { &["C:\\", "C:\\Windows", "C:\\Windows\\System32", "C:\\Users", r"\\pc\share\x"] } else { &["/", "/etc", "/etc/ssh", "/usr", "/usr/lib", "/usr/local/src", "/var", "/var/lib/x", "/home", "/proc/1"] };
+        let home = crate::os::home().unwrap();
+        for no in [locked.as_path(), &locked.join("one"), &base.join("locked"), &desk, &desk.join("app"), &home].into_iter().chain(system.iter().map(Path::new)) {
             assert!(no_auto(&g, no).is_some() && ls(no, Freedom::Auto).is_err(), "{}", no.display());
         }
         let edit = |f: &str| goes(&g, &p, &LiveKind::Plain, &desk.to_string_lossy(), &json!({"tool": "write", "input": {"path": f}, "cwd": desk.to_string_lossy(), "warn": []}), Freedom::Edits);

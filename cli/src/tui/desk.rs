@@ -30,7 +30,7 @@ pub struct Desk {
     told: Option<Sender<(String, Value)>>,
 }
 /// requests that only look
-const LOOKS: [&str; 14] = ["sessions", "needs", "projects", "catalog", "usage", "commands", "transcript", "team", "board", "work", "work_diff", "timeline", "set_page", "search"];
+const LOOKS: [&str; 15] = ["names", "sessions", "needs", "projects", "catalog", "usage", "commands", "transcript", "team", "board", "work", "work_diff", "timeline", "set_page", "search"];
 impl Desk {
     pub fn start(p: Place, tx: Sender<Msg>) -> Desk {
         let (line, todo) = std::sync::mpsc::channel::<(String, Value)>();

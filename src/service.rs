@@ -7,20 +7,16 @@
 //   - the key is locked up for this Windows account (state\service\keys.dat) and is never shown, logged, exported or sent to a device;
 //   - which services there are, their addresses, models and prices come from the data of the agent's own program, which lies on this PC.
 use crate::core::{LiveKind, Shared};
-use crate::google::{Handle, wide};
 use crate::store::{read_state, write_json};
 use crate::util::*;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Networking::WinHttp::*;
 
 pub const PROVIDER: &str = "service";
 /// the ones on the list: their data file's name, their own name, and where a key is made (only where their documentation says so)
@@ -85,11 +81,11 @@ impl Api {
 // ---------------------------------------------------------------- the address
 #[derive(Clone, PartialEq, Debug)]
 pub struct Place {
-    host: String,
-    port: u16,
+    pub host: String,
+    pub port: u16,
     /// without a / at its end
-    path: String,
-    secure: bool,
+    pub path: String,
+    pub secure: bool,
 }
 impl Place {
     /// one whole address, whoever asks looked at it before (renew.rs)
@@ -203,7 +199,7 @@ fn keys_put(cfg: &Config, k: &Map<String, Value>) -> Result<(), String> {
     if k.is_empty() {
         return if f.exists() { std::fs::remove_file(&f).map_err(|e| e.to_string()) } else { Ok(()) };
     }
-    let b = crate::google::lock_up(json!(k).to_string().as_bytes()).ok_or("Windows could not lock the key up, so it was not kept.")?;
+    let b = crate::google::lock_up(json!(k).to_string().as_bytes()).ok_or(crate::os::says("Windows could not lock the key up, so it was not kept.", "This PC could not lock the key up, so it was not kept."))?;
     std::fs::create_dir_all(dir(cfg)).map_err(|e| e.to_string())?;
     std::fs::write(&f, b).map_err(|e| e.to_string())
 }
@@ -238,6 +234,10 @@ pub fn folder(card: &str) -> String {
 }
 /// who a model's words go to, by name: "DeepSeek" for one of a paid service, "Claude" for one of the makers
 pub fn maker(cfg: &Config, provider: &str, model: &str) -> String {
+    // (a connected service goes by the name the owner gave it: connect.rs)
+    if provider.split(' ').next() == Some(crate::connect::NAME) {
+        return model.into();
+    }
     let own = || one(cfg, model.split_once('/')?.0).map(|s| str_of(&s, "name").to_string());
     if provider == PROVIDER { own() } else { None }.unwrap_or_else(|| crate::projects::provider_name(provider).to_string())
 }
@@ -282,74 +282,16 @@ pub fn agent_models(card: &Value, port: u16) -> Value {
 // ---------------------------------------------------------------- https
 pub struct Reply {
     pub status: u16,
-    json: bool,
-    wait: Option<String>,
+    pub json: bool,
+    pub wait: Option<String>,
     /// where else it is, when it says so. Nobody goes there by itself: who asks decides
     pub to: Option<String>,
+    /// for connectors (connect.rs): it answers as a stream of events; the number of its greeting; what it wants for a sign-in
+    pub stream: bool,
+    pub session: Option<String>,
+    pub asks: Option<String>,
 }
-/// one request; `on` gets the head once and then the body as it comes, and ends it with false
-pub fn send(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: Duration, on: &mut dyn FnMut(&Reply, &[u8]) -> bool) -> Result<(), String> {
-    let no = || match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
-        12002 => "It did not answer in time.".to_string(),
-        12007 => format!("{} was not found. Is this PC online?", p.host),
-        12175 => "Its certificate is not right, so nothing was sent.".to_string(),
-        n => format!("{} could not be reached (Windows error {}).", p.host, n),
-    };
-    unsafe {
-        let s = Handle(WinHttpOpen(wide("Vabrik").as_ptr(), if p.secure { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY }, null(), null(), 0));
-        if s.0.is_null() {
-            return Err(no());
-        }
-        let set = |h: &Handle, what: u32, v: u32| WinHttpSetOption(h.0, what, &v as *const u32 as *const c_void, 4) != 0;
-        WinHttpSetTimeouts(s.0, 15_000, 15_000, 60_000, quiet.as_millis() as i32);
-        // (without an answer's first byte Windows gives up after 90 seconds of its own)
-        set(&s, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, quiet.as_millis() as u32);
-        if p.secure && !set(&s, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3) && !set(&s, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2) {
-            return Err(no());
-        }
-        let c = Handle(WinHttpConnect(s.0, wide(&p.host).as_ptr(), p.port, 0));
-        if c.0.is_null() {
-            return Err(no());
-        }
-        let r = Handle(WinHttpOpenRequest(c.0, wide(verb).as_ptr(), wide(&format!("{}{}", p.path, path)).as_ptr(), null(), null(), null(), if p.secure { WINHTTP_FLAG_SECURE } else { 0 }));
-        if r.0.is_null()
-            || !set(&r, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)
-            || !set(&r, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION)
-        {
-            return Err(no());
-        }
-        let b = if body.is_empty() { null() } else { body.as_ptr() as *const c_void };
-        if WinHttpSendRequest(r.0, wide(headers).as_ptr(), u32::MAX, b, body.len() as u32, body.len() as u32, 0) == 0 || WinHttpReceiveResponse(r.0, null_mut()) == 0 {
-            return Err(no());
-        }
-        let text = |what: u32, name: *const u16| {
-            let (mut t, mut n) = ([0u16; 4096], 8190u32);
-            (WinHttpQueryHeaders(r.0, what, name, t.as_mut_ptr() as *mut c_void, &mut n, null_mut()) != 0).then(|| String::from_utf16_lossy(&t[..n as usize / 2]))
-        };
-        let status = text(WINHTTP_QUERY_STATUS_CODE, null()).and_then(|t| t.trim().parse().ok()).ok_or_else(no)?;
-        let name = wide("Retry-After");
-        let head = Reply { to: (300..400).contains(&status).then(|| text(WINHTTP_QUERY_LOCATION, null())).flatten(), status, json: text(WINHTTP_QUERY_CONTENT_TYPE, null()).is_some_and(|t| t.contains("json")), wait: text(WINHTTP_QUERY_CUSTOM, name.as_ptr()).filter(|t| t.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) };
-        let mut b = vec![0u8; 32 << 10];
-        loop {
-            // (what there is, at once: an answer comes word by word)
-            let mut n = 0u32;
-            if WinHttpQueryDataAvailable(r.0, &mut n) == 0 {
-                return Err(no());
-            }
-            if n == 0 {
-                on(&head, &[]);
-                return Ok(());
-            }
-            let most = n.min(b.len() as u32);
-            if WinHttpReadData(r.0, b.as_mut_ptr() as *mut c_void, most, &mut n) == 0 {
-                return Err(no());
-            }
-            if !on(&head, &b[..n as usize]) {
-                return Ok(());
-            }
-        }
-    }
-}
+pub use crate::os::https as send;
 /// a whole answer: (status, body)
 fn whole(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: Duration) -> Result<(u16, Value), String> {
     let (mut status, mut got) = (0, vec![]);

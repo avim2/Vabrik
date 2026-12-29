@@ -130,7 +130,12 @@ fn since(ms: u64) -> String {
 }
 
 /// one question to an OpenAI-style server on this PC or in its network (http), answered as a whole
-fn ask_server(base: &str, model: &str, system: &str, text: &str, wait: Duration) -> Result<String, String> {
+/// where a card's server answers, and what the model is called there
+pub(crate) fn server_of(k: &Value) -> (String, String) {
+    let base = if k["kind"] == json!("endpoint") { str_of(&k["endpoint"], "baseUrl").trim_end_matches('/').to_string() } else { format!("http://127.0.0.1:{}/v1", k["server"]["port"]) };
+    (base, str_of(&k["api"], "modelId").to_string())
+}
+pub(crate) fn ask_server(base: &str, model: &str, system: &str, text: &str, most: u32, wait: Duration) -> Result<String, String> {
     use std::net::{TcpStream, ToSocketAddrs};
     let u = url::Url::parse(&format!("{}/chat/completions", base.trim_end_matches('/'))).map_err(|e| e.to_string())?;
     if u.scheme() != "http" {
@@ -138,7 +143,7 @@ fn ask_server(base: &str, model: &str, system: &str, text: &str, wait: Duration)
     }
     let host = u.host_str().unwrap_or("").to_string();
     let port = u.port_or_known_default().unwrap_or(80);
-    let body = json!({"model": model, "stream": false, "max_tokens": 500, "temperature": 0.3, "chat_template_kwargs": {"enable_thinking": false},
+    let body = json!({"model": model, "stream": false, "max_tokens": most, "temperature": 0.3, "chat_template_kwargs": {"enable_thinking": false},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]})
     .to_string();
     let gone = |e: std::io::Error| format!("The model did not answer: {}", e);
@@ -185,11 +190,11 @@ impl Shared {
         let c = self.lock();
         let l = c.by_sid.get(id).and_then(|x| c.lives.get(x).map(|l| (*x, l)));
         let at_work = |l: &Live| l.streaming || !l.pending.is_empty();
-        let Some((lid, l)) = l.filter(|(_, l)| at_work(l)) else { return Err("Nothing works in this chat now. Just write your message.".into()) };
+        let Some((lid, l)) = l.filter(|(_, l)| at_work(l)) else { return Err("The model is not working in this chat now. Just write your message.".into()) };
         let card = l.card_id.clone().unwrap_or_default();
         match crate::chats::provider(Some(&card)) {
-            _ if l.kind == LiveKind::Research || l.remote.is_some() => Err("This chat takes no question on the side. Your message goes when it is done.".into()),
-            "gemini" => Err("Gemini's program takes no question on the side. Your message goes when it is done.".into()),
+            _ if l.kind == LiveKind::Research || l.remote.is_some() => Err("This chat cannot answer side questions. Your message is sent when the model is done.".into()),
+            "gemini" => Err("Gemini's program cannot answer side questions. Your message is sent when the model is done.".into()),
             p => Ok((lid, p.to_string(), card)),
         }
     }
@@ -230,8 +235,8 @@ impl Shared {
         let text = self.aside_text(id, words, window);
         let t = if maker == "local" {
             let k = k.ok_or("This chat's model is not there any more.")?;
-            let base = if k["kind"] == json!("endpoint") { str_of(&k["endpoint"], "baseUrl").trim_end_matches('/').to_string() } else { format!("http://127.0.0.1:{}/v1", k["server"]["port"]) };
-            ask_server(&base, str_of(&k["api"], "modelId"), HOW, &text, Duration::from_secs(300))?
+            let (base, model) = server_of(&k);
+            ask_server(&base, &model, HOW, &text, 500, Duration::from_secs(300))?
         } else if maker == crate::service::PROVIDER {
             self.service_ask(lid, card.split_once(':').map_or("", |c| c.1), HOW, &text)?
         } else {
@@ -244,7 +249,7 @@ impl Shared {
         }
         Ok((then, said.chars().take(4000).collect()))
     }
-    fn aside_say(&self, id: &str, a: &Value) {
+    pub(crate) fn aside_say(&self, id: &str, a: &Value) {
         let mut e = a.clone();
         e["t"] = json!("aside");
         e["sid"] = json!(id);
@@ -293,24 +298,44 @@ impl Shared {
                         (Some(_), Then::Later) => a["then"] = json!("later"),
                         _ => {}
                     }
-                    {
-                        let mut c = me.lock();
-                        let l = &mut c.index["chats"][&id]["asides"];
-                        if !l.is_array() {
-                            *l = json!([]);
-                        }
-                        if let Some(l) = l.as_array_mut() {
-                            l.push(a.clone());
-                            let n = l.len().saturating_sub(KEEP);
-                            l.drain(..n);
-                        }
-                        me.save_index(&c);
-                    }
-                    me.aside_say(&id, &a);
+                    me.aside_keep(&id, &a);
                 }
             }
         });
         Ok(out)
+    }
+    /// it stays with the chat's record, and is in sight at once
+    pub(crate) fn aside_keep(&self, id: &str, a: &Value) {
+        {
+            let mut c = self.lock();
+            let l = &mut c.index["chats"][id]["asides"];
+            if !l.is_array() {
+                *l = json!([]);
+            }
+            if let Some(l) = l.as_array_mut() {
+                l.push(a.clone());
+                let n = l.len().saturating_sub(KEEP);
+                l.drain(..n);
+            }
+            self.save_index(&c);
+        }
+        self.aside_say(id, a);
+    }
+    /// the chat goes back to before `at`: what was asked beside it since then goes along
+    pub(crate) fn asides_take(&self, id: &str, at: u64) -> Vec<Value> {
+        let mut c = self.lock();
+        let Some(l) = c.index["chats"][id]["asides"].as_array_mut() else { return vec![] };
+        let (keep, gone) = std::mem::take(l).into_iter().partition(|a| a["at"].as_u64().unwrap_or(0) < at);
+        *l = keep;
+        self.save_index(&c);
+        gone
+    }
+    pub(crate) fn asides_return(&self, id: &str, gone: &Value) {
+        let mut c = self.lock();
+        if let (Some(l), Some(g)) = (c.index["chats"][id]["asides"].as_array_mut(), gone.as_array()) {
+            l.extend(g.iter().cloned());
+            self.save_index(&c);
+        }
     }
     /// ... into the history of the chat, each where it was said
     pub(crate) fn asides_into(&self, id: &str, h: &mut Vec<Value>) {

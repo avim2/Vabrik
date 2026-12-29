@@ -20,7 +20,8 @@ pub struct Shut {
 fn both(p: &Path) -> Vec<PathBuf> {
     [Some(normalize(p)), realpath(p).ok()].into_iter().flatten().collect()
 }
-fn under(p: &Path, d: &Path) -> bool {
+/// (what is open to somebody; what is closed asks `util::under`, for which capitals do not count)
+fn holds(p: &Path, d: &Path) -> bool {
     same_path(p, d) || inside(p, d)
 }
 fn rest(p: &Path, d: &Path) -> PathBuf {
@@ -52,7 +53,7 @@ impl Shut {
     }
     /// why the model may not have this file or folder in the chat's folder, as typed and as it really is. None: it may
     pub fn why(&self, full: &Path, real: &Path) -> Option<&'static str> {
-        if !under(full, &self.home) || !under(real, &self.base) {
+        if !holds(full, &self.home) || !holds(real, &self.base) {
             return Some("This place is outside the chat's folder.");
         }
         let secret = |p: &Path, d: &Path| {
@@ -66,7 +67,7 @@ impl Shut {
     }
     /// does this lie in what Vabrik keeps for itself?
     pub fn keeps(&self, p: &Path) -> bool {
-        self.own.iter().any(|o| under(p, o)) && !self.copy.iter().any(|c| under(p, c))
+        self.own.iter().any(|o| under(p, o)) && !self.copy.iter().any(|c| holds(p, c))
     }
     /// the same for grep and find of a local model, which look through the files themselves (extensions\search.ts)
     pub fn told(&self) -> Value {
@@ -100,7 +101,7 @@ mod tests {
         }
     }
     fn link(at: &Path, to: &Path) {
-        let _ = crate::util::hidden(&mut std::process::Command::new("cmd.exe")).args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
+        crate::os::way_to(at, to);
         assert!(at.is_dir(), "the link was not made");
     }
     fn names(ws: &Path, s: &Shut) -> Vec<String> {
@@ -117,7 +118,9 @@ mod tests {
         put(&d, &all);
         // the state folder as it is, by another name (a link), and the one beside the models
         link(&d.with_extension("link"), &d.join("app"));
-        for state in [d.join("app\\state"), d.with_extension("link").join("state"), d.join("APP\\State")] {
+        // (Linux: another place, which is not there)
+        let other = if cfg!(windows) { d.join("APP\\State") } else { d.join("app/state") };
+        for state in [d.join("app").join("state"), d.with_extension("link").join("state"), other] {
             let mut c = sample::cfg(&d);
             (c.state_dir, c.llm_root, c.local_only_roots) = (state.clone(), d.clone(), vec![d.join("kept")]);
             for (away, want) in [(false, vec!["a.txt", "app/b.txt", "kept/c.txt", "other/d.txt", "stately/f.txt"]), (true, vec!["a.txt", "app/b.txt", "stately/f.txt"])] {
@@ -158,9 +161,9 @@ mod tests {
             let of = |t: &str, q: Value| way::call(t, &q, h).map(|a| a.text).unwrap_or_else(|e| e);
             assert!(of("open_document", json!({"file": "sub/b.txt"})).contains("submarine"));
             assert!(of("ask_table", json!({"file": "a.csv"})).contains("1 | 2"));
-            assert!(of("find_passages", json!({"words": "submarine"})).contains("sub\\b.txt"));
+            assert!(of("find_passages", json!({"words": "submarine"})).contains(&crate::os::native("sub/b.txt")));
         });
-        assert_eq!(way::write_new(&s, &mine.join("sub\\b.mp3"), "b.srt", b"x", "", &|_| true).unwrap(), "sub\\b.srt");
+        assert_eq!(way::write_new(&s, &mine.join("sub").join("b.mp3"), "b.srt", b"x", "", &|_| true).unwrap(), crate::os::native("sub/b.srt"));
         for f in ["../r2/z.txt", "../r1.patch", "../../p2/r1/z.txt", "../../../talk.jsonl", ".git/x"] {
             assert!(way::allowed(&c, &[], f, &s).is_err(), "{}", f);
         }
@@ -170,7 +173,7 @@ mod tests {
         }
         // the folder of a run of a test pack holds check.cmd, the known answer of each task (score.rs), so it is closed as a whole, like
         // the hidden checks of a task (holdout.rs), also to a role that works right in it
-        for at in ["testpacks\\tp-1", "testpacks\\tp-1\\01-sum", "holdouts\\p1\\t1"].map(|p| c.state_dir.join(p)) {
+        for at in ["testpacks/tp-1", "testpacks/tp-1/01-sum", "holdouts/p1/t1"].map(|p| c.state_dir.join(p)) {
             let s = Shut::new(&c, &at, &at, false, &[]);
             assert!(names(&at, &s).is_empty() && ["01-sum/check.cmd", "check.cmd", "TASK.md", "check.py"].iter().all(|f| way::allowed(&c, &[], f, &s).is_err()), "{}", at.display());
         }
@@ -198,10 +201,16 @@ mod tests {
         in_folder(&c, &ws, |h| {
             // one that was named is held: its folder cannot be taken away, nor the file itself
             let f = (h.file)("sub/a.txt").unwrap();
-            assert!(swap().is_err() && std::fs::rename(&f.path, ws.join("x.txt")).is_err() && std::fs::remove_file(&f.path).is_err());
-            drop(f);
+            if cfg!(windows) {
+                assert!(swap().is_err() && std::fs::rename(&f.path, ws.join("x.txt")).is_err() && std::fs::remove_file(&f.path).is_err());
+                drop(f);
+                swap().unwrap();
+            } else {
+                // (Linux lets the folder be taken away: what is open stays the file it was, and a program that is given it gets that one)
+                swap().unwrap();
+                assert!(std::fs::read_to_string(crate::os::held_at(&f.path, f.held.as_deref())).unwrap().contains("submarine of sub/a.txt"));
+            }
             // of those in the list the place is looked at when they are opened
-            swap().unwrap();
             assert!(std::fs::read_to_string(&h.seen[0].path).unwrap().contains("submarine"), "the link leads there");
             assert!(opened::bytes(&h.seen[0].path).is_err() && docs::mark(&h.seen[0].path).is_none());
             for (t, q) in [("find_passages", json!({"words": "submarine", "where": "files"})), ("code_map", json!({"name": "submarine"}))] {
@@ -209,7 +218,7 @@ mod tests {
                 assert!(!a.contains("the submarine of"), "{}", a);
             }
         });
-        std::fs::remove_dir(ws.join("sub")).unwrap();
+        std::fs::remove_dir(ws.join("sub")).or_else(|_| std::fs::remove_file(ws.join("sub"))).unwrap();
         std::fs::remove_dir_all(d).unwrap();
     }
 }

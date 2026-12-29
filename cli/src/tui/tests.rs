@@ -178,7 +178,7 @@ fn auto_plus_for_every_chat_takes_the_whole_word_too() {
     key(&mut a, "\n");
     a.hear(Msg::In(Event::Key(Key::Down, Mods::default())));
     key(&mut a, "\n");
-    assert!(sets(&rx).is_empty() && seen(&mut a).contains("Write yes and press Enter"));
+    assert!(sets(&rx).is_empty() && seen(&mut a).contains("Type yes and press Enter"));
     key(&mut a, "yes\n");
     assert_eq!(sets(&rx), [json!("auto+")]);
 }
@@ -206,6 +206,90 @@ fn two_messages_and_the_first_does_not_arrive() {
     a.hear(Msg::Ans("send:2".into(), Ok(json!({}))));
     a.hear(Msg::Ans("send:1".into(), Err("Not now.".into())));
     assert_eq!(a.edit.text, "One\nthr");
+}
+#[test]
+fn a_suggested_message_is_taken_with_tab() {
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s2", json!([{"role": "user", "text": "Fix it"}, {"role": "assistant", "blocks": [{"type": "text", "text": "Done."}]}]));
+    seen(&mut a);
+    let asked = |rx: &Receiver<(String, Value)>| rx.try_iter().filter(|(op, _)| op == "suggest" || op == "send").map(|x| x.0).collect::<Vec<_>>();
+    assert_eq!(asked(&rx), ["suggest"]);
+    a.hear(Msg::Ans("suggest:s2".into(), Ok(json!({"text": "Now run the tests"}))));
+    let t = seen(&mut a);
+    assert!(t.contains("Now run the tests  Tab"), "{}", t);
+    a.hear(Msg::In(Event::Key(Key::Tab, Mods::default())));
+    assert!(a.edit.text == "Now run the tests" && a.tab == Tab::Chat && asked(&rx).is_empty());
+    // (with words of one's own in the box there is none)
+    a.edit.set("Mine");
+    assert!(!seen(&mut a).contains("Now run"));
+}
+#[test]
+fn a_models_question_is_answered_with_a_number() {
+    let q = |id: &str, several: bool| json!({"cards": [card(id, "s2", json!({"tool": "ask_owner", "what": "Which one?", "input": {"question": "Which one?", "several": several, "choices": [{"label": "SQLite", "note": "one file"}, {"label": "Postgres", "note": ""}, {"label": "Neither", "note": ""}]}}))], "escalations": [], "hidden": 0});
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s2", json!([]));
+    a.hear(Msg::Ans("needs".into(), Ok(q("own-ask-1", false))));
+    let t = seen(&mut a);
+    assert!(t.contains("Which one?") && t.contains("1 SQLite  one file") && t.contains("d you decide") && !t.contains("allow"), "{}", t);
+    // (a letter that was on its way when the card came is no answer; and yes is none at all)
+    key(&mut a, "2");
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert!(answers(&rx).is_empty());
+    earlier(&mut a);
+    key(&mut a, "2");
+    assert_eq!(answers(&rx), [json!({"sid": "s2", "reqId": "own-ask-1", "choice": "said", "a": {"picks": [1], "words": ""}})]);
+    a.hear(Msg::Ans("needs".into(), Ok(q("own-ask-2", true))));
+    earlier(&mut a);
+    key(&mut a, "31");
+    assert!(answers(&rx).is_empty() && seen(&mut a).contains("[x] SQLite"));
+    earlier(&mut a);
+    key(&mut a, "\n");
+    let mut l = answers(&rx)[0]["a"]["picks"].as_array().cloned().unwrap();
+    l.sort_by_key(|x| x.as_u64());
+    assert_eq!(l, [json!(0), json!(2)]);
+    a.hear(Msg::Ans("needs".into(), Ok(q("own-ask-3", false))));
+    earlier(&mut a);
+    key(&mut a, "d");
+    assert_eq!(answers(&rx)[0]["a"], json!({"picks": [], "words": ""}));
+}
+#[test]
+fn a_line_of_a_change_is_answered_and_a_chat_goes_back() {
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s2", json!([]));
+    let page = |a: &mut App, p: &str, v: Value| {
+        a.sets = vec![(String::new(), String::new()), (p.into(), String::new())];
+        a.go(Tab::Settings);
+        a.hear(Msg::Ans("set".into(), Ok(v)));
+    };
+    page(&mut a, "changes:s2:300:0", json!({"title": "a.rs", "items": [{"k": "diff", "key": "say", "path": "a.rs", "diff": "--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +3,2 @@\n fn a() {\n-    1\n+    2\n@@ -9 +9 @@\n-x\n+y\n"}]}));
+    let t = seen(&mut a);
+    assert!(t.contains("fn a() {") && t.contains("4 -     1") && t.contains("4 +     2"), "{}", t);
+    // (down two lines, Enter, words, Enter)
+    a.sel.insert(Tab::Settings, 2);
+    rx.try_iter().for_each(drop);
+    key(&mut a, "\n");
+    assert!(seen(&mut a).contains("Line 4"));
+    key(&mut a, "Why 2?\n");
+    let l: Vec<Value> = rx.try_iter().filter(|(op, _)| op == "set_do").map(|x| x.1).collect();
+    assert!(l.len() == 1 && l[0]["value"] == json!("Why 2?") && l[0]["key"].as_str().unwrap().starts_with("say:5:") && l[0]["page"] == json!("changes:s2:300:0"), "{:?}", l);
+    // going back opens the chat with the words of that message in the box
+    page(&mut a, "back:s2:300", json!({"title": "Go back", "items": []}));
+    a.hear(Msg::Ans("setdo".into(), Ok(json!({"say": "Went back.", "sid": "s2", "draft": "Make it 2"}))));
+    assert!(a.tab == Tab::Chat && a.edit.text == "Make it 2", "{:?}", a.edit.text);
+    // it went back somewhere else: the chat is read anew
+    rx.try_iter().for_each(drop);
+    a.hear(Msg::Up(json!({"ev": "tx", "e": {"t": "rewound", "sid": "s2"}})));
+    assert!(rx.try_iter().any(|(op, _)| op == "transcript"));
+}
+#[test]
+fn a_task_for_later_is_asked_about_and_told_apart() {
+    let c = card("own-1", "s2", json!({"tool": "schedule", "what": "Every Monday at 8:00, for coder:\nUpdate the packages\nand run the tests"}));
+    let (mut a, _rx) = app(vec![c]);
+    open(&mut a, "s2", json!([{"role": "user", "text": "Look through the bugs", "sent": "Sent by a schedule: Every day at 9:00"}]));
+    let t = seen(&mut a);
+    assert!(t.contains("Sent by a schedule: Every day at 9:00") && t.contains("Look through the bugs"), "{t}");
+    assert!(t.contains("asks: plan this for later?") && t.contains("Every Monday at 8:00, for coder:") && t.contains("and run the tests"), "{t}");
 }
 #[test]
 fn somebody_who_writes_goes_on_writing() {
@@ -251,7 +335,7 @@ fn what_changes_vabrik_or_looks_secret_takes_more_than_a_letter() {
     key(&mut a, "a");
     earlier(&mut a);
     key(&mut a, "y");
-    assert!(answers(&rx).is_empty() && seen(&mut a).contains("Write yes and press Enter"));
+    assert!(answers(&rx).is_empty() && seen(&mut a).contains("Type yes and press Enter"));
     key(&mut a, "y\n");
     assert!(answers(&rx).is_empty());
     key(&mut a, "yes\n");
@@ -293,6 +377,35 @@ fn a_message_goes_out_once_and_comes_back_when_it_could_not() {
     assert!(rx.try_iter().next().is_none() && a.edit.text == "Build a shop" && seen(&mut a).contains("Your text stays here."));
 }
 #[test]
+fn going_on_waits_for_the_list_of_chats() {
+    let (tx, rx) = channel();
+    let mut a = App::new(Begin { folder: Some("D:\\shop".into()), more: true, text: Some("And this?".into()), ..Default::default() });
+    a.desk = Some(Desk::test(tx));
+    a.hear(Msg::Up(json!({"t": "desk", "ticket": "t", "look": {}})));
+    a.hear(Msg::Ans("catalog".into(), Ok(json!({"list": []}))));
+    a.hear(Msg::Ans("projects".into(), Ok(json!({"list": []}))));
+    assert!(a.sid.is_none() && !rx.try_iter().any(|x| x.0 == "chat_new"), "it is not known yet which chat is the last one");
+    a.hear(Msg::Ans("sessions".into(), Ok(json!({"list": [{"id": "s1", "cwd": "D:\\shop", "updated": 5}, {"id": "s2", "cwd": "D:\\else", "updated": 9}]}))));
+    assert_eq!(a.sid.as_deref(), Some("s1"));
+    assert!(!rx.try_iter().any(|x| x.0 == "chat_new"));
+}
+#[test]
+fn whoever_sends_and_leaves_at_once_still_learns_the_way_back() {
+    let (mut a, _rx) = app(vec![]);
+    key(&mut a, "Build a shop\n");
+    a.done = true;
+    assert!(!a.over() && a.farewell().is_empty(), "there is no chat yet to come back to");
+    a.hear(Msg::Ans("new:1".into(), Ok(json!({"sid": "s9"}))));
+    assert!(a.over() && a.farewell().contains("vabrik --chat s9"), "{}", a.farewell());
+    // (an answer that never comes holds nobody for long)
+    let (mut b, _rx) = app(vec![]);
+    key(&mut b, "Build a shop\n");
+    b.done = true;
+    assert!(!b.over());
+    b.ends = Some(Instant::now() - Duration::from_secs(4));
+    assert!(b.over());
+}
+#[test]
 fn auto_plus_is_never_a_key_away() {
     let (mut a, rx) = app(vec![]);
     let turn = |a: &mut App| a.hear(Msg::In(Event::Key(Key::Tab, Mods { shift: true, ..Default::default() })));
@@ -303,7 +416,49 @@ fn auto_plus_is_never_a_key_away() {
     }
     assert!(l.iter().any(|x| x == "auto") && l.iter().any(|x| x == "manual") && !l.iter().any(|x| x == "auto+"), "{:?}", l);
     a.set_mode("auto+");
-    assert!(a.free() != "auto+" && seen(&mut a).contains("Write yes and press Enter"));
+    assert!(a.free() != "auto+" && seen(&mut a).contains("Type yes and press Enter"));
     key(&mut a, "yes\n");
     assert!(a.free() == "auto+" && rx.try_iter().all(|x| x.0 != "chat_new"));
+}
+
+#[test]
+fn a_dollar_offers_the_skills() {
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s1", json!([]));
+    assert!(rx.try_iter().any(|(op, q)| op == "names" && q["sign"] == json!("$")));
+    let l = json!({"list": [{"t": "house-letters", "say": "How letters are written here"}, {"t": "Letters", "say": "Plain letters"}, {"t": "maps", "say": "Draws maps"}]});
+    a.hear(Msg::Ans("skills".into(), Ok(l)));
+    key(&mut a, "Use $let");
+    let t = seen(&mut a);
+    assert!(t.contains("$Letters") && t.contains("$house-letters") && t.contains("Plain letters") && !t.contains("$maps"), "{}", t);
+    a.hear(Msg::In(Event::Key(Key::Tab, Mods::default())));
+    assert_eq!(a.edit.text, "Use $Letters ");
+    // money and the names of a terminal command are no skills
+    a.edit.set("");
+    key(&mut a, "It costs $5");
+    assert!(a.offer.is_none());
+    a.edit.set("");
+    key(&mut a, "!echo $ma");
+    assert!(a.offer.is_none());
+}
+
+#[test]
+fn a_question_in_the_list_shows_its_answers_and_a_picture_says_where_it_is() {
+    let c = card("own-ask-1", "s2", json!({"tool": "ask_owner", "what": "Which one?", "input": {"question": "Which one?", "several": false, "choices": [{"label": "SQLite", "note": "one file"}, {"label": "Postgres", "note": ""}]}}));
+    let (mut a, rx) = app(vec![c]);
+    a.go(Tab::You);
+    let t = seen(&mut a);
+    assert!(t.contains("1 SQLite") && t.contains("2 Postgres") && t.contains("d you decide"), "{}", t);
+    earlier(&mut a);
+    key(&mut a, "1");
+    assert_eq!(answers(&rx)[0]["a"]["picks"], json!([0]));
+    open(&mut a, "s2", json!([]));
+    for e in [json!({"t": "tool_start", "id": "t1", "name": "read", "args": {"path": "blue.png"}}), json!({"t": "tool_end", "id": "t1", "name": "read", "text": "[image]", "isError": false}), json!({"t": "tool_pics", "id": "t1", "pics": [{"id": "x1", "w": 640, "h": 400}]})] {
+        let mut e = e;
+        e["sid"] = json!("s2");
+        a.hear(Msg::Ev(json!({"ev": "tx", "e": e})));
+    }
+    a.all_open = true;
+    let t = seen(&mut a);
+    assert!(t.contains("1 picture (640 × 400)") && !t.contains("[image]"), "{}", t);
 }

@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 impl App {
     pub(super) fn topbar(&mut self, ui: &mut egui::Ui) {
         let win_w = ui.ctx().content_rect().width();
-        let narrow = win_w < 1000.0;
+        // (one of two halves has as little room as a narrow window)
+        let narrow = win_w < 1000.0 || self.beside_shown(self.here.width() * 2.0);
         let mut go: Option<String> = None;
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
@@ -33,7 +34,7 @@ impl App {
             let (title, folder) = if self.desk.inbox {
                 ("For you".to_string(), String::new())
             } else if self.pj.upd.open {
-                (if self.max.open { "Max mode" } else if self.pj.bring.open { "Bring chats over" } else if self.pj.own.open { "Add a model" } else if self.pj.svc.open { "Add a service" } else if self.pj.setup.open { "Set up this PC" } else { "Updates" }.to_string(), String::new())
+                (if self.plug.open { "Plugins" } else if self.connect.open { "Connectors" } else if self.hooks.open { "Hooks" } else if self.timed.open { "Schedules" } else if self.notes.open { "Notes" } else if self.max.open { "Max mode" } else if self.pj.bring.open { "Bring chats over" } else if self.pj.own.open { "Add a model" } else if self.pj.svc.open { "Add a service" } else if self.pj.setup.open { "Set up this PC" } else { "Updates" }.to_string(), String::new())
             } else if self.pj.res.open {
                 ("Research".to_string(), String::new())
             } else if self.pj.nodes.open {
@@ -90,14 +91,14 @@ impl App {
                         ui.menu_button(RichText::new(ic::MORE).font(icons(13.5)), |ui| super::sidebar::chat_menu(ui, &r))
                     });
                     super::uitest::probe("chatmenu", &m.response);
-                    m.response.on_hover_text("Rename, pin, archive or delete this chat");
+                    m.response.on_hover_text("Open something beside this chat, rename, pin, archive or delete it");
                     if let Some(a) = m.inner.flatten() {
                         self.chat_act(&r, a);
                     }
                 }
                 self.max_flame(ui);
                 self.search_group(ui, narrow);
-                if (self.pj.setup.open || self.pj.own.open || self.pj.svc.open || self.pj.bring.open || self.max.open) && self.pj.upd.open && !self.desk.inbox {
+                if (self.pj.setup.open || self.pj.own.open || self.pj.svc.open || self.pj.bring.open || self.max.open || self.notes.open || self.timed.open || self.hooks.open || self.connect.open || self.plug.open) && self.pj.upd.open && !self.desk.inbox {
                     let b = button(ui, true, "Close");
                     super::uitest::probe("setupclose", &b);
                     if b.clicked() {
@@ -106,6 +107,11 @@ impl App {
                         self.pj.svc.open = false;
                         self.pj.bring.open = false;
                         self.max.open = false;
+                        self.notes.open = false;
+                        self.timed.open = false;
+                        self.hooks.open = false;
+                        self.connect.open = false;
+                        self.plug.open = false;
                         self.pj.upd.open = false;
                     }
                 }
@@ -117,7 +123,7 @@ impl App {
                 let conv = self.conv();
                 let strikes = conv.and_then(|c| c.guard.as_ref()).and_then(|g| g["strikes"].as_f64()).unwrap_or(0.0);
                 if strikes > 0.0 {
-                    chip(ui, &format!("going in circles, strike {} of 3", strikes), Some(WARN()));
+                    chip(ui, &format!("repeats itself, warning {} of 3", strikes), Some(WARN()));
                 }
                 if self.model["phase"] == json!("crashed") {
                     let r = chip(ui, "the model stopped working", Some(BAD())).interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -129,7 +135,7 @@ impl App {
                 if let Some((tok, win)) = conv.and_then(|c| c.ctx).filter(|_| self.composer_shown()) {
                     let v = if win > 0.0 { tok / win } else { 0.0 };
                     let col = if v > 0.9 { BAD() } else if v > 0.7 { WARN() } else { MUTED() };
-                    let tip = format!("Context: {} of {} tokens used. Click to see what fills it", group(tok as u64), group(win as u64));
+                    let tip = format!("Context: {} of {} tokens used. Click for details", group(tok as u64), group(win as u64));
                     let a = ui.add(egui::Label::new(RichText::new(format!("{:.0}%", v * 100.0)).font(din(12.5)).color(col)).selectable(false));
                     // (a narrow window has room for the number only)
                     let whole = if narrow { a.rect } else { a.rect.union(gauge(ui, 44.0, v as f32, col).rect) };
@@ -207,7 +213,7 @@ impl App {
                 ui.spacing_mut().button_padding = egui::vec2(TIGHT, HAIR);
                 ui.add(egui::Button::new(RichText::new(scope).font(din(12.5))))
             })
-            .on_hover_text("Where to search: click to switch");
+            .on_hover_text("Search this chat or all chats: click to switch");
             super::uitest::probe("scope", &sb);
             if sb.clicked() {
                 self.sr.session_scope = !self.sr.session_scope;

@@ -88,7 +88,7 @@ fn item_mut<'a>(r: &'a mut Value, qid: &str) -> Option<&'a mut Value> {
 }
 
 impl Shared {
-    fn mq_set(&self, pid: &str, qid: &str, f: impl FnOnce(&mut Value)) {
+    pub(crate) fn mq_set(&self, pid: &str, qid: &str, f: impl FnOnce(&mut Value)) {
         let mut change: Option<(String, Value)> = None;
         let _ = self.with_proj(pid, |r| {
             if let Some(i) = item_mut(r, qid) {
@@ -131,7 +131,10 @@ impl Shared {
         });
         let Ok(qn) = qn else { return None };
         let qid = format!("q-{}", qn);
-        let s = match snapshot(&self.cfg, &folder, &qid) {
+        // a repair of a pull request is not about the folder: it is tested where its copy began, on that branch (pullfix.rs)
+        let pull = self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array()?.iter().find(|t| t["id"] == sub["board"]).map(|t| t["pull"].clone())).unwrap_or_default();
+        let s = if pull.is_string() { Ok(str_of(&sub["worktree"], "base").to_string()) } else { snapshot(&self.cfg, &folder, &qid) };
+        let s = match s {
             Ok(s) => s,
             Err(e) => {
                 dlog(&format!("merge queue: no snapshot for {}: {}", sid, e));
@@ -139,7 +142,7 @@ impl Shared {
             }
         };
         let item = json!({"id": qid, "n": qn, "sub": sid, "task": sub["board"], "role": sub["role"], "modelLabel": sub["modelLabel"], "branch": sub["worktree"]["branch"],
-            "state": "queued", "applied_state": s, "queued": now_ms(), "started": null, "ended": null, "tests": null, "holdout": null, "reason": null, "note": null});
+            "state": "queued", "applied_state": s, "queued": now_ms(), "started": null, "ended": null, "tests": null, "holdout": null, "reason": null, "note": null, "pull": pull});
         let _ = self.with_proj(pid, |r| {
             if !r["queue"]["items"].is_array() {
                 r["queue"]["items"] = json!([]);
@@ -211,6 +214,7 @@ impl Shared {
         // re-queued items take the folder's state again now
         let s = match it["applied_state"].as_str().filter(|s| !s.is_empty()) {
             Some(s) => s.to_string(),
+            None if it["pull"].is_string() => rec["subs"].as_array().into_iter().flatten().find(|s| s["id"] == json!(sub)).map(|s| str_of(&s["worktree"], "base").to_string()).unwrap_or_default(),
             None => match snapshot(&self.cfg, &folder, qid) {
                 Ok(s) => s,
                 Err(e) => return self.mq_bounce(pid, qid, &format!("Vabrik could not take the folder's state: {}", e), false),
@@ -302,15 +306,54 @@ impl Shared {
             i["state"] = json!("ready");
             i["ended"] = json!(now_ms());
         });
-        self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready to apply.", qid, sub)}));
+        let fix = it["pull"].is_string();
+        self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready{}.", qid, sub, if fix { " for its pull request" } else { " to apply" })}));
         let mode = self.lock().projects.recs.get(pid).map(|r| str_of(&r["queue"], "mode").to_string()).unwrap_or_default();
-        if mode == "auto" {
+        if mode == "auto" && !fix {
             match self.mq_apply_as(pid, qid, "vabrik (auto)") {
                 Ok(_) => {}
                 Err(e) => self.mq_set(pid, qid, |i| i["note"] = json!(format!("not applied automatically: {}", e))),
             }
         }
+        self.pulls_next(pid);
+    }
+    /// something was tested or signed off: what the project's setting does with it now (pulls.rs, pullfix.rs)
+    pub(crate) fn pulls_next(self: &Arc<Self>, pid: &str) {
         self.pulls_auto(pid);
+        self.pull_fixes_out(pid);
+        self.finish_here(pid);
+    }
+    /// a repair went onto its pull request, or it did not
+    pub(crate) fn mq_pushed(&self, pid: &str, qid: &str, err: Option<&str>) {
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        if let (None, Some(w)) = (err, self.mq_item(pid, qid).and_then(|i| i["work"].as_str().map(PathBuf::from))) {
+            self.mq_drop_work(&folder, &w);
+        }
+        self.mq_set(pid, qid, |i| match err {
+            None => {
+                i["state"] = json!("pushed");
+                i["note"] = json!("It is on its pull request.");
+            }
+            Some(e) => i["pullNote"] = json!(e),
+        });
+    }
+    /// what was merged on the host is in the folder now (Pull brought it): nothing of it waits for Apply any more
+    pub(crate) fn mq_home(&self, pid: &str) {
+        let l: Vec<(String, Value)> = self.lock().projects.recs.get(pid).map(|r| {
+            let there: Vec<(&Value, &Value)> = r["pulls"].as_array().into_iter().flatten().filter(|p| p["state"] == json!("merged") && p["pulled"] == json!(true)).flat_map(|p| p["items"].as_array().into_iter().flatten().map(move |q| (q, &p["number"]))).collect();
+            r["queue"]["items"].as_array().into_iter().flatten().filter(|i| i["state"] == json!("ready")).filter_map(|i| there.iter().find(|t| *t.0 == i["id"]).map(|t| (str_of(i, "id").to_string(), t.1.clone()))).collect()
+        }).unwrap_or_default();
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        for (q, n) in l {
+            if let Some(w) = self.mq_item(pid, &q).and_then(|i| i["work"].as_str().map(PathBuf::from)) {
+                self.mq_drop_work(&folder, &w);
+            }
+            self.mq_set(pid, &q, |i| {
+                i["state"] = json!("applied");
+                i["appliedAt"] = json!(now_ms());
+                i["appliedBy"] = json!(n.as_u64().map_or("its pull request".to_string(), |n| format!("pull request #{}", n)));
+            });
+        }
     }
 
     fn mq_drop_work(&self, folder: &Path, path: &Path) {
@@ -374,6 +417,9 @@ impl Shared {
     /// applied state was taken); the other green items go back into the queue
     pub(crate) fn mq_apply_as(self: &Arc<Self>, pid: &str, qid: &str, by: &str) -> Result<Value, String> {
         let it = self.mq_item(pid, qid).ok_or("No such queue item.")?;
+        if it["pull"].is_string() {
+            return Err("This work repairs a pull request: it goes onto that one once the architect signed it off, and into your folder when that is merged.".into());
+        }
         let sub = str_of(&it, "sub").to_string();
         let (_, s) = self.find_sub(&sub)?;
         if let Some(e) = self.apply_lock(pid, &s) {
@@ -396,7 +442,7 @@ impl Shared {
             i["appliedBy"] = json!(by2);
         });
         // the other green items were merged onto a state that is no longer the folder's: back into the queue
-        let others: Vec<(String, String)> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready")).map(|i| (str_of(i, "id").to_string(), str_of(i, "work").to_string())).collect())).unwrap_or_default();
+        let others: Vec<(String, String)> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready") && i["pull"].is_null()).map(|i| (str_of(i, "id").to_string(), str_of(i, "work").to_string())).collect())).unwrap_or_default();
         for (o, w) in others {
             self.mq_drop_work(Path::new(&folder), Path::new(&w));
             let q2 = qid.to_string();
@@ -449,7 +495,7 @@ impl Shared {
         })?;
         // switching to auto applies what is already green
         if mode == "auto" {
-            let ready: Vec<String> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready")).map(|i| str_of(i, "id").to_string()).collect())).unwrap_or_default();
+            let ready: Vec<String> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready") && i["pull"].is_null()).map(|i| str_of(i, "id").to_string()).collect())).unwrap_or_default();
             if let Some(q) = ready.first() {
                 let _ = self.mq_apply_as(pid, q, "vabrik (auto)");
             }
@@ -483,6 +529,7 @@ impl Shared {
         self.mq_set(pid, qid, |i| {
             i["state"] = json!("queued");
             i["applied_state"] = Value::Null;
+            i["pullTried"] = Value::Null;
             i["note"] = json!("re-queued by the owner");
             i["reason"] = Value::Null;
             i["holdout"] = Value::Null;

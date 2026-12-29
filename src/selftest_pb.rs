@@ -35,7 +35,7 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
     for d in [&cards, &src, &locked_root.join("prog"), &ws.join("new1"), &ws.join("new2"), &ws.join("new3"), &ws.join("out")] {
         let _ = std::fs::create_dir_all(d);
     }
-    let py = llm.join(r"runtime\python\python.exe");
+    let py = crate::os::python_in(&llm);
     let _ = write_json(&cards.join("model-x.json"), &card("model-x", &py, super::port(8141)));
     let _ = write_json(&cards.join("rev-glimmer.json"), &card("rev-glimmer", &py, super::port(8142)));
     let mut over: HashMap<&str, String> = HashMap::new();
@@ -46,11 +46,11 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
     over.insert("QD_WORKSPACE", fb.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", fb.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", locked_root.to_string_lossy().into());
-    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(r"test\fake-claude.mjs").to_string_lossy().into());
+    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-claude.mjs")).to_string_lossy().into());
     over.insert("QD_CLAUDE_CONFIG", fb.join("claude-config").to_string_lossy().into());
-    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(r"test\fake-agy.mjs").to_string_lossy().into());
+    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-agy.mjs")).to_string_lossy().into());
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     let (be, _rx) = Shared::new(cfg.clone());
@@ -109,7 +109,7 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
         saved.is_ok() && fv["roster"].as_array().map(|a| a.len()) == Some(2) && fv["roster"][1]["permission"] == json!("read") && fv["roster"][1]["maxCopies"] == json!(2)
             && fv["contracts"]["coder"]["done"] == json!("builds and passes") && fv["policies"]["gitCommit"] == json!(true) && fv["holdoutCmd"] == json!("python -X utf8 {checks_file}")
             && fv["queueMode"] == json!("auto") && fv["notesRefs"].as_array().map(|a| a.contains(&json!("local/rev-glimmer"))).unwrap_or(false)
-            && fv["rules"].as_array().map(|a| a.iter().any(|r| r["kind"] == json!("command") && r["command"] == json!("python check.py")) && a.iter().any(|r| r["kind"] == json!("edit-file") && r["path"] == json!(r"docs\notes.md"))).unwrap_or(false),
+            && fv["rules"].as_array().map(|a| a.iter().any(|r| r["kind"] == json!("command") && r["command"] == json!("python check.py")) && a.iter().any(|r| r["kind"] == json!("edit-file") && r["path"] == json!(crate::os::native("docs/notes.md")))).unwrap_or(false),
         format!("{:?} {}", saved.as_ref().err(), text.chars().take(400).collect::<String>()),
     );
     t.check(

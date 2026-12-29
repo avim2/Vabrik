@@ -3,13 +3,14 @@ use super::look::{Look, LookUi, window_icon};
 use super::theme::*;
 use crate::install::{self, Payload, Progress, gb};
 use eframe::egui::{self, RichText};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 struct Inst {
     pay: Result<Payload, String>,
     dir: String,
-    drives: Vec<(String, u64)>,
+    /// (the name on the button, the folder above, the room there)
+    places: Vec<(String, PathBuf, u64)>,
     shortcut: bool,
     pr: Option<Arc<Mutex<Progress>>>,
     msg: Option<String>,
@@ -36,7 +37,7 @@ pub fn renew(pay: Result<Payload, String>, dir: String, wait: u64) -> i32 {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => {
             if shown != 0 {
-                crate::remove::ask(&e, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
+                crate::os::ask(&e, crate::os::Asks::Warn);
             }
             1
         }
@@ -45,8 +46,8 @@ pub fn renew(pay: Result<Payload, String>, dir: String, wait: u64) -> i32 {
 }
 fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>, by_itself: Option<Arc<Mutex<Progress>>>) -> i32 {
     let alone = by_itself.is_some();
-    let drives = install::drives();
-    let first = drives.first().map(|d| d.0.clone()).unwrap_or_else(|| "C:\\".into());
+    let places = install::places();
+    let first = places.first().map_or_else(|| PathBuf::from(crate::os::says("C:\\", "/opt")), |d| d.1.clone());
     let look = Look::default();
     let title = if pay.as_ref().is_ok_and(|p| p.update) { "Vabrik update" } else { "Vabrik setup" };
     let opts = eframe::NativeOptions {
@@ -61,8 +62,8 @@ fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots
             look.apply();
             restyle(&cc.egui_ctx, look.light);
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
-            let dir = dir.unwrap_or(format!("{}Vabrik", first));
-            Ok(Box::new(Inst { pay, dir, drives, shortcut, pr: by_itself, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)), alone }))
+            let dir = dir.unwrap_or(first.join("Vabrik").to_string_lossy().into_owned());
+            Ok(Box::new(Inst { pay, dir, places, shortcut, pr: by_itself, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)), alone }))
         }),
     );
     match r {
@@ -100,7 +101,7 @@ impl Inst {
                 ui.set_max_width(ui.available_width() - 130.0);
                 ui.add(fit_field(ui, &mut self.dir, "D:\\Programs\\Vabrik with its models and records", ""));
             });
-            if button(ui, idle, "Choose folder").clicked() {
+            if crate::media::can_pick().is_ok() && button(ui, idle, "Choose folder").clicked() {
                 let (to, c, from) = (Arc::new(Mutex::new(None)), ui.ctx().clone(), PathBuf::from(self.dir.trim()));
                 self.pick = Some(to.clone());
                 let owner = super::outside::front_window() as isize;
@@ -152,7 +153,14 @@ impl Inst {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(self.dir.trim()).font(sans(14.0)).color(TEXT()));
                     if !small {
-                        muted(ui, "Everything is in this folder, models too. To remove Vabrik later, use Windows' own list of installed apps.", 12.5);
+                        let gone = if cfg!(windows) {
+                            "use Windows' own list of installed apps.".to_string()
+                        } else if self.shortcut {
+                            "right-click it in the menu of programs and choose \"Remove Vabrik\".".to_string()
+                        } else {
+                            format!("type this in a terminal: \"{}/desk/vabrik\" --remove", self.dir.trim())
+                        };
+                        muted(ui, format!("Everything is in this folder, models too. To remove Vabrik later, {}", gone), 12.5);
                     }
                     if let Some(n) = &note {
                         ui.label(RichText::new(n).font(sans(12.5)).color(WARN()));
@@ -214,19 +222,19 @@ impl Inst {
                 ui.add_space(TIGHT);
                 if !small {
                     ui.horizontal_wrapped(|ui| {
-                        for (d, f) in &self.drives {
-                            let on = self.dir.to_lowercase().starts_with(&d.to_lowercase());
-                            if seg_btn(ui, on, &format!("{} {} free", &d[..2], gb(*f)), None).clicked() && !on {
-                                self.dir = format!("{}Vabrik", d);
+                        for (name, d, f) in &self.places {
+                            let on = crate::util::under(Path::new(self.dir.trim()), d);
+                            if seg_btn(ui, on, &format!("{}: {} free", name.trim_end_matches(':'), gb(*f)), None).clicked() && !on {
+                                self.dir = d.join("Vabrik").to_string_lossy().into_owned();
                             }
                         }
                     });
                     ui.add_space(TIGHT);
                     ui.horizontal(|ui| {
-                        if switch(ui, true, self.shortcut, "Entry in the Start menu").clicked() {
+                        if switch(ui, true, self.shortcut, crate::os::says("Entry in the Start menu", "Entry in the menu of programs")).clicked() {
                             self.shortcut = !self.shortcut;
                         }
-                        muted(ui, "Entry in the Start menu", 13.0);
+                        muted(ui, crate::os::says("Entry in the Start menu", "Entry in the menu of programs"), 13.0);
                     });
                     ui.add_space(TIGHT);
                 }

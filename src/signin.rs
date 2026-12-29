@@ -55,7 +55,9 @@ fn winget() -> Option<PathBuf> {
 pub fn get_google(cfg: &Config) -> Result<Get, String> {
     let win = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
     // (a test learns what would be opened, and winget is never run)
-    let w = if cfg.test_mode { Some(PathBuf::from("winget.exe")) } else { winget() };
+    let w = if cfg!(unix) {
+        None
+    } else if cfg.test_mode { Some(PathBuf::from("winget.exe")) } else { winget() };
     let g = google(&win, w.as_deref());
     if let (Get::Run(f, a), false) = (&g, cfg.test_mode) {
         crate::projects::shell_run(&f.to_string_lossy(), a)?;
@@ -66,14 +68,18 @@ pub fn get_google(cfg: &Config) -> Result<Get, String> {
 /// what "Sign in" opens: the file, and the word or two its program needs. There is nothing else it can open
 fn program(llm_root: &Path, gemini: &Path, devin: &Path, prov: &str) -> Result<(PathBuf, &'static str), String> {
     match prov {
-        "claude" => Ok((llm_root.join("claude-signin.cmd"), "")),
-        "codex" => Ok((llm_root.join("codex-signin.cmd"), "")),
+        "claude" => Ok((llm_root.join(if cfg!(unix) { "claude-signin.sh" } else { "claude-signin.cmd" }), "")),
+        "codex" => Ok((llm_root.join(if cfg!(unix) { "codex-signin.sh" } else { "codex-signin.cmd" }), "")),
         "gemini" => Ok((gemini.to_path_buf(), "login")),
         "devin" => Ok((devin.to_path_buf(), "auth login")),
         _ => Err("There is nothing to sign in to here.".into()),
     }
 }
 
+/// what a person starts by hand in a terminal of their own, on a PC without a screen (boxpc.rs): the same file. It is only named here
+pub fn by_hand(cfg: &Config, prov: &str) -> Result<(PathBuf, &'static str), String> {
+    program(&cfg.llm_root, &cfg.gemini_now(), &cfg.devin_now(), prov)
+}
 /// open it. Only the window's own button calls this (the test below holds that); tests learn only what would be opened
 pub fn open(cfg: &Config, prov: &str) -> Result<String, String> {
     let (file, word) = program(&cfg.llm_root, &cfg.gemini_now(), &cfg.devin_now(), prov)?;
@@ -95,8 +101,8 @@ mod tests {
         let (root, agy) = (Path::new("C:/x"), Path::new("C:/y/agy.exe"));
         let dev = Path::new("C:/y/devin.exe");
         let p = |s| program(root, agy, dev, s);
-        assert_eq!(p("claude"), Ok((root.join("claude-signin.cmd"), "")));
-        assert_eq!(p("codex"), Ok((root.join("codex-signin.cmd"), "")));
+        assert_eq!(p("claude"), Ok((root.join(crate::os::says("claude-signin.cmd", "claude-signin.sh")), "")));
+        assert_eq!(p("codex"), Ok((root.join(crate::os::says("codex-signin.cmd", "codex-signin.sh")), "")));
         assert_eq!(p("gemini"), Ok((agy.to_path_buf(), "login")));
         assert_eq!(p("devin"), Ok((dev.to_path_buf(), "auth login")));
         for s in ["", "local", "node", "claude2", "../claude", "claude & calc"] {

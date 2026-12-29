@@ -49,6 +49,35 @@ impl App {
             r.on_hover_text(tip(p));
         });
     }
+    /// beside the chosen model, under the message box: how much of its plan is used. (The owner's friend, 28 Dec 2026, about the
+    /// percentage in the menu: "i cant find it".) It stands there all the time, so the makers are asked every ten minutes at most,
+    /// and only while the window is in front; an answer brings the newest number along by itself
+    pub(super) fn plan_beside(&mut self, ui: &mut egui::Ui, room: f32) {
+        let maker = self.chosen().provider;
+        if !crate::plans::MAKERS.contains(&maker.as_str()) {
+            return;
+        }
+        let now = self.now();
+        if self.pick.plans_at.is_none_or(|t| now - t > 600.0) && ui.input(|i| i.focused) {
+            self.plans_due();
+        }
+        let Some(p) = self.plan_of(&maker) else { return };
+        let Some(m) = rows(p).iter().max_by(|a, b| used(a).total_cmp(&used(b))) else { return };
+        let (n, tip) = (used(m), format!("{}\nClick to see every limit", tip(p)));
+        let col = if n >= 90.0 { BAD() } else { MUTED() };
+        let g = ui.painter().layout_no_wrap(format!("{} used", percent(n)), sans(12.5), col);
+        if g.size().x + PAD > room {
+            return;
+        }
+        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + PAD, 36.0), Sense::click());
+        let hot = resp.hovered() || resp.has_focus();
+        ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + TIGHT, rect.center().y - g.size().y / 2.0), g.clone(), if hot { TEXT() } else { col });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} used", percent(n))));
+        probe("plan:beside", &resp);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            self.fly_toggle(super::pickui::Fly::Model);
+        }
+    }
     /// every limit of one maker, a line each
     pub(super) fn plan_lines(&self, ui: &mut egui::Ui, maker: &str) {
         let Some(p) = self.plan_of(maker) else { return };
@@ -57,7 +86,7 @@ impl App {
             let (pt, n) = (ui.painter(), used(r));
             let y = at.top() + 11.0;
             let right = match r["when"].as_str() {
-                Some(w) => format!("{} used, starts again {}", percent(n), w),
+                Some(w) => format!("{} used, resets {}", percent(n), w),
                 None => format!("{} used", percent(n)),
             };
             let g = one_line(pt, &right, sans(12.5), MUTED(), at.width() * 0.7);
@@ -74,10 +103,10 @@ impl App {
             probe(&format!("plan:{}:{}", maker, str_of(r, "t")), &resp);
         }
         let t = match (p["why"].as_str(), p["at"].as_u64()) {
-            (Some(w), None) => format!("How much of it is used is not known: {}.", w),
-            (Some(w), Some(t)) => format!("As it was {}. The last look brought nothing: {}.", ago(t), w),
+            (Some(w), None) => format!("Usage is not known: {}.", w),
+            (Some(w), Some(t)) => format!("Last known: {}. The newest check failed: {}.", ago(t), w),
             (None, Some(_)) if !rows(p).is_empty() => return,
-            _ => "Looking how much of it is used...".into(),
+            _ => "Checking how much is used...".into(),
         };
         muted(ui, t, 12.0);
     }

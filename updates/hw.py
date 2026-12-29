@@ -7,20 +7,27 @@
 
 The four engines are all llama.cpp, from ggml-org's own releases: CUDA (NVIDIA), ROCm (AMD), Vulkan (any graphics card) and the
 processor alone. An owner can choose another one that runs here than the first of the list."""
-import ctypes, json, os, re, shutil, subprocess, sys
-NOWIN = 0x08000000
+import json, os, re, shutil, subprocess, sys
+from sysdep import NOWIN, NT
+if NT: from hw_win import line, memory, present, processor
+else: from hw_linux import line, memory, present, processor
 GIB = 1 << 30
 
 # The one table of engine kinds: another kind is another row here (and its line in engines(), which says on what PC it runs).
 #   short    what the owner reads beside a model        name   the same on the setup page       dir   its folders, followed by b<number>
 #   zip      its archive on the release page            extra  a second archive (NVIDIA's run-time files come apart)
 #   device   what it calls a graphics card in options   env    names of settings only this kind reads
+def _archive(kind, run="()"):
+    """what llama.cpp calls its archive of this kind for this system"""
+    if NT: return r"^llama-b(\d+)-bin-win-%s-%sx64\.zip$" % (kind, run)
+    return r"^llama-b(\d+)-bin-ubuntu-%s%sx64\.tar\.gz$" % ("" if kind == "cpu" else kind + "-", run)
+RUN = r"([\d.]+)-"
 KINDS = {
-    "cuda": {"short": "NVIDIA CUDA", "device": "CUDA", "env": r"GGML_CUDA_|CUDA_", "name": "CUDA (NVIDIA)", "dir": "llama.cpp-cuda-", "zip": r"^llama-b(\d+)-bin-win-cuda-([\d.]+)-x64\.zip$", "extra": r"^cudart-llama-bin-win-cuda-%s-x64\.zip$"},
+    "cuda": {"short": "NVIDIA CUDA", "device": "CUDA", "env": r"GGML_CUDA_|CUDA_", "name": "CUDA (NVIDIA)", "dir": "llama.cpp-cuda-", "zip": _archive("cuda", RUN), "extra": r"^cudart-llama-bin-win-cuda-%s-x64\.zip$" if NT else r"^cudart-llama-b\d+-bin-ubuntu-cuda-%s-x64\.tar\.gz$"},
     # (built from the CUDA source, so it reads those settings too)
-    "rocm": {"short": "AMD ROCm", "device": "ROCm", "env": r"GGML_CUDA_|GGML_HIP_|HIP_|HSA_|ROCR_", "name": "ROCm (AMD)", "dir": "llama.cpp-rocm-", "zip": r"^llama-b(\d+)-bin-win-rocm-([\d.]+)-x64\.zip$"},
-    "vulkan": {"short": "Vulkan", "device": "Vulkan", "env": r"GGML_VK_|VK_", "name": "Vulkan (any graphics card)", "dir": "llama.cpp-vulkan-", "zip": r"^llama-b(\d+)-bin-win-vulkan-()x64\.zip$"},
-    "cpu": {"short": "Processor only", "device": "", "env": "", "name": "Processor only", "dir": "llama.cpp-cpu-", "zip": r"^llama-b(\d+)-bin-win-cpu-()x64\.zip$"},
+    "rocm": {"short": "AMD ROCm", "device": "ROCm", "env": r"GGML_CUDA_|GGML_HIP_|HIP_|HSA_|ROCR_", "name": "ROCm (AMD)", "dir": "llama.cpp-rocm-", "zip": _archive("rocm", RUN)},
+    "vulkan": {"short": "Vulkan", "device": "Vulkan", "env": r"GGML_VK_|VK_", "name": "Vulkan (any graphics card)", "dir": "llama.cpp-vulkan-", "zip": _archive("vulkan")},
+    "cpu": {"short": "Processor only", "device": "", "env": "", "name": "Processor only", "dir": "llama.cpp-cpu-", "zip": _archive("cpu")},
 }
 # a folder name of an engine: nothing else is ever started or put on a card (so no "..", no drive, no other folder)
 ANY_DIR = re.compile(r"^(%s)b([0-9]+)\Z" % "|".join(re.escape(v["dir"]) for v in KINDS.values()))
@@ -66,58 +73,9 @@ def sh(args, timeout=30):
     try: return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=NOWIN).stdout
     except (OSError, subprocess.TimeoutExpired): return ""
 
-CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-def reg_cards():
-    """name, hardware id, real memory size and driver of every display driver entry (the size WMI gives stops at 4 GB)"""
-    import winreg as W
-    out = []
-    try: k = W.OpenKey(W.HKEY_LOCAL_MACHINE, CLASS)
-    except OSError: return out
-    for i in range(64):
-        try: n = W.EnumKey(k, i)
-        except OSError: break
-        if not re.fullmatch(r"\d{4}", n): continue
-        try: s = W.OpenKey(k, n)
-        except OSError: continue
-        def g(name):
-            try: v = W.QueryValueEx(s, name)[0]
-            except OSError: return None
-            return int.from_bytes(v, "little") if isinstance(v, bytes) else v
-        out.append({"key": n, "name": g("DriverDesc") or "", "id": (g("MatchingDeviceId") or "").upper(), "bytes": g("HardwareInformation.qwMemorySize") or g("HardwareInformation.MemorySize") or 0, "driver": g("DriverVersion") or ""})
-    return out
-def present():
-    """the display cards plugged in right now, straight from Windows' device list: works where WMI is broken or not allowed"""
-    import winreg as W
-    out = []
-    try:
-        cm = ctypes.windll.cfgmgr32; n = ctypes.c_ulong(); want = 0x300            # of this class, and really there
-        if cm.CM_Get_Device_ID_List_SizeW(ctypes.byref(n), CLASS[-38:], want) or n.value < 2: return out
-        b = ctypes.create_unicode_buffer(n.value)
-        if cm.CM_Get_Device_ID_ListW(CLASS[-38:], b, n.value, want): return out
-    except (OSError, AttributeError): return out
-    for pnp in filter(None, b[:].split("\0")):
-        if not pnp.upper().startswith("PCI\\"): continue                    # remote-desktop and virtual displays
-        try: drv = W.QueryValueEx(W.OpenKey(W.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Enum\\" + pnp), "Driver")[0]
-        except OSError: drv = ""
-        r = next((x for x in reg_cards() if x["key"] == drv[-4:]), {}) if drv else {}
-        out.append({"name": r.get("name") or "", "pnp": pnp.upper(), "bytes": r.get("bytes") or 0, "driver": r.get("driver") or ""})
-    return out
-def processor():
-    """name and real cores, without WMI"""
-    import winreg as W
-    try: name = W.QueryValueEx(W.OpenKey(W.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"), "ProcessorNameString")[0]
-    except OSError: name = ""
-    n = ctypes.c_ulong(); f = ctypes.windll.kernel32.GetLogicalProcessorInformation; f(None, ctypes.byref(n)); b = ctypes.create_string_buffer(n.value or 1); cores = 0
-    if f(b, ctypes.byref(n)): cores = sum(int.from_bytes(b.raw[i + 8:i + 12], "little") == 0 for i in range(0, n.value, 32))     # one 32-byte record each; kind 0 is a core
-    return name, cores
-def vendor(pnp, name):
-    m = re.search(r"VEN_([0-9A-F]{4})", (pnp or "").upper()); v = {"10DE": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel"}.get(m.group(1) if m else "")
-    if v: return v
-    n = name.lower(); return "nvidia" if "nvidia" in n or "geforce" in n else "amd" if "amd" in n or "radeon" in n else "intel" if "intel" in n else "other"
-
 def nvidia():
     """NVIDIA's own tool, which comes with the driver"""
-    exe = shutil.which("nvidia-smi") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
+    exe = shutil.which("nvidia-smi") or (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe") if NT else "/usr/bin/nvidia-smi")
     if not os.path.exists(exe): return []
     out = []
     for l in sh([exe, "--query-gpu=name,memory.total,driver_version,compute_cap", "--format=csv,noheader,nounits"]).splitlines():
@@ -125,30 +83,10 @@ def nvidia():
         if len(p) == 4 and p[1].isdigit(): out.append({"name": p[0], "mib": int(p[1]), "driver": p[2], "cap": p[3]})
     return out
 
-class MEM(ctypes.Structure):
-    _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(k, ctypes.c_ulonglong) for k in ("total", "free", "ptotal", "pfree", "vtotal", "vfree", "x")]
-def memory():
-    m = MEM(); m.n = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.total, m.free
-
-def line():
-    """the internet connection as Windows sees it (its Network List Manager): {"online", "metered"}, None where Windows does not say.
-    Metered: Windows' own switch for a connection is on (a phone's hotspot has it by itself), or it is roaming or over its limit"""
-    P, N, out = ctypes.c_void_p, ctypes.c_ulong, {"online": None, "metered": None}
-    try: ole = ctypes.OleDLL("ole32")
-    except (OSError, AttributeError): return out
-    begun = ctypes.windll.ole32.CoInitializeEx(None, 0) in (0, 1)
-    def guid(s): b = (ctypes.c_byte * 16)(); ole.CLSIDFromString(ctypes.c_wchar_p("{%s-570F-4A9B-8D69-199FDBA5723B}" % s), b); return b
-    def ask(face, slot, *more):             # one method of one of its interfaces that fills in a number
-        p, n = P(), N(); ole.CoCreateInstance(guid("DCB00C01"), None, 5, guid(face), ctypes.byref(p)); t = ctypes.cast(ctypes.cast(p, ctypes.POINTER(P))[0], ctypes.POINTER(P))
-        try: ctypes.WINFUNCTYPE(ctypes.HRESULT, P, ctypes.POINTER(N), *[P for _ in more])(t[slot])(p, ctypes.byref(n), *more); return n.value
-        finally: ctypes.WINFUNCTYPE(N, P)(t[2])(p)
-    try:
-        for k, bits, a in (("metered", 0x50006, ("DCB00008", 3, None)), ("online", 0x440, ("DCB00000", 13))):       # INetworkCostManager.GetCost, INetworkListManager.GetConnectivity
-            try: n = ask(*a); out[k] = bool(n & bits) if n or k == "online" else None
-            except OSError: pass
-    finally:
-        if begun: ctypes.windll.ole32.CoUninitialize()
-    return out
+def vendor(pnp, name):
+    m = re.search(r"VEN_([0-9A-F]{4})", (pnp or "").upper()); v = {"10DE": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel"}.get(m.group(1) if m else "")
+    if v: return v
+    n = name.lower(); return "nvidia" if "nvidia" in n or "geforce" in n else "amd" if "amd" in n or "radeon" in n else "intel" if "intel" in n else "other"
 
 def scan(folder=None):
     f = os.environ.get("OD_FAKE_PC")            # tests and "what would another PC get": a scan written by hand
@@ -164,7 +102,11 @@ def scan(folder=None):
     total, free = memory(); cpu, cores = processor()
     d = os.path.abspath(folder or os.path.dirname(os.path.abspath(__file__)))
     return fill({"cards": cards, "ramGb": round(total / GIB, 1), "ramFreeGb": round(free / GIB, 1), "cpu": re.sub(r"\s+", " ", re.sub(r"\((R|TM)\)", "", cpu)).strip(), "cores": cores or os.cpu_count(),
-                 "threads": os.cpu_count(), "arch": os.environ.get("PROCESSOR_ARCHITECTURE", ""), "drive": d[:2], "diskFreeGb": round(shutil.disk_usage(d).free / GIB)}, folder)
+                 "threads": os.cpu_count(), "arch": os.environ.get("PROCESSOR_ARCHITECTURE", "") if NT else os.uname().machine, "drive": d[:2] if NT else mount(d), "diskFreeGb": round(shutil.disk_usage(d).free / GIB)}, folder)
+def mount(d):
+    """where the disk that holds this folder begins"""
+    while not os.path.ismount(d): d = os.path.dirname(d)
+    return d
 def fill(pc, llm=None):
     """which card counts, and what can run on it"""
     pc["cards"].sort(key=lambda c: -c["gb"]); pc["engines"] = engines(pc, llm); pc["kind"] = pc["engines"][0]["kind"] if pc["engines"] else None
@@ -184,7 +126,8 @@ def engines(pc, llm=None):
         elif cap >= (5, 0) and drv >= (551,): pc["cuda"] = "12"
         else: pc["note"] = "NVIDIA's own engine needs a newer graphics driver (551 or later; 580 or later for the newest). After updating the driver, scan again."
         if pc.get("cuda"): out.append({"kind": "cuda", "why": "NVIDIA's own way in: the fastest for this card."})
-    if c and c["vendor"] == "amd" and ROCM.search(c["name"]):
+    # (for Linux the project makes no archive with AMD's own way in)
+    if NT and c and c["vendor"] == "amd" and ROCM.search(c["name"]):
         miss = rocm_missing(llm) if llm else []
         if not miss: out.append({"kind": "rocm", "why": "AMD's own way in. About as fast as Vulkan, or up to a quarter faster, depending on the model."})
         else: pc["later"] = [{"kind": "rocm", "name": KINDS["rocm"]["name"], "why": "It needs AMD's ROCm libraries, and this PC does not have all of them (missing: %s). Vulkan needs nothing more and is nearly as fast." % ", ".join(miss)}]
@@ -195,7 +138,7 @@ def engines(pc, llm=None):
 
 def room(pc, kind):
     """GB (10^9 bytes, as model files are listed). On the 24 GB card with 64 GB of memory these give the 17.8 and 45.5 that were found by trying:
-    a card keeps about an eighth back, plus the context; a model split between card and memory leaves Windows and the tools 18 GB."""
+    a card keeps about an eighth back, plus the context; a model split between card and memory leaves the system and the tools 18 GB."""
     ram = pc["ramGb"]
     if kind == "cpu" or not card(pc): return {"card": 0.0, "split": 0.0, "ram": round(max(1.5, min(ram * 0.55, ram - 7)), 1)}
     v = card(pc)["gb"]; whole = max(1.0, v * 0.86 - 2.8 * min(1.0, v / 16))       # a small card gets a shorter context too

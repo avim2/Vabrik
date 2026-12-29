@@ -994,7 +994,7 @@ impl App {
                     p.add(Shape::line(vec![Pos2::new(bx.left() + 3.0, bx.center().y), Pos2::new(bx.left() + 6.0, bx.bottom() - 3.5), Pos2::new(bx.right() - 3.0, bx.top() + 3.5)], Stroke::new(1.5, INK())));
                 }
                 p.text(Pos2::new(bx.right() + 8.0, r.center().y), Align2::LEFT_CENTER, "Dock details", sans(11.5), if wide { TEXT() } else { MUTED() });
-                let resp = resp.on_hover_text(if wide { "Show the clicked mark in a panel on the right instead of a popover" } else { "Shown on wide windows; on this width the detail opens as a popover" });
+                let resp = resp.on_hover_text(if wide { "Show the clicked mark in a panel on the right instead of a popover" } else { "Needs a wider window. At this width, details open as a popover" });
                 if resp.clicked() {
                     dock_toggle = true;
                 }

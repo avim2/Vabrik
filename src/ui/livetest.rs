@@ -578,7 +578,7 @@ impl App {
                 wait!(now_text != STUB && !now_text.is_empty(), 20.0, "Apply writes the coder's slug.py into the folder", 30);
                 self.lt_check("Apply writes the coder's slug.py into the folder", true, String::new());
                 // the tests, with the bundled python
-                let py = find_llmroot().join(r"runtime\python\python.exe");
+                let py = find_llmroot().join(crate::os::rel(r"runtime\python\python.exe"));
                 let proj = self.lt().proj.clone();
                 let mut cmd = Command::new(&py);
                 cmd.args(["-X", "utf8", "test_slug.py"]).current_dir(&proj).stdin(Stdio::null());

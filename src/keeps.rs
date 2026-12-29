@@ -104,6 +104,7 @@ pub fn so_far(before: &[&Value], window: u64) -> String {
 }
 /// the owner's window shows a brief without what stands in front of it: the earlier tasks are shown as themselves
 pub fn shown(text: &str) -> &str {
+    let text = crate::pullfix::said(crate::hooks::said(crate::timed::said(crate::shorts::said(crate::points::said(text)))));
     if !text.starts_with(HEAD) {
         return text;
     }

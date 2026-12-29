@@ -33,7 +33,8 @@ pub(super) fn turn_with(be: &Backend, ev: &mut Ev, sid: &str, text: &str, files:
     while now_ms() < end {
         let Some(v) = ev.wait(end.saturating_sub(now_ms()), |v| (v["t"] == json!("working") && v["sid"] == json!(sid) && v["on"] == json!(false)) || v["t"] == json!("approval")) else { break };
         if v["t"] == json!("approval") {
-            let _ = be.session_approval(str_of(&v, "sid"), str_of(&v, "reqId"), true);
+            // (a file that may hold a secret stays back: egress.rs, folder_ask)
+            let _ = be.session_approval(str_of(&v, "sid"), str_of(&v, "reqId"), v["input"]["kind"] != json!(crate::egress::FOLDER));
             continue;
         }
         ok = true;
@@ -88,7 +89,7 @@ pub fn arch_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     for d in [&ab.join("cards"), &repo, &forced_root.join("prog1"), &ab.join("state").join("projects"), &ccfg] {
         let _ = std::fs::create_dir_all(d);
     }
-    let fake = crate::util::desk_dir(&llm).join(r"test\fake-claude.mjs");
+    let fake = crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-claude.mjs"));
     let log = ab.join("fake-claude.jsonl");
     // the fake logs every run here (the app passes the name through its clean environment)
     unsafe { std::env::set_var("FAKE_CLAUDE_LOG", &log) };
@@ -100,7 +101,7 @@ pub fn arch_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     over.insert("QD_WORKSPACE", ab.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", ab.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced_root.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
     over.insert("QD_CLAUDE_BIN", fake.to_string_lossy().into());
@@ -121,9 +122,9 @@ pub fn arch_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let mvr = ab.join("moved");
     let mut mc = Config::load(&|k| real.get(k).cloned());
     mc.llm_root = mvr.clone();
-    let pk = mvr.join(r"runtime\claude\node_modules\@anthropic-ai");
-    let (a, b) = (pk.join(r"claude-code\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe"), pk.join(r"claude-code-win32-x64\claude.exe"));
-    let put = |f: &Path| std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::copy(r"C:\Windows\System32\where.exe", f)).is_ok();
+    let pk = mvr.join(crate::os::rel(r"runtime\claude\node_modules\@anthropic-ai"));
+    let (a, b) = (pk.join("claude-code/node_modules/@anthropic-ai").join(crate::util::CLAUDE_FILE), pk.join(crate::util::CLAUDE_FILE));
+    let put = |f: &Path| std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::copy(crate::os::SOME, f)).is_ok();
     let first = put(&a) && mc.claude_now() == a;
     let moved = put(&b) && std::fs::remove_file(&a).is_ok() && mc.claude_now() == b;
     t.check(

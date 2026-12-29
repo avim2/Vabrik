@@ -99,7 +99,7 @@ impl App {
         ui.horizontal(|ui| {
             let b = button(ui, idle, "Choose a file");
             probe("own:file", &b);
-            if b.clicked() {
+            if b.clicked() && !self.no_picker() {
                 self.op(Op::OwnFile, |_| Ok(json!(crate::media::pick_one(super::outside::open_window() as isize, "Choose a model file"))));
             }
             let b = button(ui, idle, "Show the folder");

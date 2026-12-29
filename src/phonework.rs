@@ -96,7 +96,7 @@ fn pieces(rec: &Value) -> Vec<(&Value, Option<&Value>)> {
 fn stands(s: &Value, it: Option<&Value>) -> &'static str {
     match it.map(|i| str_of(i, "state")) {
         _ if s["applied"].is_object() => "applied",
-        Some("applied") => "applied",
+        Some("applied" | "pushed") => "applied",
         Some("bounced") => "failed",
         Some("queued" | "merging" | "testing") => "testing",
         _ => "ready",
@@ -104,7 +104,7 @@ fn stands(s: &Value, it: Option<&Value>) -> &'static str {
 }
 /// how many wait for the owner
 pub fn waiting_work(rec: &Value) -> usize {
-    pieces(rec).into_iter().filter(|(s, i)| stands(s, *i) == "ready").count()
+    pieces(rec).into_iter().filter(|(s, i)| stands(s, *i) == "ready" && i.is_none_or(|i| crate::pulls::waits_here(rec, i))).count()
 }
 
 /// a plan's steps with how far each is, from what the chain program told so far

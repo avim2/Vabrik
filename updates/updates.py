@@ -17,10 +17,12 @@ What it will not do: install an engine from anywhere but ggml-org's GitHub relea
 package; run a file whose checksum does not match; use a model from a publisher outside the owner's list, or any build with its
 safety training removed, unless the owner added that one themself (own.py); run code written by a model on trial outside the container (jail.py); delete a file it did not
 download; change a card without having tested the new version on it."""
-import copy, hashlib, json, math, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
+import copy, hashlib, json, math, os, re, shutil, socket, ssl, subprocess, sys, tarfile, tempfile, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import hw
+import sysdep
 import eyes
+from sysdep import NOWIN, NT
 def _root():
     if os.environ.get("OD_LLM"): return os.environ["OD_LLM"]
     d = HERE
@@ -37,9 +39,9 @@ def _base(k, d):
     v = os.environ.get(k)
     return v if TEST and v and v.startswith("http://127.0.0.1:") else d
 GH, HF, NPM = _base("UPD_GH", "https://api.github.com"), _base("UPD_HF", "https://huggingface.co"), _base("UPD_NPM", "https://registry.npmjs.org")
-NODE = (TEST and os.environ.get("UPD_NODE")) or os.path.join(LLM, r"runtime\node")
-NOWIN = 0x08000000
+NODE = (TEST and os.environ.get("UPD_NODE")) or os.path.join(LLM, "runtime", "node")
 GB = 10 ** 9
+SERVER = sysdep.exe("llama-server")
 DAY = 86400
 
 DEFAULTS = {
@@ -60,8 +62,8 @@ TERNARY = re.compile(r"ternary|bitnet|(?<![\d.])1[._]58", re.I)
 SOURCES = {"qwen4-ista": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "qwen4-swift": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "qwen4": "unsloth/Qwen4-35B-A3B-GGUF",
            "glimmer15": "meta-models/Muse-Glimmer-1.5-30B-GGUF", "glimmer15-ista": "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF",
            "inkling2-mini-ista": "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF", "mistral5-nano": "Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF"}
-CLIS = {"claude": {"name": "Claude Code", "pkg": "@anthropic-ai/claude-code", "home": r"runtime\claude"},
-        "codex": {"name": "Codex", "pkg": "@openai/codex", "home": r"runtime\codex"},
+CLIS = {"claude": {"name": "Claude Code", "pkg": "@anthropic-ai/claude-code", "home": os.path.join("runtime", "claude")},
+        "codex": {"name": "Codex", "pkg": "@openai/codex", "home": os.path.join("runtime", "codex")},
         "pi": {"name": "Pi", "pkg": "@earendil-works/pi-coding-agent", "home": "pi"}}
 
 
@@ -147,6 +149,7 @@ def windows_ok(url):
     p = urllib.parse.urlsplit(url); h = "https://%s/" % p.netloc
     if h not in A.asked:
         if TEST: A.asked[h] = os.environ.get("UPD_WINDOWS") == "yes"
+        elif not NT: A.asked[h] = False          # (Linux keeps its whole list of root certificates as files, which Python reads)
         else:
             c = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "curl.exe")
             try: A.asked[h] = subprocess.run([c, "-q", "-s", "-I", "-o", "NUL", "-m", "20", "--proto", "=https", h], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NOWIN).returncode == 0
@@ -294,10 +297,10 @@ def kind():
 def engine_no(b, k=None): return hw.tag_of(b) if hw.kind_of(b) == (k or kind()) else 0      # 0: not an engine of this kind (or one changed by hand)
 def engines_here(k=None):
     """engine folders of this kind, newest first"""
-    k = k or kind(); return sorted((d for d in os.listdir(LLM) if hw.kind_of(d) == k and os.path.exists(os.path.join(LLM, d, "llama-server.exe"))), key=hw.tag_of, reverse=True)
+    k = k or kind(); return sorted((d for d in os.listdir(LLM) if hw.kind_of(d) == k and os.path.exists(os.path.join(LLM, d, SERVER))), key=hw.tag_of, reverse=True)
 def engine_ok(b):
     """is the engine a card names here?"""
-    return hw.plain(b) and os.path.exists(os.path.join(LLM, b, "llama-server.exe"))
+    return hw.plain(b) and os.path.exists(os.path.join(LLM, b, SERVER))
 def pick_of(c):
     """the engine the owner picked for this model, as long as its card still uses that kind"""
     p = st()["picks"].get(c["id"]); return p if p and hw.kind_of(c["server"].get("build")) == p["kind"] else None
@@ -318,7 +321,7 @@ def cards():
             c = rd(os.path.join(CARDS, f), None)
             if isinstance(c, dict) and isinstance(c.get("server"), dict) and c["server"].get("model") and c.get("kind") != "picture-server": c["_file"] = os.path.join(CARDS, f); out.append(c)
     return out
-def rel(p): return p if os.path.isabs(p) is False else (os.path.relpath(p, LLM) if p.lower().startswith(LLM.lower() + os.sep) else p)
+def rel(p): return p if os.path.isabs(p) is False else (os.path.relpath(p, LLM) if os.path.normcase(p).startswith(os.path.normcase(LLM + os.sep)) else p)
 def absp(p): return p if os.path.isabs(p) else os.path.join(LLM, p)
 def ver(v): return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
 def file_sha(p):
@@ -382,8 +385,8 @@ def cli_current(k):
     p = rd(os.path.join(LLM, CLIS[k]["home"], "node_modules", *CLIS[k]["pkg"].split("/"), "package.json"), {}); return p.get("version") or ""
 def codex_cmd(home):
     """how to start the Codex under `home`; None when it is not there"""
-    if TEST: f = os.path.join(home, "node_modules", "@openai", "codex", "fake.mjs"); return [os.path.join(NODE, "node.exe"), f] if os.path.exists(f) else None
-    f = os.path.join(home, r"node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"); return [f] if os.path.exists(f) else None
+    if TEST: f = os.path.join(home, "node_modules", "@openai", "codex", "fake.mjs"); return [sysdep.node(NODE), f] if os.path.exists(f) else None
+    f = sysdep.path(home, "node_modules", sysdep.CODEX); return [f] if os.path.exists(f) else None
 def codex_env():
     """apart from the owner's sign-in, with nothing of another Codex on this PC"""
     d = os.path.join(STATE, "cli-check", "codex"); os.makedirs(d, exist_ok=True)
@@ -404,7 +407,7 @@ def check_cli():
             elif ver(lat)[0] != ver(cur)[0]: r["status"], r["why"] = "by-hand", "A new major version: it can change how Vabrik talks to it, so it is not installed by itself."
         st()["clis"][k] = r
     # Antigravity: installed by winget, shared with other tools on this PC: only reported
-    agy = shutil.which("agy") or os.path.expandvars(r"%LOCALAPPDATA%\agy\bin\agy.exe")
+    agy = shutil.which("agy") or (os.path.expandvars(r"%LOCALAPPDATA%\agy\bin\agy.exe") if NT else os.path.expanduser("~/.local/bin/agy"))
     if not TEST and os.path.exists(agy):
         try: v = re.search(r"\d+\.\d+\.\d+", sh([agy, "--version"], 30).stdout or ""); st()["clis"]["agy"] = {"name": "Antigravity (Gemini)", "current": v.group(0) if v else "?", "latest": "", "status": "reported", "why": "Updates itself through its own installer. Vabrik checks its gate again after a change."}
         except (OSError, subprocess.TimeoutExpired): pass
@@ -413,8 +416,8 @@ def check_cli():
 def new_cli_models(agy):
     """newer versions of the Claude, Codex and Gemini models Vabrik offers, read from the CLIs themselves"""
     known = rd(os.path.join(STATE, "known.json"), []); seen = {(m["provider"], m["id"]) for m in st()["newModels"]}; ids = set()
-    pk = os.path.join(LLM, r"runtime\claude\node_modules\@anthropic-ai"); w = r"claude-code-win32-x64\claude.exe"      # (as in util.rs claude_exe)
-    exe = next((f for f in (os.path.join(pk, r"claude-code\node_modules\@anthropic-ai", w), os.path.join(pk, w)) if os.path.exists(f)), os.path.join(pk, r"claude-code\bin\claude.exe")); cv = cli_current("claude"); c = st().setdefault("cliIds", {})
+    pk = sysdep.path(LLM, "runtime/claude/node_modules/@anthropic-ai"); w = sysdep.path(sysdep.CLAUDE)      # (as in util.rs claude_exe)
+    exe = next((f for f in (sysdep.path(pk, "claude-code/node_modules/@anthropic-ai", w), os.path.join(pk, w)) if os.path.exists(f)), os.path.join(pk, "claude-code", "bin", sysdep.exe("claude"))); cv = cli_current("claude"); c = st().setdefault("cliIds", {})
     if os.path.exists(exe) and c.get("claude") != cv:
         got = set()
         with open(exe, "rb") as f:
@@ -590,21 +593,19 @@ def due():
 
 # ---------------------------------------------------------------- installs: CLIs
 def in_use(folder, script=False):
-    f = os.path.abspath(folder).lower().replace("'", "''")
-    q = "CommandLine" if script else "ExecutablePath"
-    o = ps("@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.%s -and $_.%s.ToLower().Contains('%s') }).Count" % (q, q, f)) or ""
-    if not o.strip().isdigit(): raise Wait("Windows does not say which programs are running, so it is not certain that this one is not in use")         # never replaced on a guess
-    return int(o) > 0
+    n = sysdep.uses(folder, script, ps)
+    if n is None: raise Wait("Windows does not say which programs are running, so it is not certain that this one is not in use")         # never replaced on a guess
+    return n > 0
 def smoke_codex(home):
     """its version; it starts with the settings Vabrik gives it; and it says that its own shell and other tools are off then, which Vabrik asks before every turn"""
     cx = codex_cmd(home)
-    if not cx: raise Fail("the package came without codex.exe")
-    if not TEST:
-        sig = ps("$s = Get-AuthenticodeSignature -LiteralPath '%s'; $s.Status.ToString() + '|' + $s.SignerCertificate.Subject" % cx[0].replace("'", "''"))
+    if not cx: raise Fail("the package came without its program")
+    if NT and not TEST:
+        sig = sysdep.signer(cx[0], ps)
         if not re.match(r'^Valid\|.*O="?OpenAI', sig): raise Fail("codex.exe is not signed by OpenAI")
     r = sh(cx + ["--version"], 60, env=codex_env()); shell = None; on = set()
     own = rd(os.path.join(STATE, "codex.json"), {}); off = set(own.get("off") or []); err = tempfile.TemporaryFile()
-    p = subprocess.Popen(cx + (own.get("args") or ["-c", "features.shell_tool=false"]) + ["app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, creationflags=0x08000000, env=codex_env())
+    p = subprocess.Popen(cx + (own.get("args") or ["-c", "features.shell_tool=false"]) + ["app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, creationflags=NOWIN, env=codex_env())
     t = threading.Timer(60, p.kill); t.start()
     try:
         def ask(i, method, params):
@@ -631,12 +632,12 @@ def smoke_codex(home):
     if on: raise Fail("this version keeps tools of its own on (%s), so Vabrik could not use it" % ", ".join(sorted(on)))
     return r
 def smoke_cli(k, home, want):
-    pk = os.path.join(home, "node_modules", *CLIS[k]["pkg"].split("/")); node = os.path.join(NODE, "node.exe")
+    pk = os.path.join(home, "node_modules", *CLIS[k]["pkg"].split("/")); node = sysdep.node(NODE)
     if k == "claude":
-        exe = os.path.join(pk, "bin", "claude.exe")
-        if not os.path.exists(exe): raise Fail("the package came without claude.exe")
-        if not TEST:
-            sig = ps("$s = Get-AuthenticodeSignature -LiteralPath '%s'; $s.Status.ToString() + '|' + $s.SignerCertificate.Subject" % exe.replace("'", "''"))
+        exe = os.path.join(pk, "bin", sysdep.exe("claude"))
+        if not os.path.exists(exe): raise Fail("the package came without its program")
+        if NT and not TEST:
+            sig = sysdep.signer(exe, ps)
             if not re.match(r'^Valid\|.*O="?Anthropic, PBC"?', sig): raise Fail("claude.exe is not signed by Anthropic")
         r = sh([exe, "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1", CLAUDE_CONFIG_DIR=os.path.join(STATE, "cli-check")))
     elif k == "codex": r = smoke_codex(home)
@@ -687,7 +688,7 @@ def install_cli(k):
     side = os.path.join(STATE, "side", k); shutil.rmtree(side, ignore_errors=True); os.makedirs(side); wr(os.path.join(side, "package.json"), {"private": True})
     say("progress", text="Installing %s %s beside the current one" % (c["name"], want), pct=None)
     try:
-        npm = os.path.join(NODE, r"node_modules\npm\bin\npm-cli.js"); node = os.path.join(NODE, "node.exe")
+        npm = sysdep.npm(NODE); node = sysdep.node(NODE)
         env = dict(os.environ, PATH=os.path.dirname(node) + os.pathsep + os.environ["PATH"], DISABLE_AUTOUPDATER="1")
         p = sh([node, npm, "install", "%s@%s" % (c["pkg"], want), "--save-exact", "--no-audit", "--no-fund", "--registry", NPM], 900, cwd=side, env=env)
         if p.returncode: raise Fail("npm could not install it: " + (p.stderr.strip().splitlines() or ["no message"])[-1][:200])
@@ -725,16 +726,26 @@ def by_hand(l):
 def unpack(z, to):
     """the files of an archive into `to`, without a single top folder if it has one"""
     tmp = to + ".unpack"; shutil.rmtree(tmp, ignore_errors=True)
-    with zipfile.ZipFile(z) as f:
-        for n in f.namelist():
-            if n.startswith(("/", "\\")) or ".." in re.split(r"[\\/]", n) or ":" in n: raise Fail("the engine archive has a path that leaves its folder")
-        f.extractall(tmp)
+    out = lambda n: n.startswith(("/", "\\")) or ".." in re.split(r"[\\/]", n) or ":" in n
+    if tarfile.is_tarfile(z):
+        # (Linux: with second names for the same file, which have to stay in the folder as well)
+        with tarfile.open(z) as f:
+            for m in f.getmembers():
+                if out(m.name) or (m.issym() or m.islnk()) and out(m.linkname) or not (m.isfile() or m.isdir() or m.issym() or m.islnk()): raise Fail("the engine archive has a path that leaves its folder")
+            f.extractall(tmp, filter="data")
+    else:
+        with zipfile.ZipFile(z) as f:
+            if any(map(out, f.namelist())): raise Fail("the engine archive has a path that leaves its folder")
+            f.extractall(tmp)
+            if not NT:         # (a zip keeps who may start a file apart from its content)
+                for i in f.infolist():
+                    if i.external_attr >> 16 & 0o111: os.chmod(os.path.join(tmp, i.filename), 0o755)
     sub = os.listdir(tmp); src = os.path.join(tmp, sub[0]) if len(sub) == 1 and os.path.isdir(os.path.join(tmp, sub[0])) else tmp; os.makedirs(to, exist_ok=True)
     for n in os.listdir(src): os.rename(os.path.join(src, n), os.path.join(to, n))
     shutil.rmtree(tmp, ignore_errors=True)
 def ask_engine(build, what):
     """run it for one line of information; no model, no port"""
-    return sh([os.path.join(LLM, build, "llama-server.exe"), what], 90, env=dict(os.environ, PATH=os.pathsep.join(hw.path_dirs(LLM, build) + [os.environ["PATH"]])))
+    return sh([os.path.join(LLM, build, SERVER), what], 90, env=dict(os.environ, PATH=os.pathsep.join(hw.path_dirs(LLM, build) + [os.environ["PATH"]])))
 def engine_starts(build):
     """does it run on this PC and see the card? Returns what is wrong, or nothing"""
     try: v = ask_engine(build, "--version"); d = ask_engine(build, "--list-devices")
@@ -746,7 +757,7 @@ PIN = {"cuda": "CUDA_VISIBLE_DEVICES", "rocm": "HIP_VISIBLE_DEVICES", "vulkan": 
 def devices(build, **env):
     """the graphics cards the engine itself lists, in its own order: [{i, name, mib}]. No model is loaded"""
     e = {k: v for k, v in os.environ.items() if k.upper() not in PIN.values()}; e["PATH"] = os.pathsep.join(hw.path_dirs(LLM, build) + [os.environ["PATH"]]); e.update(env)
-    exe = [sys.executable, os.environ["UPD_DEVICES"], build] if TEST and os.environ.get("UPD_DEVICES") else [os.path.join(LLM, build, "llama-server.exe")]
+    exe = [sys.executable, os.environ["UPD_DEVICES"], build] if TEST and os.environ.get("UPD_DEVICES") else [os.path.join(LLM, build, SERVER)]
     try: r = sh(exe + ["--list-devices"], 90, env=e)
     except (OSError, subprocess.TimeoutExpired): return []
     return [{"i": int(m.group(1)), "name": m.group(2), "mib": int(m.group(3))} for m in re.finditer(r"^\s*(?:CUDA|ROCm|Vulkan)(\d+):\s*(.+?)\s*\((\d+) MiB,", r.stdout + "\n" + r.stderr, re.M)]
@@ -767,7 +778,7 @@ def pin(build):
     return None
 def get_engine(k=None):
     e = eng(k); l = e.get("latest") or {}; d = engine_dir(l)
-    if not os.path.exists(os.path.join(d, "llama-server.exe")):
+    if not os.path.exists(os.path.join(d, SERVER)):
         if by_hand(l): raise Fail(by_hand(l))
         tmp = d + ".new"; shutil.rmtree(tmp, ignore_errors=True); zs = []
         for x in [l] + l.get("extra", []):
@@ -812,10 +823,10 @@ def lab():
     import qlab, lcb; return qlab, lcb
 def busy(programs, image=None):
     """a model server among the programs that run: llama.cpp's or the one that makes pictures (a test names its own)"""
-    return any(l.lower().startswith('"%s"' % x) for l in programs.splitlines() for x in ([image.lower()] if image else ["llama-server.exe", "sd-server.exe"]))
+    return any(l.lower().startswith('"%s"' % x) for l in programs.splitlines() for x in ([image.lower()] if image else [SERVER, sysdep.exe("sd-server")]))
 def quiet():
     """nothing else uses the card"""
-    if busy(sh(["tasklist", "/FO", "CSV", "/NH"], 60).stdout, TEST and os.environ.get("UPD_IMAGE")): raise Wait("a model is running")
+    if busy(sysdep.running(), TEST and os.environ.get("UPD_IMAGE")): raise Wait("a model is running")
     # a PC whose labs share the card has a switch for it (qwen-mode.ps1); any other PC has none and needs none
     if os.path.exists(os.path.join(LLM, "qwen-mode.ps1")) and not os.path.exists(os.path.join(LLM, "state", "qwen-mode.on")): raise Wait("model mode is off: the graphics card is kept for other work")
     c = hw.card(pc())
@@ -1289,7 +1300,7 @@ def watch_parent(fd):
         while os.read(fd, 1): pass
     except OSError: pass
     BUSY.acquire()
-    subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True, creationflags=NOWIN)
+    sysdep.end_all()
 def main():
     a = sys.argv[1:]
     if a and a[0] == "view": print(json.dumps(view())); return 0

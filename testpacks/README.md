@@ -10,6 +10,7 @@ have measured numbers before real work does.
       <task>\            one folder per task (sorted by name)
         TASK.md          what to do; given to the role as its brief
         check.cmd        the known answer: exit code 0 = pass, anything else = fail
+        check.sh         the same for Linux (may be started: chmod +x)
         ...              any files the task starts from
 
 The first 8 lines of TASK.md may carry settings:

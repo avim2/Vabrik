@@ -2,14 +2,14 @@
 // file, Vabrik's dialogs, the tools that Vabrik serves in place of the program's own, and the conversation as the window shows
 // it. The program itself gets no hands: whatever it does comes through callTool here, behind Vabrik's rules and cards, and
 // what a tool returns is scanned for secrets before it leaves.
-import { execFileSync } from "node:child_process";
+import { kill } from "./procs.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, DENIED, gitAsk } from "./shared.mjs";
 import * as ft from "./filetools.mjs";
 
-export const kill = (pid) => { try { execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true }); } catch {} };
+export { kill };
 export const rd = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
 
 /// conf: what Vabrik gave the adapter. provider: "codex" | "devin". childEnv: the environment for the commands it runs.
@@ -89,7 +89,7 @@ const FILE_NAMES = new Set(FILE_TOOLS.map((t) => t.name));
 const OD = new Set((conf.odTools || []).filter(isOdTool));
 const box = makeToolbox(conf, ask);
 const toolList = async () => [...FILE_TOOLS, ...odToolList(OD), ...(await box.list())];
-let denyReads = [], stopTurn = null, running = new Set();
+let denyReads = [], stopTurn = null, unfit = null, running = new Set();
 const content = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
 
 /// one of the file tools or bash: judged, asked about, done, and its result checked before it leaves
@@ -123,6 +123,8 @@ async function fileTool(name, a, id) {
 }
 async function callTool(name, args) {
   if (aborted || !busy) return content("Vabrik did not run this (stopped or cancelled).", true);
+  const no = unfit?.();
+  if (no) return content(no, true);
   const id = "call-" + randomBytes(6).toString("hex");
   if (!FILE_NAMES.has(name) && !isOdTool(name) && !box.has(name)) return content("Unknown tool \"" + name + "\".", true);
   showCall(id, name, args ?? {});
@@ -195,6 +197,8 @@ return { out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting
   get file() { return file; }, set file(v) { file = v; },
   get denyReads() { return denyReads; }, set denyReads(v) { denyReads = v; },
   get stopTurn() { return stopTurn; }, set stopTurn(v) { stopTurn = v; },
+  // (why no tool may run now; "" when it may)
+  set unfit(v) { unfit = v; },
   get busy() { return busy; }, set busy(v) { busy = v; },
   get aborted() { return aborted; }, set aborted(v) { aborted = v; },
   get cur() { return cur; }, set cur(v) { cur = v; },

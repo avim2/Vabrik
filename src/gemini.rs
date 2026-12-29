@@ -104,7 +104,9 @@ pub fn agy_args(model: &str, print_timeout_s: u64, conversation: Option<&str>, p
 
 /// the .agents\hooks.json Vabrik puts into a Gemini role's working folder: every tool call goes to the gate first
 pub fn hooks_json(node: &Path, gate: &Path, folder_conf: &Path) -> Value {
-    let cmd = format!("\"{}\" \"{}\" \"{}\"", node.display(), gate.display(), folder_conf.display());
+    // (a shell reads it: on Linux no sign in a folder's name may mean something to it)
+    let w = |p: &Path| if cfg!(windows) { format!("\"{}\"", p.display()) } else { format!("'{}'", p.display().to_string().replace('\'', "'\\''")) };
+    let cmd = [w(node), w(gate), w(folder_conf)].join(" ");
     json!({HOOK_NAME: {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_S}]}]}})
 }
 
@@ -184,8 +186,7 @@ pub fn remove_gate(folder: &Path) {
     }
     m.remove(&k);
     // an overlay (Vabrik's own private folder for one child) goes whole
-    let low = k.to_string_lossy().to_lowercase();
-    if low.contains("\\gemini\\overlay\\") {
+    if crate::rules::cwd_is_overlay(&k.to_string_lossy()) {
         let _ = std::fs::remove_dir_all(folder);
         return;
     }
@@ -418,11 +419,11 @@ impl Shared {
         let _ = std::fs::create_dir_all(gdir.join("briefs"));
         let model = str_of(&card["api"], "modelId").to_string();
         let conf = json!({"bin": cfg.gemini_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "cwd": rd, "workDir": cwd,
-            "addDirs": if own { json!([]) } else { json!([cwd]) }, "odTools": od, "toolbox": if lead || !own { crate::toolbox::way::offer(&|_| true) } else { json!([]) }, "mcp": lead,
+            "addDirs": if own { json!([]) } else { json!([cwd]) }, "odTools": od, "toolbox": if lead || !own { crate::toolbox::way::offer_in(cfg, cwd, 2400) } else { json!([]) }, "mcp": lead,
             // (the plugin holds the address and key of Vabrik's tools for this run: into Vabrik's own folder, never into a
             // worktree, whose files are committed. A role that works in one has no tools of the toolbox)
             "pluginDir": if lead || !own { json!(run_dir.join(".agents").join("plugins").join("vabrik").to_string_lossy()) } else { Value::Null },
-            "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"],
+            "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"],
             "policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(),
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file,
             "append": rc["append"], "model": model, "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
@@ -443,6 +444,17 @@ impl Shared {
 mod tests {
     use super::*;
 
+    /// Gemini's guard, the rules of the other adapters and how a program is ended, on this PC (test/guards_test.mjs)
+    #[test]
+    fn the_guards_hold_here() {
+        let cfg = Config::load(&|_| None);
+        if !cfg.node.is_file() {
+            return println!("NOT TRIED: no Node beside this program");
+        }
+        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("test").join("guards_test.mjs");
+        let o = crate::util::hidden(std::process::Command::new(&cfg.node).arg(f)).output().unwrap();
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
     #[test]
     fn flags_and_hook() {
         let a = agy_args("gemini-4-neon-high", 1800, None, "hi");

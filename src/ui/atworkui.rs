@@ -21,6 +21,8 @@ pub struct AtWork {
     pub since: u64,
     /// waiting (for the owner) | working | team (waits for its team) | queued
     pub state: &'static str,
+    /// it has a Stop of its own
+    pub stops: bool,
 }
 impl AtWork {
     fn time(&self) -> String {
@@ -97,6 +99,7 @@ pub fn collect(sessions: &[Value], local: &str) -> Vec<AtWork> {
                 place: place.clone(),
                 since: run["since"].as_u64().unwrap_or(0),
                 state,
+                stops: true,
             });
         } else if r["kind"] == json!("chain") && matches!(str_of(r, "status"), "working" | "queued") {
             out.push(AtWork {
@@ -107,6 +110,7 @@ pub fn collect(sessions: &[Value], local: &str) -> Vec<AtWork> {
                 place: place.clone(),
                 since: 0,
                 state: "working",
+                stops: true,
             });
         }
         for s in r["subs"].as_array().into_iter().flatten() {
@@ -124,6 +128,7 @@ pub fn collect(sessions: &[Value], local: &str) -> Vec<AtWork> {
                 place: place.clone(),
                 since: s["started"].as_u64().unwrap_or(0),
                 state,
+                stops: false,
             });
         }
     }
@@ -183,6 +188,7 @@ impl App {
         let busy = list.iter().filter(|a| a.state != "queued").count();
         if list.is_empty() {
             self.work_rows = 0;
+            self.jobs_side(ui);
             return;
         }
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
@@ -235,6 +241,7 @@ impl App {
                 go = Some(a.page.clone());
             }
         }
+        self.jobs_side(ui);
         if let Some(g) = go {
             self.select(&g);
         }
@@ -242,7 +249,7 @@ impl App {
 
     /// on the For you page: the replies the owner has not read, then every model at work
     pub(super) fn news_page(&mut self, ui: &mut egui::Ui, unread: &[Value]) {
-        let mut go = None;
+        let (mut go, mut stop) = (None, None);
         if !unread.is_empty() {
             ui.add_space(GAP);
             heading(ui, "Not read yet");
@@ -275,12 +282,25 @@ impl App {
                 _ => a.time(),
             };
             let detail = if a.place.is_empty() || a.place == a.who { a.who.clone() } else { format!("{}, {}", a.who, a.place) };
-            if item(ui, &format!("working:{}", a.page), (icon, a.col()), &a.model, &detail, (&what, a.col()), a.state == "waiting").clicked() {
+            // (a chat, an architect with its team and a chain are stopped here; one sub-agent alone is its architect's to end)
+            if a.stops && a.state != "waiting" {
+                let (r, s) = super::jobsui::row(ui, &format!("working:{}", a.page), (icon, a.col()), &a.model, &detail, (&what, a.col()), Some("Stop this model"));
+                if s {
+                    stop = Some(a.page.clone());
+                } else if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    go = Some(a.page.clone());
+                }
+            } else if item(ui, &format!("working:{}", a.page), (icon, a.col()), &a.model, &detail, (&what, a.col()), a.state == "waiting").clicked() {
                 go = Some(a.page.clone());
             }
         }
+        self.jobs_page(ui);
         ui.add_space(WIDE);
         self.notices_box(ui);
+        if let Some(id) = stop {
+            let chain = self.sessions.iter().any(|r| r["id"] == json!(id) && r["kind"] == json!("chain"));
+            self.op(super::Op::Nothing, move |be| if chain { be.chain_stop(&id) } else { be.session_abort(&id) });
+        }
         if let Some(g) = go {
             self.select(&g);
         }

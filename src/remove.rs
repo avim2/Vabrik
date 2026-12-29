@@ -5,12 +5,10 @@
 // Vabrik's (it goes by the list PARTS; a file it does not know stays, and so does a project somebody keeps in app\workspace), or go through a
 // link into another place: of a link only the link itself goes. A folder that does not look like an installed Vabrik is refused.
 use crate::install::{DESK_EXE, INSTALLED, NAMES, OLD_EXE, closed, gb, mark, names};
-use crate::util::{comps_lower, hidden, rand_hex, read_json, str_of};
-use sha2::{Digest, Sha256};
+use crate::os::{Asks, ask, running};
+pub use crate::os::{REAL, list, listed, relist};
+use crate::util::{rand_hex, read_json, str_of};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Registry::{self as reg, HKEY};
-use windows_sys::Win32::System::Threading as thr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Of {
@@ -31,7 +29,9 @@ const PARTS: &[(&str, Of)] = &[
     ("bin", Program),
     ("chain", Program),
     ("claude-signin.cmd", Program),
+    ("claude-signin.sh", Program),
     ("codex-signin.cmd", Program),
+    ("codex-signin.sh", Program),
     ("dl", Program),
     ("lab", Program),
     ("licences.txt", Program),
@@ -65,6 +65,8 @@ const PARTS: &[(&str, Of)] = &[
     ("app/state/control", SignIns),
     // the keys for paid services
     ("app/state/service/keys.dat", SignIns),
+    // the keys and passes of connected services
+    ("app/state/connect/keys.dat", SignIns),
     // the key for notices through Google, and the phones' addresses there
     ("app/state/push", SignIns),
 ];
@@ -120,37 +122,6 @@ pub fn ours(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// programs that run from in there (this one is not among them: it runs from a copy)
-fn running(dir: &Path) -> Vec<String> {
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    let real = std::fs::canonicalize(dir).map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(dir.into());
-    let mut v = vec![];
-    unsafe {
-        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = all != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE && Process32FirstW(all, &mut e) != 0;
-        while more {
-            let h = thr::OpenProcess(thr::PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-            if !h.is_null() {
-                let (mut b, mut n) = ([0u16; 1024], 1024u32);
-                if thr::QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0 {
-                    let p = PathBuf::from(String::from_utf16_lossy(&b[..n as usize]));
-                    if crate::util::inside(&p, dir) || crate::util::inside(&p, &real) {
-                        v.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned());
-                    }
-                }
-                CloseHandle(h);
-            }
-            more = Process32NextW(all, &mut e) != 0;
-        }
-        CloseHandle(all);
-    }
-    v.sort();
-    v.dedup();
-    v
-}
-
 /// one file, one folder with everything in it, or one link without what it leads to
 fn gone(p: &Path) -> Result<(), String> {
     let m = match std::fs::symlink_metadata(p) {
@@ -198,7 +169,6 @@ fn clear(dir: &Path, rel: &str, also: Also, stays: &mut Vec<String>) -> Result<b
 
 /// what is left in the folder, one name each
 pub fn remove(dir: &Path, also: Also) -> Result<Vec<String>, String> {
-    use std::os::windows::fs::OpenOptionsExt;
     ours(dir)?;
     closed(dir)?;
     let open = running(dir);
@@ -207,8 +177,7 @@ pub fn remove(dir: &Path, also: Also) -> Result<Vec<String>, String> {
     }
     let mut stays = vec![];
     {
-        let one = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(0x0400_0000).open(dir.join("~od-lock"));
-        let _one = one.map_err(|e| if e.raw_os_error() == Some(32) { "Nothing was removed. A setup is working in that folder.".to_string() } else { format!("Nothing was removed: {}", e) })?;
+        let _one = crate::os::alone(&dir.join("~od-lock")).map_err(|e| if e.raw_os_error() == Some(crate::os::BUSY) { "Nothing was removed. A setup is working in that folder.".to_string() } else { format!("Nothing was removed: {}", e) })?;
         let half = |e: String| format!("{}. Part of Vabrik is still there. Close what uses that folder, or restart this PC, and remove it again.", e);
         // what `ours` asks for goes last, so that a removal that was cut off can be started again
         let last = ["desk", "llmroot.py", "~od-lock"];
@@ -256,148 +225,20 @@ fn size(dir: &Path, o: Of) -> u64 {
     names(dir).unwrap_or_default().iter().map(|n| walk(&dir.join(n), &n.to_string_lossy().to_lowercase(), o)).sum()
 }
 
-// ---------------------------------------------------------------- Windows' list of apps (this account's own)
-const LIST: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-/// two Vabriks in two folders are two entries
-fn key(dir: &Path) -> String {
-    key_as("Vabrik", dir)
-}
-/// the same folder's entry from the time when it was called Open Desk
-fn old_key(dir: &Path) -> String {
-    key_as("OpenDesk", dir)
-}
-fn key_as(name: &str, dir: &Path) -> String {
-    format!(r"{}\{}-{}", LIST, name, Sha256::digest(comps_lower(dir).join("\\")).iter().take(4).map(|b| format!("{:02x}", b)).collect::<String>())
-}
-fn entry(dir: &Path, bytes: u64, version: &str) -> (Vec<(&'static str, String)>, Vec<(&'static str, u32)>) {
-    let (exe, at) = (dir.join(DESK_EXE).to_string_lossy().replace('/', "\\"), dir.to_string_lossy().into_owned());
-    let texts = vec![
-        ("DisplayName", "Vabrik".into()),
-        ("DisplayVersion", version.into()),
-        ("Publisher", "Vabrik".into()),
-        ("InstallLocation", at),
-        ("DisplayIcon", exe.clone()),
-        ("UninstallString", format!("\"{}\" --remove", exe)),
-        ("QuietUninstallString", format!("\"{}\" --remove --quiet", exe)),
-    ];
-    (texts, vec![("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", (bytes / 1024).min(u32::MAX as u64) as u32)])
-}
-pub fn list(root: HKEY, dir: &Path, bytes: u64) -> Result<(), String> {
-    list_as(root, dir, bytes, crate::renew::VERSION)
-}
-fn list_as(root: HKEY, dir: &Path, bytes: u64, version: &str) -> Result<(), String> {
-    let bad = |c: u32| format!("Vabrik could not be put into Windows' list of apps: {}", std::io::Error::from_raw_os_error(c as i32));
-    let (texts, numbers) = entry(dir, bytes, version);
-    unsafe {
-        let mut k: HKEY = std::ptr::null_mut();
-        let c = reg::RegCreateKeyExW(root, wide(&key(dir)).as_ptr(), 0, std::ptr::null(), 0, reg::KEY_SET_VALUE, std::ptr::null(), &mut k, std::ptr::null_mut());
-        if c != 0 {
-            return Err(bad(c));
-        }
-        let mut c = 0;
-        for (n, v) in texts {
-            let v = wide(&v);
-            c = c.max(reg::RegSetValueExW(k, wide(n).as_ptr(), 0, reg::REG_SZ, v.as_ptr() as *const u8, v.len() as u32 * 2));
-        }
-        for (n, v) in numbers {
-            c = c.max(reg::RegSetValueExW(k, wide(n).as_ptr(), 0, reg::REG_DWORD, &v as *const u32 as *const u8, 4));
-        }
-        reg::RegCloseKey(k);
-        if c != 0 {
-            return Err(bad(c));
-        }
-        // (one folder, one entry)
-        match reg::RegDeleteTreeW(root, wide(&old_key(dir)).as_ptr()) {
-            0 | 2 => Ok(()),
-            c => Err(bad(c)),
-        }
-    }
-}
-/// the small update makes no entry, but one that is there says the version that is there now, and one that still says Open Desk becomes one that says Vabrik
-pub fn relist(root: HKEY, dir: &Path, version: &str) -> Result<(), String> {
-    let kb = |key: String| {
-        let (mut kb, mut len) = (0u32, 4u32);
-        (unsafe { reg::RegGetValueW(root, wide(&key).as_ptr(), wide("EstimatedSize").as_ptr(), reg::RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut kb as *mut u32 as *mut _, &mut len) } == 0).then_some(kb)
-    };
-    match kb(key(dir)).or_else(|| kb(old_key(dir))) {
-        Some(kb) => list_as(root, dir, kb as u64 * 1024, version),
-        None => Ok(()),
-    }
-}
-/// the folders in which Vabrik is, as that list says
-pub fn listed(root: HKEY) -> Vec<PathBuf> {
-    use std::ptr::null_mut as nul;
-    let mut v = vec![];
-    unsafe {
-        let mut k: HKEY = nul();
-        if reg::RegOpenKeyExW(root, wide(LIST).as_ptr(), 0, reg::KEY_READ, &mut k) != 0 {
-            return v;
-        }
-        for i in 0.. {
-            let (mut n, mut len) = ([0u16; 256], 256u32);
-            // (234: a name longer than 255 letters is none of ours)
-            match reg::RegEnumKeyExW(k, i, n.as_mut_ptr(), &mut len, nul(), nul(), nul(), nul()) {
-                0 => {}
-                234 => continue,
-                _ => break,
-            }
-            let name = String::from_utf16_lossy(&n[..len as usize]);
-            let (mut b, mut len) = ([0u16; 300], 600u32);
-            if ["Vabrik-", "OpenDesk-"].iter().any(|n| name.starts_with(n)) && reg::RegGetValueW(k, wide(&name).as_ptr(), wide("InstallLocation").as_ptr(), reg::RRF_RT_REG_SZ, nul(), b.as_mut_ptr() as *mut _, &mut len) == 0 {
-                v.push(PathBuf::from(String::from_utf16_lossy(&b[..(len as usize / 2).saturating_sub(1)])));
-            }
-        }
-        reg::RegCloseKey(k);
-    }
-    v
-}
-fn unlist(root: HKEY, dir: &Path) -> Result<(), String> {
-    for k in [key(dir), old_key(dir)] {
-        match unsafe { reg::RegDeleteTreeW(root, wide(&k).as_ptr()) } {
-            0 | 2 => {} // (2: it is not in there)
-            c => return Err(format!("Windows' list of apps still names it: {}", std::io::Error::from_raw_os_error(c as i32))),
-        }
-    }
-    Ok(())
-}
-pub const REAL: HKEY = reg::HKEY_CURRENT_USER;
-
-/// the entry in the Start menu, when it is this folder's
-fn no_menu(dir: &Path, place: &str) -> Result<(), String> {
-    let [exe, old] = [DESK_EXE, OLD_EXE].map(|e| dir.join(e).to_string_lossy().replace('/', "\\").replace('\'', "''"));
-    let ps = format!(
-        "$ErrorActionPreference='Stop'; foreach ($n in 'Vabrik.lnk','Open Desk.lnk') {{ $p=Join-Path ({}) $n; if (Test-Path -LiteralPath $p) {{ if ((New-Object -ComObject WScript.Shell).CreateShortcut($p).TargetPath -in '{}','{}') {{ Remove-Item -LiteralPath $p }} }} }}",
-        place, exe, old
-    );
-    let o = hidden(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps])).output().map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(()) } else { Err("The entry in the Start menu could not be deleted.".into()) }
-}
-
-// ---------------------------------------------------------------- the questions, in Windows' own boxes
-use windows_sys::Win32::UI::WindowsAndMessaging as wm;
-pub fn ask(text: &str, how: u32) -> i32 {
-    unsafe { wm::MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Remove Vabrik").as_ptr(), how | wm::MB_SETFOREGROUND) }
-}
+// ---------------------------------------------------------------- the questions
 /// None = the owner thought better of it
 fn questions(dir: &Path) -> Option<Also> {
-    if ask(&format!("Remove Vabrik from this PC?\n\n{}\n\nYour projects' own folders are not touched. You are asked about chats, models and sign-ins next.", dir.display()), wm::MB_OKCANCEL | wm::MB_ICONQUESTION | wm::MB_DEFBUTTON2) != wm::IDOK {
+    if ask(&format!("Remove Vabrik from this PC?\n\n{}\n\nYour projects' own folders are not touched. You are asked about chats, models and sign-ins next.", dir.display()), Asks::Go) != Some(true) {
         return None;
     }
     let one = |o: Of, text: &dyn Fn(u64) -> String| match size(dir, o) {
         0 => Some(false),
-        n => match ask(&format!("{}\n\nNo: they stay in the folder.", text(n)), wm::MB_YESNOCANCEL | wm::MB_ICONQUESTION | wm::MB_DEFBUTTON2) {
-            wm::IDYES => Some(true),
-            wm::IDNO => Some(false),
-            _ => None,
-        },
+        n => ask(&format!("{}\n\nNo: they stay in the folder.", text(n)), Asks::YesNo),
     };
     Some(Also {
         chats: one(Chats, &|_| "Delete your chats and settings too?\n\nThe records of your projects go with them, and work of helpers that was not taken over into a project yet.".into())?,
         models: one(Models, &|n| format!("Delete the models and voices too? They take {}.", gb(n)))?,
-        signins: one(SignIns, &|_| "Delete the sign-ins too?\n\nThat is Claude, Codex, the keys of search services and of the notices through Google, and the phones and PCs you paired.".into())?,
+        signins: one(SignIns, &|_| "Delete the sign-ins too?\n\nThat is Claude, Codex, the connected services, the keys of paid services, of search services and of the notices through Google, and the phones and PCs you paired.".into())?,
     })
 }
 
@@ -407,17 +248,22 @@ fn from_a_copy(dir: &Path, args: &[String]) -> Result<(), String> {
     let e = |x: std::io::Error| format!("Nothing was removed: {}", x);
     let to = std::env::temp_dir().join(format!("{}{}", COPY, rand_hex(8)));
     std::fs::create_dir(&to).map_err(e)?;
-    let exe = to.join("vabrik.exe");
-    std::fs::copy(std::env::current_exe().map_err(e)?, &exe).map_err(e)?;
+    let exe = to.join(format!("vabrik{}", crate::os::EXE));
+    std::fs::copy(crate::util::my_exe().map_err(e)?, &exe).map_err(e)?;
     let rest = args.iter().filter(|a| ["--quiet", "--chats", "--models", "--sign-ins", "--no-shortcut"].contains(&a.as_str()));
-    std::process::Command::new(exe).current_dir(&to).args(["--remove", "--dir"]).arg(dir).args(["--after", &std::process::id().to_string()]).args(rest).spawn().map_err(e)?;
+    let mut c = std::process::Command::new(exe);
+    c.current_dir(&to).args(["--remove", "--dir"]).arg(dir).args(rest);
+    if cfg!(unix) {
+        // (in the place of this one: it may ask in the terminal, and that belongs to the program in front)
+        return Err(e(crate::os::becomes(&mut c)));
+    }
+    c.args(["--after", &std::process::id().to_string()]).spawn().map_err(e)?;
     Ok(())
 }
 fn copy_goes() {
     let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) else { return };
     if d.parent().is_some_and(|p| crate::util::same_path(p, &std::env::temp_dir())) && d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY)) {
-        let ps = format!("Wait-Process -Id {} -Timeout 60 -ErrorAction SilentlyContinue; Start-Sleep 1; Remove-Item -LiteralPath '{}' -Recurse -Force", std::process::id(), d.to_string_lossy().replace('\'', "''"));
-        let _ = hidden(std::process::Command::new("powershell.exe").current_dir(std::env::temp_dir()).args(["-NoProfile", "-NonInteractive", "-Command", &ps])).spawn();
+        crate::os::goes_later(&d);
     }
 }
 
@@ -434,7 +280,7 @@ pub fn main(args: &[String]) -> i32 {
     let say = |ok: bool, t: &str| match (quiet, ok) {
         (true, true) => println!("{}", t),
         (true, false) => eprintln!("{}", t),
-        _ => drop(ask(t, if ok { wm::MB_ICONINFORMATION } else { wm::MB_ICONWARNING })),
+        _ => drop(ask(t, if ok { Asks::Note } else { Asks::Warn })),
     };
     if let Err(e) = ours(&dir) {
         say(false, &e);
@@ -448,13 +294,7 @@ pub fn main(args: &[String]) -> i32 {
     }
     // the one that started this copy has to be gone
     if let Some(id) = get("--after").and_then(|s| s.parse().ok()) {
-        unsafe {
-            let h = thr::OpenProcess(0x0010_0000, 0, id); // SYNCHRONIZE
-            if !h.is_null() {
-                thr::WaitForSingleObject(h, 20_000);
-                CloseHandle(h);
-            }
-        }
+        crate::os::wait_gone(id, 20_000);
     }
     // what max mode switched off goes back on first: afterwards nobody would know how it was (maxmode.rs)
     if let Err(e) = crate::maxmode::normal(&dir) {
@@ -466,14 +306,14 @@ pub fn main(args: &[String]) -> i32 {
         None => 2,
         Some(also) => {
             let mut r = remove(&dir, also);
-            while !quiet && r.as_ref().is_err_and(|e| ask(e, wm::MB_RETRYCANCEL | wm::MB_ICONWARNING) == wm::IDRETRY) {
+            while !quiet && r.as_ref().is_err_and(|e| ask(e, Asks::Again) == Some(true)) {
                 r = remove(&dir, also);
             }
             match r {
                 Ok(stays) => {
                     let mut t = told(&dir, &stays);
                     if !has("--no-shortcut") {
-                        for e in [unlist(REAL, &dir), crate::onpath::put(REAL, &dir, false), no_menu(&dir, "[Environment]::GetFolderPath('Programs')")].into_iter().filter_map(Result::err) {
+                        for e in crate::os::forget(&dir).into_iter().filter_map(Result::err) {
                             t = format!("{}\n\n{}", t, e);
                         }
                     }
@@ -493,7 +333,7 @@ pub fn main(args: &[String]) -> i32 {
     code
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
@@ -540,9 +380,9 @@ mod tests {
     }
     const PROGRAM: &[&str] = &["desk/vabrik.exe", "desk/extensions/a.mjs", "llmroot.py", "LICENCES.txt", "pi/node_modules/a.js", "pi/package.json", "runtime/git/cmd/git.exe", "rocm-10.0/bin/a.dll", "app/extensions/approve.ts",
         "app/logs/a.log", "lab/qlab.py", "chain/qchain.py", "phone/vabrik-phone.apk", "dl/a.zip", "claude-signin.cmd"];
-    const CHATS: &[&str] = &["app/sessions/a.jsonl", "app/state/projects/p1/p.json", "app/state/worktrees/p1/a/.git", "state/claude/projects/a/b.jsonl", "state/codex/config.toml", "pi/agent/settings.json"];
+    const CHATS: &[&str] = &["app/sessions/a.jsonl", "app/state/projects/p1/p.json", "app/state/connect/apps.json", "app/state/worktrees/p1/a/.git", "state/claude/projects/a/b.jsonl", "state/codex/config.toml", "pi/agent/settings.json"];
     const MODELS: &[&str] = &["models/A/a.gguf", "llama.cpp-vulkan-b200/llama-server.exe", "sd.cpp-vulkan-b1/sd-server.exe", "app/cards/a.json", "voice/models/model.onnx", "library/w.zim", "lab/configs.json"];
-    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/service/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
+    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/service/keys.dat", "app/state/connect/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
     fn used(to: &Path) {
         for v in [PROGRAM, CHATS, MODELS, SIGNINS] {
             put(to, v);
@@ -663,75 +503,5 @@ mod tests {
         assert!(e.contains("Part of Vabrik is still there") && ours(&to).is_ok(), "{}", e);
         drop(held);
         assert!(remove(&to, Also::default()).is_ok() && !to.join("runtime").exists() && to.join("models/A/a.gguf").is_file());
-    }
-
-    #[test]
-    fn windows_list_gets_one_entry_and_loses_only_that() {
-        // a registry file of the test's own, which no other program sees: never this account's real one
-        let d = Dir::new();
-        let mut root: HKEY = std::ptr::null_mut();
-        assert_eq!(unsafe { reg::RegLoadAppKeyW(wide(&d.0.join("own.dat").to_string_lossy()).as_ptr(), &mut root, reg::KEY_ALL_ACCESS, reg::REG_PROCESS_APPKEY, 0) }, 0);
-        let get = |to: &Path, n: &str| {
-            let (mut b, mut len) = ([0u16; 300], 600u32);
-            let c = unsafe { reg::RegGetValueW(root, wide(&key(to)).as_ptr(), wide(n).as_ptr(), reg::RRF_RT_REG_SZ | reg::RRF_RT_REG_DWORD, std::ptr::null_mut(), b.as_mut_ptr() as *mut _, &mut len) };
-            (c == 0).then(|| if len == 4 && n != "DisplayName" { (b[0] as u32 | (b[1] as u32) << 16).to_string() } else { String::from_utf16_lossy(&b[..len as usize / 2 - 1]) })
-        };
-        let (a, b) = (Path::new(r"D:\Vabrik"), Path::new(r"C:\Users\Jürgen\Vabrik"));
-        for x in [a, b, a] {
-            list(root, x, 3 << 30).unwrap();
-        }
-        assert_eq!(get(a, "DisplayName").as_deref(), Some("Vabrik"));
-        assert_eq!(get(a, "UninstallString").as_deref(), Some(r#""D:\Vabrik\desk\vabrik.exe" --remove"#));
-        assert_eq!(get(b, "InstallLocation").as_deref(), Some(r"C:\Users\Jürgen\Vabrik"));
-        assert_eq!((get(b, "EstimatedSize").as_deref(), get(b, "NoModify").as_deref()), (Some("3145728"), Some("1")));
-        let mut l = listed(root);
-        l.sort();
-        assert_eq!(l, [b, a]);
-        // (however the folder is written)
-        unlist(root, Path::new(r"d:\vabrik\")).unwrap();
-        assert!(get(a, "DisplayName").is_none() && get(b, "DisplayName").is_some() && listed(root) == [b]);
-        assert_eq!(unlist(root, a), Ok(()));
-        // an entry from the time when it was called Open Desk: known, and the small update turns it into one of today, with its size
-        let was = |d: &Path| unsafe {
-            let mut k: HKEY = std::ptr::null_mut();
-            assert_eq!(reg::RegCreateKeyExW(root, wide(&old_key(d)).as_ptr(), 0, std::ptr::null(), 0, reg::KEY_SET_VALUE, std::ptr::null(), &mut k, std::ptr::null_mut()), 0);
-            let (at, kb) = (wide(&d.to_string_lossy()), 4711u32);
-            assert_eq!(reg::RegSetValueExW(k, wide("InstallLocation").as_ptr(), 0, reg::REG_SZ, at.as_ptr() as *const u8, at.len() as u32 * 2), 0);
-            assert_eq!(reg::RegSetValueExW(k, wide("EstimatedSize").as_ptr(), 0, reg::REG_DWORD, &kb as *const u32 as *const u8, 4), 0);
-            reg::RegCloseKey(k);
-        };
-        let c = Path::new(r"D:\OpenDesk");
-        assert!(relist(root, c, "0.9.1").is_ok() && listed(root) == [b]);
-        was(c);
-        assert_eq!(listed(root).len(), 2);
-        relist(root, c, "0.9.1").unwrap();
-        // the next update: the same entry, with the version that is there then (or that came back)
-        for v in ["0.9.2", "0.9.1"] {
-            assert!(relist(root, c, v).is_ok() && get(c, "DisplayVersion").as_deref() == Some(v) && listed(root).len() == 2);
-        }
-        assert_eq!((get(c, "DisplayName").as_deref(), get(c, "EstimatedSize").as_deref(), listed(root).len()), (Some("Vabrik"), Some("4711"), 2));
-        was(c);
-        list(root, c, 1 << 30).unwrap();
-        assert_eq!(listed(root).len(), 2);
-        was(c);
-        unlist(root, c).unwrap();
-        assert_eq!(listed(root), [b]);
-        unsafe { reg::RegCloseKey(root) };
-    }
-
-    #[test]
-    fn the_start_menu_loses_only_this_ones_entry() {
-        // (a folder of the test's own in the place of the real Start menu)
-        let d = Dir::new();
-        let (to, lnk) = (d.0.join("it's here"), d.0.join("Vabrik.lnk"));
-        put(&to, &["desk/vabrik.exe"]);
-        let place = format!("'{}'", d.0.display());
-        let make = format!("$l=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $l.TargetPath='{}'; $l.Save()", lnk.display(), to.join(r"desk\vabrik.exe").to_string_lossy().replace('\'', "''"));
-        assert!(crate::util::hidden(&mut std::process::Command::new("powershell.exe")).args(["-NoProfile", "-Command", &make]).status().unwrap().success() && lnk.is_file());
-        no_menu(&d.0.join("another"), &place).unwrap();
-        assert!(lnk.is_file());
-        no_menu(&to, &place).unwrap();
-        assert!(!lnk.exists());
-        assert_eq!(no_menu(&to, &place), Ok(()));
     }
 }

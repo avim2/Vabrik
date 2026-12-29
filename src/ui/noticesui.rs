@@ -112,15 +112,15 @@ impl App {
         }
         p.done = done;
         ui.add_space(GAP);
-        section(ui, "Notices on your phone", "Android puts an app to sleep soon after you leave it, and then nothing reaches it any more. Google's push service, called Firebase, can wake it up. It costs nothing. You make a small project of your own at Google for it; Vabrik has none, so nobody else is in between.");
+        section(ui, "Notifications on your phone", "Android puts an app to sleep soon after you leave it, and then nothing reaches it any more. Google's push service, called Firebase, can wake it up. It costs nothing. You make a small project of your own at Google for it; Vabrik has none, so nobody else is in between.");
         let r = card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = TIGHT;
             if both {
                 ui.horizontal(|ui| {
-                    let s = switch(ui, !p.busy, on, "Notices through Google");
+                    let s = switch(ui, !p.busy, on, "Notifications through Google");
                     probe("notices:on", &s);
-                    ui.label(RichText::new("Notices through Google").font(bold(13.5)).color(TEXT()));
+                    ui.label(RichText::new("Notifications through Google").font(bold(13.5)).color(TEXT()));
                     if s.clicked() {
                         p.said = self.be.notices_on(!on).err().map(|e| (e, true));
                         p.seen = false;
@@ -135,7 +135,7 @@ impl App {
                     let r = ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(str_of(x, "name")).font(sans(13.0)).color(TEXT()));
                         if x["ok"] == json!(true) {
-                            muted(ui, "gets notices", 12.5);
+                            muted(ui, "gets notifications", 12.5);
                         } else {
                             chip(ui, "not yet", Some(WARN()));
                             let why = Some(str_of(x, "why")).filter(|w| !w.is_empty()).unwrap_or("Open Vabrik on it once.");
@@ -147,7 +147,7 @@ impl App {
             } else {
                 say(ui, "Get an answer, or a question that waits for you, on your phone even when Vabrik is closed there.");
             }
-            muted(ui, "Google sees that a notice was sent, when, to which phone, the internet addresses of your PC and your phone, and that it is for Vabrik and your Google account. It cannot read what the notice says.", 12.5);
+            muted(ui, "Google sees that a notification was sent, when, to which phone, the internet addresses of your PC and your phone, and that it is for Vabrik and your Google account. It cannot read what the notification says.", 12.5);
             if !wrong.is_empty() {
                 ui.add_space(TIGHT);
                 notice(ui, "warn", None, &wrong, &[]);
@@ -177,7 +177,7 @@ impl App {
             ui.add_space(GAP);
             ui.horizontal(|ui| {
                 if both && on {
-                    let b = primary(ui, done && !p.busy, "Send a test notice");
+                    let b = primary(ui, done && !p.busy, "Send a test notification");
                     probe("notices:test", &b);
                     if b.clicked() {
                         run(ui, &self.be, &m, &mut p, |be| {
@@ -232,7 +232,10 @@ impl App {
             let b = button(ui, !p.busy, if done { "Choose another file" } else { "Choose file" });
             probe(key, &b);
             if b.clicked() {
-                run(ui, &be, m, p, move |be| crate::media::pick_one(super::outside::open_window() as isize, title).and_then(|f| take(be, &f)));
+                run(ui, &be, m, p, move |be| match crate::media::can_pick() {
+                    Ok(()) => crate::media::pick_one(super::outside::open_window() as isize, title).and_then(|f| take(be, &f)),
+                    Err(e) => Some((e, true)),
+                });
             }
         };
         step(ui, 1, has_app || has_key, "Make a project at Google", |ui| {
@@ -264,7 +267,7 @@ impl App {
             });
         });
         step(ui, 4, all, "Open Vabrik on your phone once", |ui| {
-            say(ui, "It gets its address from Google by itself. Then send a test notice from here.");
+            say(ui, "It gets its address from Google by itself. Then send a test notification from here.");
         });
     }
 }

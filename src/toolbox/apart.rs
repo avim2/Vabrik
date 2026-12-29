@@ -15,7 +15,6 @@ use crate::util::*;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -103,7 +102,7 @@ struct Reader {
 static WAITING: Mutex<(Vec<Reader>, bool)> = Mutex::new((vec![], false));
 
 fn new() -> Result<Reader, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::util::my_exe().map_err(|e| e.to_string())?;
     #[cfg(not(test))]
     let args = [READ];
     // (the tests are a program of their own, and this is the way to one of its functions)
@@ -207,7 +206,7 @@ pub fn serve() -> i32 {
         let Ok(l) = l else { break };
         let Ok(q) = serde_json::from_str::<Value>(&l) else { continue };
         let t0 = Instant::now();
-        let f = q["handle"].as_u64().and_then(|h| Opened::new(unsafe { File::from_raw_handle(h as usize as *mut _) }).ok());
+        let f = q["handle"].as_u64().and_then(|h| Opened::new(crate::os::given(h as usize)?).ok());
         #[cfg(test)]
         let f = f.map(|f| tests::odd(f, &q));
         opened::hold(f);
@@ -264,7 +263,7 @@ fn work(q: &Value) -> Result<(Value, Vec<u8>), String> {
             Ok((json!({"w": w, "h": h, "n": media::how_many(&p)}), media::words(&x)?.into_bytes()))
         }
         ("picture", _) => media::part(&p, area, edge).and_then(|(x, w, h)| points(x, json!({"w": w, "h": h, "n": media::how_many(&p)}))),
-        ("plays", _) => media::plays(&p).map(|(film, sound, secs)| (json!({"film": film, "sound": sound, "secs": secs}), vec![])).ok_or("Windows cannot play it".into()),
+        ("plays", _) => media::plays(&p).map(|(film, sound, secs)| (json!({"film": film, "sound": sound, "secs": secs}), vec![])).ok_or("This PC cannot play it".into()),
         ("moment", _) => media::moment(&p, q["at"].as_f64().unwrap_or(0.0), edge).and_then(|(at, x, _)| points(x, json!({"at": at}))),
         // (what a file could make happen here, for the tests)
         #[cfg(test)]
@@ -296,7 +295,7 @@ fn work(q: &Value) -> Result<(Value, Vec<u8>), String> {
         ("read", _) => std::fs::read(&p).map(|b| (json!(b.len()), b)).map_err(|e| e.to_string()),
         #[cfg(test)]
         ("connect", _) => std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], n as u16).into(), Duration::from_secs(3)).map(|_| (json!(true), vec![])).map_err(|e| e.to_string()),
-        #[cfg(test)]
+        #[cfg(all(test, windows))]
         ("runtime", _) => unsafe {
             use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
             let (name, mut b) = ("vcruntime140.dll\0".encode_utf16().collect::<Vec<u16>>(), vec![0u16; 1000]);
@@ -304,7 +303,7 @@ fn work(q: &Value) -> Result<(Value, Vec<u8>), String> {
             Ok((json!(String::from_utf16_lossy(&b[..n as usize])), vec![]))
         },
         #[cfg(test)]
-        ("start", _) => crate::util::hidden(&mut std::process::Command::new("cmd.exe")).args(["/c", "exit"]).status().map(|_| (json!(true), vec![])).map_err(|e| e.to_string()),
+        ("start", _) => crate::util::hidden(&mut std::process::Command::new(crate::os::says("cmd.exe", "/bin/sh"))).args([crate::os::says("/c", "-c"), "exit"]).status().map(|_| (json!(true), vec![])).map_err(|e| e.to_string()),
         #[cfg(test)]
         ("env", _) => Ok((json!(std::env::vars().map(|v| v.0).collect::<Vec<_>>()), vec![])),
         #[cfg(test)]
@@ -362,6 +361,9 @@ mod tests {
     /// what a reader may not write to it reads all the same, wherever it lies (the folder of the tests is one everybody may use)
     #[test]
     fn a_reader_reads_in_any_folder() {
+        if !crate::os::reads_all() {
+            return;
+        }
         use crate::toolbox::docs::sample::{Page, pdf, words_in};
         let d = crate::toolbox::test_dir("apart_any");
         let own = std::env::current_exe().unwrap().parent().unwrap().join(format!("od-apart-{}", std::process::id()));
@@ -380,6 +382,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
     /// an install for one account alone, with Microsoft's runtime files beside the program: a PC without its own has no others to fall back on
+    #[cfg(windows)]
     #[test]
     fn a_reader_starts_from_a_private_folder() {
         let d = std::env::temp_dir().join(format!("od-private-{}", std::process::id()));
@@ -477,6 +480,9 @@ mod tests {
     /// a file that never ends and one that breaks off anywhere: each ends within its time, and the next one is read
     #[test]
     fn a_file_without_an_end_or_with_a_hole() {
+        if !crate::os::reads_all() {
+            return;
+        }
         let d = crate::toolbox::test_dir("apart_odd");
         for (f, what) in kinds(&d) {
             let long = std::fs::metadata(&f).unwrap().len();
@@ -500,6 +506,9 @@ mod tests {
     /// or written over ends the reading, no more
     #[test]
     fn a_file_that_is_swapped_or_grows() {
+        if !crate::os::reads_all() {
+            return;
+        }
         let d = crate::toolbox::test_dir("apart_swap");
         let all = kinds(&d);
         for (f, what) in &all {

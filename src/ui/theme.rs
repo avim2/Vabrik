@@ -107,12 +107,14 @@ pub mod ic {
     pub const PICTURE: char = '\u{E8B9}';
     pub const MENU: char = '\u{E700}';
     pub const FILTER: char = '\u{E71C}';
+    pub const BACK: char = '\u{E7A7}';
 }
 
-/// Hanken Grotesk for all text, and the rest from C:\Windows\Fonts when present, egui defaults otherwise
+const OWN_ICONS: &[u8] = include_bytes!("../../assets/icons/vabrik-icons.ttf");
+/// Hanken Grotesk for all text, and the rest from the system's own folder of fonts when present, egui defaults otherwise
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let dir = std::path::Path::new(r"C:\Windows\Fonts");
+    let dir = std::path::Path::new(crate::os::FONTS);
     let load = |n: &str| std::fs::read(dir.join(n)).ok();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: Vec<u8>, axes: &[(&[u8; 4], f32)]| {
         // Segoe UI's capitals sit low in its line box and Consolas' high: they are moved to the middle (where Hanken Grotesk has its
@@ -127,7 +129,7 @@ fn fonts() -> FontDefinitions {
     };
     let base = fonts.families[&FontFamily::Proportional].clone();
     let mono_base = fonts.families[&FontFamily::Monospace].clone();
-    let symbols: Vec<String> = load("seguisym.ttf").map(|b| add(&mut fonts, "symbols", b, &[])).into_iter().collect();
+    let symbols: Vec<String> = ["seguisym.ttf", "dejavu/DejaVuSans.ttf"].iter().find_map(|n| load(n)).map(|b| add(&mut fonts, "symbols", b, &[])).into_iter().collect();
     let family = |first: Vec<String>, base: &[String]| first.into_iter().chain(base.iter().cloned()).chain(symbols.iter().cloned()).collect::<Vec<_>>();
 
     let var = load("SegUIVar.ttf");
@@ -162,7 +164,9 @@ fn fonts() -> FontDefinitions {
     }
     disp.extend(strong.clone());
     label.extend(body.clone());
-    let mut icon: Vec<String> = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf")).map(|b| add(&mut fonts, "fluent", b, &[])).into_iter().collect();
+    // (Windows' own signs; elsewhere the same ones as Vabrik draws them, assets/icons/make.py)
+    let signs = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf")).unwrap_or_else(|| OWN_ICONS.to_vec());
+    let mut icon = vec![add(&mut fonts, "fluent", signs, &[])];
     icon.extend(body.clone());
     let mut code = vec![add(&mut fonts, "code", vabrik_phone::CODE.to_vec(), &[(b"wght", 420.0)])];
     code.extend(["consola.ttf", "CascadiaMono.ttf"].iter().find_map(|n| load(n)).map(|b| add(&mut fonts, "consolas", b, &[])));
@@ -201,10 +205,7 @@ pub fn pace() -> f32 {
 }
 /// what Windows says about animations: read at the start and whenever the window comes to the front
 pub fn look_for_motion() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
-    let mut on: i32 = 1;
-    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
-    STILL.store(ok != 0 && on == 0, Relaxed);
+    STILL.store(!crate::os::moves(), Relaxed);
 }
 /// something that goes on breathes: 0 to 1 and back every `period` seconds (it stands still at 0.6 without animations)
 pub fn breath(ctx: &egui::Context, period: f64) -> f32 {
@@ -354,6 +355,15 @@ pub fn button(ui: &mut Ui, enabled: bool, t: &str) -> Response {
 }
 /// a box to tick (square enough not to look like a choice of one)
 pub fn tick(ui: &mut Ui, enabled: bool, on: &mut bool, t: impl Into<egui::WidgetText>) -> Response {
+    let t = t.into();
+    // (in a row that goes on below, a box that has no room left goes there whole, instead of breaking its name into letters)
+    if ui.layout().is_horizontal() && ui.layout().main_wrap() {
+        let s = ui.spacing();
+        let w = s.icon_width + s.icon_spacing + t.clone().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+        if w > ui.available_size_before_wrap().x && ui.cursor().left() > ui.max_rect().left() + 1.0 {
+            ui.end_row();
+        }
+    }
     ui.scope(|ui| {
         let w = &mut ui.visuals_mut().widgets;
         for w in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -744,7 +754,7 @@ pub fn sign_tip(word: &str) -> &'static str {
     } else if word.contains("Cognition") {
         "Opens Cognition's page about its program. Any terms are yours to answer there"
     } else if word.contains("Google") {
-        "Opens Windows' installer with Google's program, or Google's page. Any terms are yours to answer there"
+        crate::os::says("Opens Windows' installer with Google's program, or Google's page. Any terms are yours to answer there", "Opens Google's page about its program. Any terms are yours to answer there")
     } else {
         "Puts the maker's own program on this PC, then opens its sign-in"
     }
@@ -1023,4 +1033,18 @@ mod diff_tests {
 
 pub fn plural(n: usize, w: &str) -> String {
     format!("{} {}{}", n, w, if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod own_icons {
+    /// whoever adds a sign to `ic` draws it in assets/icons/make.py too and runs that: without it Linux shows an empty box there
+    #[test]
+    fn every_sign_is_drawn() {
+        let mut l: Vec<u16> = include_str!("theme.rs").lines().filter_map(|x| x.trim().strip_prefix("pub const ")?.split_once(": char = '\\u{")).filter_map(|x| u16::from_str_radix(x.1.trim_end_matches("}';"), 16).ok()).collect();
+        l.sort_unstable();
+        assert!(l.len() >= 50, "{}", l.len());
+        // (the font's table of characters: the last one of each run, in order, and an end mark; every sign is a run of its own)
+        let ends: Vec<u8> = l.iter().chain([&0xFFFF]).flat_map(|c| c.to_be_bytes()).collect();
+        assert!(super::OWN_ICONS.windows(ends.len()).any(|w| w == ends), "assets/icons/make.py has not drawn all of {:X?}", l);
+    }
 }

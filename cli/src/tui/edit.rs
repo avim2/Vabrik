@@ -233,6 +233,10 @@ impl Edit {
         let a = t.rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + t[i..].chars().next().unwrap().len_utf8());
         (t[a..].starts_with(sign) && (sign != '/' || a == 0)).then(|| (a, &t[a + sign.len_utf8()..]))
     }
+    /// ... also one in quotation marks, whose words may have spaces between them
+    pub fn named(&self, sign: char) -> Option<(usize, String)> {
+        crate::atnames::word_at(&self.text, self.at, sign).map(|(a, w)| (a, w.to_string()))
+    }
     pub fn first_line(&self, max: usize) -> String {
         cut(self.text.trim().lines().next().unwrap_or(""), max)
     }

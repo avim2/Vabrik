@@ -3,13 +3,10 @@ use serde_json::{Map, Value};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -75,16 +72,20 @@ pub struct Config {
 
 /// the Codex CLI's own executable (npm's launcher only runs it)
 pub fn codex_exe(llm: &Path) -> PathBuf {
-    llm.join(r"runtime\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe")
+    let (kind, made) = if cfg!(unix) { ("codex-linux-x64", "x86_64-unknown-linux-musl") } else { ("codex-win32-x64", "x86_64-pc-windows-msvc") };
+    llm.join("runtime/codex/node_modules/@openai").join(kind).join("vendor").join(made).join("bin").join(format!("codex{}", crate::os::EXE))
 }
 
+/// Claude Code's program in the package npm brings for this system
+pub const CLAUDE_FILE: &str = crate::os::says("claude-code-win32-x64/claude.exe", "claude-code-linux-x64/claude");
 /// the Claude Code CLI's own executable (the .cmd wrapper only runs it)
 pub fn claude_exe(llm: &Path) -> PathBuf {
-    let home = llm.join(r"runtime\claude\node_modules\@anthropic-ai");
-    let bin = home.join(r"claude-code\bin\claude.exe");
+    let home = llm.join(crate::os::rel(r"runtime\claude\node_modules\@anthropic-ai"));
+    let bin = home.join(crate::os::rel(r"claude-code\bin\claude.exe"));
     // (a Claude window the owner left open updates itself, and that moved bin\claude.exe away twice without a new one in its
     // place. The same program also lies in the package for Windows, which that update leaves alone)
-    let whole = [home.join(r"claude-code\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe"), home.join(r"claude-code-win32-x64\claude.exe")];
+    let part = CLAUDE_FILE;
+    let whole = [home.join("claude-code/node_modules/@anthropic-ai").join(part), home.join(part)];
     whole.into_iter().find(|p| p.is_file()).unwrap_or(bin)
 }
 
@@ -95,12 +96,16 @@ pub fn on_path(exe: &str) -> Option<PathBuf> {
 
 /// the Antigravity CLI: on PATH, else where Google's own script or winget puts it (its Links folder, or the package folder itself)
 fn find_gh() -> Vec<String> {
-    let std = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("GitHub CLI").join("gh.exe")).filter(|p| p.is_file());
-    on_path("gh.exe").or(std).map(|p| vec![p.to_string_lossy().into_owned()]).unwrap_or_default()
+    let exe = format!("gh{}", crate::os::EXE);
+    let std = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("GitHub CLI").join(&exe)).filter(|p| p.is_file());
+    on_path(&exe).or(std).map(|p| vec![p.to_string_lossy().into_owned()]).unwrap_or_default()
 }
 pub fn find_agy() -> PathBuf {
-    if let Some(p) = on_path("agy.exe") {
+    if let Some(p) = on_path(&format!("agy{}", crate::os::EXE)) {
         return p;
+    }
+    if cfg!(unix) {
+        return crate::os::home().map(|h| h.join(".local/bin/agy")).filter(|p| p.is_file()).unwrap_or("agy".into());
     }
     if let Some(la) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         // (Google's own script puts it here)
@@ -156,6 +161,13 @@ pub fn find_llmroot_from(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// this program, to be started again beside itself. (Linux says "<file> (deleted)" when a new one was put in its place meanwhile)
+pub fn my_exe() -> std::io::Result<PathBuf> {
+    let e = std::env::current_exe()?;
+    let now = e.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from).filter(|p| p.is_file());
+    Ok(now.unwrap_or(e))
+}
+
 pub fn find_llmroot() -> PathBuf {
     let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf()));
     if let Some(r) = exe.as_deref().and_then(find_llmroot_from) {
@@ -186,8 +198,8 @@ impl Config {
         let pick = |k: &str, d: PathBuf| get(k).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or(d);
         let state_dir = pick("QD_STATE", root.join("state"));
         let test_mode = get("QD_TEST").as_deref() == Some("1");
-        let node_own = llm.join("runtime").join("node").join("node.exe");
-        let git_own = llm.join("runtime").join("git").join("cmd").join("git.exe");
+        let node_own = crate::os::node_in(&llm);
+        let git_own = crate::os::git_in(&llm);
         let ms = |k: &str, d: u64| get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
         Config {
             git: if git_own.is_file() { git_own } else { PathBuf::from("git") },
@@ -195,12 +207,12 @@ impl Config {
             sched_timeout_ms: ms("QD_SCHED_TIMEOUT_MS", 20 * 60 * 1000),
             sub_timeout_ms: ms("QD_SUB_TIMEOUT_MS", 60 * 60 * 1000),
             // tests never run the real CLI: the fake (desk\test\fake-claude.mjs) unless QD_CLAUDE_BIN names another
-            claude_bin: if test_mode { get("QD_CLAUDE_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-claude.mjs")) } else { claude_exe(&llm) },
+            claude_bin: if test_mode { get("QD_CLAUDE_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(crate::os::rel(r"test\fake-claude.mjs"))) } else { claude_exe(&llm) },
             claude_config: if test_mode { pick("QD_CLAUDE_CONFIG", state_dir.join("claude")) } else { llm.join("state").join("claude") },
             claude_autocheck: get("QD_CLAUDE_AUTOCHECK").as_deref() != Some("0"),
-            gemini_bin: if test_mode { get("QD_AGY_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-agy.mjs")) } else { find_agy() },
-            codex_bin: if test_mode { get("QD_CODEX_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-codex.mjs")) } else { codex_exe(&llm) },
-            devin_bin: if test_mode { get("QD_DEVIN_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(r"test\fake-devin.mjs")) } else { crate::devin::find(&llm) },
+            gemini_bin: if test_mode { get("QD_AGY_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(crate::os::rel(r"test\fake-agy.mjs"))) } else { find_agy() },
+            codex_bin: if test_mode { get("QD_CODEX_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(crate::os::rel(r"test\fake-codex.mjs"))) } else { codex_exe(&llm) },
+            devin_bin: if test_mode { get("QD_DEVIN_BIN").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| desk_dir(&llm).join(crate::os::rel(r"test\fake-devin.mjs"))) } else { crate::devin::find(&llm) },
             devin_home: if test_mode { pick("QD_DEVIN_HOME", state_dir.join("devin")) } else { llm.join("state").join("devin") },
             gh: if test_mode { get("QD_GH").map(|s| s.split('|').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default() } else { find_gh() },
             codex_home: if test_mode { pick("QD_CODEX_HOME", state_dir.join("codex")) } else { llm.join("state").join("codex") },
@@ -212,13 +224,13 @@ impl Config {
             mode_switch: get("QD_QWEN_FLAG").is_some_and(|s| !s.is_empty()),
             mode_script: get("QD_MODE_SCRIPT").filter(|s| !s.is_empty()).map(PathBuf::from),
             qwen_flag: pick("QD_QWEN_FLAG", llm.join("state").join("qwen-mode.on")),
-            guard_image: get("QD_GUARD_IMAGE").filter(|s| !s.is_empty()).unwrap_or_else(|| "llama-server.exe".into()),
+            guard_image: get("QD_GUARD_IMAGE").filter(|s| !s.is_empty()).unwrap_or_else(|| format!("llama-server{}", crate::os::EXE)),
             idle_ms: get("QD_IDLE_MS").and_then(|s| s.parse().ok()).unwrap_or(15 * 60 * 1000),
             workspace: pick("QD_WORKSPACE", root.join("workspace")),
             model: get("QD_MODEL").filter(|s| !s.is_empty()).unwrap_or_else(|| "local/qwen4".into()),
             chain_cmd: if test_mode { get("QD_CHAIN_CMD").filter(|s| !s.is_empty()).map(PathBuf::from) } else { None },
             test_mode,
-            pi_cli: llm.join(r"pi\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js"),
+            pi_cli: llm.join(crate::os::rel(r"pi\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js")),
             node: if node_own.is_file() { node_own } else { PathBuf::from("node") },
             logs_dir: root.join("logs"),
             max_live: 3,
@@ -358,11 +370,11 @@ pub fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 
 // ---------------------------------------------------------------- processes
 pub fn hidden(cmd: &mut Command) -> &mut Command {
-    cmd.creation_flags(CREATE_NO_WINDOW)
+    crate::os::quiet(cmd, false)
 }
 /// ... for work that nobody waits for: whatever else runs on this PC goes first
 pub fn hidden_low(cmd: &mut Command) -> &mut Command {
-    cmd.creation_flags(CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS)
+    crate::os::quiet(cmd, true)
 }
 
 /// this program's environment (a test on its own thread puts another PC's in its place)
@@ -372,8 +384,7 @@ pub fn vars() -> Vec<(String, String)> {
         return v;
     }
     let mut e: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
-    let now = [(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (HKEY_CURRENT_USER, "Environment")];
-    longer_path(&mut e, &now.map(|(root, key)| reg_text(root, key, "Path").unwrap_or_default()));
+    longer_path(&mut e, &crate::os::path_lists());
     e
 }
 /// What was installed since Vabrik started stands in Windows' own list of places, not in the one this program was started with:
@@ -383,11 +394,11 @@ fn longer_path(e: &mut Vec<(String, String)>, lists: &[String]) {
     let have = e.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|x| x.1.clone()).unwrap_or_default();
     let key = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     let mut seen: Vec<String> = std::env::split_paths(&have).map(|p| key(&p)).collect();
-    let mut all = have.trim_end_matches(';').to_string();
+    let mut all = have.trim_end_matches(crate::os::PATH_SEP).to_string();
     for d in lists.iter().flat_map(|l| std::env::split_paths(l).collect::<Vec<_>>()) {
         if d.is_absolute() && !off_pc(&d) && !seen.contains(&key(&d)) && d.is_dir() {
             seen.push(key(&d));
-            all = format!("{}{}{}", all, if all.is_empty() { "" } else { ";" }, d.display());
+            all = format!("{}{}{}", all, if all.is_empty() { String::new() } else { crate::os::PATH_SEP.to_string() }, d.display());
         }
     }
     match e.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
@@ -396,16 +407,6 @@ fn longer_path(e: &mut Vec<(String, String)>, lists: &[String]) {
         None => {}
     }
 }
-/// a text of the registry, with the variables in it filled in (read only)
-pub(crate) fn reg_text(root: HKEY, key: &str, name: &str) -> Option<String> {
-    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (key, name) = (w(key), w(name));
-    let mut buf = vec![0u16; 32768];
-    let mut n = (buf.len() * 2) as u32;
-    let r = unsafe { RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut n) };
-    (r == 0).then(|| String::from_utf16_lossy(&buf[..(n as usize / 2).min(buf.len())]).trim_end_matches('\0').to_string())
-}
-
 pub fn env_dropped(name: &str) -> bool {
     let u = name.to_ascii_uppercase();
     const ANY: [&str; 6] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"];
@@ -431,79 +432,7 @@ pub fn apply_clean_env(cmd: &mut Command, cfg: &Config) {
     cmd.envs(clean_env(cfg));
 }
 
-/// the memory in use on the graphics card by all programs together, in bytes (the card that uses most). None: Windows does not say.
-/// (Vulkan's own number does not count what other programs hold)
-pub fn card_memory_used() -> Option<u64> {
-    on_card("Adapter", |_| true)?.into_iter().max()
-}
-/// what this program itself holds there
-pub fn card_memory_own() -> Option<u64> {
-    let me = format!("pid_{}_", std::process::id());
-    on_card("Process", |n| n.starts_with(&me)).map(|l| l.into_iter().sum())
-}
-/// Windows' counters of the cards' own memory, of each `what` ("Adapter", "Process") whose name is wanted
-fn on_card(what: &str, wanted: impl Fn(&str) -> bool) -> Option<Vec<u64>> {
-    use windows_sys::Win32::System::Performance::{
-        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_MORE_DATA,
-    };
-    let path: Vec<u16> = format!("\\GPU {} Memory(*)\\Dedicated Usage\0", what).encode_utf16().collect();
-    let mut all = None;
-    unsafe {
-        let mut q = std::mem::zeroed();
-        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
-            return None;
-        }
-        let mut c = std::mem::zeroed();
-        let (mut size, mut n) = (0u32, 0u32);
-        if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) == 0 && PdhCollectQueryData(q) == 0 && PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &mut size, &mut n, std::ptr::null_mut()) == PDH_MORE_DATA {
-            let mut buf = vec![0u64; size as usize / 8 + 1];
-            let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-            if PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &mut size, &mut n, items) == 0 {
-                let name = |i: &PDH_FMT_COUNTERVALUE_ITEM_W| String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, (0..).take_while(|n| *i.szName.add(*n) != 0).count()));
-                all = Some(std::slice::from_raw_parts(items, n as usize).iter().filter(|i| wanted(&name(i))).map(|i| i.FmtValue.Anonymous.largeValue.max(0) as u64).collect());
-            }
-        }
-        PdhCloseQuery(q);
-    }
-    all
-}
-
-/// taskkill /PID <pid> /T /F (only ever called for processes this app started)
-pub fn kill_tree(pid: u32) {
-    // 0 = no local process (a role on another PC, nodes.rs)
-    if pid == 0 {
-        return;
-    }
-    let _ = hidden(Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// every program that runs now: its number and the name of its file (no window, no other program is started for it)
-pub fn programs() -> Vec<(u32, String)> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    let mut v = vec![];
-    // SAFETY: the record is plain numbers with its size filled in, and the handle is closed once
-    unsafe {
-        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if all == INVALID_HANDLE_VALUE {
-            return v;
-        }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(all, &mut e) != 0;
-        while more {
-            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            v.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
-            more = Process32NextW(all, &mut e) != 0;
-        }
-        CloseHandle(all);
-    }
-    v
-}
+pub use crate::os::{card_memory_own, card_memory_used, kill_tree, programs};
 /// run a command, return stdout as text ("" on error or timeout)
 pub fn exec_out(cmd: &str, args: &[&str], timeout_ms: u64) -> String {
     let child = hidden(Command::new(cmd).args(args)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
@@ -648,23 +577,34 @@ pub fn link_off_pc(p: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn comps_lower(p: &Path) -> Vec<String> {
-    normalize(p)
-        .components()
-        .filter(|c| !matches!(c, Component::RootDir))
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase().trim_end_matches(['\\', '/']).to_string())
-        .collect()
+/// the pieces of a path. (On Windows the drive says that it is a full one; elsewhere the first / does)
+fn comps(p: &Path) -> Vec<String> {
+    normalize(p).components().filter(|c| cfg!(unix) || !matches!(c, Component::RootDir)).map(|c| c.as_os_str().to_string_lossy().trim_end_matches(if cfg!(unix) { &['/'][..] } else { &['\\', '/'][..] }).to_string()).collect()
 }
-
-/// child strictly inside parent (case-insensitive, as on Windows)
-pub fn inside(child: &Path, parent: &Path) -> bool {
-    let c = comps_lower(child);
-    let p = comps_lower(parent);
+pub fn comps_lower(p: &Path) -> Vec<String> {
+    comps(p).into_iter().map(|c| c.to_lowercase()).collect()
+}
+/// ... as this system tells one name from another: on Linux `Notes` and `notes` are two
+fn comps_here(p: &Path) -> Vec<String> {
+    if cfg!(unix) { comps(p) } else { comps_lower(p) }
+}
+fn below(c: &[String], p: &[String]) -> bool {
     c.len() > p.len() && c[..p.len()] == p[..]
 }
 
+/// child strictly inside parent. For what somebody MAY because it is in there; what is kept from somebody asks `under`
+pub fn inside(child: &Path, parent: &Path) -> bool {
+    below(&comps_here(child), &comps_here(parent))
+}
+
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    comps_lower(a) == comps_lower(b)
+    comps_here(a) == comps_here(b)
+}
+/// this folder or something in it, capitals or not: for folders that are kept from somebody. Also on Linux, where a drive of Windows or a USB
+/// stick takes `Secret` and `secret` for one, a folder that is written another way is not another folder here
+pub fn under(p: &Path, root: &Path) -> bool {
+    let (p, r) = (comps_lower(p), comps_lower(root));
+    p == r || below(&p, &r)
 }
 
 /// realpath without the \\?\ prefix
@@ -724,25 +664,7 @@ pub struct LocalTime {
     pub second: u16,
 }
 
-fn ms_to_systemtime(ms: u64) -> windows_sys::Win32::Foundation::SYSTEMTIME {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
-    let ticks = (ms + 11_644_473_600_000) * 10_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { FileTimeToSystemTime(&ft, &mut st) };
-    st
-}
-
-pub fn local_time(ms: u64) -> LocalTime {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
-    let utc = ms_to_systemtime(ms);
-    let mut lt: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut lt) };
-    let s = if ok != 0 { lt } else { utc };
-    LocalTime { year: s.wYear, month: s.wMonth, day: s.wDay, hour: s.wHour, minute: s.wMinute, second: s.wSecond }
-}
+pub use crate::os::local_time;
 
 pub fn local_day(ms: u64) -> (u16, u16, u16) {
     let t = local_time(ms);
@@ -751,11 +673,8 @@ pub fn local_day(ms: u64) -> (u16, u16, u16) {
 
 /// new Date().toISOString() with ':' and '.' replaced by '-'
 pub fn iso_for_file(ms: u64) -> String {
-    let s = ms_to_systemtime(ms);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}-{:03}Z",
-        s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond, s.wMilliseconds
-    )
+    let (y, m, d, h, mi, s, k) = crate::os::utc(ms);
+    format!("{:04}-{:02}-{:02}T{:02}-{:02}-{:02}-{:03}Z", y, m, d, h, mi, s, k)
 }
 
 pub fn local_datetime_string(ms: u64) -> String {
@@ -838,6 +757,7 @@ pub(crate) mod tests {
 
     thread_local!(pub static VARS: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) });
     /// what was installed after this program started is found too, behind everything that was there before
+    #[cfg(windows)]
     #[test]
     fn the_path_of_today() {
         let d = std::env::temp_dir().join(format!("od-path-{}", rand_hex(5)));
@@ -852,7 +772,7 @@ pub(crate) mod tests {
         longer_path(&mut none, &[at("b")]);
         assert_eq!(none, [("PATH".to_string(), at("b"))]);
         // (every Windows has this one, with its variables filled in)
-        let all = reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path").unwrap_or_default();
+        let all = crate::os::reg_text(windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path").unwrap_or_default();
         assert!(all.to_lowercase().contains(r"\system32") && !all.to_lowercase().contains("%systemroot%"), "{}", all);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -864,6 +784,11 @@ pub(crate) mod tests {
         r
     }
 
+    #[cfg(windows)]
+    pub(crate) use witness::Witness;
+    #[cfg(windows)]
+    mod witness {
+    use crate::util::rand_hex;
     /// a named pipe under this PC's own network name: opening or only looking at `path` makes Windows sign in to the
     /// "other computer" 127.0.0.1, and the pipe notices
     pub(crate) struct Witness {
@@ -896,6 +821,7 @@ pub(crate) mod tests {
             unsafe { windows_sys::Win32::Foundation::CloseHandle(self.h) };
         }
     }
+    }
 
     #[test]
     fn a_path_to_another_computer_is_told_from_its_text() {
@@ -908,6 +834,7 @@ pub(crate) mod tests {
         assert_eq!(clip("aéb", 2), "a");
         assert_eq!(clip("aéb", 9), "aéb");
     }
+    #[cfg(windows)]
     #[test]
     fn a_link_to_another_computer_is_seen_and_not_followed() {
         let base = std::env::temp_dir().join(format!("od-link-{}", rand_hex(6)));
@@ -928,6 +855,7 @@ pub(crate) mod tests {
         }
         let _ = std::fs::remove_dir_all(base);
     }
+    #[cfg(windows)]
     #[test]
     fn confidential_folders_come_from_the_owners_file() {
         let d = std::env::temp_dir().join(format!("od-boundary-{}", std::process::id()));
@@ -949,6 +877,39 @@ pub(crate) mod tests {
         }
         assert_eq!(local_only_roots(&|k| (k == "QD_LOCAL_ONLY_ROOTS").then(|| r"F:\a; F:\b".to_string()), &d), vec![PathBuf::from(r"F:\a"), PathBuf::from(r"F:\b")]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn confidential_folders_come_from_the_owners_file() {
+        let d = std::env::temp_dir().join(format!("od-boundary-{}", rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        let none = |_: &str| None;
+        assert!(local_only_roots(&none, &d.join("nothing here")).is_empty(), "no file: no folder is special");
+        let with = |b: &[u8]| {
+            std::fs::write(d.join("boundary.json"), b).unwrap();
+            local_only_roots(&none, &d)
+        };
+        assert_eq!(with(br#"{"localOnlyRoots": ["/home/a/secret/", "/srv/x"]}"#), [PathBuf::from("/home/a/secret/"), PathBuf::from("/srv/x")]);
+        assert!(with(br#"{"localOnlyRoots": []}"#).is_empty());
+        // damaged, another shape, a wrong entry: everything is locked, nothing is unlocked
+        for b in [&b"{\"localOnlyRoots\": [\"/ho"[..], b"", b"{}", b"[]", br#"{"localOnlyRoots": "/home/a"}"#, br#"{"localOnlyRoots": ["/home/a", 7]}"#, &[0xff, 0xfe, 0x7b, 0]] {
+            let r = with(b);
+            assert!(r.len() == 1 && ["/home/a/secret/p", "/srv/x", "/mnt/nas/a"].iter().all(|p| under(Path::new(p), &r[0])), "{:?}: {:?}", String::from_utf8_lossy(b), r);
+        }
+        assert_eq!(local_only_roots(&|k| (k == "QD_LOCAL_ONLY_ROOTS").then(|| "/a; /b".to_string()), &d), [PathBuf::from("/a"), PathBuf::from("/b")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// what somebody may open is compared letter by letter, what is kept from them is not (docs/SECURITY.md, rule 22)
+    #[cfg(unix)]
+    #[test]
+    fn a_wrong_case_opens_nothing_and_slips_past_no_lock() {
+        let p = Path::new;
+        assert!(inside(p("/a/b/c"), p("/a/b")) && !inside(p("/A/b/c"), p("/a/b")) && !inside(p("/a/b"), p("/a/b")) && !inside(p("/a/bc"), p("/a/b")));
+        assert!(same_path(p("/a/b"), p("/a/b/")) && !same_path(p("/a/B"), p("/a/b")));
+        assert!(under(p("/a/b/c"), p("/a/b")) && under(p("/A/B/c"), p("/a/b")) && !under(p("/a/bc"), p("/a/b")));
+        assert_eq!(resolve(p("/a/b"), "../c"), PathBuf::from("/a/c"));
+        assert_eq!(abs_in(p("/home/a/v"), "models/x.gguf"), "/home/a/v/models/x.gguf");
+        assert_eq!(abs_in(p("/home/a/v"), "modelsx/x.gguf"), "modelsx/x.gguf");
     }
     #[test]
     fn framing_lf_only() {
@@ -981,12 +942,15 @@ pub(crate) mod tests {
     }
     #[test]
     fn paths() {
-        assert!(inside(Path::new(r"D:\a\b\c"), Path::new(r"d:\A\b")));
-        assert!(!inside(Path::new(r"D:\a\b"), Path::new(r"D:\a\b")));
-        assert!(!inside(Path::new(r"D:\a\bc"), Path::new(r"D:\a\b")));
-        assert_eq!(resolve(Path::new(r"D:\a\b"), r"..\c"), PathBuf::from(r"D:\a\c"));
-        assert_eq!(abs_in(Path::new(r"D:\Vabrik"), r"models\x.gguf"), r"D:\Vabrik\models\x.gguf");
-        assert_eq!(abs_in(Path::new(r"D:\Vabrik"), r"modelsx\x.gguf"), r"modelsx\x.gguf");
+        #[cfg(windows)]
+        {
+            assert!(inside(Path::new(r"D:\a\b\c"), Path::new(r"d:\A\b")));
+            assert!(!inside(Path::new(r"D:\a\b"), Path::new(r"D:\a\b")));
+            assert!(!inside(Path::new(r"D:\a\bc"), Path::new(r"D:\a\b")));
+            assert_eq!(resolve(Path::new(r"D:\a\b"), r"..\c"), PathBuf::from(r"D:\a\c"));
+            assert_eq!(abs_in(Path::new(r"D:\Vabrik"), r"models\x.gguf"), r"D:\Vabrik\models\x.gguf");
+            assert_eq!(abs_in(Path::new(r"D:\Vabrik"), r"modelsx\x.gguf"), r"modelsx\x.gguf");
+        }
         assert_eq!(parse_iso_ms("1970-01-01T00:00:01.500Z"), Some(1500));
         assert_eq!(group(131072), "131,072");
         assert_eq!(js_num(&serde_json::Number::from_f64(131072.0).unwrap()), "131072");

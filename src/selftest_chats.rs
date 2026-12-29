@@ -49,8 +49,8 @@ pub fn desk(ab: &Path, llm: &Path, extra: &[(&'static str, String)]) -> (Backend
     let _ = std::fs::write(ab.join("qwen-mode.on"), "test");
     let mut card: Value = super::fake_card(llm);
     let _ = std::fs::write(ab.join("cards").join("fake-endpoint.json"), card.to_string());
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), ab.join("slow").join("fake.py"));
-    let py = llm.join(r"runtime\python\python.exe").to_string_lossy().into_owned();
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), ab.join("slow").join("fake.py"));
+    let py = crate::os::python_in(&llm).to_string_lossy().into_owned();
     let api = card["api"].take();
     for (id, label, script) in [("loads", "Slow Qwen", ab.join("slow").join("fake.py")), ("breaks", "Broken Qwen", ab.join("slow").join("no-such.py"))] {
         // (a name of its own: a chat's file names a local model as its server does)
@@ -88,7 +88,7 @@ pub fn desk_env(ab: &Path, llm: &Path, extra: &[(&'static str, String)]) -> Hash
         over.insert(k, test.join(f).to_string_lossy().into());
     }
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced.to_string_lossy().into());
     for (k, v) in extra {
         over.insert(k, v.clone());
@@ -513,8 +513,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     );
     // Auto: commands in the folder too; what is never automatic still asks, and the card says why
     let runs = asks("@bash echo hi", auto);
-    let (gits, dels, away) = (asks("@bash git status", auto), asks("@bash del *.*", auto), asks("@bash type C:\\Windows\\win.ini", auto));
-    let last = asks("@bash taskkill /im no-such-program*", auto);
+    let (gits, dels, away) = (asks("@bash git status", auto), asks(crate::os::says("@bash del *.*", "@bash rm *"), auto), asks(crate::os::says("@bash type C:\\Windows\\win.ini", "@bash cat /etc/passwd"), auto));
+    let last = asks(crate::os::says("@bash taskkill /im no-such-program*", "@bash pkill -f no-such-program"), auto);
     let said = why.borrow().clone();
     t.check(
         "chats: Auto lets a command in the chat's folder go, git's that stay here too; deleting, another folder and ending programs ask, and the card says why",

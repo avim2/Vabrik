@@ -16,6 +16,7 @@ const LONG: [&str; 5] = ["Haushaltsbuchführung und Steuererklärungsunterlagen 
 enum Page {
     Start,
     Chat,
+    Folder,
     Fly(Fly),
     Proj(Tab),
     ForYou,
@@ -23,14 +24,21 @@ enum Page {
     Updates,
     Setup,
     Bring,
+    Notes,
+    Skills,
+    Timed,
+    Hooks,
+    Connect,
+    Plug,
     Pcs,
     Look,
     NewProject,
     Search,
 }
-const PAGES: [(Page, &str); 30] = [
+const PAGES: [(Page, &str); 37] = [
     (Page::Start, "Start"),
     (Page::Chat, "A chat"),
+    (Page::Folder, "The folder of a chat"),
     (Page::Fly(Fly::Model), "The model panel"),
     (Page::Fly(Fly::Add), "The + panel"),
     (Page::Fly(Fly::Where), "The panel of where a chat starts"),
@@ -40,7 +48,7 @@ const PAGES: [(Page, &str); 30] = [
     (Page::Proj(Tab::Queue), "Merge queue"),
     (Page::Proj(Tab::Timeline), "Timeline"),
     (Page::Proj(Tab::Files), "Files"),
-    (Page::Proj(Tab::Pages), "Pages"),
+    (Page::Proj(Tab::Pages), "Weaves"),
     (Page::Proj(Tab::Git), "Git"),
     (Page::Proj(Tab::Team), "Models and roles"),
     (Page::Proj(Tab::Memory), "Memory"),
@@ -55,6 +63,12 @@ const PAGES: [(Page, &str); 30] = [
     (Page::Updates, "Updates"),
     (Page::Setup, "Setup"),
     (Page::Bring, "Bring chats over"),
+    (Page::Notes, "Notes"),
+    (Page::Skills, "Skills"),
+    (Page::Timed, "Schedules"),
+    (Page::Hooks, "Hooks"),
+    (Page::Connect, "Connectors"),
+    (Page::Plug, "Plugins"),
     (Page::Pcs, "My PCs"),
     (Page::Look, "Colours"),
     (Page::NewProject, "New project"),
@@ -156,6 +170,7 @@ pub(super) fn faults(ctx: &egui::Context) -> Vec<String> {
 impl App {
     fn ut_page(&mut self, ctx: &egui::Context, p: Page) {
         self.pages_away();
+        self.place_toggle(Some(false));
         self.look.open = false;
         self.pj.upd.open = false;
         self.pj.setup.open = false;
@@ -171,6 +186,15 @@ impl App {
                 self.choose("local", "long");
             }
             Page::Chat => self.select(&demo),
+            Page::Folder => {
+                self.select(&demo);
+                let there = self.place_chat().is_some();
+                if there {
+                    self.ut_place(LONG[4]);
+                } else {
+                    self.ut.as_mut().unwrap().notes.push("The folder of a chat: it is not there".into());
+                }
+            }
             Page::Fly(f) => {
                 self.start_page();
                 self.choose("local", "long");
@@ -190,6 +214,24 @@ impl App {
             Page::Updates => self.updates_open(),
             Page::Setup => self.setup_open(),
             Page::Bring => self.bring_open(),
+            Page::Notes => self.notes_open(0),
+            Page::Skills => {
+                self.notes_open(2);
+                self.ut_skills(LONG[4]);
+            }
+            Page::Timed => self.timed_open(),
+            Page::Hooks => {
+                self.hooks_open();
+                self.ut_hooks(LONG[4]);
+            }
+            Page::Plug => {
+                self.plug_open();
+                self.ut_plug(LONG[4]);
+            }
+            Page::Connect => {
+                self.connect_open();
+                self.ut_connect(LONG[4]);
+            }
             Page::Pcs => {
                 self.nodes_open();
                 self.pj.nodes.port = "65535".into();

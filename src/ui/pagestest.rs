@@ -46,7 +46,7 @@ impl App {
                 Some(stage + 1)
             }
             3 => {
-                wait!(probe_rect("page:open").is_some() && probe_rect("page:ver").is_some(), "UI: an HTML page shows Open page and its versions");
+                wait!(probe_rect("page:open").is_some() && probe_rect("page:ver").is_some(), "UI: an HTML page shows Open weave and its versions");
                 if frames < 25 {
                     return None;
                 }
@@ -56,7 +56,7 @@ impl App {
             }
             4 => {
                 let seen = self.be.project_get(&pid).map(|p| p["pages"].as_array().map(|a| a.iter().any(|x| x["title"] == json!("Start page mock-up") && x["seen"] == json!(true))).unwrap_or(false)).unwrap_or(false);
-                wait!(seen, "UI: Open page");
+                wait!(seen, "UI: Open weave");
                 self.ut_check("UI: Pages: an HTML page opens and is no longer new", true, String::new());
                 self.ut_click("page:back", PointerButton::Primary);
                 Some(stage + 1)

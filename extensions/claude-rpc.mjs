@@ -18,12 +18,13 @@
 //     becomes an ODTOOL input request, answered by Vabrik in Rust, which checks the role again.
 // Every send to Anthropic is reported to Vabrik as an od_egress event (prompt, standing instructions when they change,
 // each tool result), which Vabrik keeps as the project's egress log.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, DENIED, gitAsk } from "./shared.mjs";
+import { kill } from "./procs.mjs";
 
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -172,11 +173,20 @@ async function sendCheck(kind, text, system, files) {
   if (!r) return { allow: false, reason: "Vabrik did not answer the egress check; nothing was sent." };
   return r;
 }
+// Claude's program only says "denied by your permission settings": Vabrik's own words say which rule it was
+const whyDenied = (name, input, text) => (/denied/i.test(text) && judge(name, input.file_path ?? input.path, "", denyReads).deny) || text;
+let lastKept = "";
+/// told to the model once, and again when the list changes: what it cannot read, so that it does not try and says so
+function keptText() {
+  const l = denyReads.slice(0, 20).join(", "), was = lastKept;
+  lastKept = l;
+  return l && l !== was ? "(Vabrik: these files are kept from you, because they may hold a secret: " + l + ". Work without them, do not try another way to read them, and tell the owner if you need one.)\n\n" : "";
+}
 const relDeny = (rel) => "Read(./" + String(rel).replace(/\\/g, "/") + ")";
 let lastSystem = "";
 function systemText() {
   const read = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
-  return [conf.append || "", read(conf.rosterFile), read(conf.notesFile), read(conf.memoryFile)].filter(Boolean).join("\n\n");
+  return [conf.append || "", read(conf.rosterFile), read(conf.notesFile), read(conf.memoryFile), read(conf.mindFile)].filter(Boolean).join("\n\n");
 }
 // the task board digest (Vabrik writes it at the start of each architect turn): in front of the turn's prompt
 function boardText() {
@@ -186,7 +196,6 @@ function boardText() {
 // ---------------------------------------------------------------- one turn = one CLI run
 let busy = false, child = null, aborted = false, thinking = conf.thinking || "high", lastTokens = 0;
 const queue = [];
-const kill = (pid) => { try { execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true }); } catch {} };
 
 function binCommand(args) {
   const b = conf.bin;
@@ -199,7 +208,18 @@ function block(f) {
   const source = { type: "base64", media_type: f.mime, data: readFileSync(f.path).toString("base64") };
   return { type: f.mime === "application/pdf" ? "document" : "image", source };
 }
-async function runTurn({ text, files, scan, before }) {
+// the run of the last answer stays a moment longer, for the next message that Claude expects (src\suggest.rs)
+let last = null;
+let tight = false;
+async function lastGone() {
+  const p = last; last = null;
+  if (p) p.quiet = true;
+  if (!p || p.exitCode !== null) return;
+  const gone = new Promise((r) => p.on("close", r));
+  kill(p.pid);
+  await gone;
+}
+async function runTurn({ text, files, scan, before, suggest }) {
   busy = true; aborted = false; stopAfter = null;
   out({ type: "agent_start" });
   const user = { role: "user", content: [{ type: "text", text }], to: "claude", timestamp: Date.now() };
@@ -237,16 +257,25 @@ async function runTurn({ text, files, scan, before }) {
   const instr = !!policy()?.cliInstructions;
   if (!instr && !ta.includes("--setting-sources")) ta.push("--setting-sources", "user");
   // (words alone go in as plain text; with pictures or PDFs the message is one JSON line)
-  let input = sent;
-  if (files.length) {
-    try { input = JSON.stringify({ type: "user", message: { role: "user", content: [...files.map(block), { type: "text", text: sent }] } }) + "\n"; }
+  const words = keptText() + sent;
+  let input = words;
+  // (Claude says what the next message could be only while its input stays open; seen with 2.1.358 on 28 Dec 2026)
+  const next1 = suggest && !tight;
+  if (files.length || next1) {
+    try { input = JSON.stringify({ type: "user", message: { role: "user", content: [...files.map(block), { type: "text", text: words }] } }) + "\n"; }
     catch (e) { return ended("An attached file could not be read: " + e); }
     ta.push("--input-format", "stream-json");
   }
   const args = [...ta, "--mcp-config", mcpFile, "--effort", level, "--append-system-prompt-file", sysFile,
     ...(resume ? ["--resume", claudeSession] : ["--session-id", claudeSession])];
+  if (next1) args.push("--prompt-suggestions");
+  // (without it the newer models send their thinking empty; with it a summary of it comes, which is all there is to have)
+  args.push("--settings", JSON.stringify({ showThinkingSummaries: true }));
+  await lastGone();
   const [cmd, argv] = binCommand(args);
   const env = cliEnv(instr);
+  // (a program that asks nobody for its feature list leaves them off by itself)
+  if (next1) env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = "true";
   let p;
   try {
     p = spawn(cmd, argv, { cwd: CWD, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -257,11 +286,27 @@ async function runTurn({ text, files, scan, before }) {
   let stderr = "";
   p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
   p.stdin.on("error", () => {}); // (a CLI that ends early closes its side while a big message is still on its way)
-  p.stdin.end(input);
+  if (next1) p.stdin.write(input); else p.stdin.end(input);
   const st = newTurnState();
   const rl = readline.createInterface({ input: p.stdout });
-  rl.on("line", (ln) => { let e; try { e = JSON.parse(ln); } catch { return; } onEvent(st, e, p); });
-  await new Promise((r) => p.on("close", r));
+  let over; const answered = new Promise((r) => { over = r; });
+  p.on("close", over);
+  rl.on("line", (ln) => {
+    let e; try { e = JSON.parse(ln); } catch { return; }
+    if (e.type === "prompt_suggestion") { st.said = true; p.stdin.end(); if (!p.quiet) out({ type: "od_suggest", text: String(e.suggestion ?? e.text ?? "") }); return; }
+    if (st.over) return;
+    onEvent(st, e, p);
+    // (a command left running in the background may bring the model back once more: then the run's own end is the end)
+    if (e.type === "assistant" && (e.message?.content || []).some((b) => b.type === "tool_use" && b.input?.run_in_background)) st.stays = true;
+    if (e.type !== "result" || !next1) return;
+    if (!st.stays && !e.is_error && !aborted) { st.over = true; over(); setTimeout(() => p.stdin.end(), 8000).unref(); } else p.stdin.end();
+  });
+  await answered;
+  if (st.over && p.exitCode === null) {
+    last = p;
+    const t = setTimeout(() => kill(p.pid), 15000);
+    p.on("close", () => { clearTimeout(t); if (last === p) last = null; if (!st.said && !p.quiet) out({ type: "od_suggest", text: "" }); });
+  } else if (suggest && !st.said) out({ type: "od_suggest", text: "" });
   child = null;
   flush(st);
   if (!st.result && !aborted && !st.stopped) {
@@ -338,6 +383,7 @@ async function compactNow(id, words) {
     out({ type: "compaction_start", reason: "manual" });
     const model = conf.args[conf.args.indexOf("--model") + 1];
     const args = ["-p", "--verbose", "--output-format", "stream-json", "--model", model, "--restricted", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "manual", "--tools", "", "--resume", claudeSession];
+    await lastGone();
     const [cmd, argv] = binCommand(args);
     const p = spawn(cmd, argv, { cwd: CWD, env: cliEnv(false), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child = p;
@@ -460,6 +506,9 @@ function flush(st) {
   keep(m);
   out({ type: "message_end", message: m });
 }
+// the pictures a tool gave back: Vabrik keeps them for the owner (src/seen.rs). The chat's file only says that there was one
+const seen = (c) => (Array.isArray(c) ? c : []).filter((x) => x?.type === "image" && x.source?.type === "base64" && typeof x.source.data === "string")
+  .map((x) => ({ type: "image", data: x.source.data, mimeType: x.source.media_type }));
 function textOf(c) {
   if (typeof c === "string") return c;
   if (Array.isArray(c)) return c.map((x) => (x?.type === "text" ? x.text : x?.type === "image" ? "[image]" : "")).join("\n");
@@ -524,11 +573,11 @@ function onEvent(st, e, p) {
       if (!Array.isArray(content)) return;
       for (const b of content) {
         if (b?.type !== "tool_result") continue;
-        const text = textOf(b.content);
-        const name = st.tools.get(b.tool_use_id) || "tool";
+        const name = st.tools.get(b.tool_use_id) || "tool", asked = st.inputs.get(b.tool_use_id) || {};
+        const text = b.is_error ? whyDenied(name, asked, textOf(b.content)) : textOf(b.content);
         const r = { role: "toolResult", toolCallId: b.tool_use_id, toolName: name, content: [{ type: "text", text }], isError: !!b.is_error, timestamp: Date.now() };
         keep(r);
-        out({ type: "tool_execution_end", toolCallId: b.tool_use_id, toolName: name, result: { content: r.content }, isError: !!b.is_error });
+        out({ type: "tool_execution_end", toolCallId: b.tool_use_id, toolName: name, result: { content: [...r.content, ...seen(b.content)] }, isError: !!b.is_error });
         // a Read carries a file: Vabrik logs its path and hash (and scans it: "seen after send" if anything got past)
         const inp = st.inputs.get(b.tool_use_id) || {};
         const fp = name === "read" && !b.is_error && typeof inp.file_path === "string" ? [path.resolve(CWD, plain(inp.file_path))] : [];
@@ -566,6 +615,8 @@ function onEvent(st, e, p) {
       return;
     // how full the owner's subscription is (src\plans.rs)
     case "rate_limit_event":
+      // (close to the end of a plan nothing is spent on guesses)
+      if (e.rate_limit_info) tight = !["allowed", undefined].includes(e.rate_limit_info.status);
       if (e.rate_limit_info) out({ type: "od_plan", provider: "claude", info: e.rate_limit_info });
       return;
     default:
@@ -616,6 +667,7 @@ function onRequest(r) {
 
 function cleanup() {
   if (child) kill(child.pid);
+  if (last) kill(last.pid);
   for (const p of asides) if (p) kill(p.pid);
   try { if (mcpFile) unlinkSync(mcpFile); } catch {}
 }

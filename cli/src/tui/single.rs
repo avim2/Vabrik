@@ -68,6 +68,9 @@ fn done(p: &crate::Place, what: &str, as_json: bool, project: Option<String>, wo
         None => return Err("More than one waits. \"vabrik cards\" shows them with their numbers.".into()),
     };
     let c = cards.get(n - 1).ok_or("There is no card with that number any more.")?;
+    if s(c, "tool") == "ask_owner" {
+        return Err("This one is a question, not a yes or no. Open it: vabrik, then For you.".into());
+    }
     // (what would change Vabrik itself, or lets out what looks secret, needs all of what it says: that is not one line)
     if what == "yes" && (c["own"].is_object() || c["secrets"] == json!(true)) {
         return Err("This one has more to it than fits here. Open it: vabrik, then For you.".into());

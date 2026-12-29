@@ -669,6 +669,10 @@ pub fn sound(p: &Path) -> Result<Option<(Vec<f32>, u32)>, String> {
     })?.map(|k| (out, k.sr)))
 }
 
+/// is there a window to pick files in? (Windows always has one)
+pub fn can_pick() -> Result<(), String> {
+    Ok(())
+}
 /// Windows' own "Open" window, over the window `owner`: the files that were picked, none when it was closed
 pub fn pick(owner: isize) -> Vec<std::path::PathBuf> {
     open_files(owner, "Attach files", How::Many)

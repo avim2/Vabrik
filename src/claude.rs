@@ -77,9 +77,12 @@ const GIT_VERBS: [&str; 30] = [
 ];
 /// credentials locations a Claude role may not read or change (the CLI reads files inside its folder without asking, so
 /// these are deny rules, matched by the CLI itself; approve.ts's list for local models)
-const SECRETS: [&str; 23] = [
-    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/*api-key*", "**/*api_key*", "**/*credential*", "**/*password*", "**/*token*",
+const SECRETS: [&str; 18] = [
+    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*",
 ];
+/// ... and files named after one, by the same endings as for every other model (shared.mjs): `my-token.txt`, not `tokenizer.c`
+const NAMED: [&str; 6] = ["api-key", "api_key", "apikey", "credential", "password", "token"];
+const NAMED_ENDS: [&str; 5] = ["txt", "json", "xml", "env", "ini"];
 
 /// the built-in tools a role gets: read only = Read/Glob/Grep; write = + Edit/Write (in its folder, each through the
 /// approval card); run = + Bash (each command through the card). The architect may do both, as in a chat without a project
@@ -97,7 +100,8 @@ pub fn deny_rules() -> String {
     for v in GIT_VERBS {
         d.push(format!("Bash(git {}:*)", v));
     }
-    for p in SECRETS {
+    let named = NAMED.iter().flat_map(|n| NAMED_ENDS.map(|e| format!("**/*{}*.{}", n, e)));
+    for p in SECRETS.map(String::from).into_iter().chain(named) {
         for t in ["Read", "Edit", "Write"] {
             d.push(format!("{}({})", t, p));
         }
@@ -170,7 +174,7 @@ pub(crate) fn cli_command(cfg: &Config) -> Command {
     c.env("CLAUDE_CONFIG_DIR", &cfg.claude_config);
     let path = clean_env(cfg).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|x| x.1).unwrap_or_default();
     if let Some(nd) = cfg.node.parent().filter(|p| !p.as_os_str().is_empty()) {
-        c.env("PATH", format!("{};{}", nd.display(), path));
+        c.env("PATH", format!("{}{}{}", nd.display(), crate::os::PATH_SEP, path));
     }
     c.env("DISABLE_AUTOUPDATER", "1");
     hidden(&mut c);
@@ -230,6 +234,13 @@ pub fn check_status(cfg: &Config) -> Value {
         }
         Err(e) => json!({"state": "error", "text": format!("Claude: the sign-in check failed ({})", e), "at": now_ms()}),
     }
+}
+
+/// does this version of Claude's program know an option? None: it did not say
+pub fn knows(cfg: &Config, option: &str) -> Option<bool> {
+    let mut c = cli_command(cfg);
+    c.arg("--help").current_dir(&cfg.claude_config);
+    run_with_timeout(c, 20000).ok().filter(|r| !r.1.trim().is_empty()).map(|(_, o)| o.contains(option))
 }
 
 /// what a Claude child gets from Vabrik besides its card (built by projects.rs for each role)
@@ -299,7 +310,7 @@ impl Shared {
         let pol = opts.kind.record().map(|pid| crate::policies::policy_file(cfg, pid).to_string_lossy().into_owned());
         let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": cfg.claude_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "configDir": cfg.claude_config.to_string_lossy(),
             "args": args, "cwd": cwd, "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(),
-            "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"], "odTools": od, "toolbox": crate::toolbox::way::offer(&|_| true),
+            "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": od, "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400),
             "mainFolder": rc["mainFolder"], "stateDir": cfg.state_dir.to_string_lossy(), "model": model, "label": card["label"],
             "contextWindow": card["api"]["contextWindow"], "cap": card["cap"], "thinking": thinking.unwrap_or("high"), "perm": rc["perm"], "ownerChat": opts.kind == crate::core::LiveKind::Plain});
         let mut cmd = Command::new(&cfg.node);
@@ -334,6 +345,8 @@ mod tests {
             assert!(!a.iter().any(|s| s.contains("dangerously") || s.contains("bypassPermissions")));
             let d = after(a, "--disallowedTools");
             assert!(d.contains("Bash(git commit:*)") && d.contains("Bash(git push:*)") && d.contains("WebFetch") && d.contains("Read(**/.env)"));
+            // (a file of code may be about tokens and passwords)
+            assert!(d.contains("Read(**/*token*.txt)") && !d.contains("*token*)") && !d.contains("*password*)"));
             assert!(!a.contains(&"--allowedTools".to_string()));
         }
         let o = claude_args("dispatcher", "claude-haiku-5-5", &["delegate".into(), "escalate".into()]);

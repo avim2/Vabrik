@@ -20,7 +20,7 @@ fn until(ms: u64, f: impl Fn() -> bool) -> bool {
     true
 }
 fn alive(pid: u64) -> bool {
-    exec_out("tasklist", &["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"], 10000).contains(&format!("\"{}\"", pid))
+    crate::os::programs().iter().any(|p| p.0 as u64 == pid)
 }
 pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let root = base.join("updates-t");
@@ -30,13 +30,13 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     for (k, v) in [("QD_TEST", "1".to_string()), ("QD_GUARD_IMAGE", "no-such-llama-server.exe".into()), ("QD_CLAUDE_AUTOCHECK", "0".into())] {
         over.insert(k, v);
     }
-    for (k, p) in [("QD_CARDS", base.join("cards")), ("QD_SESSIONS", root.join("sessions")), ("QD_STATE", root.join("state")), ("QD_WORKSPACE", root.join("ws")), ("QD_QWEN_FLAG", root.join("qwen-mode.on")), ("QD_AGENT_DIR", llm.join(r"app\test\agent-dir"))] {
+    for (k, p) in [("QD_CARDS", base.join("cards")), ("QD_SESSIONS", root.join("sessions")), ("QD_STATE", root.join("state")), ("QD_WORKSPACE", root.join("ws")), ("QD_QWEN_FLAG", root.join("qwen-mode.on")), ("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")))] {
         over.insert(k, p.to_string_lossy().into());
     }
     let cfg = Config::load(&|k| over.get(k).cloned());
     let (be, _rx): (Backend, _) = Shared::new(cfg.clone());
     let flag = root.join("qwen-mode.on");
-    let log = || -> Vec<Value> { std::fs::read_to_string(root.join(r"state\updates\fake-log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() };
+    let log = || -> Vec<Value> { std::fs::read_to_string(root.join(crate::os::rel(r"state\updates\fake-log.jsonl"))).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() };
     let free = || be.updates_job().is_null();
 
     t.check("updates: without its tool nothing runs and the page says so", be.updates_view()["missing"] == json!(true) && be.updates_run(&["check"], false, false, "x").is_err(), "");
@@ -47,12 +47,12 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let l = log();
     t.check("updates: a check runs and its result shows", ok && v["checked"]["engine"].is_u64() && v["engine"]["latest"]["tag"] == json!("b200"), format!("{:?} {}", r, v["checked"]));
     t.check("updates: the tool gets Vabrik's cards, a pipe to watch, and no keys or tokens", l.first().is_some_and(|x| x["watch"] == json!("1") && str_of(x, "cards").ends_with("cards") && x["keys"] == json!([])), format!("{:?}", l.first()));
-    t.check("updates: the models already offered are written down for the check", crate::util::read_json(&root.join(r"state\updates\known.json")).is_some_and(|k| k.to_string().contains("claude-opus")), "");
+    t.check("updates: the models already offered are written down for the check", crate::util::read_json(&root.join(crate::os::rel(r"state\updates\known.json"))).is_some_and(|k| k.to_string().contains("claude-opus")), "");
 
     // settings
     let bad = be.updates_set("when", &json!("now")).is_err() && be.updates_set("publishers", &json!([])).is_err();
     let s = be.updates_set("monthlyGb", &json!(100)).map(|v| v["settings"].clone());
-    t.check("updates: settings are checked and kept; only what the owner set is written", bad && s.as_ref().is_ok_and(|s| s["monthlyGb"] == json!(100) && s["when"] == json!("away")) && read_json(&root.join(r"state\updates\settings.json")) == Some(json!({"monthlyGb": 100})), format!("{:?}", s));
+    t.check("updates: settings are checked and kept; only what the owner set is written", bad && s.as_ref().is_ok_and(|s| s["monthlyGb"] == json!(100) && s["when"] == json!("away")) && read_json(&root.join(crate::os::rel(r"state\updates\settings.json"))) == Some(json!({"monthlyGb": 100})), format!("{:?}", s));
 
     // a failure is shown
     let _ = be.updates_run(&["install", "pi"], false, false, "Updating Pi");
@@ -63,7 +63,7 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let who = crate::phonefiles::Who { fp: "test", key: "test", cid: 0 };
     let page = || be.set_page("own", "").unwrap_or_default();
     let press = |k: &str, v: Value| be.set_do(&who, "own", "", k, &v, None).map(|_| ());
-    let places = [r"D:\models\My-7B-Q4_K_M.gguf", "D:/models/x.gguf", r"\\pc\share\x.gguf", "//pc/share/x.gguf", "file:///D:/x.gguf", "\"D:/models/x.gguf\"", "../x.gguf", "x"];
+    let places = ["/home/x/My-7B-Q4_K_M.gguf", "~/x.gguf", "file:///home/x.gguf", r"D:\models\My-7B-Q4_K_M.gguf", "D:/models/x.gguf", r"\\pc\share\x.gguf", "//pc/share/x.gguf", "file:///D:/x.gguf", "\"D:/models/x.gguf\"", "../x.gguf", "x"];
     let n0 = log().len();
     let shut: Vec<&str> = places.into_iter().filter(|p| press("link", json!(p)).is_ok()).collect();
     t.check("updates: a phone cannot ask about a file or a place on this PC", shut.is_empty() && log().len() == n0, format!("let through {:?}", shut));
@@ -74,12 +74,12 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let r = press("link", json!("huggingface.co/Painter/Z-Image-Turbo-GGUF"));
     let p = (r.is_ok() && until(20000, free)).then(page).unwrap_or_default().to_string();
     t.check("updates: one that makes pictures can be set up from the phone too, and it says what comes with it", p.contains("take:0") && p.contains("makes pictures (Z-Image Turbo)") && p.contains("come with it (2.8 GB)"), format!("{:?} {}", r, p));
-    let _ = be.updates_run(&["own", r"D:\models\My-7B-Q4_K_M.gguf"], false, false, "Looking");
+    let _ = be.updates_run(&["own", crate::os::says(r"D:\models\My-7B-Q4_K_M.gguf", "/srv/models/My-7B-Q4_K_M.gguf")], false, false, "Looking");
     until(20000, free);
     let _ = be.updates_run(&["own-folder"], false, false, "Looking");
     until(20000, free);
     let (v, p) = (be.updates_view(), page());
-    t.check("updates: a file of this PC and its place never show on the phone", v["own"]["look"]["path"].is_string() && v["own"]["loose"].is_array() && !p.to_string().contains("My-7B") && !p.to_string().contains("models\\") && press("take:0", Value::Null).is_err(), p.to_string());
+    t.check("updates: a file of this PC and its place never show on the phone", v["own"]["look"]["path"].is_string() && v["own"]["loose"].is_array() && !p.to_string().contains("My-7B") && !p.to_string().contains("models\\") && !p.to_string().contains("models/") && press("take:0", Value::Null).is_err(), p.to_string());
 
     // what may happen by itself
     let set = |k: &str, v: Value| be.updates_set(k, &v).map(|v| v["settings"].clone()).unwrap_or(json!({}));

@@ -3,6 +3,7 @@ non-profit), the small program that reads them, and a small research model. Call
 `library-stop`), which owns the state and the downloads. Nothing here downloads by itself: `library` looks at Kiwix's lists, and
 only what the owner ticked and asked for is fetched, each file checked against the SHA-256 its publisher gives."""
 import json, os, re, shutil, time, zipfile
+import sysdep
 
 # the reader program. Kiwix gives no SHA-256 for it, so the one that was tried here is named (its MD5 matched theirs, 24 Dec 2026)
 READER = {"dir": "kiwix-tools-4.0.0", "file": "kiwix-tools_win-x86_64-4.0.0.zip", "sha": "cb825b9207b59932787901fed21f9dae3af0aaef98e61d3dfba27d8f98bad168", "size": 18350233}
@@ -76,7 +77,8 @@ def meta(U, d, f):
 
 def reader(U):
     to = os.path.join(U.LLM, READER["dir"])
-    if os.path.exists(os.path.join(to, "kiwix-serve.exe")): return
+    if os.path.exists(os.path.join(to, sysdep.exe("kiwix-serve"))): return
+    if not sysdep.NT and not U.TEST: raise U.Fail("the offline library cannot be read on Linux yet, so nothing was downloaded for it. Searching online works")
     z = os.path.join(U.STATE, "dl", READER["file"]); sha, size = READER["sha"], READER["size"]
     shutil.rmtree(to, ignore_errors=True)                      # (a half-written one)
     if U.TEST: sha, size = os.environ.get("UPD_READER_SHA", sha), int(os.environ.get("UPD_READER_SIZE", size))

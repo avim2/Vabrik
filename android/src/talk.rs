@@ -10,7 +10,7 @@ pub fn free_word(v: &Value) -> String {
 }
 
 /// a file of a message
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Att {
     pub id: String,
     pub name: String,
@@ -47,10 +47,14 @@ pub enum Item {
     By(String),
     Source { title: String, url: String, words: String },
     Notice { text: String, bad: bool },
+    /// a question of the model, and what the owner answered
+    Asked { q: String, a: String },
     /// asked and answered beside the work. `then`: what becomes of the message ("in", "stop", "later", or nothing)
     Aside { id: String, q: String, a: String, bad: bool, then: String },
     /// the owner stopped the answer here
     Stopped,
+    /// how many files the answer above changed. `at`: which message it answers
+    Changed { at: u64, files: u64, plus: u64, minus: u64 },
 }
 /// a message on its way: the model it is for is not ready yet, or could not be started
 pub struct Waiting {
@@ -84,9 +88,14 @@ pub struct Talk {
     pub queue_stops: bool,
     /// sent from here a moment ago, and not yet heard back from the PC
     pub sent: Option<(String, Vec<Att>)>,
+    /// a likely next message, for the empty box; and whether the PC is still to be asked for one (src/suggest.rs)
+    pub suggest: Option<String>,
+    pub wants: bool,
     /// up to which event this picture goes. 0: the PC is from before they had numbers
     seq: u64,
     by: String,
+    /// the answers that began here, by the time of their message, and where they begin in `items`
+    began: Vec<(u64, usize)>,
 }
 
 fn g<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -122,6 +131,15 @@ fn waiting(v: &Value) -> Option<Waiting> {
 }
 
 impl Talk {
+    pub fn suggested(&mut self, v: &Value) {
+        if let Some(t) = v["text"].as_str().filter(|t| !self.working && !t.is_empty()) {
+            self.suggest = Some(t.into());
+        }
+    }
+    /// ask the PC for one now? Once for each answer
+    pub fn wants_one(&mut self, empty: bool) -> bool {
+        empty && !self.working && std::mem::take(&mut self.wants)
+    }
     /// the PC's picture of a chat
     pub fn of(v: &Value) -> Talk {
         let mut t = Talk {
@@ -132,12 +150,26 @@ impl Talk {
             waiting: waiting(&v["waiting"]),
             queue: queued(&v["queue"]),
             queue_stops: g(&v["queue"], "how") == "stop",
+            wants: v["streaming"] != json!(true),
             ..Default::default()
         };
         t.set(v);
+        // (a message can come a moment after the point before it)
+        let marks: Vec<&Value> = v["changed"].as_array().into_iter().flatten().collect();
+        let (mut before, mut open) = (0, None);
         for h in v["history"].as_array().into_iter().flatten() {
             match g(h, "role") {
-                "user" => t.items.push(said(h)),
+                "user" => {
+                    if let Some(at) = h["at"].as_u64() {
+                        if let Some(m) = marks.iter().rev().find(|m| m["at"].as_u64().is_some_and(|x| x <= at && x >= before)) {
+                            t.items.extend(open.replace(m).and_then(|m| changed(m)));
+                            t.began.push((m["at"].as_u64().unwrap_or(0), t.items.len()));
+                        }
+                        before = at;
+                    }
+                    t.items.extend(clock(h));
+                    t.items.push(said(h));
+                }
                 "assistant" => {
                     t.told_by(&h["by"]);
                     let partial = h["partial"] == json!(true);
@@ -171,6 +203,7 @@ impl Talk {
                 _ => {}
             }
         }
+        t.items.extend(open.and_then(|m| changed(m)));
         for x in v["sources"].as_array().into_iter().flatten() {
             t.items.push(Item::Source { title: g(x, "title").into(), url: g(x, "url").into(), words: g(x, "words").into() });
         }
@@ -303,6 +336,13 @@ impl Talk {
         }
     }
     /// a tool answered
+    /// the pictures that a step looked at
+    fn looked(&mut self, v: &Value) {
+        let l: Vec<(String, u32, u32)> = v["pics"].as_array().into_iter().flatten().map(|p| (g(p, "id").into(), p["w"].as_u64().unwrap_or(1) as u32, p["h"].as_u64().unwrap_or(1) as u32)).collect();
+        if let Some(Item::Step { did, .. }) = self.items.iter_mut().rev().find(|i| matches!(i, Item::Step { id, .. } if !id.is_empty() && id == g(v, "id"))) {
+            did.pics = l;
+        }
+    }
     fn result(&mut self, v: &Value) {
         let (id, name) = (g(v, "id"), g(v, "name"));
         let bad = v["isError"] == json!(true);
@@ -316,6 +356,16 @@ impl Talk {
                 }
             }
             None => self.items.push(Item::Step { id: id.into(), did: Did { failed: bad, ..Did::of(name, &Value::Null) }, out: g(v, "text").into(), done: true }),
+        }
+        // (what was asked stands in the chat like what both of them say, in place of the step)
+        if let Some(i) = self.items.iter().rposition(|i| matches!(i, Item::Step { id: x, did, .. } if x == id && crate::steps::asks(&did.tool))).filter(|_| !bad) {
+            let q = if let Item::Step { did, .. } = &self.items[i] { did.on.clone() } else { String::new() };
+            if let Some((q, a)) = crate::steps::asked("ask_owner", &json!({"question": q}), g(v, "text")) {
+                self.items[i] = Item::Asked { q, a };
+            }
+        }
+        if v["pics"].is_array() {
+            self.looked(v);
         }
         let p = &v["page"];
         if p.is_object() && !bad {
@@ -360,18 +410,37 @@ impl Talk {
         }
         match g(e, "t") {
             "ctx" => self.count(e),
+            "changed" => {
+                let at = e["at"].as_u64().unwrap_or(0);
+                match (changed(e), self.began.iter().position(|b| b.0 == at)) {
+                    (_, None) => self.began.push((at, self.items.len())),
+                    (Some(i), Some(n)) => {
+                        // under its answer, also when the next message is there already
+                        let from = (self.began[n].1 + 1).min(self.items.len());
+                        let to = self.items[from..].iter().position(|x| matches!(x, Item::User { .. })).map_or(self.items.len(), |p| from + p);
+                        self.items.insert(to, i);
+                        for b in self.began.iter_mut().filter(|b| b.1 >= to) {
+                            b.1 += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             "user" => {
                 let text = g(e, "text");
                 self.sent = None;
+                (self.suggest, self.wants) = (None, false);
                 self.waiting = None;
                 // (a PC without numbers: the picture it sent a moment ago may have it already)
                 let twice = e["seq"].is_null() && matches!(self.items.last(), Some(Item::User { text: x, .. }) if x == text);
                 if !twice {
                     self.rest();
+                    self.items.extend(clock(e));
                     self.items.push(said(e));
                     self.total += 1;
                 }
             }
+            "suggest" => self.suggested(e),
             "queue" => {
                 self.queue = queued(&e["queue"]);
                 self.queue_stops = g(&e["queue"], "how") == "stop";
@@ -419,10 +488,12 @@ impl Talk {
                 }
             }
             "tool_end" => self.result(e),
+            "tool_pics" => self.looked(e),
             "aside" => self.aside(e),
             "made" => self.made(e),
             "working" => {
                 self.working = e["on"] == json!(true);
+                (self.suggest, self.wants) = (None, !self.working && e["aborted"] != json!(true));
                 if !self.working {
                     self.rest();
                     // (a model whose program is ended says nothing about it itself)
@@ -441,6 +512,14 @@ impl Talk {
 }
 
 /// what the owner said. For a device that shows no files the PC names them in the words too: here they are in view already
+fn changed(m: &Value) -> Option<Item> {
+    let n = |k: &str| m[k].as_u64().unwrap_or(0);
+    (n("files") > 0).then(|| Item::Changed { at: n("at"), files: n("files"), plus: n("plus"), minus: n("minus") })
+}
+/// above a message that a schedule sent, not the owner: which one
+fn clock(e: &Value) -> Option<Item> {
+    e["sent"].as_str().map(|t| Item::Notice { text: t.into(), bad: false })
+}
 fn said(e: &Value) -> Item {
     let (mut text, files) = (g(e, "text"), atts(e));
     if !files.is_empty() {
@@ -490,6 +569,38 @@ mod tests {
         t.on(&ev(6, "delta", json!({"kind": "text", "delta": "third"})));
         t.on(&ev(7, "made", json!({"made": f})));
         assert_eq!(names(&t), ["user", "first", "step", "second", "m1", "user", "third", "m1"]);
+        // what a schedule sent says so above it, from the history and as it comes
+        let clock = |t: &Talk| t.items.windows(2).filter(|w| matches!(&w[0], Item::Notice { text, bad: false } if text == "Sent by a schedule: Every day at 9:00") && matches!(&w[1], Item::User { .. })).count();
+        assert_eq!(clock(&t), 0);
+        t.on(&ev(8, "user", json!({"text": "Look", "sent": "Sent by a schedule: Every day at 9:00"})));
+        assert_eq!(clock(&t), 1);
+        assert_eq!(clock(&Talk::of(&json!({"sid": "s", "history": [{"role": "user", "text": "Look", "sent": "Sent by a schedule: Every day at 9:00"}]}))), 1);
+    }
+    /// what an answer changed stands under that answer, read from the PC as well as while it is watched
+    #[test]
+    fn what_an_answer_changed_stands_under_it() {
+        let names = |t: &Talk| -> Vec<String> {
+            t.items.iter().map(|i| match i { Item::User { text, .. } | Item::Text { text, .. } => text.clone(), Item::Changed { at, files, .. } => format!("{}:{}", at, files), _ => "?".into() }).collect()
+        };
+        let a = |x: &str| json!({"role": "assistant", "blocks": [{"type": "text", "text": x}]});
+        let u = |x: &str, at: u64| json!({"role": "user", "text": x, "at": at});
+        let pic = json!({"sid": "s-1", "seq": 1, "history": [u("one", 101), a("first"), u("two", 203), a("second"), u("three", 300), a("third")],
+            "changed": [{"at": 100, "files": 2, "plus": 5, "minus": 1}, {"at": 200, "files": 0}, {"at": 300, "files": 1, "plus": 1, "minus": 0}]});
+        let mut t = Talk::of(&pic);
+        assert_eq!(names(&t), ["one", "first", "100:2", "two", "second", "three", "third", "300:1"]);
+        t.on(&ev(2, "changed", json!({"at": 400})));
+        t.on(&ev(3, "user", json!({"text": "four"})));
+        t.on(&ev(4, "delta", json!({"kind": "text", "delta": "fourth"})));
+        t.on(&ev(5, "changed", json!({"at": 500})));
+        t.on(&ev(6, "user", json!({"text": "five"})));
+        // (the numbers come a moment later than the next message)
+        t.on(&ev(7, "changed", json!({"at": 400, "files": 3, "plus": 9, "minus": 9})));
+        t.on(&ev(8, "delta", json!({"kind": "text", "delta": "fifth"})));
+        t.on(&ev(9, "changed", json!({"at": 500, "files": 1, "plus": 1, "minus": 1})));
+        assert_eq!(names(&t)[8..], ["four", "fourth", "400:3", "five", "fifth", "500:1"]);
+        t.on(&ev(10, "changed", json!({"at": 600})));
+        t.on(&ev(11, "changed", json!({"at": 600, "files": 0})));
+        assert_eq!(t.items.len(), 14);
     }
     /// the picture of the chat has the message already when its event comes: it must not show twice
     #[test]
@@ -581,6 +692,8 @@ mod tests {
                 Item::Notice { text, .. } => text.clone(),
                 Item::Made(l) => format!("made {}", l.len()),
                 Item::Stopped => "stopped".into(),
+                Item::Asked { q, a } => format!("asked {} {}", q, a),
+                Item::Changed { at, files, plus, minus } => format!("changed {} {} +{} -{}", at, files, plus, minus),
                 Item::Aside { a, .. } => format!("aside {}", a),
                 Item::Source { url, .. } => url.clone(),
             })

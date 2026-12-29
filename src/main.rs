@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod arch;
+mod atnames;
 mod attach;
 mod termdesk;
 mod atwork;
@@ -10,6 +11,7 @@ mod board;
 mod bring;
 mod cards;
 mod chain;
+mod chatpull;
 mod chats;
 mod claude;
 mod codex;
@@ -21,31 +23,53 @@ mod freedom;
 mod gemini;
 mod gitbash;
 mod google;
+mod handover;
+mod hooks;
 mod holdout;
 mod install;
 mod kit;
+#[cfg(windows)]
+mod letin;
+#[cfg(unix)]
+#[path = "linux/letin.rs"]
 mod letin;
 mod made;
+#[cfg(windows)]
+mod maxmode;
+#[cfg(unix)]
+#[path = "linux/maxmode.rs"]
 mod maxmode;
 mod mode;
 mod move_pc;
 mod mqueue;
 mod nodes;
+mod place;
 mod plans;
 mod playbooks;
+mod points;
 mod policies;
 mod remove;
 mod renew;
 mod whatsnew;
+mod when;
+#[cfg(windows)]
+mod rights;
+#[cfg(unix)]
+#[path = "linux/rights.rs"]
 mod rights;
 mod rules;
+mod running;
 mod runs;
 mod aside;
 mod keeps;
 mod commands;
+mod connect;
+mod plugins;
+mod topic;
 mod context;
 mod core;
 mod notes;
+mod os;
 mod notices;
 mod own;
 mod passon;
@@ -54,6 +78,9 @@ mod pagewin;
 mod phone;
 mod pieces;
 mod phoneask;
+mod phoneback;
+mod phoneplace;
+mod suggest;
 mod phonechats;
 mod phoneset;
 mod phonework;
@@ -62,17 +89,29 @@ mod phonefiles;
 #[cfg(feature = "voice")]
 mod phonevoice;
 mod projects;
+mod question;
 mod queue;
+mod pullfix;
 mod pulls;
 mod pushlook;
 mod sched;
 mod score;
 mod search;
+mod seen;
 mod spectrum;
 mod store;
 mod subagents;
 mod ask;
+mod boxpc;
+#[allow(dead_code)]
+mod boxunit;
+#[cfg_attr(windows, allow(dead_code))]
+mod wordsetup;
 mod askname;
+#[cfg(windows)]
+mod onpath;
+#[cfg(unix)]
+#[path = "linux/onpath.rs"]
 mod onpath;
 mod practice;
 mod testrun;
@@ -80,14 +119,24 @@ mod timeline;
 mod toolbox;
 mod selftest;
 mod service;
+mod shorts;
+mod skills;
 mod signin;
 mod ui;
 mod research;
+/// the lines of a change, as the phone and the terminal number them
+#[path = "../android/src/lines.rs"]
+mod lines;
 mod learned;
 mod prints;
 mod listen;
 mod lookup;
+#[cfg(windows)]
 mod media;
+#[cfg(unix)]
+#[path = "linux/media.rs"]
+mod media;
+mod timed;
 mod updates;
 mod util;
 mod voice;
@@ -99,25 +148,17 @@ fn end(code: i32) -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    unsafe {
-        windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), code as u32);
-    }
-    std::process::exit(code)
+    os::end(code)
 }
 
-fn attach_console() {
-    // a GUI-subsystem exe has no console; borrow the parent's so --selftest can print (pipes work without this)
-    unsafe {
-        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
-    }
-}
+use os::attach_console;
 
 /// its own key and list of PCs, apart from this PC's desk; `--shots <dir> --addr <host:port> --code <code>` is the tests' run
 fn control_main(args: &[String]) -> i32 {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let cfg = util::Config::load(&|k| std::env::var(k).ok());
     let state = get("--state").map(std::path::PathBuf::from).unwrap_or_else(|| cfg.state_dir.join("control"));
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "My other PC".into());
+    let name = Some(crate::os::pc_name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "My other PC".into());
     let shots = get("--shots").map(|d| vabrik_phone::Shots::new(d.into(), get("--addr").unwrap_or_default(), get("--code").unwrap_or_default()));
     // Windows' own Open window, over this one (the tests name the files instead)
     let pick: vabrik_phone::Picker = match get("--pick") {
@@ -147,6 +188,11 @@ fn main() {
     if args == [toolbox::apart::READ] {
         end(toolbox::apart::serve());
     }
+    // ends what a Vabrik that is gone has started (os/linux.rs)
+    #[cfg(unix)]
+    if args.iter().any(|a| a == "--watch-over") {
+        return os::watch_over();
+    }
     // max mode (maxmode.rs): what Windows starts once after the restart, and the way back without a window
     if let Some(how) = args.iter().find_map(|a| match a.as_str() { "--max-start" => Some("--max"), "--back-start" => Some("--back"), _ => None }) {
         return maxmode::start_again(how);
@@ -158,11 +204,17 @@ fn main() {
             Ok(false) => "Max mode is not on, so there was nothing to put back.".to_string(),
             Err(e) => e.clone(),
         };
-        remove::ask(&t, if r.is_ok() { windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION } else { windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING });
+        os::ask(&t, if r.is_ok() { os::Asks::Note } else { os::Asks::Warn });
         std::process::exit(r.is_err() as i32);
     }
-    // what Windows' list of apps starts (remove.rs)
+    // what Windows' list of apps starts, and "Remove Vabrik" at its entry in a Linux menu (remove.rs)
     if args.iter().any(|a| a == "--remove") {
+        // (a desktop that has no window for a question: in a terminal, which stays until Enter)
+        #[cfg(unix)]
+        if !args.iter().any(|a| a == "--quiet") && os::nothing_to_ask_with() {
+            let r = os::in_window(&util::my_exe().unwrap_or_default().to_string_lossy(), "--remove; printf '\\nEnter closes this window. '; read x");
+            std::process::exit(r.is_err() as i32);
+        }
         std::process::exit(remove::main(&args));
     }
     if args.iter().any(|a| a == "--version") {
@@ -180,7 +232,7 @@ fn main() {
     }
     // without a window, for the program that asks from a terminal (ask.rs)
     if args.iter().any(|a| a == "--serve") {
-        end(ask::serve_main());
+        end(ask::serve_main(args.iter().any(|a| a == "--stay"), args.iter().any(|a| a == "--as-is")));
     }
     // this PC as a controller of another PC's desk, in its own window (My PCs page, or a shortcut)
     if args.iter().any(|a| a == "--control") {
@@ -292,7 +344,7 @@ fn main() {
         });
     }
     // a newer version that was fetched goes in before the window opens (renew.rs)
-    if shot.is_none() && args.is_empty() && renew::at_start(&util::Config::from_env()) {
+    if shot.is_none() && args.is_empty() && renew::at_start(&util::Config::from_env(), false) {
         return;
     }
     let code = ui::run(shot);

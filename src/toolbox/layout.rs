@@ -50,14 +50,7 @@ fn letters(t: &str) -> String {
     }
     o
 }
-/// the letters a form or a joined pair stands for, as Windows knows them
-fn plain(c: char) -> String {
-    use windows_sys::Win32::Globalization::{NormalizationKC, NormalizeString};
-    let (mut a, mut b) = ([0u16; 2], [0u16; 64]);
-    let a = c.encode_utf16(&mut a);
-    let n = unsafe { NormalizeString(NormalizationKC, a.as_ptr(), a.len() as i32, b.as_mut_ptr(), b.len() as i32) };
-    if n > 0 { String::from_utf16_lossy(&b[..n as usize]).trim().to_string() } else { c.to_string() }
-}
+use crate::os::plain;
 
 /// the lines of a page, or of one of its columns, with columns that stand side by side one after the other
 fn columns(l: Vec<Vec<char>>, deep: usize, o: &mut Vec<Vec<char>>) {

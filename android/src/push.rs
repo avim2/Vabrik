@@ -244,7 +244,7 @@ fn address(book: &Book, phone: &dyn Phone, p: &Project, now: u64) -> Result<Addr
                 }
                 // Google does not know the installation any more, or takes it for somebody else's: once more, with a new one
                 Err(e) if !fresh && ["FID", "RST", "INSTANCE_ID_RESET"].iter().any(|x| e.contains(x)) => {}
-                Err(e) => return Err(format!("Google gave this phone no address for notices ({}).", crate::app::one_line(&e, 60))),
+                Err(e) => return Err(format!("Google gave this phone no address for notifications ({}).", crate::app::one_line(&e, 60))),
             }
         }
         Err("Google gave this phone no address for notices.".into())
@@ -388,7 +388,7 @@ pub fn came(book: &Book, n: &str, c: &str, now: u64) -> Option<Came> {
         "hidden_card" => json!({"ev": "hidden_card"}),
         "escalation" => json!({"ev": "escalation", "escalation": {"id": m["eid"], "projectName": m["who"], "text": m["what"]}}),
         "done" => return over(book, pc, &m, id),
-        "test" => return book.first(pc, id).then(|| Came::Show(format!("{}|test:", pc), "Notices work".into(), "This is a test from your PC.".into())),
+        "test" => return book.first(pc, id).then(|| Came::Show(format!("{}|test:", pc), "Notifications work".into(), "This is a test from your PC.".into())),
         _ => return None,
     };
     let (name, (title, text)) = (crate::app::notice_name(pc, &e)?, crate::app::away(&e)?);
@@ -677,7 +677,7 @@ pub(crate) mod tests {
         let ((b, _d), p) = (book("test"), Play::default());
         greet(&b, &p, "n1", &hello("a"), NOW);
         let test = |id: u64| json!({"k": "test", "id": id, "at": NOW});
-        let shown = Some(Came::Show("n1|test:".into(), "Notices work".into(), "This is a test from your PC.".into()));
+        let shown = Some(Came::Show("n1|test:".into(), "Notifications work".into(), "This is a test from your PC.".into()));
         assert_eq!(send(&b, "n1", test(1), NOW), shown);
         assert_eq!((send(&b, "n1", test(1), NOW), send(&b, "n1", test(2), NOW + DAY + 1), send(&b, "n2", test(3), NOW)), (None, None, None));
         assert_eq!(send(&b, "n1", test(4), NOW), shown);

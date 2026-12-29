@@ -38,7 +38,7 @@ fn backend(base: &Path, llm: &Path) -> (crate::core::Backend, std::sync::mpsc::R
     over.insert("QD_WORKSPACE", base.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", base.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     Shared::new(cfg)

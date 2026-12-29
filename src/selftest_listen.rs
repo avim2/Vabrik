@@ -7,7 +7,7 @@
 // checked in voice\sounds.rs).
 use super::arch_t::{runs_log, turn, turn_with};
 use super::research_t::get_log;
-use super::{exec_out, Ev, T};
+use super::{Ev, T};
 use crate::attach;
 use crate::chain::git;
 use crate::core::{Backend, Shared};
@@ -39,7 +39,7 @@ pub fn listen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         save(&p, &[&tone]);
     }
     let _ = std::fs::write(ws.join("note.txt"), "no sound at all\n");
-    exec_out("cmd.exe", &["/c", "mklink", "/J", &ws.join("way-out").to_string_lossy(), &ab.join("outside").to_string_lossy()], 20000);
+    crate::os::way_to(&ws.join("way-out"), &ab.join("outside"));
 
     stand(t, llm, &ab, &kept, pids, "the tool listen", |t, be, ev, cfg, me| {
         run(t, be, ev, cfg, &ab, me);
@@ -78,7 +78,7 @@ pub(super) fn stand(t: &mut T, llm: &Path, ab: &Path, kept: &Path, pids: &mut Ve
         over.insert(k, test.join(f).to_string_lossy().into());
     }
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", kept.to_string_lossy().into());
     for (id, sees) in [("seeing", true), ("blind", false)] {
         let card = json!({"id": id, "label": format!("Listener {}", id), "description": "test", "kind": "endpoint", "endpoint": {"baseUrl": format!("{}/v1", me)},
@@ -265,7 +265,10 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str) 
     let del = be.session_delete(&claude, true);
     t.check("Listen: the pictures that Claude Code kept go with the deleted chat, and no other chat's do", own.len() == 36 && !mine.exists() && !record.exists() && others.join("mcp-vabrik-listen.png").exists(), format!("{:?} {:?} {}", own, del.err(), mine.display()));
     let left: Vec<String> = [cfg.state_dir.clone(), ws.clone(), ab.join("claude"), ab.join("codex"), ab.join("gemini")].iter().flat_map(|d| pngs(d)).collect();
-    t.check("Listen: it wrote no picture anywhere, not in the folders and not in Vabrik's own", left.is_empty(), format!("{:?}", left));
+    // (what a model looked at lies beside its chat, seen.rs, and goes with it)
+    let seen = cfg.state_dir.join("seen").to_string_lossy().to_lowercase();
+    let (beside, left): (Vec<String>, Vec<String>) = left.into_iter().partition(|f| f.to_lowercase().starts_with(&seen));
+    t.check("Listen: it wrote no picture into a folder, and those kept beside a chat went with the deleted one", left.is_empty() && !beside.is_empty() && !crate::seen::dir(&cfg.state_dir, &claude).exists(), format!("{:?} {:?}", left, beside));
 }
 /// the memory for sounds (learned.rs): models write down what they worked out and find it again, by the tool alone. `mixed`: a
 /// chat of a company's model whose folder holds one that stays on this PC, and its project
@@ -334,7 +337,7 @@ fn memory(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &st
     let (inside, second) = (new(&kept), new(&kept));
     let (s, bad) = local(be, &inside, json!({"action": "learn", "file": "board.wav", "id": "new", "name": "the secret switchboard", "pattern": "hum at 100 Hz with dry clicks", "evidence": "file", "why": "the notes in the folder say so"}));
     let e = one("the secret switchboard");
-    t.check("Learned sounds: what is learned in a folder that stays on this PC lies in a file of its own", !bad && s.contains("only") && str_of(&e, "where").contains("\\apart\\") && !std::fs::read_to_string(cfg.state_dir.join("sounds").join("learned.json")).unwrap_or_default().contains("secret"), format!("{} {}", s, e));
+    t.check("Learned sounds: what is learned in a folder that stays on this PC lies in a file of its own", !bad && s.contains("only") && str_of(&e, "where").replace('\\', "/").contains("/apart/") && !std::fs::read_to_string(cfg.state_dir.join("sounds").join("learned.json")).unwrap_or_default().contains("secret"), format!("{} {}", s, e));
     let (s, _) = local(be, &second, json!({"action": "search"}));
     t.check("Learned sounds: another chat in that folder finds it", s.contains("the secret switchboard"), &s);
     let (s, _) = local(be, &a, json!({"action": "search"}));
@@ -406,17 +409,6 @@ fn pngs(d: &Path) -> Vec<String> {
 
 /// an hour of sound by the command line, with a picture: how long it takes and how much memory it needs at most
 fn hour(t: &mut T, ab: &Path) {
-    #[repr(C)]
-    #[derive(Default)]
-    struct Counters {
-        cb: u32,
-        faults: u32,
-        peak: usize,
-        rest: [usize; 7],
-    }
-    unsafe extern "system" {
-        fn K32GetProcessMemoryInfo(h: *mut std::ffi::c_void, c: *mut Counters, n: u32) -> i32;
-    }
     // (8,000 samples a second, one channel: 58 MB. A knock every five minutes on a quiet hum, one of them known to be at 35:00)
     let sr = 8000usize;
     let mut x: Vec<f32> = (0..3600 * sr).map(|i| 0.02 * sine(100.0, i as f64 / sr as f64) as f32).collect();
@@ -441,11 +433,9 @@ fn hour(t: &mut T, ab: &Path) {
     if let Some(mut o) = c.stdout.take() {
         let _ = std::io::Read::read_to_string(&mut o, &mut s);
     }
-    let _ = c.wait();
+    let peak = crate::os::over(&mut c);
     let secs = began.elapsed().as_secs_f64();
-    let mut m = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
-    let known = unsafe { K32GetProcessMemoryInfo(std::os::windows::io::AsRawHandle::as_raw_handle(&c), &mut m, m.cb) } != 0;
-    let mb = m.peak / 1_048_576;
+    let (known, mb) = (peak.is_some(), peak.unwrap_or(0));
     println!("    (an hour of sound: {:.1} s, {} MB at most)", secs, mb);
     t.check(
         "Listen: an hour of sound is measured in under a minute with less than 200 MB, and the knock at 35:00 is found",

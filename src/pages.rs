@@ -299,7 +299,7 @@ impl Shared {
         // (in a chat of its own the card is right there)
         if own.is_none() {
             let v = if n > 1 { format!(" (version {})", n) } else { String::new() };
-            self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("New page: {}{}. It is on the project's Pages.", title, v)}));
+            self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("New weave: {}{}. It is under Weaves in the project.", title, v)}));
         }
         let mut out = format!("Published \"{}\", version {} ({}). {} the same title again to change it.", title, n, id, if own.is_some() { "A card in this chat opens it, on the owner's PC and phone. Show" } else { "The owner reads it on the project's Pages. Publish" });
         if kind == "html" {
@@ -320,7 +320,7 @@ impl Shared {
     }
     pub(crate) fn page_version(&self, pid: &str, id: &str, n: u64) -> Result<(Value, String, String), String> {
         let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
-        let pg = rec["pages"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(id)).cloned()).ok_or("That page was removed.")?;
+        let pg = rec["pages"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(id)).cloned()).ok_or("That weave was removed.")?;
         let v = pg["versions"].as_array().and_then(|a| a.iter().find(|x| x["n"] == json!(n)).cloned()).ok_or("That version is no longer kept.")?;
         let kind = str_of(&v, "kind").to_string();
         let text = std::fs::read(src_file(&self.cfg, pid, id, n, &kind)).map_err(|e| format!("Could not read the page: {}", e))?;
@@ -414,8 +414,8 @@ impl Shared {
     }
     pub fn page_remove(&self, pid: &str, id: &str) -> Result<Value, String> {
         let gone = self.with_proj(pid, |r| {
-            let a = r["pages"].as_array_mut().ok_or("That page was removed.")?;
-            let i = a.iter().position(|x| x["id"] == json!(id)).ok_or("That page was removed.")?;
+            let a = r["pages"].as_array_mut().ok_or("That weave was removed.")?;
+            let i = a.iter().position(|x| x["id"] == json!(id)).ok_or("That weave was removed.")?;
             Ok(a.remove(i))
         })?;
         drop_files(&self.cfg, pid, id, None);
@@ -569,13 +569,16 @@ mod tests {
             assert!(file(f).is_err(), "{}", f);
         }
         // a path to another computer is refused without a call to it
-        let w = crate::util::tests::Witness::new();
-        let _ = std::fs::canonicalize(&w.path);
-        assert!(w.touched(), "the witness sees a file being looked at");
-        for f in [w.path.clone(), w.path.replace('\\', "/"), format!(" {}", w.path)] {
-            assert!(file(&f).is_err());
+        #[cfg(windows)]
+        {
+            let w = crate::util::tests::Witness::new();
+            let _ = std::fs::canonicalize(&w.path);
+            assert!(w.touched(), "the witness sees a file being looked at");
+            for f in [w.path.clone(), w.path.replace('\\', "/"), format!(" {}", w.path)] {
+                assert!(file(&f).is_err());
+            }
+            assert!(!w.touched());
         }
-        assert!(!w.touched());
         let _ = std::fs::remove_dir_all(base);
     }
 

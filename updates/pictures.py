@@ -5,10 +5,14 @@ Most of these models come in parts (what paints, what reads the words, what turn
 each family, and are fetched from the pages below with the checksum that Hugging Face lists. Then one picture is made as a trial, and only then is the model on the list.
 Its card is made here and read by src/pictures.rs, which starts it."""
 import base64, json, os, re, struct, subprocess, time, urllib.request, zlib
+import sysdep
+from sysdep import NOWIN, NT
 GB = 10 ** 9
 KIND = "picture-server"
-ENGINE = {"tag": "master-1339-75c49f8", "dir": "sd.cpp-vulkan-master-1339-75c49f8", "size": 23990201, "sha": "3b4370718652aa5590baa383454e9448ac58d2126f2208dbcd081f494f9db9cf",
-    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1339-75c49f8/sd-master-75c49f8-bin-win-vulkan-x64.zip"}
+ENGINE = {"tag": "master-1339-75c49f8", "dir": "sd.cpp-vulkan-master-1339-75c49f8",
+    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1339-75c49f8/sd-master-75c49f8-bin-" + ("win-vulkan-x64.zip" if NT else "Linux-Ubuntu-24.04-x86_64-vulkan.zip")}
+ENGINE.update({"size": 23990201, "sha": "3b4370718652aa5590baa383454e9448ac58d2126f2208dbcd081f494f9db9cf"} if NT else {"size": 40655466, "sha": "4e9da9028433ac046fcadcd5928ed004845ae1a2624660f085264b361c9b6974"})
+SERVER = sysdep.exe("sd-server")
 QWEN4B = ("llm", "unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf")
 QWEN8B = ("llm", "unsloth/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf")
 AE = ("vae", "Comfy-Org/Z-Image-Turbo", "split_files/vae/ae.safetensors")
@@ -167,10 +171,10 @@ def engine(U):
     e = dict(ENGINE)
     if U.TEST and os.environ.get("UPD_SD"): e.update(json.loads(os.environ["UPD_SD"]))
     d = os.path.join(U.LLM, e["dir"])
-    if not os.path.isfile(os.path.join(d, "sd-server.exe")):
+    if not os.path.isfile(os.path.join(d, SERVER)):
         z = os.path.join(U.LLM, "dl", "engine", os.path.basename(e["url"])); U.fetch(e["url"], z, e["sha"], e["size"], "the picture engine", asked=True); U.shutil.rmtree(d + ".new", ignore_errors=True)
         U.unpack(z, d + ".new")
-        if not os.path.isfile(os.path.join(d + ".new", "sd-server.exe")): raise U.Fail("the picture engine's archive does not hold its program")
+        if not os.path.isfile(os.path.join(d + ".new", SERVER)): raise U.Fail("the picture engine's archive does not hold its program")
         os.rename(d + ".new", d); os.remove(z)
     return e["dir"]
 
@@ -219,10 +223,10 @@ def trial(U, i, build):
     f = U.st()["finds"][i]; fam = f["family"]; _, _, steps, cfg, few = FAMILIES[fam]; port = int(os.environ.get("UPD_SD_PORT") or 8121) if U.TEST else 8121; key = os.urandom(16).hex(); lab = os.path.join(U.STATE, "pictures"); os.makedirs(lab, exist_ok=True)
     kf = os.path.join(lab, "trial.key"); side = SHAPES.get(fam, {}).get("square") or [1024, 1024]; parts = f.get("beside") or {}
     with open(kf, "w") as h: h.write(key)
-    exe = json.loads(os.environ["UPD_SD_SERVER"]) if U.TEST and os.environ.get("UPD_SD_SERVER") else [os.path.join(U.LLM, build, "sd-server.exe")]
+    exe = json.loads(os.environ["UPD_SD_SERVER"]) if U.TEST and os.environ.get("UPD_SD_SERVER") else [os.path.join(U.LLM, build, SERVER)]
     args = ["--listen-ip", "127.0.0.1", "--listen-port", str(port), "--api-key-file", kf, "--autodl", "off", "--no-media-view", "--output-dir", lab, "--model" if f.get("whole") else "--diffusion-model", U.absp(f["model"])]
     for k, v in parts.items(): args += ["--" + k, U.absp(v)]
-    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + (f.get("args") or []), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=0x08000000); secs = []
+    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + (f.get("args") or []), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NOWIN); secs = []
     def why():
         log.flush()
         try: t = open(log.name, encoding="utf-8", errors="replace").read()[-6000:]

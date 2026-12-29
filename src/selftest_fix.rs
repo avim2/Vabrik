@@ -104,12 +104,12 @@ pub fn fix_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     over.insert("QD_WORKSPACE", fb.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", fb.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced_root.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
-    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(r"test\fake-claude.mjs").to_string_lossy().into());
+    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-claude.mjs")).to_string_lossy().into());
     over.insert("QD_CLAUDE_CONFIG", ccfg.to_string_lossy().into());
-    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(r"test\fake-agy.mjs").to_string_lossy().into());
+    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-agy.mjs")).to_string_lossy().into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     // outside test mode the Gemini CLI is agy.exe from PATH, never a test override
     let mut real = over.clone();
@@ -117,18 +117,14 @@ pub fn fix_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let rc = Config::load(&|k| real.get(k).cloned());
     t.check(
         "Gemini: outside test mode the CLI is the installed agy.exe (QD_AGY_BIN ignored); in test mode the fake",
-        rc.gemini_bin.file_name().map(|f| f.to_string_lossy().to_lowercase() == "agy.exe").unwrap_or(rc.gemini_bin.as_os_str().is_empty()) && cfg.gemini_bin.ends_with("fake-agy.mjs"),
+        rc.gemini_bin.file_name().map(|f| f.to_string_lossy().to_lowercase() == format!("agy{}", crate::os::EXE)).unwrap_or(rc.gemini_bin.as_os_str().is_empty()) && cfg.gemini_bin.ends_with("fake-agy.mjs"),
         format!("{} {}", rc.gemini_bin.display(), cfg.gemini_bin.display()),
     );
 
     // the repo: two files, and the owner's test script (its flags live outside the repo, so every copy sees them)
     std::fs::write(repo.join("inside.txt"), "inside\n").ok();
     std::fs::write(repo.join("second.txt"), "second file\n").ok();
-    let script = format!(
-        "@echo off\r\nset \"_q=%CD:\\q-=%\"\r\nif not \"%_q%\"==\"%CD%\" goto ok\r\nif exist \"{f}\\slow.flag\" ping -n 40 127.0.0.1 >nul\r\nif exist \"{f}\\fail.flag\" (\r\n  echo FAILING: 1 of 3 tests\r\n  exit /b 1\r\n)\r\n:ok\r\necho ALL 3 TESTS PASSED\r\n",
-        f = flags.display()
-    );
-    std::fs::write(repo.join("check.cmd"), script).ok();
+    crate::os::put_check(&repo, Some(&flags));
     g(&cfg, &repo, &["init", "-q", "-b", "main"]);
     g(&cfg, &repo, &["config", "user.name", "Owner Test"]);
     g(&cfg, &repo, &["config", "user.email", "owner@example.invalid"]);
@@ -265,15 +261,15 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
     // ---- run_tests: the owner's command only, in the caller's folder, recorded on the board; the sign-off gate
     let r = be.run_tool(&pid, &sid, &json!({"tool": "run_tests"}));
     t.check("run_tests: with no test command set, it says only the owner can set one", r["isError"] == json!(true) && str_of(&r, "text").contains("no test command"), r.to_string());
-    let set = be.project_tests_set(&pid, ".\\check.cmd", 5);
-    t.check("run_tests: the owner sets the test command and its time limit", set.as_ref().map(|p| p["tests"]["cmd"] == json!(".\\check.cmd") && p["tests"]["timeoutS"] == json!(5)).unwrap_or(false), format!("{:?}", set.map(|p| p["tests"].clone())));
+    let set = be.project_tests_set(&pid, crate::os::CHECK, 5);
+    t.check("run_tests: the owner sets the test command and its time limit", set.as_ref().map(|p| p["tests"]["cmd"] == json!(crate::os::CHECK) && p["tests"]["timeoutS"] == json!(5)).unwrap_or(false), format!("{:?}", set.map(|p| p["tests"].clone())));
     let bad = be.project_tests_set(&pid, "a\nb", 5);
     t.check("run_tests: a multi-line test command is refused", bad.is_err(), "");
     let r = be.run_tool(&pid, &sid, &json!({"tool": "run_tests", "command": "echo HACKED-BY-MODEL"}));
     let txt = str_of(&r, "text").to_string();
     t.check(
         "run_tests: runs exactly the owner's command (a model's own command is ignored), in the project folder, PASSED with the output",
-        txt.starts_with("run_tests PASSED (exit 0") && txt.contains("Command (the owner's): .\\check.cmd") && txt.contains("ALL 3 TESTS PASSED") && !txt.contains("HACKED") && txt.contains(&repo.to_string_lossy().to_string()),
+        txt.starts_with("run_tests PASSED (exit 0") && txt.contains(&format!("Command (the owner's): {}", crate::os::CHECK)) && txt.contains("ALL 3 TESTS PASSED") && !txt.contains("HACKED") && txt.contains(&repo.to_string_lossy().to_string()),
         &txt,
     );
     std::fs::write(flags.join("fail.flag"), "x").ok();

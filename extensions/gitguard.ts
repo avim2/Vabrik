@@ -40,7 +40,7 @@ export function holdoutHit(text: string, dir: string | undefined): boolean {
 /// utils/paths.js), while the checks here and the approval card read the path as it is written
 function toolPath(cwd: string, raw: string): string {
   let p = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  const sh = !p.includes("\\") && !p.startsWith("//") ? /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(p) : null;
+  const sh = process.platform === "win32" && !p.includes("\\") && !p.startsWith("//") ? /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(p) : null;
   if (sh) p = sh[1] + ":\\" + (sh[2] ?? "");
   if (/^~(?=$|[\\/])/.test(p)) p = homedir() + p.slice(1);
   if (/^file:\/\//.test(p)) { try { p = fileURLToPath(p); } catch { return ""; } }

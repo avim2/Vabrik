@@ -7,6 +7,7 @@
 //   @say <text>            reply text            @think <text>   a thinking block
 //   @readask <path>        Read a file outside the working folder (asks approve)
 //   @write <path> <text>   Write (asks approve)  @bash <cmd>     Bash (asks approve; never runs anything)
+//   @left <ms>             Bash (asks approve): a program goes on for so long after its command is over
 //   @read <path>           Read a file in the working folder (the CLI does not ask for those)
 //   @edit <path> <old>|<new>  Edit (old_string/new_string, asks approve)
 //   @parallel <f1> <f2>    one response: text + two parallel Reads, one event per block (same message id)
@@ -19,6 +20,7 @@
 //   @sleep <ms>            wait (a long turn: the provider switch and the crash tests stop it midway)
 //   @claudemd              say whether the CLI would load the folder's CLAUDE.md (not when CLAUDE_CODE_DISABLE_CLAUDE_MDS=1
 //                          or --setting-sources leaves "project" out)
+//   (a file fake-next.txt in CLAUDE_CONFIG_DIR: its lines are played with the next message, once)
 //   A Read of a path named in --disallowedTools as Read(./<rel>) is denied, as the real CLI denies it.
 //   @report                the reply carries every part of the brief's "REQUIRED REPORT PARTS:" line (Vabrik's
 //                          reminder about missing parts always gets them)
@@ -26,8 +28,9 @@
 // fake-find.json, { links: [{ title, url }], pages: [url], answer } or { error }, and writes what it got to fake-find.log.
 // Every run is logged (argv, cwd, CLAUDE_CONFIG_DIR, whether an API key was in the environment) to FAKE_CLAUDE_LOG;
 // each -p run's prompt and --append-system-prompt-file text also go to FAKE_CLAUDE_LOG + ".prompts".
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 const argv = process.argv.slice(2);
@@ -42,6 +45,7 @@ if (process.env.FAKE_CLAUDE_LOG) {
   } catch {}
 }
 
+if (argv.includes("--help")) { console.log("  --prompt-suggestions [value]   (test)"); process.exit(0); }
 if (argv.includes("--version")) { console.log("2.1.353 (Claude Code) [Vabrik test fake]"); process.exit(0); }
 if (argv[0] === "auth" && argv[1] === "status") {
   const ok = !!cfgDir && existsSync(path.join(cfgDir, "fake-signed-in"));
@@ -65,8 +69,14 @@ const model = flag("--model") || "claude-test";
 let n = 0;
 const nid = (p) => p + "_" + (++n) + "_" + Math.random().toString(16).slice(2, 8);
 
+// (one that is asked for the next message keeps its input open, as the real one does: it takes the first line)
+let closed = false;
 async function readStdin() {
   let s = "";
+  if (argv.includes("--prompt-suggestions")) {
+    process.stdin.on("end", () => { closed = true; });
+    return new Promise((r) => process.stdin.on("data", (d) => { s += d; if (s.includes("\n")) r(s); }));
+  }
   for await (const d of process.stdin) s += d;
   return s;
 }
@@ -123,7 +133,7 @@ function parallelReads(files) {
 function toolResult(id, text, isError) {
   const m = String(text).match(/sub-[0-9a-f]{10}/g);
   if (m) lastSub = m[m.length - 1];
-  out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: String(text) }], is_error: !!isError }] }, session_id: session, parent_tool_use_id: null });
+  out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: Array.isArray(text) ? text : [{ type: "text", text: String(text) }], is_error: !!isError }] }, session_id: session, parent_tool_use_id: null });
 }
 async function builtin(name, input) {
   const id = toolUse(name, input);
@@ -185,7 +195,10 @@ async function main() {
   }
   // a question beside the work: only the owner's words of now, not what the record of the chat repeats
   if (/You answer on the side/.test(flag("--append-system-prompt") || "")) prompt = prompt.split("# The owner's message now").pop();
-  let text = [], think = [], verdict = null;
+  // orders for a message that Vabrik writes itself, which cannot carry any: taken once
+  const orders = path.join(cfgDir, "fake-next.txt");
+  if (existsSync(orders)) { prompt += "\n" + readFileSync(orders, "utf8"); rmSync(orders); }
+  let text = [], think = [], verdict = null, next = null;
   for (const raw of prompt.split(/\r?\n/)) {
     const ln = raw.trim();
     if (!ln.startsWith("@")) continue;
@@ -200,6 +213,8 @@ async function main() {
     } else if (cmd === "@refuse") { text.push("DECLINED: the fake model will not do this (test)."); }
     else if (cmd === "@verdict") verdict = rest.toUpperCase();
     else if (cmd === "@noverdict") verdict = "NONE";
+    // (the next message, as the real one says it a moment after its result; without the option it says none)
+    else if (cmd === "@suggest") next = rest;
     else if (cmd === "@sleep") await new Promise((r) => setTimeout(r, Number(rest) || 1000));
     else if (cmd === "@hold") {
       // @hold <path>: wait until that file exists (at most 120 s): a turn the test stops or crashes on purpose
@@ -213,8 +228,8 @@ async function main() {
       const p = path.resolve(process.cwd(), rest);
       const id = toolUse("Read", { file_path: p });
       const denied = (flag("--disallowedTools") || "").split(",").some((d) => { const m = d.match(/^Read\((.+)\)$/); return m && path.resolve(process.cwd(), m[1]).toLowerCase() === p.toLowerCase(); });
-      if (denied) { toolResult(id, "Permission to use Read has been denied.", true); text.push("read denied"); continue; }
-      let c; try { c = readFileSync(p, "utf8"); } catch (e) { c = String(e); }
+      if (denied) { toolResult(id, "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>", true); text.push("read denied"); continue; }
+      let c; try { c = /\.png$/i.test(p) ? [{ type: "image", source: { type: "base64", media_type: "image/png", data: readFileSync(p).toString("base64") } }] : readFileSync(p, "utf8"); } catch (e) { c = String(e); }
       toolResult(id, c, false);
     } else if (cmd === "@readask") {
       // Read of a file outside the working folder: the real CLI asks for those
@@ -246,12 +261,20 @@ async function main() {
     } else if (cmd === "@bash") {
       const ok = await builtin("Bash", { command: rest, description: "test" });
       if (ok) { toolResult(ok.id, "(fake bash: nothing was run)", false); text.push("bash allowed"); } else text.push("bash refused");
-    } else if (cmd === "@call") {
+    } else if (cmd === "@left") {
+      // a command that leaves a program running and is over at once: the program's starter is gone too
+      const ok = await builtin("Bash", { command: "node server.mjs &", description: "Start the garden server" });
+      if (ok) {
+        const one = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},'+" + (Number(rest) || 60000) + "+')'],{stdio:'ignore',detached:true,windowsHide:true}).unref();setTimeout(()=>{},300)";
+        await new Promise((r) => spawn(process.execPath, ["-e", one], { stdio: "ignore", windowsHide: true }).on("exit", r));
+        toolResult(ok.id, "[1] 4711", false); text.push("it runs");
+      } else text.push("bash refused");
+    } else if (cmd === "@call" || cmd === "@callall") {
       const s2 = rest.indexOf(" ");
       const tool = s2 < 0 ? rest : rest.slice(0, s2);
       const args = s2 < 0 ? {} : JSON.parse(sub(rest.slice(s2 + 1)));
       const r = await od(tool, args);
-      text.push("[" + tool + (r.isError ? " error" : "") + (r.pics ? " and a picture" : "") + "] " + r.text.split("\n")[0]);
+      text.push("[" + tool + (r.isError ? " error" : "") + (r.pics ? " and a picture" : "") + "] " + (cmd === "@callall" ? r.text.replaceAll("\n", " / ") : r.text.split("\n")[0]));
     } else if (cmd === "@arch" || cmd === "@arch-nosign") {
       let r = await od("dispatch", JSON.parse(rest));
       const log = ["dispatch: " + r.text.split("\n")[0]];
@@ -302,6 +325,11 @@ async function main() {
   out({ type: "result", subtype: "success", is_error: false, result: full, session_id: session, num_turns: 1, duration_ms: 1234, total_cost_usd: cost,
     usage: { input_tokens: tot.input, cache_read_input_tokens: tot.cacheRead, cache_creation_input_tokens: 0, output_tokens: tot.output },
     modelUsage: { [model]: { inputTokens: tot.input, outputTokens: tot.output, cacheReadInputTokens: tot.cacheRead, cacheCreationInputTokens: 0, costUSD: cost, contextWindow: 1000000, maxOutputTokens: 64000 } } });
+  if (argv.includes("--prompt-suggestions")) {
+    await new Promise((r) => setTimeout(r, 700));
+    if (next !== null && !closed && process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION === "true") out({ type: "prompt_suggestion", suggestion: next, uuid: randomUUID(), session_id: session });
+    if (next === "STAYS") await new Promise((r) => setTimeout(r, 60000));
+  }
 }
 main().catch((e) => {
   out({ type: "result", subtype: "error_during_execution", is_error: true, result: "fake claude crashed: " + e, session_id: session });

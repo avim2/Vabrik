@@ -68,6 +68,31 @@ pub fn thumb(ui: &mut Ui, a: &Value, size: egui::Vec2) -> egui::Response {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show {} large", str_of(a, "name"))));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+/// a picture that a model looked at (seen.rs), as wide as there is room; a click shows it large. The last few stay ready to be drawn
+pub fn wide(ui: &mut Ui, path: &str, name: &str, p: &Value) -> egui::Response {
+    const READY: usize = 12;
+    let id = egui::Id::new("seen-pics");
+    let mut l: Vec<(String, Option<egui::TextureHandle>)> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    let t = match l.iter().position(|x| x.0 == path) {
+        Some(i) => l.remove(i),
+        None => {
+            let t = crate::media::picture(std::path::Path::new(path), 1200).ok();
+            (path.to_string(), t.map(|(p, ..)| ui.ctx().load_texture(path, egui::ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.rgba), egui::TextureOptions::LINEAR)))
+        }
+    };
+    let tex = t.1.clone();
+    l.push(t);
+    let old = l.len().saturating_sub(READY);
+    l.drain(..old);
+    ui.ctx().data_mut(|d| d.insert_temp(id, l));
+    let Some(t) = tex else { return ui.label(egui::RichText::new("This picture cannot be shown.").font(sans(12.5)).color(MUTED())) };
+    let (w, h) = (p["w"].as_f64().unwrap_or(1.0).max(1.0) as f32, p["h"].as_f64().unwrap_or(1.0).max(1.0) as f32);
+    let k = (ui.available_width().min(640.0) / w).min(420.0 / h).min(1.0);
+    let r = ui.add(egui::Image::new((t.id(), vec2(w * k, h * k))).corner_radius(SMALL).sense(Sense::click()));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show {} large", name)));
+    probe("seen", &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show it large")
+}
 /// a picture over the whole window: a click beside it, or Esc, closes it. (closed, show it in Explorer)
 pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
     let (mut shut, mut show) = (false, false);
@@ -90,7 +115,7 @@ pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
         ui.horizontal(|ui| {
             // (the trial picture of a setup is nobody's file)
             if !str_of(a, "id").is_empty() {
-                let b = button(ui, true, "Show in Explorer");
+                let b = button(ui, true, crate::os::SHOW);
                 probe("picture:show", &b);
                 show = b.clicked();
             }
@@ -144,8 +169,8 @@ pub fn chip(ui: &mut Ui, name: &str, a: &Value, line: &str, x: bool) -> (egui::R
     let mut off = false;
     if x {
         let xr = Rect::from_center_size(egui::pos2(rect.right() - 15.0, rect.center().y), vec2(22.0, 22.0));
-        let r = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Take it off the message");
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Take {} off the message", name)));
+        let r = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Remove this file from the message");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {} from the message", name)));
         let hot = r.hovered() || r.has_focus();
         p.text(xr.center(), egui::Align2::CENTER_CENTER, ic::CLOSE, icons(10.0), if hot { TEXT() } else { MUTED() });
         probe(&format!("att:x:{}", name), &r);
@@ -205,7 +230,7 @@ impl App {
             return Some("A file is still being read");
         }
         let home = self.att_can().1;
-        self.att.infos().iter().any(|a| a["stays"] == json!(true) && !home).then_some("One of the files must stay on this PC: take it off")
+        self.att.infos().iter().any(|a| a["stays"] == json!(true) && !home).then_some("One of the files must stay on this PC. Remove it from the message")
     }
 
     pub fn attach_files(&mut self, l: Vec<PathBuf>) {
@@ -316,8 +341,16 @@ impl App {
         }
     }
 
-    /// Windows' own window to pick files
+    /// the system's own window to pick files; true: there is none, and it is said
+    pub(super) fn no_picker(&mut self) -> bool {
+        let Err(e) = crate::media::can_pick() else { return false };
+        self.toast = Some((e, self.now() + 8.0));
+        true
+    }
     pub(super) fn att_pick(&mut self) {
+        if self.no_picker() {
+            return;
+        }
         if !std::mem::replace(&mut self.att.picking, true) {
             self.op(Op::Picked, |_| Ok(json!(crate::media::pick(super::outside::open_window() as isize))));
         }

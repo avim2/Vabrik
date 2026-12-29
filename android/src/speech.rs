@@ -11,6 +11,7 @@ use crate::talk::Item;
 use crate::theme::*;
 use egui::{Rect, Sense, Ui, Vec2, pos2, vec2};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// what was said is on its way into words
 pub(super) struct Said {
@@ -20,9 +21,34 @@ pub(super) struct Said {
     go: bool,
     /// it did not get there: why
     why: Option<String>,
+    /// how much of it the PC has already, and the words of that
+    from: usize,
+    words: String,
+    /// the last look is still on its way: the rest goes after it
+    wait: bool,
+}
+/// the words while it is still being said
+#[derive(Default)]
+pub(super) struct Live {
+    n: u64,
+    /// how much of it the PC has
+    sent: usize,
+    /// a look is on its way: since when, and how much the PC has after it
+    asked: Option<(Instant, usize)>,
+    next: Option<Instant>,
+    pub(super) words: String,
+    /// the PC did not answer: in the end all of it goes there at once
+    off: bool,
+    /// the finger has been on the microphone since then
+    held: Option<Instant>,
+}
+/// a press shorter than this switches the microphone on; a longer one talks for as long as it lasts
+const HOLD: Duration = Duration::from_millis(350);
+fn joined(l: &[&str]) -> String {
+    l.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
 }
 pub(super) enum Ear {
-    On(Mic),
+    On(Mic, Live),
     Sent(Said),
 }
 /// an answer that is being read
@@ -86,11 +112,12 @@ impl PhoneApp {
     pub(super) fn can_read(&self) -> bool {
         !self.plat.pc && self.can("speak") && matches!(self.conn, Conn::Up { .. })
     }
-    pub(super) fn mic_on(&mut self, place: &str) {
+    /// `held`: a finger is on the microphone
+    pub(super) fn mic_on(&mut self, place: &str, held: bool) {
         self.hush();
         let ctx = self.ctx.clone();
         match self.plat.listen(move || ctx.request_repaint()) {
-            Ok(m) => self.speech.ear = Some((place.to_string(), Ear::On(m))),
+            Ok(m) => self.speech.ear = Some((place.to_string(), Ear::On(m, Live { held: held.then(Instant::now), ..Default::default() }))),
             Err(e) => self.toast(e, false),
         }
     }
@@ -100,24 +127,78 @@ impl PhoneApp {
     }
     /// the recording is over
     pub(super) fn mic_done(&mut self, go: bool) {
-        let Some((place, Ear::On(m))) = self.speech.ear.take() else { return };
+        let Some((place, Ear::On(m, l))) = self.speech.ear.take() else { return };
         let data = m.end();
         if data.len() < RATE / 2 {
-            return self.toast("That was too short. Tap the microphone, speak, and tap the arrow.", false);
+            return self.toast("That was too short. Tap the microphone and speak, or hold it while you speak.", false);
         }
-        self.speech.n += 1;
-        self.speech.ear = Some((place, Ear::Sent(Said { n: self.speech.n, data: Arc::new(data), go, why: None })));
-        self.said_send();
+        if l.n == 0 {
+            self.speech.n += 1;
+        }
+        let (n, wait) = (if l.n == 0 { self.speech.n } else { l.n }, l.asked.is_some());
+        let from = if l.off { 0 } else { l.asked.map_or(l.sent, |a| a.1) };
+        self.speech.ear = Some((place, Ear::Sent(Said { n, data: Arc::new(data), go, why: None, from, words: l.words, wait })));
+        if !wait {
+            self.said_send();
+        }
+    }
+    /// while it is still being said: what is new goes to the PC, and its words come back
+    fn look_tick(&mut self) {
+        let can = self.can("live");
+        let Speech { ear: Some((_, Ear::On(m, l))), n, .. } = &mut self.speech else { return };
+        if !can || l.off || l.asked.is_some() || l.next.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let new = {
+            let t = m.tape();
+            // (less than half a second more is not worth the way)
+            if !t.on || t.pcm.len() < l.sent + RATE {
+                return;
+            }
+            t.pcm[l.sent..].to_vec()
+        };
+        if l.n == 0 {
+            *n += 1;
+            l.n = *n;
+        }
+        l.asked = Some((Instant::now(), l.sent + new.len()));
+        self.net.send(Cmd::Hear { tag: format!("hear:look-{}", l.n), n: l.n, data: Arc::new(new), at: l.sent, look: true, sid: None });
+    }
+    fn on_look(&mut self, n: &str, r: Result<Value, String>) {
+        let words = r.as_ref().map(|v| joined(&[s(v, "words"), s(v, "open")])).ok();
+        match self.speech.ear.as_mut() {
+            Some((_, Ear::On(_, l))) if l.n.to_string() == n => {
+                let Some((since, have)) = l.asked.take() else { return };
+                match words {
+                    // (a slow PC is asked less often)
+                    Some(w) => (l.sent, l.words, l.next) = (have, w, Some(Instant::now() + since.elapsed().max(Duration::from_millis(500)))),
+                    None => l.off = true,
+                }
+            }
+            Some((_, Ear::Sent(x))) if x.wait && x.n.to_string() == n => {
+                x.wait = false;
+                match words {
+                    Some(w) => x.words = w,
+                    None => x.from = 0,
+                }
+                self.said_send();
+            }
+            _ => {}
+        }
     }
     fn said_send(&mut self) {
         if let Some((place, Ear::Sent(s))) = self.speech.ear.as_mut() {
             s.why = None;
             // (which chat it was said into, when it goes there at once: a card that waits in it may be meant)
             let sid = place.strip_prefix("sid:").filter(|_| s.go).map(String::from);
-            self.net.send(Cmd::Hear { tag: format!("hear:{}", s.n), n: s.n, data: s.data.clone(), sid });
+            let data = if s.from == 0 { s.data.clone() } else { Arc::new(s.data[s.from.min(s.data.len())..].to_vec()) };
+            self.net.send(Cmd::Hear { tag: format!("hear:{}", s.n), n: s.n, data, at: s.from, look: false, sid });
         }
     }
     pub(super) fn on_heard(&mut self, key: &str, r: Result<Value, String>) {
+        if let Some(n) = key.strip_prefix("look-") {
+            return self.on_look(n, r);
+        }
         let Some((place, Ear::Sent(said))) = self.speech.ear.as_mut() else { return };
         if said.n.to_string() != key {
             return;
@@ -126,6 +207,7 @@ impl PhoneApp {
             Ok(v) => v,
             // (it is kept: whoever said much does not say it again)
             Err(e) => {
+                said.from = 0;
                 said.why = Some(if crate::net::lost(&e) { "The PC is not connected.".into() } else { e });
                 return;
             }
@@ -208,8 +290,9 @@ impl PhoneApp {
         if gone {
             self.hush();
         }
+        self.look_tick();
         let ended = match &self.speech.ear {
-            Some((_, Ear::On(m))) => m.tape().over.clone(),
+            Some((_, Ear::On(m, _))) => m.tape().over.clone(),
             _ => None,
         };
         match ended.as_deref() {
@@ -245,13 +328,37 @@ impl PhoneApp {
 
     /// the box while the owner speaks. False: it takes letters
     pub(super) fn speech_box(&mut self, ui: &mut Ui, place: &str) -> bool {
+        let (mut off, mut done, mut again) = (false, None, false);
+        let old = self.drafts.get(place).cloned().unwrap_or_default();
+        if let Some((_, Ear::On(m, l))) = self.speech.ear.as_mut().filter(|e| e.0 == place) {
+            if let Some(t) = l.held.filter(|_| !ui.input(|i| i.pointer.any_down())) {
+                l.held = None;
+                // (Android's question about the microphone takes the finger away too: then it only stays on)
+                if t.elapsed() >= HOLD && m.tape().on {
+                    done = Some(old.trim().is_empty());
+                }
+            }
+        }
         let Some((at, ear)) = &self.speech.ear else { return false };
         if at != place {
             return false;
         }
-        let (mut off, mut done, mut again) = (false, None, false);
         let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
+        // what stood in the box, and the words so far
+        let words = match ear {
+            Ear::On(_, l) => &l.words,
+            Ear::Sent(s) => &s.words,
+        };
+        let text = joined(&[&old, words]);
+        let g = (!text.is_empty()).then(|| rich::block(ui.painter(), &text, sans(17.0), TEXT(), w - 2.0 * GAP));
+        let up = g.as_ref().map_or(0.0, |g| g.size().y.min(120.0) + GAP);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 96.0 + up), Sense::hover());
+        if let Some(g) = g {
+            // (long ones: the end of them)
+            let at = Rect::from_min_max(r.min, pos2(r.right(), r.top() + up - GAP));
+            g.paint(&ui.painter().with_clip_rect(at.intersect(ui.clip_rect())), pos2(r.left() + GAP, at.bottom() - g.size().y));
+        }
+        let r = Rect::from_min_max(pos2(r.left(), r.top() + up), r.max);
         let p = ui.painter().clone();
         let row = r.bottom() - 20.0;
         let put = |ui: &mut Ui, x: f32, ic: Ic, dark: bool, on: bool, name: &str| {
@@ -263,7 +370,7 @@ impl PhoneApp {
         };
         off |= put(ui, r.left() + 20.0, Ic::Close, true, true, "Throw it away");
         match ear {
-            Ear::On(m) => {
+            Ear::On(m, l) => {
                 let t = m.tape();
                 if put(ui, r.right() - 20.0, Ic::Up, false, t.on, "Send what I said") {
                     done = Some(true);
@@ -271,8 +378,9 @@ impl PhoneApp {
                 if put(ui, r.right() - 20.0 - 40.0 - GAP, Ic::Check, true, t.on, "Put it into the box") {
                     done = Some(false);
                 }
-                let say = if t.on { format!("{}:{:02}", t.secs() as u32 / 60, t.secs() as u32 % 60) } else { "One moment".to_string() };
-                let g = rich::line(&p, &say, sans(14.5), MUTED(), 120.0);
+                let long = l.held.is_some_and(|t| t.elapsed() >= HOLD);
+                let say = if t.on { format!("{}:{:02}{}", t.secs() as u32 / 60, t.secs() as u32 % 60, if !long { "" } else if old.trim().is_empty() { ", let go to send" } else { ", let go to stop" }) } else { "One moment".to_string() };
+                let g = rich::line(&p, &say, sans(14.5), MUTED(), w - 40.0 - 2.0 * STEP - 80.0 - GAP);
                 g.paint(&p, pos2(r.left() + 40.0 + STEP, row - g.size().y / 2.0));
                 // the voice as it was heard, the newest at the right
                 let (left, right, mid) = (r.left() + GAP, r.right() - GAP, r.top() + 24.0);
@@ -309,6 +417,15 @@ impl PhoneApp {
             self.said_send();
         }
         true
+    }
+    /// a tap switches it on, and it stays on; held, it listens for as long as the finger is there
+    pub(super) fn mic_button(&mut self, ui: &mut Ui, place: &str) {
+        let b = compose::round(ui, Ic::Mic, 40.0, BG3(), TEXT(), true, "Speak");
+        self.spots.borrow_mut().insert("Speak".into(), b.rect);
+        let held = b.is_pointer_button_down_on();
+        if held || b.clicked() {
+            self.mic_on(place, held);
+        }
     }
 }
 

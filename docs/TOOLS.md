@@ -105,6 +105,24 @@ stands whole on the subagent's own page.
 
 In a chat without a project they work in its folder itself, those that may change files one after the other. In a project they work like a role: in a copy, and the owner applies it.
 
+## ask_owner (`src/question.rs`), 28 Dec 2026
+
+A question with answers to tap. It is the only tool that waits for the owner, so it is never answered by a mode and never runs out by itself. Its
+description tells a model to ask for what changes its work and cannot be found out, one question at a time, its own pick first, and never for leave
+to go on. Claude's, Codex's and Devin's own question tools stay switched off: they would draw nothing here.
+
+## note_user (`src/toolbox/mind.rs`), 28 Dec 2026
+
+Keeps one thing about the owner for every later chat. Offered only in a chat the owner speaks in, while "Models may add to it" is on and the chat is not
+ticked as "Don't remember". It needs the words of the owner in this chat that say so, copied: they are compared with what was really written, and the note
+has to agree with them. The line must begin with "The user". What is told in a chat is at most 2,400 letters, those of use last first.
+
+## project_rule (`src/toolbox/ruled.rs`), 28 Dec 2026
+
+Keeps a rule the owner says in passing ("never use moment.js again") for every role of a project. Offered only in a project's chat the owner speaks in. Unlike `remember`,
+which takes facts and refuses orders, it takes an order, and so only one made of the owner's own words: the sentence is looked up in the chat, and a telling word
+that does not stand in it is refused. At most 60 rules of 240 letters; the owner sees each one in the chat with Undo.
+
 ## check_page (`src/toolbox/page.rs`, `page/look.js`), 25 Dec 2026
 
 A page is opened in the browser of the PC without a window, at 1280 and 390 px, and a script of ours says what a visitor would trip over. Tried with

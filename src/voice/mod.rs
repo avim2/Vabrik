@@ -47,7 +47,7 @@ pub fn models_dir(llm_root: &Path) -> PathBuf {
     voice_dir(llm_root).join("models")
 }
 pub fn ort_dll(llm_root: &Path) -> PathBuf {
-    voice_dir(llm_root).join(r"runtime\ort\onnxruntime-win-x64-1.32.0\lib\onnxruntime.dll")
+    voice_dir(llm_root).join(crate::os::rel(r"runtime\ort\onnxruntime-win-x64-1.32.0\lib\onnxruntime.dll"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -243,8 +243,12 @@ pub enum Event {
     TurnStart,
     /// the turn ended; recognising
     TurnEnd { audio_ms: u64 },
-    /// recognised text, and how long from the end of speech to the text
-    Heard { text: String, stt_ms: u64, audio: Vec<f32> },
+    /// somebody still speaks: phrase `n` of this turn reads like this so far (`whole`: it will not change any more)
+    Part { turn: u64, n: u32, text: String, whole: bool },
+    /// nothing was said for a minute: the microphone goes off by itself
+    Quiet,
+    /// recognised text, and how long from the end of speech to the text. `turn`: the number of the talk key's turn, 0 hands-free
+    Heard { turn: u64, text: String, stt_ms: u64, audio: Vec<f32> },
     /// the voice started a sentence (index in the reply), the time from the text to its first audio
     Speaking { id: u64, idx: usize, first_audio_ms: Option<u64> },
     /// all queued speech played

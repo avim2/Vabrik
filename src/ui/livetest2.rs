@@ -123,7 +123,7 @@ fn alive(p: u32) -> bool {
 }
 
 fn py() -> PathBuf {
-    find_llmroot().join(r"runtime\python\python.exe")
+    find_llmroot().join(crate::os::rel(r"runtime\python\python.exe"))
 }
 
 /// the folder's tests with the bundled python: (exit code, output)

@@ -624,11 +624,11 @@ impl Shared {
             self.close_dispatcher(&ctx.pid, str_of(run, "sub"), "done", None);
         }
         if !done_ids.is_empty() {
-            self.pulls_auto(&ctx.pid);
+            self.pulls_next(&ctx.pid);
         }
         self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("Signed off by the {} ({}): {}", ctx.role, label, one_line(&summary, 200))}));
         self.push_sessions();
-        let mut t = format!("Signed off{}. The owner sees it on the project page; applying diffs, commits and pushes stay the owner's.", run_id.map(|r| format!(" (run {})", r)).unwrap_or_default());
+        let mut t = format!("Signed off{}. The owner sees it on the project page; applying diffs, commits and pushes stay the owner's, or Vabrik does them where the owner has set that.", run_id.map(|r| format!(" (run {})", r)).unwrap_or_default());
         if !done_ids.is_empty() {
             t.push_str(&format!("\nBoard tasks now done: {}.", done_ids.join(", ")));
         }

@@ -135,10 +135,11 @@ pub fn rows(st: &Value) -> Vec<Value> {
 
 /// where the owner's copy of the program is: Vabrik's own folder, where its maker's installer puts it, or anywhere Windows finds it
 pub fn find(llm: &Path) -> PathBuf {
-    let own = llm.join(r"runtime\devin\bin\devin.exe");
-    let la = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
-    let me = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    [own.clone(), la.join(r"devin\cli\bin\devin.exe"), la.join(r"devin\bin\devin.exe"), me.join(r".local\bin\devin.exe")].into_iter().find(|p| p.is_file()).or_else(|| on_path("devin.exe")).unwrap_or(own)
+    let exe = format!("devin{}", crate::os::EXE);
+    let own = llm.join("runtime/devin/bin").join(&exe);
+    let me = crate::os::home().unwrap_or_default();
+    let la = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| me.join(".local/share"));
+    [own.clone(), la.join("devin/cli/bin").join(&exe), la.join("devin/bin").join(&exe), me.join(".local/bin").join(&exe)].into_iter().find(|p| p.is_file()).or_else(|| on_path(&exe)).unwrap_or(own)
 }
 
 /// the program (or a test's stand-in under node), with an environment of its own: no key, no setting of another Devin
@@ -279,11 +280,11 @@ impl Shared {
         let rc = opts.claude.clone().unwrap_or(json!({"perm": "read", "odTools": []}));
         let _ = std::fs::create_dir_all(&cfg.devin_home);
         let pol = opts.kind.record().map(|pid| crate::policies::policy_file(cfg, pid).to_string_lossy().into_owned());
-        let bash = cfg.llm_root.join(r"runtime\git\bin\bash.exe");
+        let bash = crate::os::bash_in(&cfg.llm_root);
         let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.devin_home.to_string_lossy(),
             "levels": LEVELS, "bash": if bash.is_file() { json!(bash.to_string_lossy()) } else { Value::Null }, "cwd": cwd,
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"],
-            "memoryFile": rc["memoryFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer(&|_| true), "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(),
+            "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400), "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(),
             "model": card["api"]["modelId"], "uids": card["uids"], "label": card["label"], "contextWindow": card["api"]["contextWindow"], "thinking": thinking.unwrap_or(str_of(&card["api"], "effortDefault")), "perm": rc["perm"]});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

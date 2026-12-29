@@ -29,6 +29,8 @@ pub struct PickUi {
     pub open: Option<Fly>,
     /// Auto+ was pressed once in the open panel
     sure: bool,
+    /// Shift+Tab came to Auto+ in this chat, with this in the box: Enter turns it on
+    pub(super) plus: Option<(Option<String>, String)>,
     /// a new chat starts in this project; None: just a chat (in the folder of the folder box, if there is one)
     pub place: Option<String>,
     /// the same as the owner left it: a project's own New chat changes `place` for one chat only
@@ -49,6 +51,8 @@ pub struct PickUi {
     pub next: Next,
     /// the panel of the models is there for the chat's subagents (subagents.rs)
     pub helpers: bool,
+    /// the ways to answer are listed in the + panel
+    pub styles: bool,
     /// chats.rs, chat_view: what each open chat is set to
     pub views: HashMap<String, Value>,
     /// the owner took a waiting message back: its words go into the box
@@ -63,6 +67,9 @@ pub struct Next {
     pub thinking: Option<String>,
     pub free: Option<Freedom>,
     pub helper: Option<Value>,
+    /// the tick "Don't remember this chat", and how it answers
+    pub off: bool,
+    pub style: String,
 }
 pub enum PickOp {
     Plans,
@@ -213,9 +220,9 @@ pub fn row(ui: &mut Ui, r: Row, keep: f32) -> egui::Response {
 }
 /// the four, with their names and what they mean (freedom.rs)
 pub(super) const FREE: [(Freedom, &str, &str); 4] = [
-    (Freedom::Manual, "Manual", "Every change and every command asks you first."),
-    (Freedom::Edits, "Edits", "Changes in its folder go ahead. Commands ask."),
-    (Freedom::Auto, "Auto", "Works on its own in its folder: commands, git, downloads. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+    (Freedom::Manual, "Manual", "Asks you before every change and every command."),
+    (Freedom::Edits, "Edits", "Edits files in its folder without asking. Asks before commands."),
+    (Freedom::Auto, "Auto", crate::os::says("Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows.", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes this PC.")),
     (Freedom::Plus, "Auto+", "Never asks. It may delete, install, send and publish on its own."),
 ];
 /// Auto+ is pressed twice: after the first press its line says this
@@ -295,7 +302,7 @@ impl App {
                 self.pick.views.insert(sid, v);
             }
             (PickOp::Plans, Ok(v)) => self.pick.plans = v,
-            (PickOp::View { .. } | PickOp::May, Ok(_)) => {}
+            (PickOp::May, Ok(_)) => {}
             (PickOp::View { .. } | PickOp::Plans, Err(_)) => {}
             // it may not answer there: the panel says why and what is possible
             (PickOp::Set { sid }, Err(e)) => {
@@ -475,12 +482,45 @@ impl App {
             None => self.next_mut().free = Some(f),
         }
     }
+    /// Shift+Tab: the next one. At Auto+ it stops and asks for Enter, so nobody passes through it on the way to Manual
+    /// (it would say yes to the cards that wait)
+    pub(super) fn next_free(&mut self) {
+        let ch = self.chosen();
+        let to = match ch.free {
+            Freedom::Manual => Freedom::Edits,
+            Freedom::Edits if ch.no_auto.is_empty() => Freedom::Auto,
+            Freedom::Auto if ch.no_plus.is_empty() && !self.plus_asks() => {
+                self.toast = None;
+                self.pick.plus = Some((self.cur_session(), self.msg.clone()));
+                return;
+            }
+            _ => Freedom::Manual,
+        };
+        self.pick.plus = None;
+        self.put_free(to);
+    }
+    /// does the line over the box ask whether Auto+ is meant? Anything else than Enter or Shift+Tab ends that
+    pub(super) fn plus_asks(&mut self) -> bool {
+        let sid = self.cur_session();
+        self.pick.plus = self.pick.plus.take().filter(|p| p.0 == sid && p.1 == self.msg);
+        self.pick.plus.is_some()
+    }
+    pub(super) fn plus_yes(&mut self) {
+        if self.plus_asks() && self.chosen().no_plus.is_empty() {
+            self.put_free(Freedom::Plus);
+        }
+        self.pick.plus = None;
+    }
+    fn put_free(&mut self, to: Freedom) {
+        self.set_free(to);
+        self.toast = Some((format!("{}: {}", FREE[to as usize].1, FREE[to as usize].2), self.now() + 3.0));
+    }
     /// a message with no chat open: the chat is made with what is chosen, and the message goes into it. False: there is no
     /// model to answer; the panel says so, and the message stays in the box
     pub(super) fn send_new(&mut self) -> bool {
         let ch = self.chosen();
         if ch.id.is_empty() {
-            self.pick_again("Choose who answers. Your message stays in the box.".into());
+            self.pick_again("Choose a model first. Your message stays in the box.".into());
             return false;
         }
         let pid = self.aim();
@@ -498,6 +538,12 @@ impl App {
                 if let Err(e) = be.subagents_set(&id, n.helper.as_ref(), None) {
                     be.emit(json!({"t": "notice", "sid": id, "level": "warn", "text": format!("No subagents: {}", e)}));
                 }
+            }
+            if n.off {
+                be.chat_off_record(&id, true);
+            }
+            if !n.style.is_empty() {
+                be.chat_style(&id, &n.style)?;
             }
             let view = be.chat_view(&id).unwrap_or_default();
             Ok(json!({"id": id, "view": view}))
@@ -561,7 +607,7 @@ impl App {
 
     // ------------------------------------------------------------------ the buttons
     /// opens its panel, or closes it
-    fn fly_toggle(&mut self, f: Fly) {
+    pub(super) fn fly_toggle(&mut self, f: Fly) {
         self.pick.why.clear();
         if f == Fly::Model {
             self.cat_load();
@@ -569,13 +615,18 @@ impl App {
         self.pick.open = if self.pick.open == Some(f) { None } else { Some(f) };
     }
     pub(super) fn where_word(&mut self, ui: &mut Ui) {
-        if !self.new_chat() {
+        // an open chat: its folder, and the panel with all that can be done there (placeui.rs)
+        let here = if self.new_chat() { None } else { self.place_chat() };
+        if !self.new_chat() && here.is_none() {
             return;
         }
-        let (c, t) = self.place_word();
-        let g = one_line(ui.painter(), &t, sans(13.0), MUTED(), 260.0);
+        let (c, t) = match self.cur_row().filter(|_| here.is_some()) {
+            Some(r) => (ic::FOLDER, basename(str_of(r, "home").trim_end_matches(['/', '\\']))),
+            None => self.place_word(),
+        };
+        let g = one_line(ui.painter(), &t, sans(13.0), MUTED(), if here.is_some() { 150.0 } else { 260.0 });
         let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 46.0, 28.0), Sense::click());
-        let open = self.pick.open == Some(Fly::Where);
+        let open = if here.is_some() { self.folderp.open } else { self.pick.open == Some(Fly::Where) };
         let h = ui.ctx().animate_bool(resp.id.with("hot"), resp.hovered() || resp.has_focus() || open);
         let col = MUTED().lerp_to_gamma(TEXT(), h);
         let p = ui.painter();
@@ -583,9 +634,15 @@ impl App {
         p.text(pos2(rect.left() + 15.0, rect.center().y), Align2::CENTER_CENTER, c, icons(12.5), col);
         p.galley_with_override_text_color(pos2(rect.left() + 27.0, rect.center().y - g.size().y / 2.0), g, col);
         p.text(pos2(rect.right() - 11.0, rect.center().y), Align2::CENTER_CENTER, ic::DOWN, icons(7.5), col);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Where this chat works: {}", t)));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("This chat's folder: {}", t)));
         probe("where", &resp);
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Where this chat works. You never have to choose");
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if here.is_some() { "This chat's folder: git, tests, files, and moving the chat elsewhere" } else { "This chat's folder. Choosing one is optional" });
+        if here.is_some() {
+            if resp.clicked() {
+                self.place_toggle(None);
+            }
+            return;
+        }
         if resp.clicked() {
             self.fly_toggle(Fly::Where);
         }
@@ -596,7 +653,7 @@ impl App {
         let b = round_button(ui, true, ic::ADD, None, "Add to this message");
         probe("plus", &b);
         let rect = b.rect;
-        let b = if open { b } else { b.on_hover_text("Files, plan it first, research, voice") };
+        let b = if open { b } else { b.on_hover_text("Add files, plan first, research, voice") };
         if b.clicked() {
             self.fly_toggle(Fly::Add);
             super::uitest::log(|| format!("+ was pressed, its panel: {}", self.pick.open.is_some()));
@@ -634,7 +691,7 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Model: {} {}", name, eff)));
         probe("pill", &resp);
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nWhich model answers, and how hard it thinks", name)) };
+        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nChoose the model and how hard it thinks", name)) };
         if resp.clicked() {
             self.fly_toggle(Fly::Model);
         }
@@ -661,7 +718,7 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Permissions: {}", name)));
         probe("free", &resp);
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nHow much this chat asks before it does something", FREE[ch.free as usize].2)) };
+        let resp = if open { resp } else { resp.on_hover_text(format!("{}\nPermission mode: how much this chat asks before it does something", FREE[ch.free as usize].2)) };
         if resp.clicked() {
             self.fly_toggle(Fly::Free);
         }
@@ -697,7 +754,7 @@ impl App {
                     ui.add_space(GAP);
                     let b = button(ui, true, &format!("{} in every chat", FREE[ch.free as usize].1));
                     probe("freeall", &b);
-                    every = b.on_hover_text("A chat that is set to ask for more stays as it is").clicked();
+                    every = b.on_hover_text("A chat with a stricter mode of its own keeps it").clicked();
                 });
                 ui.add_space(TIGHT);
             }
@@ -763,7 +820,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.add_space(PAD);
-            let t = "The model of this chat can hand pieces of its work to them. Each works by itself on what it is told, and reports back.";
+            let t = "Subagents: this chat's model can give them parts of its work. Each one works on its part alone and reports back.";
             ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(MUTED())).wrap());
         });
         ui.add_space(TIGHT);
@@ -821,7 +878,7 @@ impl App {
             ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, MUTED().lerp_to_gamma(TEXT(), t));
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("Thinks: {}", level_word(l))));
             probe(&format!("think:{}", l), &resp);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("More thinking: better on hard things, slower on easy ones").clicked() && !on {
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("More thinking is better for hard tasks, but slower").clicked() && !on {
                 self.set_think(l);
             }
         }
@@ -851,7 +908,7 @@ impl App {
                 let (word, under, on) = out.map(|p| sign_words(ui.ctx(), p)).unwrap_or((str_of(&models[0], "note").to_string(), String::new(), true));
                 let r = row(ui, Row { name, note: &word, note_col: if node || !on { MUTED() } else { ACCENT() }, enabled: on, ..Default::default() }, 0.0);
                 probe(&format!("signin:{}", prov), &r);
-                let tip = if node { "The models of another PC work in a project's team" } else if out.is_some() { sign_tip(&word) } else { "Set it up, and its models can answer here" };
+                let tip = if node { "Models on another PC can only work in a project's team" } else if out.is_some() { sign_tip(&word) } else { "Set it up, and its models can answer here" };
                 if r.on_hover_text(tip).clicked() && on {
                     // (what has to be fetched first shows here how far it is)
                     if out.is_none() || word == "Sign in" {
@@ -885,18 +942,18 @@ impl App {
                 let under = match going {
                     Some(true) => "Making room",
                     Some(false) => "Giving the room back",
-                    None if self.mode_look => "Looking what is running",
+                    None if self.mode_look => "Checking what is running",
                     None if !bad.is_empty() => bad.as_str(),
-                    None => "Room on the graphics card for these models",
+                    None => "Free the graphics card for these models",
                 };
                 let r = switch_row(ui, on, "Model mode", under);
                 probe("mode", &r);
-                if r.on_hover_text("On, Linux and its containers stop and the models get the graphics card. Off, they start again.").clicked() && going.is_none() && !self.mode_look {
+                if r.on_hover_text("On: stops Linux and its containers, so the models get the whole graphics card. Off: starts them again.").clicked() && going.is_none() && !self.mode_look {
                     self.mode_press(!on, None);
                 }
             }
-            if prov == "local" {
-                let r = row(ui, Row { name: "Max mode", under: if self.max.on { "On. Other programs stay off" } else { "Restart with almost nothing beside Vabrik" }, ..Default::default() }, 0.0);
+            if prov == "local" && crate::maxmode::HERE {
+                let r = row(ui, Row { name: "Max mode", under: if self.max.on { "On. Other programs stay off" } else { "Restart the PC with only Vabrik and what it needs" }, ..Default::default() }, 0.0);
                 probe("maxrow", &r);
                 if r.clicked() {
                     self.pick.open = None;
@@ -974,7 +1031,7 @@ impl App {
         let card = self.cards.iter().find(|c| local && c["id"] == json!(id)).cloned();
         if runs {
             let b = Rect::from_center_size(pos2(r.rect.right() - 34.0, r.rect.center().y), vec2(52.0, 26.0));
-            let b = ui.put(b, egui::Button::new(RichText::new("Stop").font(din(13.0)).color(PRE_TEXT())).fill(Color32::TRANSPARENT).corner_radius(BOX)).on_hover_text("Unloads it: the graphics card and the memory are free again");
+            let b = ui.put(b, egui::Button::new(RichText::new("Stop").font(din(13.0)).color(PRE_TEXT())).fill(Color32::TRANSPARENT).corner_radius(BOX)).on_hover_text("Unload this model to free the graphics card and memory");
             probe(&format!("start:{}", id), &b);
             if b.clicked() && !self.model_busy {
                 self.stop_model();
@@ -982,7 +1039,7 @@ impl App {
         } else if local {
             probe(&format!("start:{}", id), &r);
         }
-        let mut detail = false;
+        let mut detail = false; // (without a card there is none)
         if let Some(c) = &card {
             let key = str_of(c, "id").to_string();
             detail = self.open_cards.contains(&key);
@@ -1005,7 +1062,7 @@ impl App {
                     if m["beside"] == json!("up") {
                         let b = button(ui, true, "Stop it");
                         probe(&format!("unload:{}", id), &b);
-                        if b.on_hover_text("Gives its memory back. The next message starts it again").clicked() {
+                        if b.on_hover_text("Unload it to free its memory. The next message loads it again").clicked() {
                             let i = id.clone();
                             self.op(Op::Alert, move |be| be.cpu_stop(&i).map(|_| Value::Null));
                             self.pick.open = None;
@@ -1013,7 +1070,7 @@ impl App {
                     } else if m["beside"].is_string() {
                         let b = button(ui, !self.model_busy, "Load it now");
                         probe(&format!("load:{}", id), &b);
-                        if b.on_hover_text("Otherwise it is loaded when a message needs it. What is on the graphics card stays there").clicked() {
+                        if b.on_hover_text("Load it now. Otherwise it loads with your first message. Other loaded models stay loaded").clicked() {
                             self.pick.open = None;
                             self.start_model(&id);
                         }
@@ -1022,7 +1079,7 @@ impl App {
                     if !runs && ready && m["beside"].is_null() {
                         let b = button(ui, !self.model_busy, "Load it now");
                         probe(&format!("load:{}", id), &b);
-                        if b.on_hover_text("Otherwise it is loaded when a message needs it. The one that runs gives up its place").clicked() {
+                        if b.on_hover_text("Load it now. Otherwise it loads with your first message. The model that is loaded now is unloaded").clicked() {
                             self.pick.open = None;
                             // not in the middle of its work without a question
                             if self.model_up() && self.sessions.iter().any(|r| r["run"]["provider"] == json!("local")) {
@@ -1051,14 +1108,14 @@ impl App {
         let g = self.conv().and_then(|c| c.guard.clone()).filter(|g| g["off"] != json!(true));
         let n = |k: &str| g.as_ref().and_then(|g| g[k].as_f64()).unwrap_or(0.0);
         let budget = if n("budget") > 0.0 { n("budget") } else { 40000.0 };
-        let mut tip = "Stops a model whose thinking goes round and round, and tells it to come to the point".to_string();
+        let mut tip = "Loop guard: stops a model that repeats itself, and tells it to answer".to_string();
         if n("chars") > 0.0 {
             tip.push_str(&format!("\nIt has thought {} of {} letters", group(n("chars") as u64), group(budget as u64)));
         }
         if g.is_some() {
             tip.push_str(&format!("\nRestarts: {:.1} per 1000 words\nRepeated line x{}, repeated block x{}\nStrikes: {} of 3", n("restartRate"), n("lineReps"), n("verbatimReps"), n("strikes")));
         }
-        let r = switch_row(ui, self.guard_on, "Stop it when it goes in circles", "");
+        let r = switch_row(ui, self.guard_on, "Stop the model when it repeats itself", "");
         probe("guardbox", &r);
         if r.on_hover_text(tip).clicked() {
             self.set_guard(!self.guard_on);
@@ -1069,7 +1126,7 @@ impl App {
         let who = self.helper().map_or("None".to_string(), |h| h.2);
         let r = row(ui, Row { name: "Subagents", note: &who, note_col: MUTED(), ..Default::default() }, 0.0);
         probe("helpers", &r);
-        if r.on_hover_text("Models that do pieces of the work for this one").clicked() {
+        if r.on_hover_text("Subagents: other models that take over parts of the work").clicked() {
             self.pick.helpers = true;
         }
     }
@@ -1090,15 +1147,15 @@ impl App {
                 }
                 if !research {
                     let ok = self.chain_ok.as_ref().map(|c| c["ok"] == json!(true)).unwrap_or(false);
-                    let r = row(ui, Row { icon: Some(ic::CHECKLIST), name: "Plan it first", under: if ok { "" } else { "This folder is not set up for it: how to" }, on: self.pick.plan, ..Default::default() }, 0.0);
+                    let r = row(ui, Row { icon: Some(ic::CHECKLIST), name: "Plan it first", under: if ok { "" } else { "This folder is not set up for this yet. Show how" }, on: self.pick.plan, ..Default::default() }, 0.0);
                     probe("chainbtn", &r);
-                    let r = if ok { r.on_hover_text(format!("Plans the message as small steps, runs them in a copy of the folder and checks them. Nothing runs before you say so.{}", self.att_chain())) } else { r };
+                    let r = if ok { r.on_hover_text(format!("Splits your message into small steps, runs them in a copy of the folder and checks each one. You approve the plan first.{}", self.att_chain())) } else { r };
                     if r.clicked() {
                         done = true;
                         self.plan_first(ok);
                     }
                 }
-                let r = row(ui, Row { icon: Some(ic::SEARCH), name: "Research", under: "A model reads the web and quotes its sources", ..Default::default() }, 0.0);
+                let r = row(ui, Row { icon: Some(ic::SEARCH), name: "Research", under: "A model searches the web and quotes its sources", ..Default::default() }, 0.0);
                 probe("add:research", &r);
                 if r.clicked() {
                     done = true;
@@ -1110,10 +1167,53 @@ impl App {
                 }
                 #[cfg(feature = "voice")]
                 self.voice_rows(ui, &mut done);
+                if !research {
+                    self.mind_rows(ui);
+                }
             });
         });
         if shut || done {
             self.pick.open = None;
+        }
+    }
+
+    /// how this chat answers, and whether it is remembered (toolbox/mind.rs)
+    fn mind_rows(&mut self, ui: &mut Ui) {
+        use crate::toolbox::mind::{style_name, STYLES};
+        let sid = self.cur_session();
+        let (off, style) = match self.cur_row().filter(|_| sid.is_some()) {
+            Some(r) => (r["offRecord"] == json!(true), str_of(r, "style").to_string()),
+            None => self.next().map(|n| (n.off, n.style.clone())).unwrap_or_default(),
+        };
+        let r = row(ui, Row { icon: Some(ic::EDIT), name: "How it answers", under: style_name(&style), ..Default::default() }, 0.0);
+        probe("add:style", &r);
+        if r.clicked() {
+            self.pick.styles = !self.pick.styles;
+        }
+        if self.pick.styles {
+            for s in STYLES {
+                let r = row(ui, Row { name: s.0, under: s.1, on: style_name(&style) == s.0, ..Default::default() }, 0.0);
+                probe(&format!("add:style:{}", s.0), &r);
+                if r.clicked() {
+                    self.pick.styles = false;
+                    let w = if s.2.is_empty() { String::new() } else { s.0.to_string() };
+                    match sid.clone() {
+                        Some(id) => self.op(Op::Alert, move |be| be.chat_style(&id, if w.is_empty() { STYLES[0].0 } else { &w }).map(|_| Value::Null)),
+                        None => self.next_mut().style = w,
+                    }
+                }
+            }
+        }
+        let r = switch_row(ui, off, "Don't remember this chat", "Nothing from this chat is saved to memory, and nothing from memory is used here").on_hover_text("The model does not see your Notes page, except for how to answer, and other chats cannot find this one.");
+        probe("add:off", &r);
+        if r.clicked() {
+            match sid {
+                Some(id) => self.op(Op::Alert, move |be| {
+                    be.chat_off_record(&id, !off);
+                    Ok(Value::Null)
+                }),
+                None => self.next_mut().off = !off,
+            }
         }
     }
 
@@ -1205,7 +1305,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = HAIR;
             let r = tag(ui, "Plan it first", din(12.5), ACCENT(), alpha(ACCENT(), 0.13), 22.0);
             probe("planchip", &r);
-            if icon_button(ui, true, ic::CLOSE, false, "Answer it straight away after all").clicked() {
+            if icon_button(ui, true, ic::CLOSE, false, "Answer it now, without a plan").clicked() {
                 self.pick.plan = false;
             }
         });

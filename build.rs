@@ -9,11 +9,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/ui/logo.rs");
     println!("cargo:rerun-if-env-changed=OD_SETUP");
-    if std::env::var("CARGO_FEATURE_VOICE").is_ok() {
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if msvc && std::env::var("CARGO_FEATURE_VOICE").is_ok() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:vulkan-1.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    if msvc {
         let to = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vabrik.res");
         std::fs::write(&to, resources()).unwrap();
         println!("cargo:rustc-link-arg-bins={}", to.display());

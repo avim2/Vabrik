@@ -628,7 +628,7 @@ mod tests {
         let d = test_dir("code");
         let ws = d.join("ws");
         for (n, b) in files {
-            let p = ws.join(n);
+            let p = ws.join(crate::os::rel(n));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b).unwrap();
         }
@@ -699,24 +699,26 @@ mod tests {
         ]);
         let a = say(&c, &ws, json!({ "name": "open" })).unwrap();
         let want = "open is defined 2 times (found by name, not by type):\nsrc\\a.rs:3  pub fn open(p: &str) -> Reader  (in impl Reader)\nsrc\\b.rs:2  fn open(n: u8) -> u8\nUsed 3 times in 1 file:\nsrc\\a.rs\n  in main:\n    6: let r = Reader::open(\"open\");\n    7 (2x): open(open(1));\nIn files of other languages, found as a plain word: 2 times in 1 file\nrun.ps1\n  1: # open\n  2: open x\nAlso in comments or strings: src\\a.rs (2)\nAlso named in other files: README.md (2)\n";
-        assert_eq!(a, want);
+        // (this source writes places as Windows does)
+        let here = |t: &str| if cfg!(windows) { t.to_string() } else { t.replace("src\\", "src/") };
+        assert_eq!(a, here(want));
         for q in ["Reader::open", "Reader.open()", "fn Reader::open", "`Reader::open(p)`"] {
             let a = say(&c, &ws, json!({ "name": q })).unwrap();
-            assert!(a.starts_with("open is defined once:\nsrc\\a.rs:3") && a.contains("Note: 1 definition elsewhere has the same name"), "{} {}", q, a);
+            assert!(a.starts_with(&here("open is defined once:\nsrc\\a.rs:3")) && a.contains("Note: 1 definition elsewhere has the same name"), "{} {}", q, a);
         }
         // the name of a file counts as the place too, one that is not there is said
-        assert!(say(&c, &ws, json!({ "name": "b::open" })).unwrap().starts_with("open is defined once:\nsrc\\b.rs:2"));
+        assert!(say(&c, &ws, json!({ "name": "b::open" })).unwrap().starts_with(&here("open is defined once:\nsrc\\b.rs:2")));
         assert!(say(&c, &ws, json!({ "name": "Writer::open" })).unwrap().starts_with("No open in Writer, but the name is defined 2 times:\n"));
         // only in one file or folder
-        assert!(say(&c, &ws, json!({ "name": "open", "file": "src/b.rs" })).unwrap().starts_with("open is defined once:\nsrc\\b.rs:2"));
+        assert!(say(&c, &ws, json!({ "name": "open", "file": "src/b.rs" })).unwrap().starts_with(&here("open is defined once:\nsrc\\b.rs:2")));
         assert!(!say(&c, &ws, json!({ "name": "open", "file": "src" })).unwrap().contains("README"));
         let a = say(&c, &ws, json!({ "name": "Reader", "file": "src/b.rs" })).unwrap();
-        assert!(a.starts_with("No definition of Reader in 1 file of code.\nUsed 1 time in 1 file:") && a.contains("Defined elsewhere: src\\a.rs:1 pub struct Reader"), "{}", a);
+        assert!(a.starts_with("No definition of Reader in 1 file of code.\nUsed 1 time in 1 file:") && a.contains(&here("Defined elsewhere: src\\a.rs:1 pub struct Reader")), "{}", a);
         // nothing: names that are like it, and no word that it is not there when something was not read
         let a = say(&c, &ws, json!({ "name": "Raeder" })).unwrap();
-        assert!(a.starts_with("No definition of Raeder in 2 files of code.\n") && a.contains("Names like it: Reader (src\\a.rs:1)"), "{}", a);
+        assert!(a.starts_with("No definition of Raeder in 2 files of code.\n") && a.contains(&here("Names like it: Reader (src\\a.rs:1)")), "{}", a);
         let a = say(&c, &ws, json!({ "name": "reader" })).unwrap();
-        assert!(a.contains("Names like it: Reader (src\\a.rs:1)"), "{}", a);
+        assert!(a.contains(&here("Names like it: Reader (src\\a.rs:1)")), "{}", a);
         assert!(say(&c, &ws, json!({ "name": "othr_" })).unwrap().contains("No definition"));
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -748,7 +750,7 @@ mod tests {
         let a = say(&c, &ws, json!({ "file": "deep/long.rs" })).unwrap();
         assert!(a.len() <= 12_000 && a.contains("800 definitions") && a.contains("1996-1999") == a.contains("number_399"), "{}", a);
         for room in [1500, 3000, 12_000, 30_000, 200_000] {
-            let a = in_folder(&c, &ws, |h| as_model(h, 0, false, room, |h| (TOOL.run)(&json!({ "file": "deep\\long.rs" }), h).unwrap().text));
+            let a = in_folder(&c, &ws, |h| as_model(h, 0, false, room, |h| (TOOL.run)(&json!({ "file": crate::os::native("deep/long.rs") }), h).unwrap().text));
             assert!(a.len() <= room, "{} {}", room, a.len());
             // what is left out is said
             assert!(a.contains("number_399") || a.contains(" more. Ask for a name"), "{} {}", room, a);

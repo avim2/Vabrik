@@ -31,15 +31,21 @@ mod tools_t;
 #[path = "selftest_pictures.rs"]
 pub(crate) mod pictures_t;
 #[path = "selftest_chats.rs"]
-mod chats_t;
+pub(crate) mod chats_t;
 #[path = "selftest_ask.rs"]
 mod ask_t;
 #[path = "selftest_conpty.rs"]
-mod conpty;
+pub(crate) mod conpty;
 #[path = "selftest_term.rs"]
 mod term_t;
 #[path = "selftest_subs.rs"]
 mod subs_t;
+#[path = "selftest_back.rs"]
+mod back_t;
+#[path = "selftest_connect.rs"]
+pub(crate) mod connect_t;
+#[path = "selftest_skills.rs"]
+mod skills_t;
 #[path = "selftest_renew.rs"]
 mod renew_t;
 #[path = "selftest_service.rs"]
@@ -133,17 +139,20 @@ fn is(v: &Value, t: &str, sid: &str) -> bool {
 }
 
 /// the programs the tests start (Pi on node, the fake models on python, git, stand-in servers, the fake Claude CLI)
-const OUR_IMAGES: [&str; 11] = ["node.exe", "python.exe", "pythonw.exe", "py.exe", "git.exe", "llama-server.exe", "cmd.exe", "bash.exe", "claude.exe", "codex.exe", "vabrik.exe"];
+
+/// (as Windows names them, without ".exe")
+const OUR_IMAGES: [&str; 13] = ["node", "python", "git", "llama-server", "cmd", "bash", "claude", "codex", "vabrik", "py", "pythonw", "python3", "sh"];
+fn our_image(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let n = n.strip_suffix(".exe").unwrap_or(&n);
+    // (on Linux a Python is called by its version)
+    OUR_IMAGES.contains(&n) || n.starts_with("python3.")
+}
 
 /// a PID from the test is still one of its processes: alive, and running one of the programs the tests start. Windows
 /// reuses PIDs quickly; a PID now given to an unrelated program (seen: SoftLandingTask.exe) is neither counted nor killed.
 fn pid_alive(pid: u32) -> bool {
-    let out = exec_out("tasklist", &["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"], 20000);
-    if !out.contains(&format!("\"{}\"", pid)) {
-        return false;
-    }
-    let image = out.trim().trim_start_matches('"').split('"').next().unwrap_or("").to_lowercase();
-    OUR_IMAGES.contains(&image.as_str())
+    crate::os::programs().iter().any(|(p, n)| *p == pid && our_image(n))
 }
 
 /// the ports of the stand-ins. QD_TEST_LANE (1 to 9) gives a run ports of its own, so that several can go at the same time
@@ -153,7 +162,7 @@ pub(crate) fn port(p: u16) -> u16 {
 }
 /// the card of the stand-in model, with this run's port
 fn fake_card(llm: &Path) -> Value {
-    let t = std::fs::read_to_string(llm.join(r"app\test\cards-test\fake-endpoint.json")).unwrap_or_default();
+    let t = std::fs::read_to_string(llm.join(crate::os::rel(r"app\test\cards-test\fake-endpoint.json"))).unwrap_or_default();
     let t = if std::env::var("QD_UITEST_GUIDE").is_ok() { t.replace("Fake model (endpoint)", "LFM3 1.7B") } else { t };
     serde_json::from_str(&t.replace(":8123", &format!(":{}", port(8123)))).unwrap_or_default()
 }
@@ -178,7 +187,7 @@ pub fn run() -> i32 {
 
     // ---- cards (non-UI)
     let real = load_cards(&llm.join("app").join("cards"), false);
-    t.check(&format!("real cards load valid ({})", real.len()), !real.is_empty() && real.iter().all(|c| c["valid"] == json!(true)), format!("{:?}", real.iter().map(|c| c["error"].clone()).collect::<Vec<_>>()));
+    t.check(&format!("real cards load valid ({})", real.len()), (!real.is_empty() || cfg!(unix)) && real.iter().all(|c| c["valid"] == json!(true)), format!("{:?}", real.iter().map(|c| c["error"].clone()).collect::<Vec<_>>()));
     let tk = load_cards(&llm.join("app").join("test").join("cards-test"), false);
     let msg = |id: &str| tk.iter().find(|c| c["id"] == json!(id)).map(|c| str_of(c, "error").to_string()).unwrap_or_default();
     t.check("test card bad-host rejected", msg("bad-host") == "server.args may not contain --host (the app sets it)", msg("bad-host"));
@@ -200,9 +209,9 @@ pub fn run() -> i32 {
     for d in [&fake_dir, &cards_dir, &ws] {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), fake_dir.join("fake.py"));
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), fake_dir.join("fake.py"));
     let _ = write_json(&cards_dir.join("fake-endpoint.json"), &fake_card(&llm));
-    let _ = std::fs::copy(llm.join(r"app\test\cards-test\bad-nonlocal.json"), cards_dir.join("bad-nonlocal.json"));
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\cards-test\bad-nonlocal.json")), cards_dir.join("bad-nonlocal.json"));
     let fake_pid = start_fake(&llm, &fake_dir);
     let mut pids_started: Vec<u32> = fake_pid.into_iter().collect();
     if fake_pid.is_none() {
@@ -219,7 +228,7 @@ pub fn run() -> i32 {
     over.insert("QD_WORKSPACE", base.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", base.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     // this part runs outside test mode: it must never start the real Claude Code CLI
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
     let cfg = Config::load(&|k| over.get(k).cloned());
@@ -356,11 +365,32 @@ pub fn run() -> i32 {
             t.check("paid services end-to-end ran without a panic", false, "panic");
         }
     }
+    // skills: what models read of them, and may save
+    if want("SKILLS") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| skills_t::skills_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("skills end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // connected services
+    if want("LINKS") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connect_t::connect_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("connected services end-to-end ran without a panic", false, "panic");
+        }
+    }
     // a chat's subagents
     if want("SUBS") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| subs_t::subs_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("subagents end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // a model's question, and going back in a chat
+    if want("BACK") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| back_t::back_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("questions and going back ran without a panic", false, "panic");
         }
     }
     // Vabrik's own new versions
@@ -402,7 +432,7 @@ pub fn run() -> i32 {
     if want("NOTICES") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notices_t::notices_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
-            t.check("notices end-to-end ran without a panic", false, "panic");
+            t.check("notifications end-to-end ran without a panic", false, "panic");
         }
     }
     // the natural voices, with a stand-in for their program: no graphics card, no microphone
@@ -515,7 +545,7 @@ fn run_part(part: fn(&mut T, &Path, &Path, &mut Vec<u32>)) -> i32 {
     let base = std::env::temp_dir().join(format!("vabrik-selftest-{}", rand_hex(4)));
     let fake_dir = base.join("fake");
     let _ = std::fs::create_dir_all(&fake_dir);
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), fake_dir.join("fake.py"));
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), fake_dir.join("fake.py"));
     let fake_pid = start_fake(&llm, &fake_dir);
     let mut pids: Vec<u32> = fake_pid.into_iter().collect();
     if fake_pid.is_none() {
@@ -536,12 +566,12 @@ pub fn run_phone_demo(args: &[String]) -> i32 {
     let mut t = T { pass: 0, fail: 0 };
     let llm = find_llmroot();
     let i = args.iter().position(|a| a == "--phone-demo").unwrap_or(0);
-    let shots = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| llm.join(r"desk\shots"));
-    let sim = args.iter().position(|a| a == "--sim").and_then(|j| args.get(j + 1)).map(PathBuf::from).unwrap_or_else(|| llm.join(r"desk\android\target\release\vabrik-phone-sim.exe"));
+    let shots = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| llm.join(crate::os::rel(r"desk\shots")));
+    let sim = args.iter().position(|a| a == "--sim").and_then(|j| args.get(j + 1)).map(PathBuf::from).unwrap_or_else(|| llm.join(crate::os::rel(r"desk\android\target\release\vabrik-phone-sim").with_extension(&crate::os::EXE.trim_start_matches('.'))));
     let base = std::env::temp_dir().join(format!("vabrik-selftest-{}", rand_hex(4)));
     let fake_dir = base.join("fake");
     let _ = std::fs::create_dir_all(&fake_dir);
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), fake_dir.join("fake.py"));
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), fake_dir.join("fake.py"));
     let fake_pid = start_fake(&llm, &fake_dir);
     let mut pids: Vec<u32> = fake_pid.into_iter().collect();
     if fake_pid.is_none() {
@@ -562,35 +592,20 @@ fn start_fake(llm: &Path, dir: &Path) -> Option<u32> {
         println!("port 8123 is already in use");
         return None;
     }
-    let py = llm.join(r"runtime\python\python.exe");
+    let py = crate::os::python_in(&llm);
     let script = dir.join("fake.py").to_string_lossy().into_owned();
     let mut cmd = if py.is_file() {
         let mut c = Command::new(py);
         c.args(["-X", "utf8", &script]);
         c
     } else {
-        let mut c = Command::new("py");
-        c.args(["-3", &script]);
+        let mut c = Command::new(crate::os::PYTHON.0);
+        c.args(crate::os::PYTHON.1).arg(&script);
         c
     };
     cmd.env("FAKE_PORT", port(8123).to_string()).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     hidden(&mut cmd);
     cmd.spawn().ok().map(|c| c.id())
-}
-
-/// every process now: pid -> (parent pid, image name lower-case, creation time yyyyMMddHHmmssfff)
-fn proc_table() -> HashMap<u32, (u32, String, String)> {
-    let ps = "Get-CimInstance Win32_Process | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $(if ($_.CreationDate) { $_.CreationDate.ToString('yyyyMMddHHmmssfff') } else { '0' }) }";
-    let out = exec_out("powershell", &["-NoProfile", "-NonInteractive", "-Command", ps], 60000);
-    out.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.trim().split('|').collect();
-            if f.len() != 4 {
-                return None;
-            }
-            Some((f[0].parse().ok()?, (f[1].parse().ok()?, f[2].to_lowercase(), f[3].to_string())))
-        })
-        .collect()
 }
 
 /// a PID from the test that is still one of the test's own processes. Windows reuses PIDs quickly (seen: an unrelated
@@ -599,7 +614,7 @@ fn proc_table() -> HashMap<u32, (u32, String, String)> {
 /// its processes, or gone (an orphan of ours). An unrelated program with a live parent of its own is never counted or killed.
 fn ours(pid: u32, all: &HashMap<u32, (u32, String, String)>, set: &[u32], sweep: &str) -> bool {
     let Some((ppid, name, created)) = all.get(&pid) else { return false };
-    if !OUR_IMAGES.contains(&name.as_str()) || created.as_str() >= sweep {
+    if !our_image(name) || created.as_str() >= sweep {
         return false;
     }
     *ppid == std::process::id() || set.contains(ppid) || all.get(ppid).map(|(_, _, pc)| pc.as_str() > created.as_str()).unwrap_or(true)
@@ -608,8 +623,8 @@ fn ours(pid: u32, all: &HashMap<u32, (u32, String, String)>, set: &[u32], sweep:
 fn finish(mut t: T, base: &Path, pids: &[u32]) -> i32 {
     std::thread::sleep(Duration::from_millis(500));
     // the sweep's start, in the table's clock (local time): a process started after it is not one of ours
-    let sweep = exec_out("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-Date).ToString('yyyyMMddHHmmssfff')"], 30000).trim().to_string();
-    let all = proc_table();
+    let sweep = crate::os::stamp();
+    let all = crate::os::table();
     if sweep.len() != 17 || !all.contains_key(&std::process::id()) {
         t.check("the end-of-test sweep can read the process table", false, format!("sweep {:?}, {} processes", sweep, all.len()));
     }
@@ -620,16 +635,16 @@ fn finish(mut t: T, base: &Path, pids: &[u32]) -> i32 {
     }
     std::thread::sleep(Duration::from_millis(500));
     // a killed process can take a moment to leave the process table: wait up to 6 s for the last ones
-    let all = proc_table();
+    let all = crate::os::table();
     let mut left: Vec<u32> = pids.iter().copied().filter(|&p| ours(p, &all, pids, &sweep)).collect();
     let end = Instant::now() + Duration::from_millis(6000);
     while !left.is_empty() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(500));
-        let all = proc_table();
+        let all = crate::os::table();
         left.retain(|&p| ours(p, &all, pids, &sweep));
     }
     // name what is still there (a PID Windows has since given to an unrelated program shows up here too)
-    let names: Vec<String> = left.iter().map(|p| exec_out("tasklist", &["/FI", &format!("PID eq {}", p), "/FO", "CSV", "/NH"], 20000).trim().to_string()).collect();
+    let names: Vec<String> = crate::os::programs().into_iter().filter(|(p, _)| left.contains(p)).map(|(p, n)| format!("{} {}", n, p)).collect();
     t.check(&format!("every process started by the test is gone ({} PIDs)", pids.len()), left.is_empty(), format!("{:?} {:?}", left, names));
     let _ = std::fs::remove_dir_all(base);
     if t.fail == 0 {
@@ -887,14 +902,14 @@ fn chain_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     unsafe { std::env::set_var("QD_STUB_LOG", &stub_log) };
     let mut over: HashMap<&str, String> = HashMap::new();
     over.insert("QD_TEST", "1".into());
-    over.insert("QD_CHAIN_CMD", desk_dir(&llm).join(r"test\fake-qchain.mjs").to_string_lossy().into());
+    over.insert("QD_CHAIN_CMD", desk_dir(&llm).join(crate::os::rel(r"test\fake-qchain.mjs")).to_string_lossy().into());
     over.insert("QD_CARDS", cb.join("cards").to_string_lossy().into());
     over.insert("QD_SESSIONS", cb.join("sessions").to_string_lossy().into());
     over.insert("QD_STATE", cb.join("state").to_string_lossy().into());
     over.insert("QD_WORKSPACE", cb.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", cb.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     let (be, cfg) = chain_backend(&over);
     let ps = proj.to_string_lossy().into_owned();
     let ns = nocard.to_string_lossy().into_owned();
@@ -1078,7 +1093,7 @@ pub fn ui_test(out: &Path) -> i32 {
     for d in [base.join("fake"), base.join("cards"), base.join("default-ws"), proj.join("src")] {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), base.join("fake").join("fake.py"));
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), base.join("fake").join("fake.py"));
     let _ = write_json(&base.join("cards").join("fake-endpoint.json"), &fake_card(&llm));
     std::fs::write(proj.join("qchain.json"), r#"{"test_cmd":"node test/smoke.mjs","test_files":["test/smoke.mjs"]}"#).ok();
     std::fs::write(proj.join("src").join("a.txt"), "alpha\n").ok();
@@ -1090,7 +1105,7 @@ pub fn ui_test(out: &Path) -> i32 {
     wait_until(10000, || http_status(&format!("http://127.0.0.1:{}/v1/models", port(8123)), 1000) == Some(200));
     let mut over: HashMap<&str, String> = HashMap::new();
     over.insert("QD_TEST", "1".into());
-    over.insert("QD_CHAIN_CMD", desk_dir(&llm).join(r"test\fake-qchain.mjs").to_string_lossy().into());
+    over.insert("QD_CHAIN_CMD", desk_dir(&llm).join(crate::os::rel(r"test\fake-qchain.mjs")).to_string_lossy().into());
     over.insert("QD_CARDS", base.join("cards").to_string_lossy().into());
     over.insert("QD_SESSIONS", base.join("sessions").to_string_lossy().into());
     over.insert("QD_STATE", base.join("state").to_string_lossy().into());
@@ -1099,12 +1114,12 @@ pub fn ui_test(out: &Path) -> i32 {
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
     // (a stand-in too, and not there before its part of the test: a PC without a switch shows none)
     over.insert("QD_MODE_SCRIPT", base.join("mode.ps1").to_string_lossy().into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     // a stand-in for GitHub's command line, signed in; its pull requests live in this folder
     let _ = std::fs::create_dir_all(base.join("gh"));
     std::fs::write(base.join("gh").join("signed-in"), "x").ok();
     let node = Config::load(&|_| None).node;
-    over.insert("QD_GH", format!("{}|{}|{}", node.to_string_lossy(), crate::util::desk_dir(&llm).join(r"test\fake-gh.mjs").to_string_lossy(), base.join("gh").to_string_lossy()));
+    over.insert("QD_GH", format!("{}|{}|{}", node.to_string_lossy(), crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-gh.mjs")).to_string_lossy(), base.join("gh").to_string_lossy()));
     // the stand-ins for the makers' programs, each through a file of this test, so that one can be missing for a while
     let bin = base.join("fake-bin");
     let _ = std::fs::create_dir_all(&bin);

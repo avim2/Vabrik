@@ -351,7 +351,7 @@ impl App {
             ui.add_space(WIDE);
         }
         let host = s.base.trim().trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
-        section(ui, "Your key", "The key is locked for your Windows account on this PC. It is never shown again, never written into a log, and never sent to your phone.");
+        section(ui, "Your key", crate::os::says("The key is locked for your Windows account on this PC. It is never shown again, never written into a log, and never sent to your phone.", "The key is locked for your account on this PC. It is never shown again, never written into a log, and never sent to your phone."));
         ui.add_space(TIGHT);
         let id = egui::Id::new("svc-key");
         let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));

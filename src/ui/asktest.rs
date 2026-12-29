@@ -4,7 +4,7 @@
 // place of its own in a test, and its restart is one line in a file.
 use super::super::convo::Kind;
 use super::*;
-pub(super) const ASK_STAGE: u32 = 1070;
+pub(super) const ASK_STAGE: u32 = 1600;
 
 impl App {
     fn asides(&self) -> Vec<(String, String, String)> {
@@ -264,7 +264,7 @@ impl App {
                 next
             }
             // ---- a team with four judges: one row for them
-            22 | 23 => {
+            25 | 26 => {
                 let sub = |i: usize, role: &str, status: &str, verdict: &str| json!({"id": format!("made-up-{}", i), "role": role, "status": status, "verdict": verdict, "task": "Read the change", "model": {"provider": "local", "id": "fake-endpoint"}});
                 let team = json!([sub(0, "coder", "done", ""), sub(1, "judge", "done", "APPROVE"), sub(2, "judge", "working", ""), sub(3, "judge", "done", "REJECT"), sub(4, "judge", "queued", "")]);
                 let me = self.sessions.iter().position(|r| r["id"] == json!(sid));
@@ -273,7 +273,7 @@ impl App {
                 }
                 let key = format!("subs:{}||judge", sid);
                 let judges = (1..5).filter(|i| probe_rect(&format!("sub:made-up-{}", i)).is_some()).count();
-                if stage - ASK_STAGE == 22 {
+                if stage - ASK_STAGE == 25 {
                     wait!(judges == 0 && ut_still(&key), "UI: sidebar: four judges share one row");
                     self.ut_check("UI: sidebar: four judges share one row, which says how they stand", says("2 working") && says("1 rejected") && says("1 approved"), format!("{:?}", cleantest::words(ctx)));
                     whole(self, "UI: sidebar: the closed row is whole");

@@ -102,7 +102,9 @@ pub fn picture(b: &[u8]) -> Result<egui::ColorImage, String> {
 impl PhoneApp {
     /// a picture that a model made, in its own form, as wide as the chat (never higher than wide): a touch shows it large
     pub(super) fn made_pic(&mut self, ui: &mut egui::Ui, sid: &str, f: &Att) {
-        let of = format!("made:{}", sid);
+        self.wide_pic(ui, format!("made:{}", sid), f)
+    }
+    pub(super) fn wide_pic(&mut self, ui: &mut egui::Ui, of: String, f: &Att) {
         let (tex, why) = match self.pic(&of, &f.id, LARGE) {
             Some(Pic::Here(t)) => (Some((t.id(), t.resolution_vec2())), None),
             Some(Pic::None(e)) => (None, Some(e.clone())),
@@ -155,6 +157,8 @@ impl PhoneApp {
             Some(("sid", sid)) => json!({"sid": sid, "file": file}),
             // one that a model made
             Some(("made", sid)) => json!({"sid": sid, "made": file}),
+            // one that a model looked at
+            Some(("seen", sid)) => json!({"sid": sid, "seen": file}),
             _ => json!({"up": file}),
         };
         a["max"] = json!(size);
@@ -176,7 +180,7 @@ impl PhoneApp {
             // (in the order asked for, and no more than was announced)
             Some(b) if v["at"].as_u64().unwrap_or(0) as usize == got.len() && !b.is_empty() && got.len() + b.len() <= of && of < 24_000_000 => got.extend(b),
             _ => {
-                *p = Pic::None("it did not get here whole".into());
+                *p = Pic::None("it did not arrive completely".into());
                 return;
             }
         }

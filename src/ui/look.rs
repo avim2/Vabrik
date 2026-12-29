@@ -307,7 +307,7 @@ impl App {
                     }
                     if next.palette != 0 {
                         ui.add_space(GAP);
-                        let r = toggle(ui, next.gradient, "Show the gradient").on_hover_text("Behind the sidebar, the message box and your own messages. Off, only the colours are used");
+                        let r = toggle(ui, next.gradient, "Show the gradient").on_hover_text("Shows the theme's picture behind the sidebar, the message box and your messages. Off: plain colours");
                         probe("look:gradient", &r);
                         if r.clicked() {
                             next.gradient = !next.gradient;

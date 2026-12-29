@@ -46,11 +46,11 @@ impl Where {
         let e = v.join("engines").join("audiocpp-0.9.9");
         let one = |p: PathBuf| vec![p.to_string_lossy().into_owned()];
         let mut w = Where {
-            server: one(e.join("audiocpp_server.exe")),
-            cli: one(e.join("audiocpp_cli.exe")),
+            server: one(e.join(format!("audiocpp_server{}", crate::os::EXE))),
+            cli: one(e.join(format!("audiocpp_cli{}", crate::os::EXE))),
             model: v.join("models-ming3").join("ming-3.0-tts-0.5b-bf16.gguf"),
             light: v.join("models-ming3").join("ming-3.0-tts-0.5b-light.gguf"),
-            shrink: e.join("audiocpp_gguf.exe"),
+            shrink: e.join(format!("audiocpp_gguf{}", crate::os::EXE)),
             maker: v.join("models-qwen3vd").join("qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf"),
             state: cfg.state_dir.join("voice"),
             env: clean_env(cfg),
@@ -59,7 +59,7 @@ impl Where {
         if cfg.test_mode {
             // tests: a stand-in for the program, when the test asks for one; never the real one
             let d = std::env::var("QD_FAKE_VOICE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("no-natural-voice"));
-            let fake = vec![cfg.node.to_string_lossy().into_owned(), desk_dir(&cfg.llm_root).join(r"test\fake-voice.mjs").to_string_lossy().into_owned(), d.to_string_lossy().into_owned()];
+            let fake = vec![cfg.node.to_string_lossy().into_owned(), desk_dir(&cfg.llm_root).join(crate::os::rel(r"test\fake-voice.mjs")).to_string_lossy().into_owned(), d.to_string_lossy().into_owned()];
             (w.server, w.cli, w.model, w.maker) = (fake.clone(), fake, d.join("natural.gguf"), d.join("maker.gguf"));
             (w.light, w.shrink) = (d.join("light.gguf"), d.join("no-shrink.exe"));
         }

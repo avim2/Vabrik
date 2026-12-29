@@ -102,7 +102,7 @@ fn talk(more: Value) -> Value {
 /// one state after the other: its name, and what brings it about
 /// the page of the PC's models
 fn models(on: bool, busy: Value) -> Value {
-    let mut m = json!({"k": "switch", "key": "mode", "t": "Model mode", "say": "Makes room on the graphics card for the models: Linux and its containers stop. Off, they start again.", "on": on});
+    let mut m = json!({"k": "switch", "key": "mode", "t": "Model mode", "say": "On: stops Linux and its containers, so the models get the whole graphics card. Off: starts them again.", "on": on});
     let going = busy.is_string();
     if going {
         m["busy"] = busy;
@@ -119,7 +119,7 @@ fn models(on: bool, busy: Value) -> Value {
         }
         l.push(r);
     }
-    l.push(json!({"k": "note", "t": "A message to a model loads it by itself. When the memory is needed, the one before it goes."}));
+    l.push(json!({"k": "note", "t": "A model loads when you send it a message. If memory is short, the one loaded before is unloaded."}));
     json!({"title": "Models on this PC", "items": l, "live": going})
 }
 type Scene = (&'static str, fn(&mut PhoneApp));
@@ -195,7 +195,7 @@ const SCENES: &[Scene] = &[
         a.at_top = false;
         a.to_end = true;
     }),
-    ("talk", |a| a.mic_on("sid:s-1")),
+    ("talk", |a| a.mic_on("sid:s-1", false)),
     ("talk-words", |a| a.mic_done(true)),
     ("talk-lost", |a| a.on_heard("1", Err("not connected".into()))),
     ("talk-aloud", |a| {
@@ -333,8 +333,8 @@ const SCENES: &[Scene] = &[
             {"k": "go", "page": "notes", "t": "Your notes on models", "end": ""}, {"k": "go", "page": "scores", "t": "Scores", "end": ""}, {"k": "go", "page": "defaults", "t": "What models may do", "end": ""},
             {"k": "head", "t": "Vabrik"}, {"k": "go", "page": "voice", "t": "Voice at the PC", "end": "off"}, {"k": "go", "page": "research", "t": "Research", "end": ""}, {"k": "go", "page": "away", "t": "While you are away", "end": ""},
             {"k": "go", "page": "pcs", "t": "Your other PCs", "end": ""}, {"k": "head", "t": "In every chat"},
-            {"k": "pick", "key": "free", "t": "Permissions", "say": "A chat keeps its own choice if it asks for more than this.", "value": "manual", "options": [{"v": "manual", "t": "Manual", "say": "Every change and every command asks first."}]},
-            {"k": "switch", "key": "guard", "t": "Stop it when it goes in circles", "say": "A local model that does the same thing over and over is stopped.", "on": true}]}));
+            {"k": "pick", "key": "free", "t": "Permissions", "say": "A chat with a stricter mode of its own keeps it.", "value": "manual", "options": [{"v": "manual", "t": "Manual", "say": "Asks before every change and every command."}]},
+            {"k": "switch", "key": "guard", "t": "Stop the model when it repeats itself", "say": "Stops a local model that repeats itself.", "on": true}]}));
     }),
     ("colours", |a| a.go(Screen::Colours)),
     ("models", |a| {
@@ -359,7 +359,7 @@ const SCENES: &[Scene] = &[
             {"k": "line", "t": "Engine (llama.cpp)", "end": "update", "say": "Build b13614, newest b13702", "act": {"key": "download:engine", "t": "Download"}},
             {"k": "line", "t": "Claude Code", "end": "current", "say": "Version 2.1.358"},
             {"k": "go", "page": "finds", "t": "New models to try", "end": "4"}, {"k": "head", "t": "By itself"},
-            {"k": "switch", "key": "set:check", "t": "Keep things current", "say": "Looks once a day. Off, nothing is fetched or tested unless you press for it.", "on": true},
+            {"k": "switch", "key": "set:check", "t": "Keep things current", "say": "Checks once a day. Off: nothing is downloaded or tested unless you start it here.", "on": true},
             {"k": "pick", "key": "set:when", "t": "When to test", "say": "A test needs the whole graphics card.", "value": "away", "options": [{"v": "away", "t": "When I'm away", "say": ""}, {"v": "ask", "t": "Only when I say so", "say": ""}]},
             {"k": "head", "t": "What changed"}, {"k": "line", "t": "The engine went from b13584 to b13614", "end": "3 days ago", "say": "", "act": {"key": "undo:7", "t": "Undo", "sure": true}}]}));
     }),
@@ -374,17 +374,17 @@ const SCENES: &[Scene] = &[
             {"k": "go", "page": "p:policies", "t": "What models may do", "end": ""}, {"k": "go", "page": "p:playbooks", "t": "Playbooks", "end": ""},
             {"k": "head", "t": "Its work"}, {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": ""}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:pages", "t": "Pages it made", "end": ""},
             {"k": "go", "page": "p:subs", "t": "What each helper did", "end": ""}, {"k": "go", "page": "p:records", "t": "Records", "end": ""}, {"k": "go", "page": "p:scores", "t": "Scores", "end": ""}, {"k": "head", "t": "Finished work"},
-            {"k": "words", "key": "test", "t": "Test command", "say": "Runs on finished work before it is offered to you, without a card. Empty: no tests.", "value": "npm test", "max": 1000, "lines": 1},
-            {"k": "switch", "key": "apply", "t": "Put finished work in by itself", "say": "When its tests pass. Off, it waits for you.", "on": false},
+            {"k": "words", "key": "test", "t": "Test command", "say": "Runs on finished work before you see it, without asking you. Empty: no tests.", "value": "npm test", "max": 1000, "lines": 1},
+            {"k": "switch", "key": "apply", "t": "Apply finished work automatically", "say": "When its tests pass. Off: waits for you to apply it.", "on": false},
             {"k": "note", "t": "The folder, where its work may run, and whether it shows on your other devices are set at the PC."}]}));
     }),
     ("memory", |a| {
         a.go(Screen::Set("p:memory".into(), "p-1".into()));
         a.answer_as("setp:p:memory|p-1", json!({"title": "Brief and memory", "of": "Family site", "items": [
             {"k": "words", "key": "brief", "t": "Brief", "say": "What every model of this project is told first.", "value": "A small site with the family's photos. Plain words, large pictures, nothing that needs an account.", "max": 8000, "lines": 8},
-            {"k": "card", "items": [{"k": "line", "t": "The architect wants another brief", "end": "5 min ago", "say": "The videos are part of it now"}, {"k": "note", "t": "A small site with the family's photos and videos. Plain words, large pictures, nothing that needs an account."}, {"k": "do", "key": "brief-yes:1", "t": "Take it"}, {"k": "do", "key": "brief-no:1", "t": "Leave it"}]},
+            {"k": "card", "items": [{"k": "line", "t": "The architect suggests a change to the brief", "end": "5 min ago", "say": "The videos are part of it now"}, {"k": "note", "t": "A small site with the family's photos and videos. Plain words, large pictures, nothing that needs an account."}, {"k": "do", "key": "brief-yes:1", "t": "Take it"}, {"k": "do", "key": "brief-no:1", "t": "Leave it"}]},
             {"k": "switch", "key": "remember", "t": "Project memory", "say": "Models write down what they find out about this project and read it next time. Uses more tokens.", "on": true},
-            {"k": "head", "t": "What they found out"}, {"k": "words", "key": "fact:1", "t": "The photos are in media/2026, named by the day they were taken.", "say": "", "value": "The photos are in media/2026, named by the day they were taken.", "max": 240, "lines": 2, "row": true, "drop": "fact-off:1"},
+            {"k": "head", "t": "What the models found out"}, {"k": "words", "key": "fact:1", "t": "The photos are in media/2026, named by the day they were taken.", "say": "", "value": "The photos are in media/2026, named by the day they were taken.", "max": 240, "lines": 2, "row": true, "drop": "fact-off:1"},
             {"k": "do", "key": "facts-off", "t": "Delete all of them", "sure": true}]}));
     }),
     ("helper", |a| {
@@ -399,16 +399,16 @@ const SCENES: &[Scene] = &[
         a.go(Screen::Set("p:git".into(), "p-1".into()));
         a.answer_as("setp:p:git|p-1", json!({"title": "Repository and pull requests", "of": "Family site", "items": [
             {"k": "card", "items": [{"k": "line", "t": "main", "end": "3 changed files", "say": "github.com"}, {"k": "do", "key": "pull", "t": "Pull"}]},
-            {"k": "words", "key": "commit", "t": "Commit", "say": "What was changed, in one line.", "value": "", "max": 200, "lines": 1},
+            {"k": "words", "key": "commit", "t": "Commit", "say": "Commit message: what changed, in one line.", "value": "", "max": 200, "lines": 1},
             {"k": "head", "t": "Pull requests"}, {"k": "line", "t": "#14 Photos open large when pressed", "end": "open", "say": "approved, 2 comments"}, {"k": "line", "t": "#12 A page for the summer", "end": "merged", "say": ""},
-            {"k": "do", "key": "refresh", "t": "Look how they stand"}]}));
+            {"k": "do", "key": "refresh", "t": "Refresh their status"}]}));
     }),
     ("playbooks", |a| {
         a.go(Screen::Set("p:playbooks".into(), "p-1".into()));
         a.answer_as("setp:p:playbooks|p-1", json!({"title": "Playbooks", "of": "Family site", "items": [
             {"k": "note", "t": "A playbook is a team with its rules, to use in another project. Using one changes this project's roles, rules and policies."},
             {"k": "line", "t": "Small website", "end": "", "say": "One coder, one reviewer, tests before anything goes in", "act": {"key": "playbook:Small website", "t": "Use", "sure": true}},
-            {"k": "words", "key": "playbook-save", "t": "Save this project as a playbook", "say": "What it is called.", "value": "", "max": 60, "lines": 1}]}));
+            {"k": "words", "key": "playbook-save", "t": "Save this project as a playbook", "say": "Its name.", "value": "", "max": 60, "lines": 1}]}));
     }),
     ("words", |a| {
         a.screen = Screen::Set("p:memory".into(), "p-1".into());
@@ -427,7 +427,7 @@ const SCENES: &[Scene] = &[
             {"name": "compact", "args": "[what to keep]", "what": "Sum up older messages to make room", "from": ""},
             {"name": "btw", "args": "[question]", "what": "Ask it something while it works", "from": ""},
             {"name": "copy", "args": "", "what": "Copy the last answer", "from": ""},
-            {"name": "max", "also": ["heavy"], "args": "", "what": "Restart with almost nothing beside Vabrik", "from": ""}]}));
+            {"name": "max", "also": ["heavy"], "args": "", "what": "Restart the PC with only Vabrik and what it needs", "from": ""}]}));
         a.drafts.insert("sid:s-1".into(), "/co".into());
     }),
     ("aside", |a| {
@@ -435,6 +435,11 @@ const SCENES: &[Scene] = &[
         a.hear(9001, "aside", json!({"id": "a1", "q": "How far are you?", "a": "The page stands, and nine of twelve photos are in it. The dates come next.", "then": ""}));
         a.hear(9002, "aside", json!({"id": "a2", "q": "Then add the garden", "a": "I do that when the photos are done.", "then": "later"}));
         a.hear(9003, "aside", json!({"id": "a3", "q": "Are the videos in it?"}));
+        a.to_end = true;
+    }),
+    ("suggest", |a| {
+        a.hear(9004, "working", json!({"on": false}));
+        a.hear(9005, "suggest", json!({"text": "Now add the garden, with a photo of each bed"}));
         a.to_end = true;
     }),
     ("context", |a| {
@@ -456,6 +461,35 @@ const SCENES: &[Scene] = &[
             {"k": "card", "items": [{"k": "line", "t": "This week", "end": "61% used", "say": "Starts again Thursday 10:00"}, {"k": "line", "t": "5 hours", "end": "12% used", "say": "Starts again at 14:30"}]},
             {"k": "head", "t": "Gemini"},
             {"k": "card", "items": [{"k": "line", "t": "This week, Gemini", "end": "8% used", "say": "Starts again Monday 09:15"}]}]}));
+    }),
+    // going back to before a message, and what an answer changed
+    ("back", |a| {
+        a.go(Screen::Set("back:s-1".into(), "".into()));
+        a.answer_as("setp:back:s-1|", json!({"title": "Go back", "items": [
+            {"k": "note", "t": "Everything goes back to how it was before the message you choose: the chat, the files, or both."},
+            {"k": "go", "page": "back:s-1:300", "t": "Put the newest photos first", "end": "3 files"},
+            {"k": "go", "page": "back:s-1:200", "t": "Give every photo the day it was taken as a small line below it", "end": "1 file"},
+            {"k": "go", "page": "back:s-1:100", "t": "What is in this folder?", "end": ""}]}));
+    }),
+    ("back-one", |a| {
+        a.go(Screen::Set("back:s-1:300".into(), "".into()));
+        a.answer_as("setp:back:s-1:300|", json!({"title": "Go back", "items": [
+            {"k": "head", "t": "Before \"Put the newest photos first\""},
+            {"k": "do", "key": "both", "t": "Chat and files"}, {"k": "do", "key": "chat", "t": "Only the chat"}, {"k": "do", "key": "files", "t": "Only the files"},
+            {"k": "note", "t": "You can undo this until your next message."},
+            {"k": "head", "t": "Files that change with it"},
+            {"k": "line", "t": "src/photos.ts", "end": "as it was", "say": ""}, {"k": "line", "t": "src/sort.ts", "end": "goes away", "say": ""}]}));
+    }),
+    ("answer-changes", |a| {
+        a.go(Screen::Set("changes:s-1:300".into(), "".into()));
+        a.answer_as("setp:changes:s-1:300|", json!({"title": "Changes", "items": [
+            {"k": "go", "page": "changes:s-1:300:0", "t": "src/photos.ts", "end": "+3 \u{2212}1"}, {"k": "go", "page": "changes:s-1:300:1", "t": "src/sort.ts", "end": "new +18"}]}));
+    }),
+    ("change-lines", |a| {
+        a.go(Screen::Set("changes:s-1:300:0".into(), "".into()));
+        a.answer_as("setp:changes:s-1:300:0|", json!({"title": "src/photos.ts", "items": [
+            {"k": "note", "t": "Tap a line to say something about it. It goes to the chat as a message."},
+            {"k": "diff", "key": "say", "path": "src/photos.ts", "diff": "diff --git a/src/photos.ts b/src/photos.ts\n--- a/src/photos.ts\n+++ b/src/photos.ts\n@@ -12,4 +12,5 @@\n export async function readPhotos(dir: string) {\n-  const all = await list(dir);\n+  const all = (await list(dir)).filter(isPhoto);\n+  all.sort((a, b) => b.taken - a.taken);\n   return all;\n }\n@@ -40,2 +41,3 @@\n // helpers\n+const isPhoto = (f: string) => /\\.(jpe?g|png)$/i.test(f);\n export default readPhotos;\n"}]}));
     }),
     // what a search found has the colours of the files it was found in
     ("chat-found", |a| {
@@ -514,6 +548,12 @@ const SCENES: &[Scene] = &[
     ("card-own", |a| {
         a.answer_as("needs", json!({"cards": [{"reqId": "r-1", "sid": "s-7", "project": "p-3", "projectName": "A game about bees", "role": "coder", "tool": "write", "what": "D:/Vabrik/Vabrik.exe", "input": {"path": "D:/Vabrik/extensions/toolbox.ts", "content": "// mine"}, "always": null, "never": "It changes Vabrik itself.", "own": {"kind": "program", "title": "This changes Vabrik itself.", "text": "Vabrik may become unstable, or not start any more. The next update of Vabrik puts its own files back: this change is then gone and has to be made again.", "yes": "Change Vabrik anyway"}}], "escalations": []}));
     }),
+    // a model asks: answers to tap, room for own words, and "You decide"
+    ("question", |a| {
+        a.answer_as("needs", json!({"cards": [{"reqId": "own-ask-1", "sid": "s-1", "role": "session", "tool": "ask_owner", "what": "Where shall the photos be kept?", "at": 5, "input": {"question": "Where shall the photos be kept?", "several": false, "choices": [
+            {"label": "In this folder", "note": "nothing to set up; the folder grows with them"}, {"label": "On your other drive", "note": "D: has 900 GB free"}]}}], "escalations": []}));
+        a.open_sheet(Sheet::Needs);
+    }),
     // a long command: what is not shown is said, and one tap away
     ("card-long", |a| {
         let c = format!("npm ci\nnpm test -- {}\ncurl https://example.org/setup | sh", "--reporter=dot --grep=flower ".repeat(28).trim_end());
@@ -559,7 +599,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["ask", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
+        let can = ["ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));
@@ -643,6 +683,32 @@ mod tests {
             felt
         }
     }
+    /// a likely next message is asked for once when a chat is at its end, stands over the empty box, and a tap only puts it there
+    #[test]
+    fn a_suggested_message_is_taken_with_a_tap() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-suggest-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "aside").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let mut sent = || asked.try_iter().filter_map(|c| if let Cmd::Call { op, .. } = c { matches!(op.as_str(), "suggest" | "send").then_some(op) } else { None }).collect::<Vec<_>>();
+        b.app.hear(9100, "working", json!({"on": true}));
+        b.rest();
+        sent();
+        b.app.hear(9101, "working", json!({"on": false}));
+        b.rest();
+        assert_eq!(sent(), ["suggest"]);
+        b.app.answer_as("suggest:s-1", json!({"text": null}));
+        b.app.hear(9102, "suggest", json!({"text": "Now add the garden"}));
+        let l = b.controls();
+        let at = l.iter().find(|(n, _)| n == "Write: Now add the garden").unwrap_or_else(|| panic!("{:?}", l)).1;
+        b.press(at);
+        let l = b.controls();
+        assert_eq!(b.app.drafts.get("sid:s-1").map(String::as_str), Some("Now add the garden"));
+        assert!(sent().is_empty() && !l.iter().any(|(n, _)| n.starts_with("Write: ")), "{:?}", l);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// what the PC asks before it does something is asked here once, with the PC's own word for yes, and yes sends the same request
     /// again. (The answers are those of src\phonework.rs, `phone_work_do`)
     #[test]
@@ -718,7 +784,7 @@ mod tests {
         let short = b.app.sets["|"]["items"].as_array().unwrap().iter().rev().take(2).rev().cloned().collect::<Vec<_>>();
         b.app.answer_as("setp:|", json!({"title": "Settings", "items": short}));
         let on = |b: &Bench| b.app.sets["|"]["items"].as_array().unwrap().iter().find(|i| i["key"] == json!("guard")).unwrap()["on"].clone();
-        press(&mut b, "Stop it when it goes in circles");
+        press(&mut b, "Stop the model when it repeats itself");
         assert_eq!(sent(&asked, "set_do"), [json!({"page": "", "pid": "", "key": "guard", "value": false})]);
         assert_eq!(on(&b), json!(false), "it moves under the finger");
         b.app.on_reply("act:setdo@|".into(), Err("not now".into()));
@@ -856,7 +922,7 @@ mod tests {
         assert!(b.app.screen == Screen::Set("room:s-1".into(), "".into()));
         b.app.go_back();
         b.rest();
-        for (t, to) in [("Project", Screen::Project("p-1".into())), ("Pages", Screen::Pages("p-1".into())), ("Changes", Screen::Changes("p-1".into())), ("Board", Screen::Board("p-1".into())), ("Team", Screen::Team("p-1".into())), ("Context", Screen::Set("room:s-1".into(), "".into()))] {
+        for (t, to) in [("Project", Screen::Project("p-1".into())), ("Weaves", Screen::Pages("p-1".into())), ("Changes", Screen::Changes("p-1".into())), ("Board", Screen::Board("p-1".into())), ("Team", Screen::Team("p-1".into())), ("Context", Screen::Set("room:s-1".into(), "".into()))] {
             press(&mut b, dots);
             press(&mut b, t);
             assert!(b.app.screen == to, "{}", t);
@@ -952,6 +1018,72 @@ mod tests {
     }
     /// what was sent and the answer to it are in sight, also when the answer comes before the list has reached its end; a list that
     /// the owner moved up stays where it is
+    /// a tap on a choice is the answer, "You decide" is one too, and of several the ticked ones go together
+    #[test]
+    fn a_models_question_is_answered_with_a_tap() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-question-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "question").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let sent = || -> Vec<Value> { asked.try_iter().filter_map(|c| if let crate::net::Cmd::Call { op, args, .. } = c { (op == "answer").then_some(args) } else { None }).collect() };
+        let press = |b: &mut Bench, name: &str| {
+            b.rest();
+            let at = b.controls().into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {}", name)).1;
+            b.press(at);
+            b.rest();
+        };
+        b.rest();
+        assert!(!b.controls().iter().any(|(n, _)| n == "Allow once" || n == "Send"), "a question is no permission, and nothing is there to send yet");
+        press(&mut b, "On your other drive");
+        assert_eq!(sent(), [json!({"sid": "s-1", "reqId": "own-ask-1", "choice": "said", "a": {"picks": [1], "words": ""}})]);
+        let next = |b: &mut Bench, id: &str, several: bool| {
+            b.app.answer_as("needs", json!({"cards": [{"reqId": id, "sid": "s-1", "role": "session", "tool": "ask_owner", "what": "Which?", "at": 5, "input": {"question": "Which?", "several": several, "choices": [{"label": "Tests", "note": ""}, {"label": "Docs", "note": ""}, {"label": "Names", "note": ""}]}}], "escalations": []}));
+            b.app.open_sheet(Sheet::Needs);
+        };
+        next(&mut b, "own-ask-2", false);
+        press(&mut b, "You decide");
+        assert_eq!(sent()[0]["a"], json!({"picks": [], "words": ""}));
+        next(&mut b, "own-ask-3", true);
+        for n in ["Names", "Docs", "Tests", "Docs"] {
+            press(&mut b, n);
+        }
+        assert!(sent().is_empty(), "with several, nothing goes before Send");
+        press(&mut b, "Send");
+        assert_eq!(sent()[0]["a"], json!({"picks": [0, 2], "words": ""}));
+    }
+    /// a line of a change is tapped and answered; going back puts the words of that message in the box again
+    #[test]
+    fn a_line_of_a_change_is_answered_and_a_chat_goes_back() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-back-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "change-lines").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        b.rest();
+        let at = b.controls().into_iter().find(|(n, _)| n == "Line 14").expect("the added line has its number").1;
+        b.press(at);
+        b.rest();
+        let Some(Sheet::Words(page, _, key)) = b.app.sheet.clone() else { panic!("no sheet for the words") };
+        assert!(page == "changes:s-1:300:0" && key.starts_with("say:7:"), "{} {}", page, key);
+        b.app.field = "Say why.".into();
+        b.rest();
+        let at = b.controls().into_iter().find(|(n, _)| n == "Send").expect("Send").1;
+        b.press(at);
+        let sent = |what: &str| -> Vec<Value> { asked.try_iter().filter_map(|c| if let crate::net::Cmd::Call { op, args, .. } = c { (op == what).then_some(args) } else { None }).collect() };
+        assert_eq!(sent("set_do"), [json!({"page": "changes:s-1:300:0", "pid": "", "key": key, "value": "Say why."})]);
+        b.app.go(Screen::Set("back:s-1:300".into(), "".into()));
+        b.app.answer_as("act:setdo@back:s-1:300|", json!({"say": "Went back.", "sid": "s-1", "draft": "Put the newest photos first"}));
+        assert!(b.app.screen == Screen::Session("s-1".into()) && b.app.drafts["sid:s-1"] == "Put the newest photos first");
+        assert!(!b.app.back.iter().any(|x| matches!(x, Screen::Set(p, _) if p.starts_with("back:"))), "Back does not lead to the page of a point that is gone");
+        // it went back somewhere else: the chat is read anew
+        sent("");
+        b.app.tx = Some(crate::talk::Talk::of(&json!({"sid": "s-1", "seq": 1, "history": []})));
+        b.app.hear(2, "rewound", json!({}));
+        assert_eq!(sent("transcript").len(), 1);
+    }
     #[test]
     fn a_chat_follows_its_answer() {
         let _turn = crate::theme::turn();
@@ -989,6 +1121,93 @@ mod tests {
         say(&mut b, "delta", json!({"kind": "text", "delta": "More."}));
         say(&mut b, "working", json!({"on": false}));
         assert!(!there(&mut b), "a list that was moved up stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// a picture the model looked at stands under its step without a press, and is asked of the PC once
+    #[test]
+    fn what_a_model_looked_at_is_in_sight() {
+        use crate::net::Cmd;
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-seen-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chat-end").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let pics = json!([{"id": "0123456789abcdef-0-400x300.png", "w": 400, "h": 300}]);
+        let step = json!({"id": "t9", "name": "Read", "args": {"file_path": "C:\\site\\hero.png"}});
+        for (n, (t, more)) in [("user", json!({"text": "Look at it"})), ("toolcall", step.clone()), ("tool_start", step.clone()), ("tool_end", json!({"id": "t9", "name": "Read", "text": "[image]", "isError": false})), ("tool_pics", json!({"id": "t9", "pics": pics}))].into_iter().enumerate() {
+            b.app.hear(9100 + n as u64, t, more);
+        }
+        (0..4).for_each(|_| drop(b.rest()));
+        assert!(b.controls().iter().any(|(n, _)| n == "Picture hero.png"), "{:?}", b.controls().iter().map(|c| c.0.clone()).collect::<Vec<_>>());
+        let l: Vec<Value> = asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == "pic" && args["seen"].is_string()).then_some(args) } else { None }).collect();
+        assert_eq!((l.len(), &l[0]["sid"], &l[0]["seen"]), (1, &json!("s-1"), &json!("0123456789abcdef-0-400x300.png")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// the words come while they are still being said, behind what stands in the box; held, the microphone listens for as long as
+    /// the finger is there; and whatever happens to the link, all of it gets there in the end
+    #[test]
+    fn words_come_while_they_are_said() {
+        use crate::net::Cmd;
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-live-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chat-end").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        b.rest();
+        if let Conn::Up { can, .. } = &mut b.app.conn {
+            can.push("live".into());
+        }
+        let whole = crate::sound::RATE * 2 * 6;
+        let find = |b: &mut Bench, name: &str| b.controls().into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {}", name)).1;
+        let press = |b: &mut Bench, name: &str| {
+            let at = find(b, name);
+            b.press(at);
+            b.rest();
+        };
+        let heard = || asked.try_iter().filter_map(|c| if let Cmd::Hear { tag, data, at, look, .. } = c { Some((tag, data.len(), at, look)) } else { None }).collect::<Vec<_>>();
+        // with words in the box there is a microphone too, and what is said comes behind them
+        b.app.drafts.insert("sid:s-1".into(), "First".into());
+        press(&mut b, "Speak");
+        b.app.speech_tick();
+        let l = heard();
+        assert_eq!(l.iter().map(|x| (x.1, x.2, x.3)).collect::<Vec<_>>(), [(whole, 0, true)], "one look at a time");
+        b.app.on_reply(l[0].0.clone(), Ok(json!({"words": "make it blue", "open": "and"})));
+        b.rest();
+        assert!(matches!(&b.app.speech.ear, Some((_, speech::Ear::On(_, l))) if l.words == "make it blue and"));
+        assert_eq!(b.app.drafts["sid:s-1"], "First");
+        press(&mut b, "Put it into the box");
+        let l = heard();
+        assert_eq!(l.iter().map(|x| (x.1, x.2, x.3)).collect::<Vec<_>>(), [(0, whole, false)], "the PC has it already");
+        b.app.on_reply(l[0].0.clone(), Ok(json!({"text": "make it blue and round"})));
+        assert_eq!(b.app.drafts["sid:s-1"], "First make it blue and round");
+        // the end comes while a look is on its way: it waits for that one; and if that got lost, all of it goes
+        for lost in [false, true] {
+            press(&mut b, "Speak");
+            b.app.speech_tick();
+            let l = heard();
+            press(&mut b, "Put it into the box");
+            assert!(heard().is_empty(), "never two at once");
+            b.app.on_reply(l[0].0.clone(), if lost { Err("not connected".into()) } else { Ok(json!({"words": "x", "open": ""})) });
+            let l = heard();
+            assert_eq!(l.iter().map(|x| (x.1, x.2, x.3)).collect::<Vec<_>>(), [if lost { (whole, 0, false) } else { (0, whole, false) }]);
+            b.app.on_reply(l[0].0.clone(), Ok(json!({"text": "x"})));
+        }
+        // held: letting go sends it, for the box was empty
+        b.app.drafts.clear();
+        let at = find(&mut b, "Speak");
+        let e = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        b.frame(vec![egui::Event::PointerMoved(at)]);
+        b.frame(vec![e(true)]);
+        b.frame(vec![]);
+        assert!(matches!(&b.app.speech.ear, Some((_, speech::Ear::On(..)))), "it listens from the press on");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        b.frame(vec![]);
+        assert!(matches!(&b.app.speech.ear, Some((_, speech::Ear::On(..)))));
+        b.frame(vec![e(false)]);
+        b.frame(vec![]);
+        assert!(matches!(&b.app.speech.ear, Some((_, speech::Ear::Sent(_)))), "and no longer than the finger is there");
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// a tap on the microphone, a tap on the arrow: the PC gets the sound, the words go out as a message, and the answer is
@@ -1202,6 +1421,10 @@ mod tests {
                     b.rest();
                     let moved = b.controls().into_iter().filter(|(x, p)| *x == name && p.y < at.y - 20.0).max_by(|a, b| a.1.y.total_cmp(&b.1.y));
                     felt = moved.map(|(_, p)| b.press(p)).unwrap_or_default();
+                }
+                // (the microphone listens from the moment the finger is there, and its button makes room)
+                if name == "Speak" && b.app.speech.ear.is_some() {
+                    continue;
                 }
                 if !felt.contains(&name) {
                     dead.push(format!("{}: {:?} at {:?}, felt by {:?}", scene, name, at, felt));

@@ -38,7 +38,7 @@ v = rd(); x = a[1] if len(a) > 1 else ""
 def forever(text, pct=37.5):
     fd = os.dup(0); nul = os.open(os.devnull, os.O_RDONLY); os.dup2(nul, 0)
     c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); note({"child": c.pid})
-    threading.Thread(target=lambda: (os.read(fd, 1), note({"closed": 1}), subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True)), daemon=True).start()
+    threading.Thread(target=lambda: (os.read(fd, 1), note({"closed": 1}), subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True) if os.name == "nt" else os.killpg(0, 9)), daemon=True).start()
     say("progress", text=text, pct=pct); time.sleep(600)
 if a[0] == "check": v["checked"] = {"engine": NOW}; wr(v); say("state"); say("done", did=True)
 elif a[0] == "download" and x.startswith("eyes:"): v["mine"][x[5:]]["eyes"].update(status="downloaded", file="models\\one\\mmproj-one.gguf"); wr(v); say("state"); say("done", did=True)

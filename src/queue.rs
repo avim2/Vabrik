@@ -31,7 +31,7 @@ fn live<'a>(c: &'a Core, id: &str) -> Option<&'a crate::core::Live> {
     c.by_sid.get(id).and_then(|l| c.lives.get(l)).filter(|l| !l.kind.is_worker())
 }
 /// a turn runs, or a message is on its way to one
-fn at_work(c: &Core, id: &str) -> bool {
+pub(crate) fn at_work(c: &Core, id: &str) -> bool {
     live(c, id).is_some_and(|l| l.streaming || !l.pending.is_empty()) || c.index["chats"][id]["waiting"]["going"] == json!(true)
 }
 /// Pi takes a message in between two steps; the programs of the providers do one turn at a time
@@ -215,8 +215,7 @@ mod tests {
         for i in ids {
             std::fs::create_dir_all(d.join(i)).unwrap();
             // (a folder's own time, two days back)
-            use std::os::windows::fs::OpenOptionsExt;
-            let f = std::fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(d.join(i)).unwrap();
+            let f = crate::os::open_folder(&d.join(i)).unwrap();
             f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172_800)).unwrap();
         }
         let mut index = json!({"chats": {

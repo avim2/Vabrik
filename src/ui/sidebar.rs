@@ -24,7 +24,7 @@ impl App {
         if head_row(ui, "newsession", ic::ADD, "New chat", "Ctrl+N").clicked() {
             self.start_page();
         }
-        if head_row(ui, "findrow", ic::SEARCH, "Search", "Ctrl+K").on_hover_text("Chats, projects, pages, and what was said in them").clicked() {
+        if head_row(ui, "findrow", ic::SEARCH, "Search", "Ctrl+K").on_hover_text("Search chats, projects and weaves (Ctrl+K)").clicked() {
             self.side_open = false;
             self.palette_toggle();
         }
@@ -89,7 +89,7 @@ impl App {
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, if word.is_empty() { "More".to_string() } else { format!("More, {}", word) }));
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text("Your PCs and phone, research, updates, chats from other programs, colours, the archive") };
+        let resp = if open { resp } else { resp.on_hover_text("More: PCs and phones, research, notes, schedules, updates, import chats, look, archive") };
         if resp.clicked() {
             self.pick.open = if open { None } else { Some(Fly::Foot) };
         }
@@ -105,13 +105,21 @@ impl App {
                 for (key, icon, name, under, on) in [
                     ("nodesbtn", ic::PC, "My PCs and phones", "", self.pj.nodes.open),
                     ("research", ic::SEARCH, "Research", if busy { "Looking it up" } else { "" }, self.pj.res.open),
-                    ("updbtn", ic::REFRESH, "Models and updates", "", self.pj.upd.open && !self.pj.bring.open && !self.max.open),
+                    ("notesbtn", ic::EDIT, "Notes", "", self.pj.upd.open && self.notes.open),
+                    ("timedbtn", ic::CLOCK, "Schedules", "", self.pj.upd.open && self.timed.open),
+                    ("connectbtn", ic::CLOUD, "Connectors", "", self.pj.upd.open && self.connect.open),
+                    ("plugbtn", ic::TOOL, "Plugins", "", self.pj.upd.open && self.plug.open),
+                    ("hooksbtn", ic::TERMINAL, "Hooks", "", self.pj.upd.open && self.hooks.open),
+                    ("updbtn", ic::REFRESH, "Models and updates", "", self.pj.upd.open && !self.pj.bring.open && !self.max.open && !self.notes.open && !self.timed.open && !self.hooks.open && !self.connect.open && !self.plug.open),
                     ("bringbtn", ic::CHAT, "Bring chats over", "", self.pj.upd.open && self.pj.bring.open),
                     ("maxbtn", ic::PC, "Max mode", if self.max.on { "On" } else { "" }, self.pj.upd.open && self.max.open),
                     ("lookbtn", ic::LOOK, "Colours", "", self.look.open),
                     ("tourbtn", ic::PLAY, "Tutorial", "", false),
                     ("archive", ic::ARCHIVE, "Archived chats", "", self.show_archived),
                 ] {
+                    if key == "maxbtn" && !crate::maxmode::HERE {
+                        continue;
+                    }
                     let r = row(ui, Row { icon: Some(icon), name, under, on, ..Default::default() }, 0.0);
                     probe(key, &r);
                     if r.clicked() {
@@ -128,6 +136,11 @@ impl App {
             Some("research") => self.research_open(),
             Some("updbtn") => self.updates_open(),
             Some("bringbtn") => self.bring_open(),
+            Some("notesbtn") => self.notes_open(0),
+            Some("timedbtn") => self.timed_open(),
+            Some("hooksbtn") => self.hooks_open(),
+            Some("connectbtn") => self.connect_open(),
+            Some("plugbtn") => self.plug_open(),
             Some("maxbtn") => self.max_open(),
             Some("tourbtn") => self.tour_map(),
             Some("lookbtn") => self.look.open = !self.look.open,
@@ -258,6 +271,9 @@ impl App {
         let hovered = resp.contains_pointer() || resp.context_menu_opened() || own_menu;
         let status = str_of(r, "status").to_string();
         let waiting = status == "waiting";
+        if self.beside_sees() == Some(id.as_str()) {
+            ui.painter().rect_filled(rect, SMALL, alpha(SELECTED(), 0.5));
+        }
         row_bg(ui, rect, &resp, selected);
         let mut act: Option<&str> = None;
         let renaming = self.renaming.as_ref().map(|x| x.0 == id).unwrap_or(false);
@@ -333,7 +349,7 @@ impl App {
         };
         let resp = if renaming { resp } else { resp.on_hover_text(format!("{}\n{}", title, where_.trim())) };
         if resp.clicked() && act.is_none() {
-            act = Some("open");
+            act = Some(if ui.input(|i| i.modifiers.command) { "beside" } else { "open" });
         }
         if resp.double_clicked() {
             act = Some("rename");
@@ -380,6 +396,7 @@ impl App {
                     Ok(json!({}))
                 });
             }
+            "beside" => self.beside_open(Some(&id), None),
             "archive" => {
                 let on = r["archived"] != json!(true);
                 self.op(Op::Nothing, move |be| {
@@ -424,7 +441,7 @@ pub(super) fn chat_menu(ui: &mut egui::Ui, r: &Value) -> Option<&'static str> {
     ui.set_min_width(150.0);
     let mut act = None;
     let (pinned, archived) = (r["pinned"] == json!(true), r["archived"] == json!(true));
-    for (key, name) in [("rename", "Rename"), ("pin", if pinned { "Unpin" } else { "Pin" }), ("archive", if archived { "Unarchive" } else { "Archive" }), ("delete", "Delete...")] {
+    for (key, name) in [("beside", "Open beside"), ("rename", "Rename"), ("pin", if pinned { "Unpin" } else { "Pin" }), ("archive", if archived { "Unarchive" } else { "Archive" }), ("delete", "Delete...")] {
         let b = ui.button(if key == "delete" { RichText::new(name).color(BAD()) } else { RichText::new(name) });
         probe(&format!("menu:{}", key), &b);
         if b.clicked() {

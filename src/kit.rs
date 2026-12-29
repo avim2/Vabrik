@@ -11,6 +11,9 @@ fn var<'a>(env: &'a Env, k: &str) -> Option<&'a str> {
 /// a path without the name of the owner's account in it, as both bash and cmd have it in their environment
 fn shown(env: &Env, p: &Path) -> String {
     let p = p.to_string_lossy();
+    if let Some(rest) = var(env, "HOME").filter(|_| cfg!(unix)).and_then(|h| p.strip_prefix(h)) {
+        return format!("$HOME{}", rest);
+    }
     for k in ["LOCALAPPDATA", "USERPROFILE"] {
         if let Some(rest) = var(env, k).and_then(|v| p.get(..v.len()).filter(|s| s.eq_ignore_ascii_case(v)).map(|_| &p[v.len()..])) {
             return format!("%{}%{}", k, rest);
@@ -21,7 +24,7 @@ fn shown(env: &Env, p: &Path) -> String {
 fn on_path(env: &Env, name: &str) -> bool {
     let dirs = var(env, "PATH").map(|p| std::env::split_paths(p).collect::<Vec<_>>()).unwrap_or_default();
     // (Windows has a python.exe there that only opens its shop)
-    dirs.iter().filter(|d| !d.ends_with(r"Microsoft\WindowsApps")).any(|d| ["exe", "cmd", "bat"].iter().any(|e| d.join(format!("{}.{}", name, e)).is_file()))
+    dirs.iter().filter(|d| !d.ends_with(r"Microsoft\WindowsApps")).any(|d| if cfg!(unix) { d.join(name).is_file() } else { ["exe", "cmd", "bat"].iter().any(|e| d.join(format!("{}.{}", name, e)).is_file()) })
 }
 fn names_in(d: &Path) -> Vec<String> {
     let mut l: Vec<String> = std::fs::read_dir(d).map(|r| r.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
@@ -33,8 +36,8 @@ fn names_in(d: &Path) -> Vec<String> {
 fn found(env: &Env) -> Vec<String> {
     let mut l = vec![];
     let at = |k: &str, rest: &str| var(env, k).map(|p| if rest.is_empty() { PathBuf::from(p) } else { Path::new(p).join(rest) });
-    let studio = [at("ProgramFiles", r"Android\Android Studio"), at("LOCALAPPDATA", r"Programs\Android Studio")].into_iter().flatten().find(|d| d.is_dir());
-    let java = |d: &PathBuf| d.join(r"bin\javac.exe").is_file();
+    let studio = [at("ProgramFiles", r"Android\Android Studio"), at("LOCALAPPDATA", r"Programs\Android Studio"), at("HOME", "android-studio").filter(|_| cfg!(unix)), Some(PathBuf::from("/opt/android-studio")).filter(|_| cfg!(unix))].into_iter().flatten().find(|d| d.is_dir());
+    let java = |d: &PathBuf| d.join("bin").join(format!("javac{}", crate::os::EXE)).is_file();
     if let Some(d) = at("JAVA_HOME", "").filter(java) {
         l.push(format!("Java (JAVA_HOME, {})", shown(env, &d)));
     } else if on_path(env, "javac") {
@@ -42,7 +45,7 @@ fn found(env: &Env) -> Vec<String> {
     } else if let Some(d) = studio.as_ref().map(|d| d.join("jbr")).filter(java) {
         l.push(format!("Java in {} (comes with Android Studio: set JAVA_HOME to it for a command that needs it)", shown(env, &d)));
     }
-    if let Some(d) = [at("ANDROID_HOME", ""), at("ANDROID_SDK_ROOT", ""), at("LOCALAPPDATA", r"Android\Sdk")].into_iter().flatten().find(|d| d.join("platforms").is_dir() || d.join("platform-tools").is_dir()) {
+    if let Some(d) = [at("ANDROID_HOME", ""), at("ANDROID_SDK_ROOT", ""), at("LOCALAPPDATA", r"Android\Sdk"), at("HOME", "Android/Sdk")].into_iter().flatten().find(|d| d.join("platforms").is_dir() || d.join("platform-tools").is_dir()) {
         let has = |k: &str| Some(names_in(&d.join(k))).filter(|n| !n.is_empty()).map(|n| n.join(", ")).unwrap_or("none".into());
         l.push(format!("the Android SDK in {} (platforms: {}; build-tools: {})", shown(env, &d), has("platforms"), has("build-tools")));
     }
@@ -50,11 +53,11 @@ fn found(env: &Env) -> Vec<String> {
         l.push("Visual Studio or its build tools (vswhere.exe in its Installer folder says where)".into());
     }
     let more: Vec<&str> = [
-        ("gradle", "Gradle"), ("mvn", "Maven"), ("flutter", "Flutter"), ("node", "Node.js"), ("python", "Python"), ("py", "Python (as py)"), ("cargo", "Rust"), ("go", "Go"), ("dotnet", ".NET"), ("cmake", "CMake"),
+        ("gradle", "Gradle"), ("mvn", "Maven"), ("flutter", "Flutter"), ("node", "Node.js"), ("python", "Python"), ("py", "Python (as py)"), ("python3", "Python (as python3)"), ("cargo", "Rust"), ("go", "Go"), ("dotnet", ".NET"), ("cmake", "CMake"),
         ("gcc", "GCC"), ("clang", "Clang"), ("php", "PHP"), ("ruby", "Ruby"), ("docker", "Docker"), ("git", "Git"),
     ]
     .iter()
-    .filter(|(n, _)| on_path(env, n) && !(*n == "py" && on_path(env, "python")))
+    .filter(|(n, _)| on_path(env, n) && !(["py", "python3"].contains(n) && on_path(env, "python")))
     .map(|x| x.1)
     .collect();
     if !more.is_empty() {
@@ -78,6 +81,24 @@ fn said(l: &[String]) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_model_is_told_what_is_here_on_linux() {
+        let d = std::env::temp_dir().join(format!("od-kit-{}", crate::util::rand_hex(5)));
+        let put = |p: &str| {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), "x").unwrap();
+        };
+        let at = |p: &str| d.join(p).to_string_lossy().into_owned();
+        put("anna/Android/Sdk/platforms/android-34/android.jar");
+        put("bin/python3");
+        put("bin/gcc");
+        let env: Vec<(String, String)> = vec![("HOME".into(), at("anna")), ("PATH".into(), format!("{}:{}", at("bin"), at("anna/bin")))];
+        let l = found(&env);
+        assert_eq!(l, ["the Android SDK in $HOME/Android/Sdk (platforms: android-34; build-tools: none)", "on PATH: Python (as python3), GCC"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[cfg(windows)]
     #[test]
     fn a_model_is_told_what_is_here_and_without_the_accounts_name() {
         let d = std::env::temp_dir().join(format!("od-kit-{}", crate::util::rand_hex(5)));

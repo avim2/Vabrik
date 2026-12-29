@@ -33,7 +33,7 @@ impl App {
             return;
         }
         // (over a chat that is not at work it says why nothing goes by itself)
-        let head = if working { "Goes when this is done" } else { "Stopped, so this waits for you" };
+        let head = if working { "Sent when the model is done" } else { "Not sent: the model was stopped" };
         // (its words begin where those of the rows do)
         let r = ui.horizontal(|ui| {
             ui.add_space(PAD);
@@ -52,22 +52,22 @@ impl App {
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing.x = TIGHT;
                 if going {
-                    muted(ui, if how { "Goes as soon as it has stopped" } else { "Goes in at the next step" }, 12.5);
+                    muted(ui, if how { "Sent as soon as the model has stopped" } else { "Sent at the model's next step" }, 12.5);
                 } else {
                     let b = icon_button(ui, true, ic::CLOSE, false, "Take it away");
                     probe(&format!("queue:away:{}", n), &b);
                     if b.clicked() {
                         act = Some((str_of(m, "id").into(), 0));
                     }
-                    let b = icon_button(ui, true, ic::EDIT, false, "Change it: its words go back into the box");
+                    let b = icon_button(ui, true, ic::EDIT, false, "Edit this message in the box");
                     probe(&format!("queue:edit:{}", n), &b);
                     if b.clicked() {
                         act = Some((str_of(m, "id").into(), 1));
                     }
                     let (t, tip) = match (working, how) {
                         (false, _) => ("Send", "It goes now"),
-                        (true, false) => ("Send now", "The model gets it at its next step, without stopping"),
-                        (true, true) => ("Stop and send", "What it does now is stopped, then this goes"),
+                        (true, false) => ("Send now", "Send it at the model's next step, without stopping the model"),
+                        (true, true) => ("Stop and send", "Stop the model and send this now"),
                     };
                     let b = quiet(ui, |ui| button(ui, true, t));
                     probe(&format!("queue:now:{}", n), &b);
@@ -102,7 +102,7 @@ impl App {
     /// who gets the message
     fn msg_hint(&self) -> String {
         if !self.cur_is_chain() && self.cur_session().is_some() && self.conv().is_some_and(|c| c.working) {
-            return "Write the next message. It goes when this is done".into();
+            return "Write the next message. It is sent when the model is done".into();
         }
         if self.draws() {
             return "What should be in the picture?".into();
@@ -127,6 +127,11 @@ impl App {
             if let Some(n) = self.chain_note.clone() {
                 notice(ui, "error", None, &n, &[]);
             }
+            self.back_undo_line(ui);
+            self.back_again_line(ui);
+            self.sign_line(ui);
+            self.jobs_line(ui);
+            self.also_line(ui);
             self.queue_rows(ui);
             // (in the lowest window the room above belongs to a card that waits, and its buttons)
             if ui.ctx().content_rect().height() >= 480.0 || self.desk.cards.is_empty() {
@@ -160,10 +165,13 @@ impl App {
         self.plan_chip(ui);
         self.att_row(ui);
         let on = ui.memory(|m| m.has_focus(id));
+        self.suggest_ready();
+        self.suggest_keys(ui, on);
+        self.short_keys(ui, on);
         let mut send = self.slash_keys(ui, on);
         send |= ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::NONE, Key::Enter));
         let w = ui.available_width() - 14.0;
-        let hint = self.msg_hint();
+        let hint = self.suggest_hint().unwrap_or_else(|| self.msg_hint().into());
         // (a low window keeps room for the chat above the box)
         let tall = (ui.ctx().content_rect().height() * 0.3).clamp(60.0, 220.0);
         let te = egui::ScrollArea::vertical().id_salt("msg-scroll").max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
@@ -182,13 +190,15 @@ impl App {
             if self.cur_research() {
                 ui.add_space(TIGHT);
                 let w = ui.available_width() - 92.0;
-                let g = one_line(ui.painter(), "Searches and reads the web, and nothing else", sans(12.5), MUTED(), w);
+                let g = one_line(ui.painter(), "This chat can only search and read the web", sans(12.5), MUTED(), w);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 36.0), egui::Sense::hover());
                 ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, MUTED());
             } else {
                 let w = (ui.available_width() - 92.0 - 88.0).max(90.0);
                 self.model_pill(ui, w);
                 self.free_pill(ui);
+                let room = ui.available_width() - 92.0 - GAP;
+                self.plan_beside(ui, room);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
@@ -197,6 +207,11 @@ impl App {
                 self.voice_mic(ui);
             });
         });
+        // (in the middle of talking it goes out once the last words are there)
+        #[cfg(feature = "voice")]
+        if send && self.voice_enter() {
+            send = false;
+        }
         if send {
             if !self.pick.plan {
                 self.send()
@@ -221,12 +236,12 @@ impl App {
             return false;
         }
         let can = !self.sending && wait.is_none() && something;
-        let b = round_button(ui, can, ic::SEND, can.then(|| (PAPER(), INK())), if working { "Put it in the queue" } else { "Send" });
+        let b = round_button(ui, can, ic::SEND, can.then(|| (PAPER(), INK())), if working { "Add it to the queue" } else { "Send" });
         probe("send", &b);
         let tip = match wait {
             Some(w) => w,
             None if !something => "Write a message first",
-            None if working => "It goes when this is done (Enter). Esc stops what works now",
+            None if working => "Add this message to the queue (Enter). Esc stops the model",
             None => "Send (Enter)",
         };
         b.on_hover_text(tip).clicked()

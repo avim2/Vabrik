@@ -551,11 +551,12 @@ impl Shared {
             return (self.cfg.node.clone(), vec![stub.to_string_lossy().into_owned()]);
         }
         let script = self.cfg.llm_root.join("chain").join("qchain.py").to_string_lossy().into_owned();
-        let py = self.cfg.llm_root.join("runtime").join("python").join("python.exe");
+        let py = crate::os::python_in(&self.cfg.llm_root);
         if py.is_file() {
             (py, vec!["-X".into(), "utf8".into(), script])
         } else {
-            (PathBuf::from("py"), vec!["-3".into(), "-X".into(), "utf8".into(), script])
+            let (py, three) = crate::os::PYTHON;
+            (PathBuf::from(py), three.iter().map(|x| x.to_string()).chain(["-X".into(), "utf8".into(), script]).collect())
         }
     }
 
@@ -957,10 +958,10 @@ mod tests {
     }
     #[test]
     fn path_validation() {
-        let cwd = Path::new(r"D:\x\orig");
-        let work = Path::new(r"D:\x\work");
+        let (cwd, work) = (crate::os::placed(r"D:\x\orig"), crate::os::placed(r"D:\x\work"));
+        let (cwd, work) = (Path::new(&cwd), Path::new(&work));
         assert!(validate_change(cwd, work, "M", "a/b.txt").is_ok());
-        assert_eq!(validate_change(cwd, work, "M", "a/b.txt").unwrap().0, PathBuf::from(r"D:\x\orig\a\b.txt"));
+        assert_eq!(validate_change(cwd, work, "M", "a/b.txt").unwrap().0, PathBuf::from(crate::os::placed(r"D:\x\orig\a\b.txt")));
         assert_eq!(validate_change(cwd, work, "R100", "a").unwrap_err(), "Cannot apply: unsupported change \"R100\" for a");
         for bad in ["", "../x", "a/../../x", "a\\b", "/etc/x", "C:x", "c:/x", ".git/config", "a/.GIT/x", "a//b", "./a", "a/b:c", "a/b*", "a/b?", "a/\u{1}b", "a/b|c", "a/<b>"] {
             let e = validate_change(cwd, work, "A", bad).unwrap_err();

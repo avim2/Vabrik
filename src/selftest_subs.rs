@@ -63,7 +63,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     t.check("Subagents: both work on the other model, and their reports come back to the first", subs.len() == 2 && said.contains("REPORT one PIECE-A") && said.contains("REPORT two PIECE-B") && said.contains("subagent 1 of 2, B Free"), format!("{} {}", subs.len(), said));
     let whole = subs.iter().map(|b| b.to_string()).collect::<String>();
     t.check("Subagents: each knows its own brief and nothing of the chat", !whole.contains("hello") && !whole.contains("@hand") && subs.iter().all(|b| b.to_string().contains("PIECE-A") != b.to_string().contains("PIECE-B")), whole.chars().take(600).collect::<String>());
-    t.check("Subagents: they only read, and have no subagents of their own", subs.iter().all(|b| { let l = names(b); l.iter().any(|n| n == "read") && !l.iter().any(|n| ["write", "edit", "bash", "subagents"].contains(&n.as_str())) }), format!("{:?}", subs.first().map(|b| names(b))));
+    t.check("Subagents: they only read, and have no subagents of their own", subs.iter().all(|b| { let l = names(b); l.iter().any(|n| n == "read") && !l.iter().any(|n| ["ask_owner", "write", "edit", "bash", "subagents"].contains(&n.as_str())) }), format!("{:?}", subs.first().map(|b| names(b))));
     let r = row(&c);
     let l = r["subs"].as_array().cloned().unwrap_or_default();
     let open = l.first().map(|s| be.sub_open(str_of(s, "id")).unwrap_or_default()).unwrap_or_default();

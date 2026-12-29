@@ -17,6 +17,44 @@ fn empty(ui: &mut Ui, ic: Ic, t: &str, more: &str) {
     });
 }
 /// "+12" in green, "-3" in red, with their right edge at `right`; returns where they begin
+/// a change line by line, with numbers; the line that was tapped
+pub(super) fn change_lines(ui: &mut Ui, diff: &str, most: usize) -> Option<String> {
+    let l = crate::lines::rows(diff);
+    let mut out = None;
+    Frame::new().fill(CODE_BG()).corner_radius(BOX).inner_margin(Margin::symmetric(0, 8)).show(ui, |ui| {
+        let w = ui.available_width();
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let nw = l.iter().map(|r| r.no).max().unwrap_or(0).to_string().len() as f32 * 7.6 + 10.0;
+        for r in l.iter().take(most) {
+            if r.kind == '~' {
+                ui.add_space(GAP);
+                continue;
+            }
+            let (c, fill) = match r.kind {
+                '+' => (over(OK(), TEXT(), 0.5), Some(over(CODE_BG(), OK(), 0.13))),
+                '-' => (over(BAD(), TEXT(), 0.5), Some(over(CODE_BG(), BAD(), 0.13))),
+                _ => (PRE_TEXT(), None),
+            };
+            let g = ui.painter().layout(r.text.clone(), mono(12.5), c, w - nw - 22.0);
+            let (at, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 7.0), Sense::click());
+            if let Some(x) = if resp.is_pointer_button_down_on() { Some(over(CODE_BG(), ACCENT(), 0.25)) } else { fill } {
+                ui.painter().rect_filled(at, 0.0, x);
+            }
+            let n = galley(ui.painter(), &r.no.to_string(), mono(12.5), MUTED(), nw);
+            ui.painter().galley(pos2(at.left() + nw - n.size().x, at.top() + 3.5), n, MUTED());
+            ui.painter().galley(pos2(at.left() + nw + 12.0, at.top() + 3.5), g, c);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Line {}", r.no)));
+            if resp.clicked() {
+                out = Some(crate::lines::key(r));
+            }
+        }
+    });
+    if l.len() > most {
+        muted(ui, "There is more. The window on your PC shows all of it.", 14.0);
+    }
+    out
+}
 fn plus_minus(p: &egui::Painter, right: f32, y: f32, plus: u64, minus: u64) -> f32 {
     let mut x = right;
     for (t, c) in [(format!("-{}", minus), BAD()), (format!("+{}", plus), OK())] {
@@ -35,7 +73,7 @@ impl PhoneApp {
             return self.loading(ui, &format!("pages:{}", pid));
         };
         if l.is_empty() {
-            return empty(ui, Ic::Page, "No pages yet", "Ask for one: \"make me a page that shows ...\"");
+            return empty(ui, Ic::Page, "No pages yet", "Ask for one: \"make me a weave that shows ...\"");
         }
         for x in &l {
             let (id, title) = (s(x, "id").to_string(), s(x, "title").to_string());

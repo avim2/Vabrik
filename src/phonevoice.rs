@@ -9,6 +9,7 @@
 use crate::core::Shared;
 use crate::phonefiles::Who;
 use crate::util::*;
+use crate::voice::engine::{Phrase, phrase};
 use crate::voice::engine::{Small, say, use_gpu};
 use crate::voice::natural::{self, Keeper, Where};
 use crate::voice::stt::{SR, Stt, VAD_FILE, Vad, WHISPER_FILE};
@@ -35,11 +36,24 @@ struct Coming {
     n: u64,
     pcm: Vec<u8>,
     used: Instant,
+    /// the words of what is over, and how many bytes that is
+    said: String,
+    from: usize,
+}
+impl Coming {
+    fn new(n: u64) -> Self {
+        Coming { n, pcm: vec![], used: Instant::now(), said: String::new(), from: 0 }
+    }
 }
 type Job<A, B> = (A, Sender<Result<B, String>>);
 type Desk<A, B> = Mutex<Option<Sender<Job<A, B>>>>;
 struct Ear {
+    /// what is not written down yet
     pcm: Vec<f32>,
+    /// the phone still records: the words so far, and where a phrase is over
+    open: bool,
+    /// the words just before it: they tell how it goes on
+    before: String,
     settings: Settings,
     qwen: PathBuf,
     names: String,
@@ -53,7 +67,7 @@ struct Mouth {
 #[derive(Default)]
 pub struct PhoneVoice {
     coming: Mutex<HashMap<String, Coming>>,
-    ear: Desk<Ear, String>,
+    ear: Desk<Ear, (String, Option<usize>)>,
     mouth: Desk<Mouth, Vec<f32>>,
 }
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,41 +135,48 @@ pub fn able(llm: &Path) -> (bool, bool) {
     (hear, m.join("model.onnx").is_file() && ort_dll(llm).is_file())
 }
 
-fn listen(models: &Path, stt: &mut Option<Stt>, vad: &mut Option<Vad>, e: &Ear) -> Result<String, String> {
+/// the words, and (while the phone still records) how many samples of it are over
+fn listen(models: &Path, stt: &mut Option<Stt>, vad: &mut Option<Vad>, e: &Ear) -> Result<(String, Option<usize>), String> {
     if vad.is_none() {
         *vad = Some(Vad::load(models)?);
     }
     // (out of silence Whisper makes words of its own, so only what holds speech goes to it)
-    let l = vad.as_mut().ok_or("no voice finder")?.segments(&e.pcm, 500)?;
-    let (Some(a), Some(z)) = (l.first(), l.last()) else { return Ok(String::new()) };
+    let l = vad.as_mut().ok_or("no voice finder")?.segments(&e.pcm, if e.open { 300 } else { 500 })?;
+    let (Some(a), Some(z)) = (l.first(), l.last()) else { return Ok((String::new(), None)) };
+    let over = match phrase(&l.iter().map(|s| (s.start_s, s.end_s)).collect::<Vec<_>>(), e.pcm.len() as f32 / SR as f32) {
+        Phrase::Whole(s) if e.open => Some(s),
+        _ => None,
+    };
     let at = |s: f32| ((s.max(0.0) * SR as f32) as usize).min(e.pcm.len());
-    let said = &e.pcm[at(a.start_s - 0.3)..at(z.end_s + 0.3)];
+    let said = &e.pcm[at(a.start_s - 0.3)..at((z.end_s + 0.3).min(over.unwrap_or(f32::MAX)))];
     // (a local model may have taken the graphics card since the last time, or left it)
     let gpu = use_gpu(&e.settings, &e.qwen);
     if stt.as_ref().is_none_or(|s| s.gpu != gpu) {
         *stt = None;
         *stt = Some(Stt::load(models, gpu, if gpu { 8 } else { 12 })?);
     }
-    let t = stt.as_mut().ok_or("no recognizer")?.transcribe(said, &e.names)?;
-    Ok(e.settings.apply_replace(&t))
+    let t = stt.as_mut().ok_or("no recognizer")?.transcribe(said, format!("{} {}", e.names, e.before).trim())?;
+    Ok((e.settings.apply_replace(&t).trim().to_string(), over.map(at)))
 }
 
 impl Shared {
     /// what goes into "can" of the first line
     pub(crate) fn phone_voice_can(&self) -> Vec<&'static str> {
         let (hear, speak) = able(&self.cfg.llm_root);
-        [("hear", hear), ("speak", speak)].into_iter().filter(|x| x.1).map(|x| x.0).collect()
+        [("hear", hear), ("live", hear), ("speak", speak)].into_iter().filter(|x| x.1).map(|x| x.0).collect()
     }
     /// {"n": which recording, "at": how many bytes the PC has of it, "last": it is whole now} and the next piece of the sound.
-    /// The answer to the last one is what was said: {"text"}
+    /// The answer to the last one is what was said: {"text"}. With "look" it is the words so far, while the phone still records:
+    /// {"words": of the phrases that are over, "open": of the one that is not}
     pub(crate) fn phone_hear(self: &Arc<Self>, who: &Who, req: &Value, bytes: &[u8]) -> Result<Value, String> {
         let (n, at) = (req["n"].as_u64().unwrap_or(0), req["at"].as_u64().unwrap_or(0) as usize);
-        let pcm = {
+        let look = req["look"] == json!(true) && req["last"] != json!(true);
+        let (pcm, said, from) = {
             let mut m = held(&self.phone_voice.coming);
             m.retain(|_, c| c.used.elapsed() < LOST);
-            let c = m.entry(who.key.to_string()).or_insert_with(|| Coming { n, pcm: vec![], used: Instant::now() });
+            let c = m.entry(who.key.to_string()).or_insert_with(|| Coming::new(n));
             if c.n != n || at == 0 {
-                *c = Coming { n, pcm: vec![], used: Instant::now() };
+                *c = Coming::new(n);
             }
             if c.pcm.len() != at {
                 m.remove(who.key);
@@ -167,13 +188,18 @@ impl Shared {
             }
             c.pcm.extend_from_slice(bytes);
             c.used = Instant::now();
-            if req["last"] != json!(true) {
+            if look {
+                (c.pcm[c.from.min(c.pcm.len())..].to_vec(), c.said.clone(), c.from)
+            } else if req["last"] != json!(true) {
                 return Ok(json!({"got": c.pcm.len()}));
+            } else {
+                let c = m.remove(who.key).unwrap_or_else(|| Coming::new(n));
+                (c.pcm[c.from.min(c.pcm.len())..].to_vec(), c.said, c.from)
             }
-            m.remove(who.key).map(|c| c.pcm).unwrap_or_default()
         };
-        let (secs, took) = (pcm.len() / 2 / SR as usize, Instant::now());
-        let job = Ear { pcm: samples(&pcm), settings: Settings::load(&self.cfg.state_dir), qwen: self.cfg.qwen_flag.clone(), names: self.phone_names() };
+        let (secs, took) = ((from + pcm.len()) / 2 / SR as usize, Instant::now());
+        let before = said.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
+        let job = Ear { pcm: samples(&pcm), open: look, before, settings: Settings::load(&self.cfg.state_dir), qwen: self.cfg.qwen_flag.clone(), names: self.phone_names() };
         let r = ask(&self.phone_voice.ear, job, |rx| {
             let me = self.clone();
             std::thread::Builder::new()
@@ -187,6 +213,20 @@ impl Shared {
                 })
                 .ok();
         });
+        let join = |t: &str| [said.as_str(), t].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
+        if look {
+            let (t, over) = r?;
+            let (mut words, mut open) = (said.clone(), t.clone());
+            if let Some(k) = over {
+                (words, open) = (join(&t), String::new());
+                // (a phone that began anew meanwhile, or is done, has no use for it)
+                if let Some(c) = held(&self.phone_voice.coming).get_mut(who.key).filter(|c| c.n == n && c.from == from) {
+                    (c.said, c.from) = (words.clone(), from + 2 * k);
+                }
+            }
+            return Ok(json!({"words": words, "open": open}));
+        }
+        let r = r.map(|x| join(&x.0));
         match &r {
             Ok(_) => self.phone_log(who.fp, "hear", true, format!("wrote down {} seconds of speech", secs)),
             Err(e) => self.phone_log(who.fp, "hear", false, format!("could not write down {} seconds of speech: {}", secs, e)),

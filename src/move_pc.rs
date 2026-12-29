@@ -82,9 +82,9 @@ fn names_command(s: &str) -> bool {
     const SHELLS: [&str; 26] = ["powershell", "pwsh", "cmd", "bash", "sh", "zsh", "wsl", "sudo", "curl", "wget", "ssh", "scp", "nc", "python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "rm", "del", "rmdir", "chmod", "msiexec"];
     const TOOLS: [&str; 19] = ["git", "gh", "npm", "npx", "pnpm", "yarn", "pip", "pip3", "uv", "uvx", "cargo", "rustup", "docker", "podman", "winget", "choco", "scoop", "dotnet", "kubectl"];
     const SUBS: [&str; 24] = ["install", "add", "run", "exec", "test", "build", "push", "pull", "commit", "clone", "fetch", "checkout", "reset", "rebase", "merge", "stash", "clean", "publish", "start", "create", "delete", "remove", "uninstall", "upgrade"];
-    const RUNS: [&str; 9] = [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta", ".lnk"];
+    const RUNS: [&str; 13] = [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta", ".lnk", ".sh", ".run", ".desktop", ".appimage"];
     /// the sign-in window Vabrik's own starter playbook speaks of
-    const OURS: [&str; 2] = ["claude-signin.cmd", "codex-signin.cmd"];
+    const OURS: [&str; 4] = ["claude-signin.cmd", "codex-signin.cmd", "claude-signin.sh", "codex-signin.sh"];
     let low = s.to_lowercase();
     if ["&&", "||", "$(", ">>", "| sh", "| bash"].iter().any(|x| low.contains(x)) {
         return true;
@@ -496,7 +496,7 @@ struct Out {
 }
 impl Out {
     fn new() -> Out {
-        Out { pc: std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase(), left: Left::default() }
+        Out { pc: crate::os::pc_name().to_lowercase(), left: Left::default() }
     }
     /// a text that may travel, else nothing (and the owner is told)
     fn text(&mut self, s: &str, max: usize, what: &str) -> String {
@@ -696,25 +696,11 @@ fn documents(cfg: &Config) -> Result<PathBuf, String> {
     if cfg.test_mode {
         return Ok(cfg.state_dir.join("documents"));
     }
-    known(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).ok_or("Windows does not say where your Documents folder is.".into())
+    crate::os::documents().ok_or(crate::os::says("Windows does not say where your Documents folder is.", "This PC does not say where your Documents folder is.").into())
 }
 /// ... and their Downloads
 pub fn downloads() -> Option<PathBuf> {
-    known(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
-}
-fn known(what: &windows_sys::core::GUID) -> Option<PathBuf> {
-    #[link(name = "ole32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        fn CoTaskMemFree(p: *const std::ffi::c_void);
-    }
-    let mut p: *mut u16 = std::ptr::null_mut();
-    let r = unsafe { windows_sys::Win32::UI::Shell::SHGetKnownFolderPath(what, 0, std::ptr::null_mut(), &mut p) };
-    let d = (r == 0 && !p.is_null()).then(|| unsafe {
-        let n = (0..).take_while(|i| *p.add(*i) != 0).count();
-        PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)))
-    });
-    unsafe { CoTaskMemFree(p.cast()) };
-    d.filter(|d| d.is_absolute())
+    crate::os::downloads()
 }
 /// a new file in `dir`, made here and now, so that nothing that is there is ever written over
 fn new_file(dir: &Path, stem: &str) -> Result<PathBuf, String> {
@@ -800,7 +786,7 @@ impl Shared {
         let mut models = vec![];
         for c in self.own_cards().iter().take(MAX_ITEMS) {
             let Some(f) = file_of(c) else { continue };
-            let at = str_of(&c["server"], "model").replace('/', "\\");
+            let at = crate::os::native(str_of(&c["server"], "model"));
             let find = st["finds"].as_object().into_iter().flatten().find(|(_, x)| str_of(x, "model") == at).map(|x| x.0.as_str());
             let repo = st["origin"][&at]["repo"].as_str().or(st["mine"][&at]["repo"].as_str()).or(find).filter(|r| repo_ok(r));
             let roles: Vec<&str> = c["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|r| role_name_ok(r) && unfit(r, false).is_none()).take(32).collect();
@@ -842,10 +828,8 @@ impl Shared {
     }
     /// Show in Explorer
     pub fn settings_file_show(&self, path: &str) -> Result<Value, String> {
-        use std::os::windows::process::CommandExt;
         if !self.cfg.test_mode {
-            let (exe, arg) = crate::projects::reveal_cmdline(Path::new(path));
-            std::process::Command::new(exe).raw_arg(arg).spawn().map_err(|e| e.to_string())?;
+            crate::projects::reveal(Path::new(path))?;
         }
         Ok(Value::Null)
     }

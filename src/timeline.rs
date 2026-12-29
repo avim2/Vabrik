@@ -285,7 +285,7 @@ impl Shared {
         let by_rule = hint.as_ref().map(|h| h["rule"].is_string() && h["always"] != json!(true)).unwrap_or(false);
         let k = match outcome {
             "allow" | "fp" if by_rule => "auto",
-            "allow" | "fp" => "ask",
+            "allow" | "fp" | "said" => "ask",
             _ => "deny",
         };
         d["by"] = json!(match (k, outcome) {

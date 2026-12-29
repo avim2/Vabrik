@@ -226,7 +226,7 @@ function main() {
     const dir = path.join(conf.cwd, "pictures"); mkdirSync(dir, { recursive: true });
     if (path.relative(realpathSync(conf.cwd), realpathSync(dir)).toLowerCase() !== "pictures") throw new Error("the folder \"pictures\" in this chat's folder leads somewhere else");
     const base = nameOf(prompt);
-    for (let i = 1; ; i++) { const n = base + more + (i > 1 ? " " + i : "") + ".png"; if (!existsSync(path.join(dir, n))) return { rel: "pictures\\" + n, full: path.join(dir, n) }; }
+    for (let i = 1; ; i++) { const n = base + more + (i > 1 ? " " + i : "") + ".png"; if (!existsSync(path.join(dir, n))) return { rel: "pictures" + path.sep + n, full: path.join(dir, n) }; }
   }
 
   // -------------------------------------------------------------- one message

@@ -33,30 +33,33 @@ const fn c(name: &'static str, also: &'static [&'static str], args: &'static str
 }
 use Go::{Ask, Here, There};
 pub const ALL: &[Cmd] = &[
-    c("btw", &["aside"], "[question]", "Ask something on the side while it works. Alone: how far is it?", There, true),
-    c("compact", &[], "[what to keep]", "Sum up older messages now to make room", There, true),
-    c("context", &[], "[300k or off]", "What fills this chat's memory, and the most it may hold", There, true),
+    c("btw", &["aside"], "[question]", "Ask a side question while it works. With no question: progress so far", There, true),
+    c("compact", &[], "[what to keep]", "Sum up older messages now to free up context", There, true),
+    c("context", &[], "[300k or off]", "Show what fills the context, or set its limit (300k, or off)", There, true),
     c("new", &["clear"], "", "Start a new chat", There, false),
-    c("model", &[], "[name]", "Choose who answers", There, false),
-    c("effort", &["think"], "[level]", "How hard it thinks", There, false),
-    c("subagents", &[], "[model or off]", "Give the model helpers on any model you like", Here, true),
-    c("permissions", &["mode"], "[manual, edits, auto or auto+]", "How much this chat asks you first", There, false),
-    c("plan", &[], "[what]", "Plan it first, then do it step by step", There, false),
+    c("model", &[], "[name]", "Choose the model for this chat", There, false),
+    c("effort", &["think"], "[level]", "Set how hard the model thinks", There, false),
+    c("subagents", &[], "[model or off]", "Choose a model for this chat's subagents, or turn them off", Here, true),
+    c("permissions", &["mode"], "[manual, edits, auto or auto+]", "Choose the permission mode (manual/edits/auto/auto+)", There, false),
+    c("plan", &[], "[what]", "Make a plan first, then work through it step by step", There, false),
     c("copy", &[], "", "Copy the last answer", Here, true),
-    c("rename", &["title"], "<name>", "Give this chat another name", Here, true),
-    c("fork", &["branch"], "", "Go on in a copy of this chat", Here, true),
+    c("folder", &["cd", "git"], "path", "Open this chat's folder (git, tests, files, move the chat)", There, true),
+    c("rename", &["title"], "<name>", "Rename this chat", Here, true),
+    c("rewind", &["undo", "back"], "", "Go back to before a message (the chat, the files or both)", There, true),
+    c("topic", &["split-off"], "<what>", "Move a side topic into its own chat, with a summary", Here, true),
+    c("fork", &["branch"], "", "Copy this chat and go on in the copy", Here, true),
     c("export", &["download"], "", "Save this chat as a text file", Here, true),
-    c("find", &[], "[words]", "Find something in this chat", There, true),
-    c("usage", &["cost"], "", "What this chat used, and how full your subscriptions are", Here, true),
-    c("stop", &[], "", "Stop what works in this chat", Here, true),
-    c("pin", &[], "", "Pin this chat, or let it go again", Here, true),
-    c("archive", &[], "", "Put this chat away, or bring it back", Here, true),
-    c("delete", &[], "", "Delete this chat (it asks first)", There, true),
+    c("find", &[], "[words]", "Find words in this chat", There, true),
+    c("usage", &["cost"], "", "Show this chat's token use and how full your subscriptions are", Here, true),
+    c("stop", &[], "", "Stop the model in this chat", Here, true),
+    c("pin", &[], "", "Pin or unpin this chat", Here, true),
+    c("archive", &[], "", "Archive or unarchive this chat", Here, true),
+    c("delete", &[], "", "Delete this chat (asks first)", There, true),
     c(
         "review",
         &[],
         "[what]",
-        "Look for mistakes in the latest changes",
+        "Check the latest changes for mistakes",
         Ask(
             "Review the latest changes in this folder (what is not committed yet; if there is nothing, the last commit). Look for real mistakes first: wrong results, crashes, lost data, security. Give each with its file and line, what goes wrong and when, the worst first. Leave out matters of taste. Change nothing yet.",
             "Review this: {}\nLook for real mistakes first: wrong results, crashes, lost data, security. Give each with its file and line, what goes wrong and when, the worst first. Leave out matters of taste. Change nothing yet.",
@@ -67,7 +70,7 @@ pub const ALL: &[Cmd] = &[
         "explain",
         &[],
         "[what]",
-        "Explain it in plain words",
+        "Explain the last answer, or some code, in plain words",
         Ask("Explain your last answer in plain words, for someone who does not know the subject. Short, with one example.", "Explain this in plain words, for someone who does not know the subject: {}\nShort, with one example."),
         false,
     ),
@@ -75,7 +78,7 @@ pub const ALL: &[Cmd] = &[
         "test",
         &[],
         "[what]",
-        "Run the tests and mend what fails",
+        "Run the tests and fix what fails",
         Ask(
             "Run this folder's tests. If some fail, find out why, mend the cause and run them again. Do not weaken or remove a test to make it pass. Tell me at the end what ran, what failed and what you changed.",
             "Test this: {}\nRun the tests that cover it and write those that are missing. If one fails, mend the cause, not the test. Tell me at the end what ran, what failed and what you changed.",
@@ -86,7 +89,7 @@ pub const ALL: &[Cmd] = &[
         "simplify",
         &[],
         "[what]",
-        "Make the latest changes simpler",
+        "Simplify the latest changes without changing what they do",
         Ask(
             "Go through the latest changes in this folder and make them simpler without changing what they do: remove what is not needed, use what is there already, give clear names. Then run the tests.",
             "Make this simpler without changing what it does: {}\nRemove what is not needed, use what is there already, give clear names. Then run the tests.",
@@ -97,7 +100,7 @@ pub const ALL: &[Cmd] = &[
         "commit",
         &[],
         "[message]",
-        "Commit the latest changes",
+        "Commit the latest changes to git",
         Ask(
             "Commit the latest changes in this folder. Look at them first, leave out what does not belong in it (temporary files, keys, passwords), and write a short message that says what changed and why. Do not push.",
             "Commit the latest changes in this folder with this message: {}\nLook at them first and leave out what does not belong in it (temporary files, keys, passwords). Do not push.",
@@ -108,7 +111,7 @@ pub const ALL: &[Cmd] = &[
         "summary",
         &["recap"],
         "",
-        "Where do we stand?",
+        "Sum up what is done, what is open and what comes next",
         Ask("Where do we stand? In short: what is done, what is not, what you are unsure about, and what comes next.", "Sum up in short: {}"),
         true,
     ),
@@ -116,36 +119,48 @@ pub const ALL: &[Cmd] = &[
         "init",
         &[],
         "",
-        "Look at the project and write down how it works",
+        "Write AGENTS.md, a guide to this project for every model",
         Ask(
             "Look through this project and write AGENTS.md in its main folder, for a model that comes to it new: what it is, how it is built, run and tested (with the exact commands, tried out), where the important parts are, and what one must know before changing something. At most one page. If the file is there already, improve it.",
             "Look through this project and write AGENTS.md in its main folder, for a model that comes to it new. Mind this: {}\nAt most one page. If the file is there already, improve it.",
         ),
         false,
     ),
-    c("project", &["home"], "", "The project's page", There, false),
-    c("board", &["tasks"], "", "The project's board", There, false),
-    c("team", &["agents"], "", "The project's models and roles", There, false),
-    c("memory", &["notes"], "", "What the project remembers", There, false),
-    c("rules", &["policies"], "", "What its models may do", There, false),
-    c("diff", &["changes"], "", "What changed in its folder", There, false),
-    c("pr", &[], "", "Pull requests of the project", There, false),
-    c("timeline", &[], "", "What happened in the project, and when", There, false),
-    c("research", &[], "[question]", "Look something up on the web, with sources", There, false),
-    c("search", &[], "[words]", "Search every chat", There, false),
-    c("models", &[], "", "The models on this PC", There, false),
-    c("voice", &["talk"], "", "Voice and its settings", There, false),
-    c("look", &["theme", "colours", "colors"], "", "Colours, light or dark, size", There, false),
-    c("phone", &["pcs"], "", "Your PCs and your phone", There, false),
-    c("updates", &[], "", "Updates and new models", There, false),
-    c("news", &["changelog", "whatsnew"], "", "What's new in this version", There, false),
-    c("bring", &["import"], "", "Bring chats over from another program", There, false),
-    c("max", &["heavy"], "", "Restart the PC with almost nothing beside Vabrik, or go back", There, false),
-    c("login", &["setup", "doctor"], "", "Set up this PC and the accounts", There, false),
-    c("save", &[], "<name> <words>", "Make a command of your own", Here, false),
-    c("forget", &[], "<name>", "Remove a command of your own", Here, false),
-    c("tour", &["tutorial"], "", "The tutorial: a walk through everything", There, false),
-    c("help", &["commands", "?"], "", "All commands", There, false),
+    c("notes", &["me"], "", "Open the Notes page (about you, notes on models, skills)", There, false),
+    c("remember", &[], "<what>", "Save a fact about you that every chat is told", Here, false),
+    c("style", &["tone"], "[name]", "Choose how this chat answers (short, plain words, teaching ...)", Here, true),
+    c("offrecord", &["incognito"], "", "Keep this chat out of memory, or allow it again", Here, true),
+    c("project", &["home"], "", "Open the project's page", There, false),
+    c("beside", &["split"], "[name]", "Show a second chat or project beside this one", There, false),
+    c("board", &["tasks"], "", "Open the project's task board", There, false),
+    c("team", &["agents"], "", "Open the project's team (models and roles)", There, false),
+    c("memory", &[], "", "Open the project's memory (brief, decisions, findings)", There, false),
+    c("rules", &["policies"], "", "Open the project's rules (what may run without asking)", There, false),
+    c("diff", &["changes"], "", "Show the changed files in the folder", There, false),
+    c("pr", &[], "", "Show pull requests: open, repair and merge them", There, false),
+    c("timeline", &[], "", "Open the project's timeline (who did what, and when)", There, false),
+    c("research", &[], "[question]", "Search the web and answer with sources", There, false),
+    c("search", &[], "[words]", "Search all chats", There, false),
+    c("models", &[], "", "Open the models on this PC", There, false),
+    c("voice", &["talk"], "", "Open the voice settings", There, false),
+    c("look", &["theme", "colours", "colors"], "", "Open the look settings (colours, light or dark, size)", There, false),
+    c("phone", &["pcs"], "", "Open your PCs and phones, and connect new ones", There, false),
+    c("updates", &[], "", "Open updates and new models", There, false),
+    c("schedule", &["schedules", "remind"], "[time: task]", "Have a task done later or regularly, or show what is planned", Here, false),
+    c("plugins", &["plugin"], "", "Add skills, commands and hooks that somebody put together", There, false),
+    c("connectors", &["connect", "apps"], "", "Connect services such as GitHub or Notion for every model", There, false),
+    c("hooks", &["hook"], "", "Show and add hooks: your commands that run by themselves", There, false),
+    c("jobs", &["ps", "running"], "", "Show the models at work and the programs still running", There, false),
+    c("news", &["changelog", "whatsnew"], "", "Show what is new in this version", There, false),
+    c("bring", &["import"], "", "Bring chats over from Claude Code, Codex, OpenCode or Pi", There, false),
+    c("max", &["heavy"], "", "Restart into max mode (almost nothing but Vabrik runs), or back", There, false),
+    c("login", &["setup", "doctor"], "", "Set up models on this PC and sign in to accounts", There, false),
+    c("skill", &[], "[what]", "Save how this was done as a skill, for any model", Here, true),
+    c("save", &[], "<name> <words>", "Save a message as your own command", Here, false),
+    c("forget", &[], "<name>", "Delete one of your own commands", Here, false),
+    c("tour", &["tutorial"], "", "Start the tutorial", There, false),
+    c("keys", &["shortcuts"], "", "Show all shortcuts", There, false),
+    c("help", &["commands", "?"], "", "Show all commands", There, false),
 ];
 
 /// "/compact the plan" as ("compact", "the plan"). A path or a lone / is no command
@@ -156,7 +171,11 @@ pub fn read(text: &str) -> Option<(String, String)> {
     ok.then(|| (w.to_lowercase(), rest.trim().to_string()))
 }
 pub fn known(name: &str) -> Option<&'static Cmd> {
-    ALL.iter().find(|c| c.name == name || c.also.contains(&name))
+    ALL.iter().find(|c| c.name == name || c.also.contains(&name)).filter(|c| here(c))
+}
+/// (restarting with almost nothing beside Vabrik is a matter of Windows)
+fn here(c: &Cmd) -> bool {
+    c.name != "max" || crate::maxmode::HERE
 }
 
 // ---------------------------------------------------------------- the owner's own, and a project's
@@ -178,29 +197,30 @@ fn split_front(t: &str) -> (String, String) {
     let what = head.lines().find_map(|l| l.strip_prefix("description:")).unwrap_or("").trim().trim_matches(['"', '\'']).to_string();
     (what, body.trim_start_matches('-').trim().to_string())
 }
-/// .claude\commands\**\*.md of a folder, as other programs keep them: (name, what, words). Only read; nothing in them is run here
-fn of_folder(dir: &Path) -> Vec<(String, String, String)> {
-    fn walk(d: &Path, before: &str, deep: u8, out: &mut Vec<(String, String, String)>) {
-        let mut l: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().collect();
-        l.sort_by_key(|e| e.file_name());
-        for e in l {
-            let (name, Ok(kind)) = (e.file_name().to_string_lossy().to_lowercase(), e.file_type()) else { continue };
-            if out.len() >= 200 || kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() && deep < 3 {
-                walk(&e.path(), &format!("{}{}:", before, name), deep + 1, out);
-            } else if let Some(n) = name.strip_suffix(".md").filter(|_| e.metadata().is_ok_and(|m| m.len() <= 64 << 10)) {
-                let full = format!("{}{}", before, n);
-                if let (Some(_), Ok(t)) = (read(&format!("/{}", full)), std::fs::read_to_string(e.path())) {
-                    let (what, body) = split_front(&t);
-                    if !body.is_empty() {
-                        out.push((full, if what.is_empty() { one_line(&body, 70) } else { one_line(&what, 90) }, body));
-                    }
+/// the command files of one folder and those below it
+pub(crate) fn walk(d: &Path, before: &str, deep: u8, out: &mut Vec<(String, String, String)>) {
+    let mut l: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().collect();
+    l.sort_by_key(|e| e.file_name());
+    for e in l {
+        let (name, Ok(kind)) = (e.file_name().to_string_lossy().to_lowercase(), e.file_type()) else { continue };
+        if out.len() >= 200 || kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() && deep < 3 {
+            walk(&e.path(), &format!("{}{}:", before, name), deep + 1, out);
+        } else if let Some(n) = name.strip_suffix(".md").filter(|_| e.metadata().is_ok_and(|m| m.len() <= 64 << 10)) {
+            let full = format!("{}{}", before, n);
+            if let (Some(_), Ok(t)) = (read(&format!("/{}", full)), std::fs::read_to_string(e.path())) {
+                let (what, body) = split_front(&t);
+                if !body.is_empty() {
+                    out.push((full, if what.is_empty() { one_line(&body, 70) } else { one_line(&what, 90) }, body));
                 }
             }
         }
     }
+}
+/// .claude\commands\**\*.md of a folder, as other programs keep them: (name, what, words). Only read; nothing in them is run here
+fn of_folder(dir: &Path) -> Vec<(String, String, String)> {
     let mut out = vec![];
     walk(&dir.join(".claude").join("commands"), "", 0, &mut out);
     out
@@ -275,19 +295,28 @@ impl Shared {
                 l.push(json!({"name": n, "args": "", "what": what, "from": "project"}));
             }
         }
+        for (n, what, _) in crate::plugins::commands(&self.cfg) {
+            if !known(&n).is_some_and(|k| !matches!(k.go, Ask(..))) && !l.iter().any(|x| x["name"] == json!(n)) {
+                l.push(json!({"name": n, "args": "", "what": what, "from": "plugin"}));
+            }
+        }
         let taken: Vec<String> = l.iter().map(|x| str_of(x, "name").to_string()).collect();
-        l.extend(ALL.iter().filter(|c| !taken.iter().any(|t| t == c.name)).map(|c| json!({"name": c.name, "also": c.also, "args": c.args, "what": c.what, "from": "", "chat": c.chat})));
+        l.extend(ALL.iter().filter(|c| here(c) && !taken.iter().any(|t| t == c.name)).map(|c| json!({"name": c.name, "also": c.also, "args": c.args, "what": c.what, "from": "", "chat": c.chat})));
         json!({"list": l})
     }
     /// what `text` asks for. {"plain"}: it is no command, send it as it is; {"send": words}: this goes to the model; {"go": name, "rest"}: the
     /// window or the phone opens it; {"say"}, {"copy"}, {"open": chat}: it is done
     pub fn command(self: &Arc<Self>, sid: Option<&str>, pid: Option<&str>, text: &str) -> Result<Value, String> {
+        if let Some(t) = crate::shorts::to_keep(text) {
+            return Ok(json!({"say": self.mind_keep(sid, None, t)?}));
+        }
         let Some((name, rest)) = read(text) else { return Ok(json!({"plain": true})) };
         let k = known(&name);
         // the owner's own words and the project's come before Vabrik's words, never before what the app itself does
         if !k.is_some_and(|k| !matches!(k.go, Ask(..))) {
             let words = own(&self.cfg.state_dir).into_iter().find(|x| x.0 == name).map(|x| x.1);
             let words = words.or_else(|| of_folder(&self.command_dir(sid, pid)?).into_iter().find(|x| x.0 == name).map(|x| x.2));
+            let words = words.or_else(|| crate::plugins::commands(&self.cfg).into_iter().find(|x| x.0 == name).map(|x| x.2));
             if let Some(w) = words {
                 return Ok(json!({"send": filled(&w, &rest)}));
             }
@@ -303,10 +332,10 @@ impl Shared {
             Ask(alone, _) if rest.is_empty() => Ok(json!({"send": alone})),
             Ask(_, with) => Ok(json!({"send": with.replace("{}", &rest)})),
             There => Ok(json!({"go": k.name, "rest": rest})),
-            Here => self.command_here(k.name, sid.unwrap_or(""), &rest),
+            Here => self.command_here(k.name, sid.unwrap_or(""), pid, &rest),
         }
     }
-    fn command_here(self: &Arc<Self>, name: &str, sid: &str, rest: &str) -> Result<Value, String> {
+    fn command_here(self: &Arc<Self>, name: &str, sid: &str, pid: Option<&str>, rest: &str) -> Result<Value, String> {
         let row = || self.chat_row(sid).ok_or("This chat has nothing in it yet.".to_string());
         let say = |t: String| Ok(json!({"say": t}));
         match name {
@@ -325,9 +354,30 @@ impl Shared {
                 self.session_flag(which, sid, on);
                 say(match (name, on) { ("pin", true) => "Pinned.", ("pin", _) => "No longer pinned.", (_, true) => "Put away. It is under Archived.", _ => "Back in the list." }.into())
             }
+            "schedule" if rest.trim().is_empty() => Ok(json!({"go": "schedule", "rest": ""})),
+            "schedule" => say(self.timed_words(Some(sid), pid, rest)?),
+            "remember" => say(self.mind_keep(Some(sid).filter(|s| !s.is_empty()), None, rest)?),
+            "style" => {
+                use crate::toolbox::mind::{style_name, STYLES};
+                let names = STYLES.map(|s| s.0).join(", ");
+                if rest.trim().is_empty() {
+                    let now = str_of(&self.lock().index["chats"][sid], "style").to_string();
+                    return say(format!("This chat answers: {}. Choose {}, or write how it should answer.", style_name(&now), names));
+                }
+                say(format!("From the next answer on: {}.", self.chat_style(sid, rest)?))
+            }
+            "offrecord" => {
+                let on = !self.off_record(sid);
+                self.chat_off_record(sid, on);
+                say(if on { "This chat is not remembered: nothing is kept from it, it is told nothing you wrote down, and no other chat finds it." } else { "This chat is like the others again." }.into())
+            }
             "stop" => {
                 self.session_abort(sid)?;
                 say("Stopped.".into())
+            }
+            "topic" => {
+                let id = self.chat_topic(sid, rest)?;
+                Ok(json!({"open": id, "beside": true, "say": "The new chat begins with a summary. The first one stays as it is."}))
             }
             "fork" => {
                 let id = self.chat_fork(sid)?;
@@ -363,6 +413,13 @@ impl Shared {
                         say(format!("Subagents: {}. Ask for them in your message.", now(&v).unwrap_or_default()))
                     }
                 }
+            }
+            "skill" => {
+                row()?;
+                // (the tool is there from now on, also where there is no skill yet)
+                self.chat_put(sid, |r| r["skill"] = json!(true));
+                let what = if rest.is_empty() { "what we just did in this chat" } else { rest };
+                Ok(json!({"send": format!("Save a skill for this: {}\n\nA skill is a set of instructions for one kind of work that any model can follow later without knowing this chat. Look at the chat and at the files if you need to. Then call the tool skill once, with name (short, such as release-notes), about (when to use it, in one sentence) and text: the steps, the commands and files by name, how to check the result, and what to watch out for. Leave out passwords, keys and whatever is true only today.", what)}))
             }
             "save" => {
                 let (n, words) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -416,7 +473,8 @@ impl Shared {
         }
         let (new, f) = crate::chats::begin(&self.cfg.sessions_dir, str_of(&row, "cwd"))?;
         let mut t = std::fs::read_to_string(&f).map_err(|e| e.to_string())?;
-        for o in keep {
+        // (a maker's own program does not know the copy: it is told what was said)
+        for o in crate::points::told_anew(keep.into_iter().cloned().collect()) {
             t.push_str(&o.to_string());
             t.push('\n');
         }
@@ -444,7 +502,8 @@ impl Shared {
         Ok(new)
     }
     /// the words of a chat as a text file in Downloads\Vabrik: what was said, and one line for each step
-    pub fn chat_export(&self, id: &str) -> Result<PathBuf, String> {
+    /// what was said in a chat, as a text
+    pub(crate) fn chat_text(&self, id: &str) -> Result<String, String> {
         let row = self.chat_row(id).ok_or("This chat has nothing in it yet.")?;
         let title = str_of(&row, "title");
         let mut t = format!("# {}\n\n{}\n", title, iso(now_ms()).chars().take(10).collect::<String>());
@@ -453,7 +512,7 @@ impl Shared {
                 "user" => {
                     let all = text_of(&m["content"]);
                     let (words, files) = crate::attach::split(&all);
-                    t.push_str(&format!("\n## You\n\n{}\n", words.trim()));
+                    t.push_str(&format!("\n## You\n\n{}\n", crate::keeps::shown(words).trim()));
                     for f in files {
                         t.push_str(&format!("\n(with {})\n", f));
                     }
@@ -478,6 +537,12 @@ impl Shared {
                 _ => {}
             }
         }
+        Ok(t)
+    }
+    pub fn chat_export(&self, id: &str) -> Result<PathBuf, String> {
+        let t = self.chat_text(id)?;
+        let row = self.chat_row(id).unwrap_or_default();
+        let title = str_of(&row, "title");
         let dir = if self.cfg.test_mode { None } else { crate::move_pc::downloads() }.unwrap_or(self.cfg.state_dir.join("Downloads")).join("Vabrik");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let name: String = title.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();

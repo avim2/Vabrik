@@ -1295,20 +1295,11 @@ fn unquote(s: &str) -> String {
 
 /// letters of one of Windows' alphabets (1252 is the western one)
 fn letters(b: &[u8], page: u32) -> String {
-    use windows_sys::Win32::Globalization::MultiByteToWideChar;
     // (what calls itself UTF-8 and is not: the western alphabet)
     if b.is_empty() || page == 65001 {
         return decode(b);
     }
-    unsafe {
-        let n = MultiByteToWideChar(page, 0, b.as_ptr(), b.len() as i32, std::ptr::null_mut(), 0);
-        if n <= 0 {
-            return decode(b);
-        }
-        let mut w = vec![0u16; n as usize];
-        MultiByteToWideChar(page, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), n);
-        String::from_utf16_lossy(&w)
-    }
+    crate::os::letters(b, page).unwrap_or_else(|| decode(b))
 }
 /// what holds inside one pair of brackets of an RTF file
 #[derive(Clone, Copy)]

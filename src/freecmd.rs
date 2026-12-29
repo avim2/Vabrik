@@ -46,15 +46,18 @@ pub fn says(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
         "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" => fetch(p, raw, h),
         "ssh" | "scp" | "sftp" | "ftp" | "telnet" | "nc" | "ncat" | "netcat" | "bitsadmin" | "start-bitstransfer" | "nslookup" => Ask(format!("it works with another computer or device ({})", p)),
         "ping" | "tracert" if !h.locked || rest.iter().any(|w| loopback(w)) => Go,
-        "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri" | "rimraf" | "shred" | "format" | "cipher" => deletes(p, rest, h),
+        "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri" | "rimraf" | "shred" | "format" | "cipher" => deletes(p, rest, raw, h),
         "taskkill" | "tskill" | "stop-process" | "spps" | "pkill" | "killall" => ends(p, rest, h),
         "start" | "start-process" | "saps" | "ii" | "invoke-item" => starts(rest, h),
+        "xdg-open" | "gio" => starts(raw, h),
         "adb" => adb(rest),
         "find" | "fd" | "fdfind" => finds(rest, raw, h),
         "emulator" if !rest.iter().any(|w| w.contains("wipe")) => Go,
         "docker" | "podman" => docker(p, rest),
         "wsl" if !rest.is_empty() && rest.iter().all(|w| ["-l", "-v", "--list", "--verbose", "--status", "--version", "--running", "--all", "-q", "--quiet"].contains(&w.as_str())) => Go,
         "winget" | "choco" if matches!(rest.first().map(String::as_str), Some("list" | "search" | "show")) => Go,
+        "apt" | "apt-get" | "apt-cache" | "dnf" | "yum" | "zypper" | "snap" | "flatpak" if matches!(rest.first().map(String::as_str), Some("list" | "search" | "show" | "info" | "policy")) => Go,
+        "dpkg" | "rpm" if matches!(raw.first().map(String::as_str), Some("-l" | "-L" | "-s" | "-S" | "-q" | "-qa" | "-qi" | "-ql" | "--list" | "--status" | "--print-architecture")) => Go,
         "winget" | "choco" => Ask(format!("it installs something ({})", p)),
         "set-executionpolicy" if rest.iter().any(|w| w == "process") => Go,
         "python" | "python3" | "py" => match rest.iter().take(4).position(|w| w == "-m").and_then(|i| Some((rest.get(i + 1)?, &rest[i + 2..], raw.get(i + 2..)?))) {
@@ -348,7 +351,7 @@ const AGAIN: [&str; 40] = [
 ];
 /// ... and files of that kind
 const LEFT: [&str; 20] = ["log", "tmp", "temp", "pyc", "pyo", "o", "obj", "class", "pdb", "ilk", "exp", "exe", "dll", "apk", "aab", "swp", "gcda", "gcno", "tsbuildinfo", "map"];
-fn deletes(p: &str, rest: &[String], h: &Here) -> Says {
+fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
     const UNTOLD: &str = "it deletes something that cannot be told from its text";
     if matches!(p, "shred" | "format" | "cipher") {
         return Ask(format!("it deletes for good ({})", p));
@@ -362,10 +365,16 @@ fn deletes(p: &str, rest: &[String], h: &Here) -> Says {
         } else if w.starts_with('-') {
             deep |= w == "--recursive" || w.starts_with("-rec") || (w.len() <= 6 && w[1..].chars().all(|c| "rfivd".contains(c)) && w.contains('r'));
             i += ["-erroraction", "-ea", "-warningaction", "-include", "-exclude", "-filter"].contains(&w) as usize;
-        } else if w.starts_with('/') && w.len() <= 3 && p != "rm" {
+        } else if cfg!(windows) && w.starts_with('/') && w.len() <= 3 && p != "rm" {
             deep |= w == "/s";
         } else {
-            to.extend(w.split(',').filter(|x| !x.is_empty()));
+            // (on Linux `Src` and `src` are two folders)
+            let own = if cfg!(windows) { w } else { raw.get(i - 1).map_or(w, String::as_str) };
+            // (`my\ folder` is one name, and here it is two words)
+            if p == "rm" && own.ends_with('\\') && i < rest.len() {
+                return ask(UNTOLD);
+            }
+            to.extend(own.split(',').filter(|x| !x.is_empty()));
         }
     }
     if to.is_empty() || to.iter().any(|t| t.contains(['$', '`', '%', '~', '|']) || off_pc(Path::new(t))) {
@@ -386,7 +395,9 @@ fn deletes(p: &str, rest: &[String], h: &Here) -> Says {
         let scratch = segs[0] == SCRATCH && !all(last);
         let again = segs.iter().any(|s| AGAIN.contains(s) || s.ends_with(".egg-info")) || last.rsplit_once('.').is_some_and(|(_, e)| LEFT.contains(&e));
         let many = last.contains(['*', '?', '[']);
-        if !(scratch || again) && (many || (deep && (!h.sure || there.is_dir()))) {
+        // (a shell takes a \ away: sr\c is src)
+        let folder = there.is_dir() || (t.contains('\\') && h.at.join(t.replace('\\', "")).is_dir());
+        if !(scratch || again) && (many || (deep && (!h.sure || folder))) {
             let name = one_line(&t.replace(SCRATCH, "Temp"), 40);
             return Ask(if many { format!("it deletes many files at once ({})", name) } else { format!("it deletes a whole folder ({})", name) });
         }
@@ -445,6 +456,10 @@ fn ends(p: &str, rest: &[String], h: &Here) -> Says {
     if matches!(p, "pkill" | "killall") && rest.iter().any(|w| w.starts_with("-f") || w.starts_with("--")) {
         return unsure();
     }
+    // (pkill takes a pattern)
+    if p == "pkill" && names.iter().any(|n| !n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')) {
+        return unsure();
+    }
     if (names.is_empty() && ids.is_empty()) || names.iter().any(|n| n.is_empty() || n.contains(['*', '?', '$', '%'])) {
         return unsure();
     }
@@ -457,28 +472,13 @@ fn ends(p: &str, rest: &[String], h: &Here) -> Says {
     }
     Go
 }
-/// the file a running program was started from; None: it cannot be told (another account's, Windows' own)
-fn place_of(pid: u32) -> Option<String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
-    let (mut b, mut n) = ([0u16; 1024], 1024u32);
-    // SAFETY: the buffer is as long as `n` says, and the handle is closed once
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0;
-        CloseHandle(h);
-        ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
-    }
-}
+use crate::os::place_of;
 /// it starts something in a window of its own: a file of this folder, a page of this PC, or a language that runs one
 fn starts(rest: &[String], h: &Here) -> Says {
     let what = rest.iter().position(|w| w == "-filepath").and_then(|i| rest.get(i + 1)).or_else(|| rest.iter().find(|w| !w.starts_with('-') && !(w.starts_with('/') && w.len() <= 5))).map(String::as_str).unwrap_or("");
     let more = rest.iter().any(|w| w.starts_with("-verb") || w.contains("runas") || PUBLISH.iter().take(3).any(|x| w.contains(x)));
     let ends = |l: &[&str]| l.iter().any(|e| what.ends_with(e));
-    let own = !what.is_empty() && !what.contains(['$', '%', '*']) && !off_pc(Path::new(what)) && !ends(&[".lnk", ".url", ".reg", ".msi", ".msix"]) && {
+    let own = !what.is_empty() && !what.contains(['$', '%', '*']) && !off_pc(Path::new(what)) && !ends(&[".lnk", ".url", ".reg", ".msi", ".msix", ".desktop", ".appimage", ".deb", ".rpm"]) && {
         let f = h.at.join(what);
         f.exists() && within(&f, h.own)
     };
@@ -571,7 +571,7 @@ pub fn literal(cmd: &str) -> String {
     out
 }
 /// folders below the one for temporary files that belong to other models' programs
-const THEIRS: [&str; 6] = ["claude", "codex", "devin", "gemini", "vabrik", "open-desk"];
+const THEIRS: [&str; 11] = ["claude", "codex", "devin", "gemini", "vabrik", "open-desk", "ssh-", "tmux-", ".x11", "dbus", "systemd-"];
 /// a file or folder in the PC's folder for temporary files, which every program may use (not that folder itself)
 pub fn scratch(p: &Path) -> bool {
     let t = std::env::temp_dir();
@@ -582,17 +582,26 @@ pub fn scratch(p: &Path) -> bool {
 /// one, so that working there does not ask. A way out of it (..) stays as it is, and asks
 pub fn temp_names(cmd: &str) -> String {
     let t = std::env::temp_dir().to_string_lossy().trim_end_matches(['\\', '/']).to_string();
-    let (b, f) = (t.replace('/', "\\"), t.replace('\\', "/"));
-    let sh = if t.as_bytes().get(1) == Some(&b':') { format!("/{}{}", &f[..1], &f[2..]) } else { f.clone() };
     let low = cmd.to_ascii_lowercase();
-    let mut forms: Vec<String> = vec![b.to_ascii_lowercase(), f.to_ascii_lowercase(), sh.to_ascii_lowercase(), "/tmp".into()];
+    // (Windows and PowerShell do not tell capitals from small letters, a folder of Linux does)
+    let seen = if cfg!(windows) { &low } else { cmd };
+    let mut forms: Vec<String> = vec!["/tmp".into()];
+    if cfg!(windows) {
+        let (b, f) = (t.replace('/', "\\"), t.replace('\\', "/"));
+        let sh = if t.as_bytes().get(1) == Some(&b':') { format!("/{}{}", &f[..1], &f[2..]) } else { f.clone() };
+        forms.extend([b.to_ascii_lowercase(), f.to_ascii_lowercase(), sh.to_ascii_lowercase()]);
+    } else {
+        forms.push(t.clone());
+    }
     let mut exact: Vec<String> = vec![];
     for v in ["temp", "tmp", "tmpdir"] {
         if !low.contains(&format!("{}=", v)) && !low.contains(&format!("{} =", v)) {
-            forms.extend([format!("$env:{}", v), format!("${{env:{}}}", v), format!("%{}%", v)]);
+            if cfg!(windows) {
+                forms.extend([format!("$env:{}", v), format!("${{env:{}}}", v), format!("%{}%", v)]);
+            }
             // (bash tells capitals from small letters, and a name that nothing sets is nothing there: `$temp/c/Users/x` is /c/Users/x)
             let n = v.to_ascii_uppercase();
-            if std::env::var_os(&n).is_some() {
+            if std::env::var(&n).is_ok_and(|v| cfg!(windows) || v.trim_end_matches('/') == t || v.trim_end_matches('/') == "/tmp") {
                 exact.extend([format!("${{{}}}", n), format!("${}", n)]);
             }
         }
@@ -601,7 +610,7 @@ pub fn temp_names(cmd: &str) -> String {
     let mut i = 0;
     while let Some(c) = cmd[i..].chars().next() {
         let begins = out.chars().next_back().is_none_or(|c| c.is_whitespace() || "\"'=:(>|;&,`{".contains(c));
-        let hit = if begins { forms.iter().filter(|x| low[i..].starts_with(x.as_str())).chain(exact.iter().filter(|x| cmd[i..].starts_with(x.as_str()))).map(String::len).max() } else { None };
+        let hit = if begins { forms.iter().filter(|x| seen[i..].starts_with(x.as_str())).chain(exact.iter().filter(|x| cmd[i..].starts_with(x.as_str()))).map(String::len).max() } else { None };
         if let Some(n) = hit {
             let rest = &low[i + n..];
             let path = &rest[..rest.find(|c: char| c.is_whitespace() || "\"';&|)<>,`".contains(c)).unwrap_or(rest.len())];
@@ -621,7 +630,7 @@ pub fn temp_names(cmd: &str) -> String {
 /// `taskkill //F //IM a.exe`: in Git Bash two strokes are one, before a letter or a few that are no place
 pub fn one_stroke(cmd: &str) -> String {
     const TAKES: [&str; 13] = ["taskkill", "tasklist", "cmd", "findstr", "where", "xcopy", "robocopy", "timeout", "sort", "msbuild", "start", "attrib", "tree"];
-    if !crate::rules::words(cmd).iter().any(|w| TAKES.contains(&prog(w))) {
+    if cfg!(unix) || !crate::rules::words(cmd).iter().any(|w| TAKES.contains(&prog(w))) {
         return cmd.into();
     }
     cmd.split_inclusive(char::is_whitespace)
@@ -657,18 +666,23 @@ mod tests {
     #[test]
     fn the_folder_for_temporary_files_has_many_names() {
         let t = std::env::temp_dir().to_string_lossy().trim_end_matches('\\').to_string();
-        for (cmd, want) in [
-            ("ls /tmp/x > /tmp/y".to_string(), "ls od-scratch/x > od-scratch/y"),
+        assert_eq!(temp_names("ls /tmp/x > /tmp/y"), "ls od-scratch/x > od-scratch/y");
+        if cfg!(unix) {
+            assert_eq!(temp_names("ls /TMP/x"), "ls /TMP/x");
+        }
+        for (cmd, want) in if cfg!(unix) { vec![] } else { vec![
             ("cat \"$TEMP/a.txt\" %TEMP%\\b $env:TEMP\\c".into(), "cat \"od-scratch/a.txt\" od-scratch\\b od-scratch\\c"),
             (format!("type {}\\a.txt", t), "type od-scratch\\a.txt"),
             (format!("type {}/a.txt", t.replace('\\', "/")), "type od-scratch/a.txt"),
-        ] {
+        ] } {
             assert_eq!(temp_names(&cmd), want);
         }
         for cmd in ["cat /tmp/../Users/x", "cat /tmp/claude/x", "ls /tmpx", "ls a/tmp", "TEMP=/c/x; ls $TEMP/a", "echo $TEMPO", "cat $temp/c/Users/x", "cat ${tmp}/c/x", "cat $tmpdir/c/x"] {
             assert_eq!(temp_names(cmd), cmd);
         }
-        assert_eq!(one_stroke("taskkill //F //IM a.exe && ls //server/share"), "taskkill /F /IM a.exe && ls //server/share");
+        if cfg!(windows) {
+            assert_eq!(one_stroke("taskkill //F //IM a.exe && ls //server/share"), "taskkill /F /IM a.exe && ls //server/share");
+        }
         assert_eq!(one_stroke("ls //server"), "ls //server");
     }
     #[test]

@@ -499,7 +499,7 @@ impl App {
                 let what = if w == 33 { "UI: Sign in stands beside the refusal and opens the maker's own program" } else { "UI: a signed-out model in the panel opens the same program" };
                 wait!(!self.signed.is_empty(), 15.0, what);
                 let s = std::mem::take(&mut self.signed);
-                self.ut_check(what, s == self.be.cfg.llm_root.join("claude-signin.cmd").to_string_lossy() && self.signing.is_some_and(|x| x.0 == "claude") && self.alert.is_none(), s);
+                self.ut_check(what, s == self.be.cfg.llm_root.join(crate::os::says("claude-signin.cmd", "claude-signin.sh")).to_string_lossy() && self.signing.is_some_and(|x| x.0 == "claude") && self.alert.is_none(), s);
                 if w == 33 {
                     self.ut_click("signin:claude", PointerButton::Primary);
                     return Some(SIMPLE_STAGE + 34);

@@ -208,9 +208,9 @@ pub fn ext_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         std::env::set_var("QD_KEEPAWAKE_TICK_MS", "100");
     }
     // three local stand-in cards: two GPU cards (the second names a 64 MB model file, for the prewarm) and a CPU-only one
-    let py = llm.join(r"runtime\python\python.exe");
+    let py = crate::os::python_in(&llm);
     let script = fb.join("fake.py");
-    let _ = std::fs::copy(llm.join(r"app\test\fake.py"), &script);
+    let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), &script);
     let gguf = fb.join("models").join("fake-64mb.gguf");
     if std::fs::metadata(&gguf).map(|m| m.len()).unwrap_or(0) != 64 << 20 {
         let mut buf = vec![0u8; 64 << 20];
@@ -232,13 +232,13 @@ pub fn ext_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     over.insert("QD_WORKSPACE", fb.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", fb.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", fb.join("h1like").to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
     over.insert("QD_SCHED_TIMEOUT_MS", "90000".into());
-    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(r"test\fake-claude.mjs").to_string_lossy().into());
+    over.insert("QD_CLAUDE_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-claude.mjs")).to_string_lossy().into());
     over.insert("QD_CLAUDE_CONFIG", ccfg.to_string_lossy().into());
-    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(r"test\fake-agy.mjs").to_string_lossy().into());
+    over.insert("QD_AGY_BIN", crate::util::desk_dir(&llm).join(crate::os::rel(r"test\fake-agy.mjs")).to_string_lossy().into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     // the project folder: a CLAUDE.md the CLI would load, and a .env with a secret (the scan withholds it)
     std::fs::write(repo.join("inside.txt"), "inside\n").ok();
@@ -386,6 +386,55 @@ fn part1(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, fb: &Path, state: &m
         secrets(&cards).is_empty() && txt.contains("read denied") && !w0.is_null() && !w0.to_string().contains("rB4nKz7Wp3Ys") && egress(be, &pid).iter().any(|e| e["kind"] == json!("withheld") && e["decision"] == json!("withheld")),
         format!("{} | {}", txt.chars().take(200).collect::<String>(), w0),
     );
+    // files of the folder with something like a key inside: code is no key, the rest is asked about once, and the answer stays
+    let (odd, odd2, code) = (repo.join("notes-a.txt"), repo.join("notes-b.txt"), repo.join("keys_shim.c"));
+    // (a role that writes works in a copy of what is committed)
+    let commit = || {
+        g(&be.cfg, repo, &["add", "-A"]);
+        g(&be.cfg, repo, &["commit", "-q", "-m", "notes"]);
+    };
+    let keep = |f: &Path, t: &str| {
+        let _ = std::fs::write(f, t);
+        commit();
+    };
+    keep(&code, "static void on(int k) {\n    key = SDL_SCANCODE_ESCAPE_12;\n    auth_token = next_token_kind;\n}\nconst char *names[] = {\n    \"key\": \"ui_accept_button\",\n};\n");
+    let coder = |say: &str| json!({"tool": "delegate", "role": "coder", "task": say});
+    let (r, cards) = call_with(be, ev, lead(), coder("@say code only\n@read keys_shim.c"), |_| Ans::Deny);
+    t.check("egress: names and key words in code are no secrets: the file is read, without a card", cards.is_empty() && !str_of(&r, "text").contains("read denied"), format!("{} cards; {}", cards.len(), str_of(&r, "text").chars().take(200).collect::<String>()));
+    keep(&odd, "first line\nthe word Hx7Rk2Vx9Lp3Tb8Nw5Yc1Zf6Jg0KsmQ4d\n");
+    let from = ev.mark();
+    let (r, cards) = call_with(be, ev, lead(), coder("@say about the notes\n@read notes-a.txt\n@read inside.txt"), |_| Ans::Deny);
+    let sc = secrets(&cards);
+    let q = sc.first().map(crate::rules::card_what).unwrap_or_default();
+    let told = lines_of(Path::new(&format!("{}.prompts", fb.join("fake-claude.jsonl").display()))).into_iter().rev().map(|l| str_of(&l, "prompt").to_string()).find(|p| p.contains("about the notes")).unwrap_or_default();
+    t.check(
+        "egress: a file with something like a key inside is asked about before the turn, by its name; kept back, the work goes on without it, and the model is told",
+        sc.len() == 1 && q == "notes-a.txt may hold a secret. May Claude read it?" && str_of(&r, "text").contains("read denied") && told.contains("kept from you") && told.contains("notes-a.txt") && !sc[0].to_string().contains("Hx7Rk2Vx9Lp3Tb8"),
+        format!("{} cards; {q} | {} | {}", sc.len(), str_of(&r, "text").chars().take(160).collect::<String>(), told.chars().take(200).collect::<String>()),
+    );
+    let said = ev.since(from).iter().map(|v| v.to_string()).filter(|v| v.contains("tool_") && v.contains("Vabrik keeps") || v.contains("denied by your permission")).collect::<Vec<_>>().join("\n");
+    t.check("egress: the step says in Vabrik's words why the file was not read, not in those of Claude's program", said.contains("Vabrik keeps this file from you, because it may hold a secret") && !said.contains("denied by your permission settings"), said.chars().take(300).collect::<String>());
+    let (r, cards) = call_with(be, ev, lead(), coder("@say again\n@read notes-a.txt"), |_| Ans::Allow);
+    t.check("egress: what the owner kept back stays back and is not asked about again", cards.is_empty() && str_of(&r, "text").contains("read denied"), format!("{} cards; {}", cards.len(), str_of(&r, "text").chars().take(160).collect::<String>()));
+    keep(&odd2, "the word Wq9Tb4Lm7Zx2Vc8Np5Hd3Kf6Rj1Gs0Y\n");
+    let (r, cards) = call_with(be, ev, lead(), coder("@say the other notes\n@read notes-b.txt"), |_| Ans::Allow);
+    let (r2, cards2) = call_with(be, ev, lead(), coder("@say the other notes again\n@read notes-b.txt"), |_| Ans::Deny);
+    t.check(
+        "egress: a yes lets the model read the file at once, and holds in this chat",
+        secrets(&cards).len() == 1 && cards2.is_empty() && !str_of(&r, "text").contains("read denied") && !str_of(&r2, "text").contains("read denied"),
+        format!("{} and {} cards; {} | {}", secrets(&cards).len(), cards2.len(), str_of(&r, "text").chars().take(120).collect::<String>(), str_of(&r2, "text").chars().take(120).collect::<String>()),
+    );
+    // Auto+ holds nothing back (the friend's team could not read its own code, 28 Dec 2026): neither a card nor a closed file
+    let was = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
+    keep(&repo.join("notes-c.txt"), "the word Pd5Gs1Kf9Wq3Tb7Lm2Zx8Vc4Np6Hj0R\n");
+    let (r, cards) = call_with(be, ev, lead(), coder("@say all of the notes\n@read notes-a.txt\n@read notes-c.txt"), |_| Ans::Deny);
+    let gone = proj(be, &pid)["egressWithheld"]["files"].as_array().map_or(0, |a| a.len());
+    t.check("egress: on Auto+ no file of the folder is held back, also not one from before", was.is_ok() && cards.is_empty() && gone == 0 && !str_of(&r, "text").contains("read denied"), format!("{:?} {} cards, {gone} held; {}", was.err(), cards.len(), str_of(&r, "text").chars().take(200).collect::<String>()));
+    let _ = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Manual));
+    for f in [&odd, &odd2, &code, &repo.join("notes-c.txt")] {
+        let _ = std::fs::remove_file(f);
+    }
+    commit();
     // instruction files the CLI would load on its own
     let ctx_e = egress(be, &pid).into_iter().rev().find(|e| e["kind"] == json!("cli-context")).unwrap_or(json!({}));
     let flog = lines_of(&fb.join("fake-claude.jsonl"));
@@ -536,7 +585,7 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     let offe = be.runs_log().into_iter().rev().find(|e| e["ev"] == json!("keep-awake") && e["on"] == json!(false)).unwrap_or(json!({}));
     t.check(
         "keep-awake: on while a run is active (SetThreadExecutionState system-required), off when it ends (Windows returned the flags it held)",
-        on && off && offe["prev"].as_u64() == Some(0x8000_0001),
+        on && off && (offe["prev"].as_u64() == Some(0x8000_0001) || cfg!(unix)),
         format!("on {} off {} prev {}", on, off, offe["prev"]),
     );
     let _ = be.runs_set("keepAwake", &json!(false));
@@ -591,7 +640,7 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     );
 
     // ================================================================ B. a test pack
-    let pack = crate::util::desk_dir(&llm).join(r"testpacks\example");
+    let pack = crate::util::desk_dir(&llm).join(crate::os::rel(r"testpacks\example"));
     let tasks = crate::score::read_pack(&pack);
     t.check("test pack: the shipped example pack has three tasks (TASK.md + check.cmd)", tasks.as_ref().map(|v| v.len() == 3).unwrap_or(false), format!("{:?}", tasks.as_ref().err()));
     if let Ok(tasks) = tasks {
@@ -701,13 +750,14 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     drop(lx);
     let pid = be.sched_cpu_pids();
     let by_hand = be.start_model("cpu-z");
-    let same = by_hand.is_ok() && be.sched_cpu_pids() == pid && be.model_view()["cardId"] == json!(other);
+    let (one, up_now) = (be.sched_cpu_pids(), be.model_view()["cardId"].clone());
+    let same = by_hand.is_ok() && one == pid && up_now == json!(other);
     let busy = be.cpu_stop("cpu-z");
     drop(lc);
     let idle = be.cpu_stop("cpu-z");
     t.check(
         "CPU card: while it answers another model still gets the graphics card; loaded by hand it keeps its one server; it stops when it is idle, not before",
         beside && same && busy.is_err() && idle.is_ok() && be.sched_cpu_pids().is_empty() && be.cpu_up().is_empty() && be.model_view()["cardId"] == json!(other),
-        format!("beside {} same {} {:?} {:?} {:?}", beside, same, by_hand.err(), busy, idle),
+        format!("beside {} same {} ({:?} {:?} {}) {:?} {:?} {:?}", beside, same, pid, one, up_now, by_hand.err(), busy, idle),
     );
 }

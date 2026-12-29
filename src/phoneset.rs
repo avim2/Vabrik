@@ -31,27 +31,27 @@ pub(crate) fn sw(key: &str, t: &str, say: impl Into<String>, on: bool) -> Value 
 }
 /// `opts`: (value, name, what it means)
 pub(crate) fn pick(key: &str, t: &str, say: impl Into<String>, value: Value, opts: Vec<(Value, String, String)>) -> Value {
-    // (what never asks is tapped twice on a phone)
-    let o: Vec<Value> = opts.into_iter().map(|(v, t, s)| json!({"v": v, "t": t, "say": s, "sure": v == json!("auto+")})).collect();
+    // (what never asks, and what merges with nobody looking, is tapped twice on a phone)
+    let o: Vec<Value> = opts.into_iter().map(|(v, t, s)| json!({"v": v, "t": t, "say": s, "sure": v == json!("auto+") || key == "pulls" && v == json!("all")})).collect();
     json!({"k": "pick", "key": key, "t": t, "say": say.into(), "value": value, "options": o})
 }
 pub(crate) fn opt(v: &str, t: &str, say: &str) -> (Value, String, String) {
     (json!(v), t.into(), say.into())
 }
-fn words(key: &str, t: &str, say: impl Into<String>, value: &str, max: usize, lines: usize) -> Value {
+pub(crate) fn words(key: &str, t: &str, say: impl Into<String>, value: &str, max: usize, lines: usize) -> Value {
     json!({"k": "words", "key": key, "t": t, "say": say.into(), "value": value, "max": max, "lines": lines})
 }
 /// a button. `sure`: pressed a second time before it does anything
 pub(crate) fn act(key: &str, t: &str) -> Value {
     json!({"k": "do", "key": key, "t": t})
 }
-fn sure(key: &str, t: &str) -> Value {
+pub(crate) fn sure(key: &str, t: &str) -> Value {
     json!({"k": "do", "key": key, "t": t, "sure": true})
 }
 pub(crate) fn line(t: &str, end: impl Into<String>, say: impl Into<String>) -> Value {
     json!({"k": "line", "t": t, "end": end.into(), "say": say.into()})
 }
-fn go(page: &str, t: &str, end: impl Into<String>) -> Value {
+pub(crate) fn go(page: &str, t: &str, end: impl Into<String>) -> Value {
     json!({"k": "go", "page": page, "t": t, "end": end.into()})
 }
 /// lines and buttons that belong together
@@ -76,7 +76,7 @@ fn gb(mib: &Value) -> String {
 /// the address of a page, and not a place on this PC: a phone does not get to ask which files lie where
 fn is_link(t: &str) -> bool {
     let b = t.as_bytes();
-    (3..=300).contains(&t.len()) && t.contains('/') && !t.contains('\\') && !t.starts_with(['/', '.', '"', '\'']) && !(b[1] == b':' && b[0].is_ascii_alphabetic()) && !t.to_lowercase().starts_with("file:")
+    (3..=300).contains(&t.len()) && t.contains('/') && !t.contains('\\') && !t.starts_with(['/', '.', '~', '"', '\'']) && !(b[1] == b':' && b[0].is_ascii_alphabetic()) && !t.to_lowercase().starts_with("file:")
 }
 fn gone() -> String {
     "That is not on this page any more.".into()
@@ -93,23 +93,36 @@ impl Shared {
             let rec = self.set_pid(pid)?;
             return self.set_project(p, pid, &rec);
         }
+        if let Some((kind, rest)) = crate::phoneback::mine(page) {
+            return self.set_back(kind, rest);
+        }
+        if let Some(rest) = crate::phoneplace::mine(page) {
+            return self.set_place(rest);
+        }
         match page {
             "" => Ok(self.set_root()),
             "models" => Ok(self.set_models()),
             "away" => Ok(self.set_away()),
             "updates" => Ok(self.set_updates()),
             "news" => Ok(self.set_news()),
+            "jobs" => Ok(self.set_jobs()),
+            "schedule" => Ok(self.set_timed()),
+            "hooks" => Ok(self.set_hooks()),
+            "connectors" => Ok(self.set_connect()),
+            "plugins" => Ok(self.set_plugins()),
             "finds" => Ok(self.set_finds()),
             "own" => Ok(self.set_own()),
             "research" => Ok(self.set_research()),
             "defaults" => Ok(self.set_policies(None)),
             "notes" => Ok(self.set_notes()),
+            "mind" => Ok(self.set_mind()),
             "pcs" => Ok(self.set_pcs()),
             "scores" => {
                 let l = self.set_scores(None);
                 Ok(json!({"title": "Scores", "items": l}))
             }
-            "max" => Ok(self.set_max()),
+            "max" if crate::maxmode::HERE => Ok(self.set_max()),
+            "keys" => Ok(json!({"title": "Shortcuts", "items": [card(crate::shorts::KEYS.iter().filter(|k| k.2.contains('p')).map(|k| line(k.0, "", k.1)).collect()), note("Write the sign first. A list opens where there is something to choose.")]})),
             "usage" => Ok(self.set_usage("")),
             n if n.starts_with("usage:") => Ok(self.set_usage(&n[6..])),
             n if n.starts_with("room:") => self.set_room(&n[5..]),
@@ -126,11 +139,25 @@ impl Shared {
             self.set_pid(pid).and_then(|rec| self.set_project_do(p, pid, &rec, key, v))
         } else if let Some(sid) = page.strip_prefix("room:") {
             self.set_room_do(who, sid, key, v)
+        } else if let Some((kind, rest)) = crate::phoneback::mine(page) {
+            self.set_back_do(kind, rest, key, v)
+        } else if let Some(rest) = crate::phoneplace::mine(page) {
+            self.set_place_do(rest, key, v)
         } else if page == "max" {
             self.set_max_do(key)
         } else if page == "news" && key == "show" {
             self.news_off(*v != json!(true));
             Ok(json!({}))
+        } else if let Some(id) = key.strip_prefix("stop:").filter(|_| page == "jobs") {
+            // (one of a chat that this device does not show is not known to it)
+            let sid = self.jobs_view(None)["list"].as_array().into_iter().flatten().find(|x| x["id"] == json!(id)).and_then(|x| x["sid"].as_str().map(String::from));
+            if sid.is_some_and(|s| !self.phone_sid_visible(&s) || self.phone_sid_locked(&s)) { Err("This PC has no such program.".into()) } else { self.job_stop(id) }
+        } else if page == "schedule" {
+            self.set_timed_do(key, v)
+        } else if page == "hooks" {
+            self.set_hooks_do(key, v)
+        } else if page == "connectors" {
+            self.set_connect_do(key)
         } else {
             self.set_app_do(page, key, v, seen)
         };
@@ -140,6 +167,8 @@ impl Shared {
             Value::String(s) => format!(" to \"{}\"", one_line(s, 60)),
             v => format!(" to {}", one_line(&v.to_string(), 60)),
         };
+        // (what was written about a file is the chat's, and no line of the log)
+        let to = if page.starts_with("changes:") || page.starts_with("folder:") { String::new() } else { to };
         let what = format!("{}{}: {}{}", if page.is_empty() { "settings" } else { page.trim_start_matches("p:") }, at, one_line(key, 60), to);
         match &r {
             Ok(x) if x["ask"].is_array() => {}
@@ -171,23 +200,32 @@ impl Shared {
         let m = self.model_view();
         let loaded = m["cardId"].as_str().filter(|_| self.lock().running()).map(|id| self.card_name(id)).unwrap_or_else(|| if m["modeOn"] == json!(false) && self.mode_has() { "model mode off".into() } else { "none loaded".into() });
         let n = self.updates_job();
-        let mut l = vec![head("Models"), go("models", "On this PC", loaded), go("updates", "Updates and new models", if n.is_object() { str_of(&n, "what").to_string() } else { String::new() }), go("notes", "Your notes on models", ""), go("scores", "Scores", ""), go("defaults", "What models may do", "")];
+        let mut l = vec![head("Models"), go("models", "On this PC", loaded), go("updates", "Updates and new models", if n.is_object() { str_of(&n, "what").to_string() } else { String::new() }), go("mind", "Notes: what models know about you", ""), go("scores", "Scores", ""), go("defaults", "What models may do", "")];
         l.push(go("usage", "How full your subscriptions are", ""));
         l.push(head("Vabrik"));
+        let run = self.jobs_view(None)["list"].as_array().map_or(0, |l| l.len());
+        l.push(go("jobs", "Programs still running", if run > 0 { run.to_string() } else { String::new() }));
+        let next = self.timed_view(None)["list"].as_array().and_then(|l| l.first().and_then(|x| x["soon"].as_str().map(String::from))).unwrap_or_default();
+        l.push(go("schedule", "Schedules", next));
+        l.push(go("connectors", "Connectors", self.connect_count()));
+        l.push(go("plugins", "Plugins", String::new()));
+        l.push(go("hooks", "Hooks", self.hooks_count()));
         #[cfg(feature = "voice")]
         l.push(go("voice", "Voice at the PC", if crate::voice::Settings::load(&self.cfg.state_dir).enabled { "on" } else { "off" }));
         l.push(go("research", "Research", ""));
         l.push(go("away", "While you are away", if self.runs_paused() { "paused" } else { "" }));
         l.push(go("pcs", "Your other PCs", ""));
-        l.push(go("max", "Max mode", if self.max_on() { "on" } else { "off" }));
+        if crate::maxmode::HERE {
+            l.push(go("max", "Max mode", if self.max_on() { "on" } else { "off" }));
+        }
         l.push(head("In every chat"));
-        l.push(pick("free", "Permissions", "A chat keeps its own choice if it asks for more than this.", json!(self.freedom_all().word()), vec![
-            opt("manual", "Manual", "Every change and every command asks first."),
-            opt("edits", "Edits", "Changes to files in its folder go ahead. Commands ask."),
-            opt("auto", "Auto", "Works on its own in its folder: commands, git, downloads. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+        l.push(pick("free", "Permissions", "A chat with a stricter mode of its own keeps it.", json!(self.freedom_all().word()), vec![
+            opt("manual", "Manual", "Asks before every change and every command."),
+            opt("edits", "Edits", "Edits files in its folder without asking. Asks before commands."),
+            opt("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
             opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
         ]));
-        l.push(sw("guard", "Stop it when it goes in circles", "A local model that does the same thing over and over is stopped.", self.guard_enabled()));
+        l.push(sw("guard", "Stop the model when it repeats itself", "Stops a local model that repeats itself.", self.guard_enabled()));
         json!({"title": "Settings", "items": l})
     }
     fn card_name(&self, id: &str) -> String {
@@ -198,7 +236,7 @@ impl Shared {
         let mut l = vec![];
         let switching = m["switching"].as_bool();
         if self.mode_has() {
-            let mut s = sw("mode", "Model mode", "Makes room on the graphics card for the models: Linux and its containers stop. Off, they start again.", switching.unwrap_or(m["modeOn"] == json!(true)));
+            let mut s = sw("mode", "Model mode", "On: stops Linux and its containers, so the models get the whole graphics card. Off: starts them again.", switching.unwrap_or(m["modeOn"] == json!(true)));
             if let Some(to) = switching {
                 s["busy"] = json!(if to { "Making room" } else { "Giving the room back" });
             }
@@ -250,7 +288,7 @@ impl Shared {
             l.push(head("Your models"));
             l.extend(rows);
         }
-        l.push(note("A message to a model loads it by itself. When the memory is needed, the one before it goes."));
+        l.push(note("A model loads when you send it a message. If memory is short, the one loaded before is unloaded."));
         json!({"title": "Models on this PC", "items": l, "live": switching.is_some() || matches!(phase, "starting" | "loading")})
     }
     fn set_away(&self) -> Value {
@@ -275,15 +313,15 @@ impl Shared {
         if v["paused"] == json!(true) {
             l.push(warn(format!("Work is paused: {}", str_of(&v, "reason"))));
         }
-        l.push(sw("resumeOnOpen", "Go on where it stopped", "What was at work when Vabrik closed starts again when it opens.", s["resumeOnOpen"] == json!(true)));
-        l.push(sw("keepAwake", "Keep this PC awake while models work", "It sleeps again when the work is done.", s["keepAwake"] == json!(true)));
-        l.push(sw("pauseOnSleep", "Pause when this PC goes to sleep", "Work goes on when it wakes.", s["pauseOnSleep"] == json!(true)));
+        l.push(sw("resumeOnOpen", "Go on where it stopped", "Work that was running when Vabrik closed starts again when it opens.", s["resumeOnOpen"] == json!(true)));
+        l.push(sw("keepAwake", "Keep this PC awake while models work", "The PC may sleep again when the work is done.", s["keepAwake"] == json!(true)));
+        l.push(sw("pauseOnSleep", "Pause when this PC goes to sleep", "Continues when the PC wakes up.", s["pauseOnSleep"] == json!(true)));
         let cur = s["awayMinutes"].as_u64().unwrap_or(20);
         let mut o: Vec<u64> = vec![5, 10, 20, 30, 60, 120];
         if !o.contains(&cur) {
             o.push(cur);
         }
-        l.push(pick("awayMinutes", "You count as away after", "Then a summary waits for you.", json!(cur), o.into_iter().map(|m| (json!(m), format!("{} minutes", m), String::new())).collect()));
+        l.push(pick("awayMinutes", "You count as away after", "When you come back, you get a summary of what happened.", json!(cur), o.into_iter().map(|m| (json!(m), format!("{} minutes", m), String::new())).collect()));
         json!({"title": "While you are away", "items": l})
     }
 
@@ -366,20 +404,20 @@ impl Shared {
         l.push(go("own", "Add a model", ""));
         let s = &v["settings"];
         l.push(head("By itself"));
-        l.push(sw("set:check", "Keep things current", "Looks once a day. Off, nothing is fetched or tested unless you press for it.", s["check"] == json!(true)));
+        l.push(sw("set:check", "Keep things current", "Checks once a day. Off: nothing is downloaded or tested unless you start it here.", s["check"] == json!(true)));
         if s["check"] == json!(true) {
             for (k, t, say) in [
-                ("autoEngine", "The engine", "Tested against your models before it replaces the old one."),
+                ("autoEngine", "The engine", "Tested with your models before it replaces the old one."),
                 ("autoCli", "Claude Code and Pi", ""),
                 ("autoMine", "My model files", ""),
                 ("autoNew", "Try new models", "One a week, from known publishers."),
-                ("pictures", "Picture parts", "The small file that lets a model see pictures."),
-                ("onMetered", "Also on a connection that costs", ""),
+                ("pictures", "Picture parts", "A small extra file that lets a model see pictures."),
+                ("onMetered", "Also on metered internet", ""),
             ] {
                 l.push(sw(&format!("set:{}", k), t, say, s[k] == json!(true)));
             }
             if s["autoNew"] == json!(true) {
-                l.push(sw("set:anyLicence", "Also under unusual licences", "", s["anyLicence"] == json!(true)));
+                l.push(sw("set:anyLicence", "Also models under unusual licences", "", s["anyLicence"] == json!(true)));
             }
         }
         l.push(pick("set:when", "When to test", "A test needs the whole graphics card.", s["when"].clone(), vec![opt("away", "When I'm away", ""), opt("always", "Whenever the card is free", ""), opt("ask", "Only when I say so", "")]));
@@ -424,6 +462,31 @@ impl Shared {
         l
     }
     /// the owner's own word on every model: a note, and whether its work is checked by another one first (notes.rs)
+    /// what is kept about the owner, for every chat (toolbox/mind.rs). What came from a folder that stays on the PC is not shown here
+    fn set_mind(&self) -> Value {
+        use crate::toolbox::mind::STYLES;
+        let v = self.mind_page();
+        let mut l = vec![words("you", "About you", "Every model reads this before it answers: what you do, how you like to work.", str_of(&v, "you"), 1500, 5)];
+        let own = str_of(&v, "style");
+        let mut o: Vec<(Value, String, String)> = STYLES.iter().map(|s| (json!(if s.2.is_empty() { "" } else { s.0 }), s.0.to_string(), s.1.to_string())).collect();
+        if !own.is_empty() && !STYLES.iter().any(|s| s.0 == own) {
+            o.push((json!(own), "Your own".into(), own.into()));
+        }
+        l.push(pick("style", "Answers", "For all chats. One chat can have its own: write /style in it.", json!(own), o));
+        l.push(head("To remember"));
+        l.push(sw("learn", "Models may add notes about you", "What you say about yourself, for later chats.", v["learn"] == json!(true)));
+        l.push(words("add", "Something new", "In a chat, write it after a # and a space.", "", 400, 1));
+        let all: Vec<&Value> = list(&v["list"]).iter().filter(|e| e["folder"].is_null()).collect();
+        for e in all.iter().take(80) {
+            let id = str_of(e, "id");
+            let mut w = words(&format!("line:{}", id), str_of(e, "text"), if e["by"] == json!("owner") { String::new() } else { format!("Kept by {}", str_of(e, "model")) }, str_of(e, "text"), 400, 2);
+            w["row"] = json!(true);
+            w["drop"] = json!(format!("line-off:{}", id));
+            l.push(w);
+        }
+        l.push(go("notes", "Your notes on models", ""));
+        json!({"title": "Notes", "items": l})
+    }
     fn set_notes(&self) -> Value {
         let mut l = vec![note("Every architect that has the model on its team reads your note. The work of one that is always checked waits until another model has reviewed it.")];
         for m in self.catalogue() {
@@ -617,7 +680,7 @@ impl Shared {
     // ---------------------------------------------------------------- research and voice
     fn set_research(self: &Arc<Self>) -> Value {
         let s = self.research_settings();
-        let mut o = vec![opt("auto", "Automatic", "The best one that fits"), opt("loaded", "The one that is loaded", "")];
+        let mut o = vec![opt("auto", "Automatic", "The best one that fits"), opt("loaded", "The model in use", "Uses the local model that is running at that moment")];
         o.extend(self.cards_view().iter().filter(|c| c["valid"] != json!(false)).map(|c| (c["id"].clone(), str_of(c, "label").to_string(), String::new())));
         let mut l = vec![
             pick("model", "Model", "Reads what is found and writes the answer, on this PC.", s["model"].clone(), o),
@@ -630,7 +693,7 @@ impl Shared {
             let t = known.map(|y| str_of(y, "name").to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| x.1.to_string());
             l.push(sw(&format!("source:{}", x.0), &t, "", s["sources"][x.0] == json!(true)));
         }
-        l.push(pick("via", "Which subscription", "Used when a subscription may search too.", s["via"].clone(), crate::research::PLANS.iter().map(|p| (json!(p), crate::projects::provider_name(p).to_string(), String::new())).collect()));
+        l.push(pick("via", "Which subscription", "Which of your subscriptions may also search.", s["via"].clone(), crate::research::PLANS.iter().map(|p| (json!(p), crate::projects::provider_name(p).to_string(), String::new())).collect()));
         l.push(note("Keys of search services and the offline library are set up at the PC."));
         json!({"title": "Research", "items": l})
     }
@@ -648,7 +711,7 @@ impl Shared {
         let steps = |from: i32, to: i32, by: f32, unit: &str| -> Vec<(Value, String, String)> { (from..=to).map(|i| i as f32 * by).map(|v| (json!((v as f64 * 100.0).round() / 100.0), format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() + unit, String::new())).collect() };
         let mut l = vec![
             sw("enabled", "Talk at the PC", "The PC listens with its own microphone and reads answers out there. Nothing goes to a speech service.", s.enabled),
-            pick("mode", "How you talk to it", "", json!(if s.mode == Mode::HandsFree { "hands" } else { "push" }), vec![opt("push", "Push to talk", "Hold the button or F9 while you speak"), opt("hands", "Hands-free", "Speech opens a turn, a pause ends it")]),
+            pick("mode", "How you talk to it", "", json!(if s.mode == Mode::HandsFree { "hands" } else { "push" }), vec![opt("push", "Press to talk", "Click the microphone or F9 to start and stop, or hold it while you speak"), opt("hands", "Hands-free", "It listens all the time and sends when you pause")]),
         ];
         let v = self.voices_here();
         if !v.is_empty() {
@@ -666,8 +729,8 @@ impl Shared {
         l.push(pick("pitch", "Pitch", "", json!((near(s.pitch, 0.5) as f64 * 100.0).round() / 100.0), steps(-6, 6, 0.5, " semitones")));
         l.push(sw("speak", "Read answers aloud", "", s.speak));
         l.push(sw("review", "Show me the text before it is sent", "", s.review));
-        l.push(sw("cards", "Answer cards by voice", "A spoken yes or no answers a card that waits, here and at the PC. A word that is heard wrongly can allow something you did not mean.", s.cards));
-        l.push(pick("stt", "Speech is understood on", "", json!(format!("{:?}", s.stt)), vec![(json!("Auto"), "Automatic".into(), "The graphics card, unless a model needs it".into()), (json!("Gpu"), "Graphics card".into(), "Fastest".into()), (json!("Cpu"), "Processor".into(), "Leaves the card to the models".into())]));
+        l.push(sw("cards", "Answer cards by voice", "Say yes or no to allow or deny a waiting card, here and at the PC. If a word is misheard, something you did not mean can be allowed.", s.cards));
+        l.push(pick("stt", "Speech is understood on", "", json!(format!("{:?}", s.stt)), vec![(json!("Auto"), "Automatic".into(), "The graphics card, unless a model needs it".into()), (json!("Gpu"), "Graphics card".into(), "Fastest".into()), (json!("Cpu"), "Processor".into(), "The processor, so the models keep the graphics card".into())]));
         let _ = SttDevice::Auto;
         l.push(pick("keep", "Keep the recordings of turns", "Never for a project whose material stays on this PC.", json!(s.keep_audio_days), [0u32, 1, 7, 14, 30].iter().map(|d| (json!(d), if *d == 0 { "Never".to_string() } else if *d == 1 { "1 day".into() } else { format!("{} days", d) }, String::new())).collect()));
         l.push(words("respell", "Say it like", "One a line: word = how it sounds.", &s.respell, 2000, 3));
@@ -723,6 +786,10 @@ impl Shared {
                 self.set_settings(None, Some(on(v)?));
                 Ok(Value::Null)
             }
+            ("mind", k @ ("you" | "style" | "learn")) => self.mind_set(k, v).map(|_| Value::Null),
+            ("mind", "add") => self.mind_keep(None, None, v.as_str().unwrap_or("")).map(|_| Value::Null),
+            ("mind", k) if k.starts_with("line:m") => self.mind_keep(None, Some(&k[5..]), v.as_str().unwrap_or("")).map(|_| Value::Null),
+            ("mind", k) if k.starts_with("line-off:m") => self.mind_forget(Some(&k[9..])).map(|_| Value::Null),
             (p, k @ ("note" | "trust")) if p.starts_with("note:") => {
                 let m = self.catalogue().into_iter().find(|m| crate::notes::mkey(m) == p[5..]).ok_or_else(gone)?;
                 let t = v.as_str().ok_or("That is not a word.")?;
@@ -785,6 +852,10 @@ impl Shared {
                     }
                 }
                 "localWeb" => l.push(pick(k, t, "", val.clone(), policies::WEB.iter().map(|w| opt(w.0, w.1, "")).collect())),
+                "handOver" => {
+                    l.push(pick("handOver:much", t, str_of(p, "effect"), val["much"].clone(), crate::handover::MUCH.iter().map(|m| opt(m.0, m.1, "")).collect()));
+                    l.push(words("handOver:own", "Your own rule for it", "For example: function signatures, tests and renames always go to Sonnet.", str_of(val, "own"), crate::handover::LONGEST, 3));
+                }
                 "onDecline" => {
                     l.push(head(t));
                     l.push(sw("onDecline:on", "Another model takes it over", str_of(p, "effect"), val["on"] == json!(true)));
@@ -832,7 +903,7 @@ impl Shared {
                 l.push(go("p:policies", "What models may do", ""));
                 l.push(go("p:playbooks", "Playbooks", ""));
                 l.push(head("Its work"));
-                l.push(go("p:git", "Repository and pull requests", ""));
+                l.push(go("p:git", "Repository and pull requests", if rec["pullConf"]["auto"] == json!(true) { crate::pullfix::STEPS.iter().find(|s| s.0 == crate::pullfix::level(rec)).map_or("", |s| s.1) } else { "" }));
                 l.push(go("p:plans", "Plans", ""));
                 l.push(go("p:pages", "Pages it made", ""));
                 l.push(go("p:subs", "What each helper did", ""));
@@ -840,15 +911,8 @@ impl Shared {
                 l.push(go("p:scores", "Scores", ""));
                 l.push(head("Finished work"));
                 let t = crate::testrun::test_conf(rec);
-                l.push(words("test", "Test command", "Runs on finished work before it is offered to you, without a card. Empty: no tests.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
-                l.push(sw("apply", "Put finished work in by itself", "When its tests pass. Off, it waits for you.", rec["queue"]["mode"] == json!("auto")));
-                let place = self.pull_place(pid);
-                if place.is_object() && place["locked"] != json!(true) {
-                    l.push(sw("pulls", "Open pull requests by itself", "Only tested work, on a branch of its own.", rec["pullConf"]["auto"] == json!(true)));
-                    if rec["pullConf"]["auto"] == json!(true) {
-                        l.push(sw("draft", "As drafts", "", rec["pullConf"]["draft"] == json!(true)));
-                    }
-                }
+                l.push(words("test", "Test command", "Runs on finished work before you see it, without asking you. Empty: no tests.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
+                l.push(sw("apply", "Apply finished work automatically", "When its tests pass. Off: waits for you to apply it.", rec["queue"]["mode"] == json!("auto")));
                 l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
                 "Project settings".to_string()
             }
@@ -860,7 +924,10 @@ impl Shared {
                 if list(&rec["roster"]).is_empty() {
                     l.push(note("No roles yet: the architect does everything itself."));
                 }
-                l.push(words("add", "Add a role", "Its name, such as coder or reviewer. It starts with the architect's model and may only read.", "", 40, 1));
+                if crate::projects::only_readers(&rec["roster"]) {
+                    l.push(warn("Every role here can only read, so the architect has to do the work itself. Open a role and choose \"Read, write and run commands\"."));
+                }
+                l.push(words("add", "Add a role", "Type its name, such as coder or reviewer. It starts with the architect's model. It may change files and run commands; a judge or reviewer only reads.", "", 40, 1));
                 if rec["dispatcher"].is_object() {
                     l.push(sure("no-dispatcher", "Work without the dispatcher"));
                 } else {
@@ -881,9 +948,9 @@ impl Shared {
             p if p.starts_with("role:") => {
                 let r = list(&rec["roster"]).iter().find(|r| str_of(r, "name") == &p[5..]).ok_or("That role is not there any more.")?;
                 l.push(words("job", "Its job", "", str_of(r, "job"), 300, 3));
-                l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "It looks and answers"), opt("write", "Read and write", "In a copy of its own; you see the changes"), opt("run", "Read, write and run commands", "Each command asks you first")]));
+                l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "Reads files and answers. Best for judges and reviewers"), opt("write", "Read and write", "Changes files too, but cannot build or test them"), opt("run", "Read, write and run commands", "Can also build, test and start things. The project's permission mode decides what asks you")]));
                 l.push(pick("maxCopies", "At once", "How many of it may work at the same time.", r["maxCopies"].clone(), (1..=8u64).map(|n| (json!(n), n.to_string(), String::new())).collect()));
-                l.push(sw("remembers", "Remembers its tasks", "Its next task goes on where its last one ended, in the same chat. Someone who judges the work of others should start fresh.", crate::keeps::remembers(r)));
+                l.push(sw("remembers", "Remembers its tasks", "On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.", crate::keeps::remembers(r)));
                 let c = crate::board::contract_for(rec, str_of(r, "name")).cloned().unwrap_or_else(|| crate::board::default_contract(r));
                 l.push(words("done", "It is done when", "", str_of(&c, "done"), 600, 3));
                 l.push(words("parts", "Its report has", "One part a line.", &list(&c["parts"]).iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"), 600, 4));
@@ -897,14 +964,23 @@ impl Shared {
                 l.push(words("brief", "Brief", "What every model of this project is told first.", str_of(rec, "brief"), 8000, 8));
                 for p in list(&rec["briefProposals"]).iter().filter(|p| p["status"] == json!("open")) {
                     let id = str_of(p, "id");
-                    l.push(card(vec![line("The architect wants another brief", ago_of(&p["at"]), str_of(p, "reason")), note(str_of(p, "text")), act(&format!("brief-yes:{}", id), "Take it"), act(&format!("brief-no:{}", id), "Leave it")]));
+                    l.push(card(vec![line("The architect suggests a change to the brief", ago_of(&p["at"]), str_of(p, "reason")), note(str_of(p, "text")), act(&format!("brief-yes:{}", id), "Take it"), act(&format!("brief-no:{}", id), "Leave it")]));
                 }
+                l.push(head("Rules every role follows"));
+                for r in crate::toolbox::ruled::list(&self.cfg, pid) {
+                    let id = str_of(&r, "id");
+                    let mut w = words(&format!("said:{}", id), str_of(&r, "text"), if r["here"] == json!(true) { "Only for models on this PC" } else { "" }, str_of(&r, "text"), 240, 2);
+                    w["row"] = json!(true);
+                    w["drop"] = json!(format!("said-off:{}", id));
+                    l.push(w);
+                }
+                l.push(words("said-new", "Add a rule", "Such as: Never use moment.js", "", 240, 1));
                 let tool = crate::toolbox::known::TOOL.name;
                 let is = self.policy_effective(pid)["tools"][tool] == json!(true);
                 l.push(sw("remember", "Project memory", "Models write down what they find out about this project and read it next time. Uses more tokens.", is));
                 let facts = crate::toolbox::known::list(&self.cfg, pid);
                 if !facts.is_empty() {
-                    l.push(head("What they found out"));
+                    l.push(head("What the models found out"));
                     for f in facts.iter().take(60) {
                         let id = str_of(f, "id");
                         let mut w = words(&format!("fact:{}", id), str_of(f, "fact"), "", str_of(f, "fact"), 240, 2);
@@ -922,7 +998,7 @@ impl Shared {
                 "Brief and memory".into()
             }
             "rules" => {
-                l.push(note("What matches one of these runs without a card. The most dangerous things always ask."));
+                l.push(note("Actions that match a rule here run without asking you. The most dangerous ones always ask."));
                 for p in list(&rec["ruleProposals"]).iter().filter(|p| p["status"] == json!("open")) {
                     let id = str_of(p, "id");
                     l.push(card(vec![line(str_of(p, "label"), ago_of(&p["at"]), format!("Asked for by the {}: {}", str_of(p, "by"), str_of(p, "reason"))), act(&format!("rule-yes:{}", id), "Allow from now on"), act(&format!("rule-no:{}", id), "No")]));
@@ -940,7 +1016,7 @@ impl Shared {
                     p["drop"] = json!(format!("rule-off:{}", id));
                     l.push(p);
                 }
-                l.push(act("restore", "Put the usual ones back"));
+                l.push(act("restore", "Restore the default rules"));
                 "What runs without asking".into()
             }
             "policies" => return Ok(self.set_policies(Some(pid))),
@@ -955,7 +1031,7 @@ impl Shared {
                     let n = sent.iter().filter(|e| e["provider"] == json!(p)).count();
                     let off = rec["egressOff"][p] == json!(true);
                     if n > 0 || off {
-                        l.push(sw(&format!("provider:{}", p), &format!("{} may be used", crate::projects::provider_name(p)), "Off stops its turns at once and sends nothing more.", !off));
+                        l.push(sw(&format!("provider:{}", p), &format!("{} may be used", crate::projects::provider_name(p)), "Off: stops its running turns at once and sends it nothing more.", !off));
                     }
                 }
                 if sent.is_empty() {
@@ -1000,8 +1076,18 @@ impl Shared {
                     let n = g["changed"].as_u64().unwrap_or(0);
                     l.push(card(vec![line(str_of(&g, "branch"), if n == 1 { "1 changed file".into() } else { format!("{} changed files", n) }, str_of(&g["place"], "name")), act("pull", "Pull")]));
                     if n > 0 {
-                        l.push(words("commit", "Commit", "What was changed, in one line.", "", 200, 1));
+                        l.push(words("commit", "Commit", "Commit message: what changed, in one line.", "", 200, 1));
                     }
+                }
+                let (place, now) = (&g["place"], crate::pullfix::level(rec));
+                if place.is_object() && place["locked"] != json!(true) {
+                    let at = str_of(place, "name");
+                    let opts = crate::pullfix::STEPS.iter().map(|s| opt(s.0, s.1, &crate::pullfix::step_says(s.0, at))).collect();
+                    let mut c = vec![pick("pulls", "When work is finished", crate::pullfix::step_says(now, at), json!(now), opts)];
+                    if matches!(now, "open" | "fix") {
+                        c.push(sw("draft", "As drafts", "Opens them as drafts, which nobody can merge by mistake.", rec["pullConf"]["draft"] != json!(false)));
+                    }
+                    l.push(card(c));
                 }
                 let p = list(&rec["pulls"]);
                 if !p.is_empty() {
@@ -1018,11 +1104,37 @@ impl Shared {
                             x["comments"].as_u64().filter(|n| *n > 0).map(|n| format!("{} comment{}", n, if n == 1 { "" } else { "s" })).unwrap_or_default(),
                         ];
                         let t = x["number"].as_u64().map(|n| format!("#{} {}", n, str_of(x, "title"))).unwrap_or_else(|| str_of(x, "title").into());
-                        l.push(line(&t, str_of(x, "state"), said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")));
+                        let mut one = go(&format!("p:pull:{}", str_of(x, "id")), &t, str_of(x, "state"));
+                        one["say"] = json!(said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
+                        l.push(one);
                     }
-                    l.push(act("refresh", "Look how they stand"));
+                    l.push(act("refresh", "Refresh their status"));
                 }
                 "Repository and pull requests".into()
+            }
+            p if p.starts_with("pull:") => {
+                let id = &p[5..];
+                let x = list(&rec["pulls"]).into_iter().find(|p| p["id"] == json!(id)).ok_or_else(gone)?;
+                let c = &x["checks"];
+                let n = |k: &str| c[k].as_u64().unwrap_or(0);
+                l.push(card(vec![line(str_of(&x, "title"), str_of(&x, "state"), format!("{} into {}", str_of(&x, "branch"), str_of(&x, "base")))]));
+                if n("pass") + n("fail") + n("running") > 0 {
+                    l.push(line("Checks", if n("fail") > 0 { "failed" } else if n("running") > 0 { "running" } else { "passed" }, format!("{} passed, {} failed, {} running", n("pass"), n("fail"), n("running"))));
+                }
+                for t in crate::pullfix::lines_of(&x, crate::pullfix::level(rec)) {
+                    l.push(note(t));
+                }
+                if str_of(&x, "state") == "open" && x["number"].is_u64() {
+                    if !crate::pullfix::trouble(&x).is_empty() && !crate::pullfix::mending(&x) {
+                        l.push(act("fix", "Have it repaired"));
+                    }
+                    match crate::pullfix::can_merge(&x, false, false, 0) {
+                        Ok(()) => l.push(sure("merge", &format!("Merge it into {}", str_of(&x, "base")))),
+                        Err(e) => l.push(note(format!("It cannot be merged yet. {}", e))),
+                    }
+                    l.push(act("look", "Refresh its status"));
+                }
+                x["number"].as_u64().map_or("Pull request".to_string(), |n| format!("Pull request #{}", n))
             }
             "plans" => {
                 let v = self.phone_plan(pid, "", &|p| p == pid || self.phone_pid_visible(p))?;
@@ -1057,7 +1169,7 @@ impl Shared {
                     x["act"] = json!({"key": format!("playbook:{}", str_of(p, "name")), "t": "Use", "sure": true});
                     l.push(x);
                 }
-                l.push(words("playbook-save", "Save this project as a playbook", "What it is called.", "", 60, 1));
+                l.push(words("playbook-save", "Save this project as a playbook", "Its name.", "", 60, 1));
                 "Playbooks".into()
             }
             "subs" => {
@@ -1130,9 +1242,7 @@ impl Shared {
                 ok(self.project_tests_set(pid, &text()?, t))
             }
             ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
-            ("", "pulls") => ok(self.pull_conf_set(pid, on(v)?, rec["pullConf"]["draft"] == json!(true))),
-            ("", "draft") => ok(self.pull_conf_set(pid, rec["pullConf"]["auto"] == json!(true), on(v)?)),
-            ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": "read", "thinking": rec["thinking"], "job": ""}))),
+            ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),
             ("roles", "no-dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": Value::Null}))),
             ("roles", "template") => ok(self.template_apply(pid, id)),
@@ -1164,6 +1274,9 @@ impl Shared {
             ("memory", "brief") => ok(self.project_brief_set(pid, &text()?)),
             ("memory", "brief-yes" | "brief-no") => ok(self.brief_proposal_decide(pid, id, what == "brief-yes")),
             ("memory", "remember") => ok(self.project_policy_set(pid, "tools", &json!({crate::toolbox::known::TOOL.name: on(v)?}))),
+            ("memory", "said-new") => self.project_rule_set(pid, None, Some(&text()?)).map(|_| Value::Null),
+            ("memory", "said") if !id.is_empty() => self.project_rule_set(pid, Some(id), Some(&text()?)).map(|_| Value::Null),
+            ("memory", "said-off") if !id.is_empty() => self.project_rule_set(pid, Some(id), None).map(|_| Value::Null),
             ("memory", "fact") => crate::toolbox::known::owner_set(&self.cfg, pid, Some(id), &text()?).map(|_| Value::Null),
             ("memory", "fact-off") if !id.is_empty() => crate::toolbox::known::owner_delete(&self.cfg, pid, Some(id)).map(|_| Value::Null),
             ("memory", "facts-off") => crate::toolbox::known::owner_delete(&self.cfg, pid, None).map(|_| Value::Null),
@@ -1184,6 +1297,11 @@ impl Shared {
                 self.project_commit(pid, &t).map(|r| said(&format!("Committed: {}", str_of(&r, "head"))))
             }
             ("git", "refresh") => ok(self.pull_refresh(pid)),
+            (p, "look") if p.starts_with("pull:") => ok(self.pull_refresh(pid)),
+            ("git", "pulls") => ok(self.pulls_level_set(pid, &text()?, rec["pullConf"]["draft"] != json!(false))),
+            ("git", "draft") => ok(self.pulls_level_set(pid, crate::pullfix::level(&rec), on(v)?)),
+            (p, "fix") if p.starts_with("pull:") => self.pull_fix(pid, &p[5..], false).map(|v| said(if v["own"] == json!(true) { "It has the newest changes now" } else { "The team repairs it" })),
+            (p, "merge") if p.starts_with("pull:") => self.pull_merge(pid, &p[5..], false, now_ms()).map(|v| said(str_of(&v, "say"))),
             ("plans", "plan-off") => {
                 // (only a plan of this very project)
                 let v = self.phone_plan(pid, "", &|p| p == pid || self.phone_pid_visible(p))?;
@@ -1233,6 +1351,11 @@ fn policy_of(key: &str, v: &Value, now: &Value) -> Result<(String, Value), Strin
         }
         x[lv] = json!(on(v)?);
         return Ok(("webCloud".into(), x));
+    }
+    if let Some(n) = key.strip_prefix("handOver:").filter(|n| ["much", "own"].contains(n)) {
+        let mut x = now["handOver"].clone();
+        x[n] = json!(v.as_str().ok_or_else(gone)?);
+        return Ok(("handOver".into(), x));
     }
     if let Some(n) = key.strip_prefix("onDecline:") {
         let mut x = now["onDecline"].clone();

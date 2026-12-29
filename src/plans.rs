@@ -247,7 +247,7 @@ impl Shared {
         f(&mut v);
         let _ = write_json(&p, &v);
     }
-    fn plan_signed(&self, maker: &str) -> bool {
+    pub(crate) fn plan_signed(&self, maker: &str) -> bool {
         let st = match maker {
             "claude" => self.claude_status(),
             "gemini" => self.gemini_status(),

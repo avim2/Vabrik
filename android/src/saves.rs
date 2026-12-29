@@ -205,7 +205,7 @@ impl PhoneApp {
             return;
         }
         let b = pics::unbase64(s(&v, "data")).filter(|b| at == w.got && (!b.is_empty() || of == 0) && w.got + b.len() as u64 <= of && (w.got == 0 || w.of == of));
-        let Some(b) = b else { return self.save_failed(k, "it did not get here whole. Save it once more.".into()) };
+        let Some(b) = b else { return self.save_failed(k, "it did not arrive completely. Save it again.".into()) };
         if file.write_all(&b).is_err() {
             let e = format!("this {} has no room for it.", self.plat.this());
             return self.save_failed(k, e);

@@ -69,7 +69,7 @@ impl Shared {
     /// as a page of the phone and the terminal
     pub(crate) fn set_news(&self) -> Value {
         use crate::phoneset::{head, note};
-        let mut l = vec![json!({"k": "switch", "key": "show", "t": "Show it after an update", "say": "In Vabrik's window on the PC", "on": !self.news_is_off()})];
+        let mut l = vec![json!({"k": "switch", "key": "show", "t": "Show what is new after every update", "say": "On: a window on the PC lists what changed, once per update. Off: only this page does", "on": !self.news_is_off()})];
         for x in all() {
             l.push(head(&format!("{}, {}", x.v, x.date)));
             for (name, lines) in &x.parts {

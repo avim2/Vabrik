@@ -57,7 +57,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let l = made(&c);
     let f = l.first().cloned().unwrap_or_default();
     let on_disk = crate::media::picture_size(Path::new(str_of(&f, "path")));
-    let inside = Path::new(str_of(&f, "path")).parent().is_some_and(|d| d.ends_with("Chats\\pictures"));
+    let inside = Path::new(str_of(&f, "path")).parent().is_some_and(|d| d.ends_with("Chats/pictures"));
     let e: Vec<Value> = ev.since(k).iter().filter(|v| v["sid"] == json!(c)).cloned().collect();
     t.check(
         "pictures: words go in, the server is started, and the picture stands in the chat's folder and as a card with its size",

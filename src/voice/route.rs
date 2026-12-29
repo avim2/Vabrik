@@ -65,6 +65,13 @@ impl Router {
                         Some(r) => format!("the {}", r),
                         None => "the agent".to_string(),
                     };
+                    // (a question with its choices: any words are an answer to it, question.rs)
+                    if tool_is_question(ev) {
+                        let l: Vec<&str> = ev["input"]["choices"].as_array().into_iter().flatten().map(|c| str_of(c, "label")).collect();
+                        let (last, first) = l.split_last().unwrap_or((&"", &[]));
+                        out.push(Say::Card { id: n, text: format!("A question for you: {} {} or {}?", str_of(&ev["input"], "question"), first.join(", "), last) });
+                        return out;
+                    }
                     out.push(Say::Card { id: n, text: format!("A card is waiting: {} wants to {}.{}", who, card_action(ev), if self.cards { super::cards::ending(ev) } else { "" }) });
                 }
             }
@@ -123,6 +130,9 @@ impl Router {
 }
 
 /// "run cargo test", "write notes.txt", "edit src/main.rs"
+fn tool_is_question(ev: &Value) -> bool {
+    str_of(ev, "tool") == crate::question::NAME
+}
 pub fn card_action(ev: &Value) -> String {
     let tool = str_of(ev, "tool").to_lowercase();
     let input = &ev["input"];

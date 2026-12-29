@@ -15,7 +15,6 @@ use crate::util::*;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -36,6 +35,12 @@ pub struct AskBox {
     /// this Vabrik has no window; and it was asked to make room for one that has
     pub served: AtomicBool,
     leave: AtomicBool,
+    /// it was started to stay: a PC without a screen (boxpc.rs)
+    pub stay: AtomicBool,
+    /// ... and now only to see whether this version starts (install.rs, by_box)
+    pub trial: AtomicBool,
+    /// a new version goes in: it ends, and is started anew
+    pub again: AtomicBool,
 }
 impl AskBox {
     /// an event of a chat, for the terminal that asked in it (core.rs, emit)
@@ -55,31 +60,6 @@ impl AskBox {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-/// one more end of the pipe, for this account alone and for no other computer
-fn pipe(name: &str, first: bool) -> std::io::Result<File> {
-    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-    use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
-    let me = crate::rights::me().ok_or_else(|| std::io::Error::other("Windows did not say which account this is"))?;
-    // SAFETY: the texts end with a zero and live through the calls; the descriptor is freed once; the handle goes to its File
-    unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(&format!("D:P(A;;GA;;;{})", me)).as_ptr(), 1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-        let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        let h = CreateNamedPipeW(wide(name).as_ptr(), open, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa);
-        let why = std::io::Error::last_os_error();
-        LocalFree(sd);
-        if h == INVALID_HANDLE_VALUE { Err(why) } else { Ok(File::from_raw_handle(h as _)) }
-    }
-}
 /// is `pid` below one of `mine`? `list`: every program with the one that started it
 fn below(list: &[(u32, u32)], pid: u32, mine: u32) -> bool {
     let mut p = pid;
@@ -98,7 +78,7 @@ fn below(list: &[(u32, u32)], pid: u32, mine: u32) -> bool {
 fn outside(pid: u32) -> bool {
     // (the tests' own program for the terminal is a child of the test, which is this Vabrik)
     let child = cfg!(debug_assertions) || std::env::var("QD_ASK_CHILD").is_ok();
-    pid != 0 && !crate::store::in_app(pid) && (child || !below(&crate::far::programs(), pid, std::process::id()))
+    pid != 0 && !crate::store::in_app(pid) && (child || !below(&crate::os::tree(), pid, std::process::id()))
 }
 fn say(f: &mut File, v: Value) -> bool {
     f.write_all(format!("{}\n", v).as_bytes()).is_ok()
@@ -142,30 +122,20 @@ impl Shared {
     /// from now on a terminal can ask here
     pub fn ask_listen(self: &Arc<Self>) -> Result<(), String> {
         let name = crate::askname::pipe_name(&self.cfg.state_dir);
-        let mut f = pipe(&name, true).map_err(|e| format!("Vabrik cannot be asked from a terminal: {}", e))?;
+        let mut door = crate::os::Door::new(&name).map_err(|e| format!("Vabrik cannot be asked from a terminal: {}", e))?;
         let me = self.clone();
         std::thread::spawn(move || {
             loop {
-                // SAFETY: an open pipe, asked from this thread alone; it waits here until somebody comes
-                let came = unsafe { windows_sys::Win32::System::Pipes::ConnectNamedPipe(f.as_raw_handle() as _, std::ptr::null_mut()) } != 0
-                    || std::io::Error::last_os_error().raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED as i32);
+                // (it waits here until somebody comes)
+                let came = door.next(&|| me.quitting.load(SeqCst));
                 if me.quitting.load(SeqCst) {
                     return;
                 }
-                // (the next end is there before this one is served: the name never goes away in between)
-                let next = loop {
-                    match pipe(&name, false) {
-                        Ok(n) => break n,
-                        Err(_) if me.quitting.load(SeqCst) => return,
-                        Err(_) => std::thread::sleep(Duration::from_millis(500)),
-                    }
-                };
-                let now = std::mem::replace(&mut f, next);
-                if came && me.asks.busy.load(SeqCst) < MOST {
+                if let Some((now, pid)) = came.filter(|_| me.asks.busy.load(SeqCst) < MOST) {
                     me.asks.busy.fetch_add(1, SeqCst);
                     let b = me.clone();
                     std::thread::spawn(move || {
-                        b.ask_serve(now);
+                        b.ask_serve(now, pid);
                         b.asks.last.store(now_ms(), SeqCst);
                         b.asks.busy.fetch_sub(1, SeqCst);
                     });
@@ -174,10 +144,8 @@ impl Shared {
         });
         Ok(())
     }
-    fn ask_serve(self: &Arc<Self>, mut f: File) {
-        let mut pid = 0u32;
-        // SAFETY: an open pipe with somebody at its other end, and a number for the answer
-        unsafe { windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId(f.as_raw_handle() as _, &mut pid) };
+    /// `pid`: the program at the other end
+    fn ask_serve(self: &Arc<Self>, mut f: File, pid: u32) {
         let mut line = String::new();
         let read = f.try_clone().map(|r| BufReader::new(r.take(LONGEST)).read_line(&mut line));
         let end = |f: &mut File, e: String| drop(say(f, json!({"t": "end", "ok": false, "error": e})));
@@ -210,6 +178,7 @@ impl Shared {
                 Ok(json!({}))
             }
             "leave" => Err("This Vabrik has its window.".into()),
+            "box" => self.box_do(&req, pid),
             _ => Err("That is not something a terminal can ask for.".into()),
         };
         say(&mut f, done(r));
@@ -230,6 +199,9 @@ impl Shared {
         // what was found that looks secret is shown in the window; here one would say yes to it unseen
         if yes && id.starts_with("sec-") {
             return Err("Vabrik found something that looks secret in what would be sent. Answer that in Vabrik's window, where you see it.".into());
+        }
+        if req["a"].is_object() {
+            return self.question_answer(&sid, id, &req["a"]);
         }
         self.session_approval_by(&sid, id, yes, Some(json!({"who": "a terminal"}))).map(|_| json!({}))
     }
@@ -359,7 +331,8 @@ impl Shared {
                     "made" => Some(json!({"t": "made", "file": v["file"]})),
                     "approval" => {
                         let warn: Vec<&str> = v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
-                        Some(json!({"t": "card", "id": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&v), "in": v["cwd"], "warn": warn, "own": v["own"], "window": str_of(&v, "reqId").starts_with("sec-")}))
+                        Some(json!({"t": "card", "id": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&v), "in": v["cwd"], "warn": warn, "own": v["own"], "window": str_of(&v, "reqId").starts_with("sec-"),
+                            "ask": if str_of(&v, "tool") == crate::question::NAME { v["input"].clone() } else { Value::Null }}))
                     }
                     "approval_done" => Some(json!({"t": "card_done", "id": v["reqId"]})),
                     "working" if v["on"] == json!(true) => {
@@ -408,7 +381,7 @@ impl Shared {
 
 /// a window is about to open, or the program to be replaced: a Vabrik without a window lets go of this folder. Is there one that does?
 pub fn make_room(state: &Path) -> bool {
-    if let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(crate::askname::pipe_name(state)) {
+    if let Ok(mut f) = crate::os::to_door(&crate::askname::pipe_name(state)) {
         let mut l = String::new();
         if say(&mut f, json!({"op": "leave"})) {
             let _ = BufReader::new(f).read_line(&mut l);
@@ -417,32 +390,54 @@ pub fn make_room(state: &Path) -> bool {
     }
     false
 }
-/// `--serve`: Vabrik without a window, for terminals. It ends when nobody asked for a while, or when the window is opened
-pub fn serve_main() -> i32 {
+/// `--serve`: Vabrik without a window, for terminals. It ends when nobody asked for a while, or when the window is opened.
+/// `stay` (`--stay`): on a PC without a screen it goes on until it is told to end, and does by itself what the window's Vabrik does
+pub fn serve_main(stay: bool, as_is: bool) -> i32 {
     let cfg = Config::from_env();
+    // (a version that lies ready goes in first; then the service starts this again)
+    if stay && !as_is && crate::renew::at_start(&cfg, true) {
+        return 0;
+    }
     let Some(_lock) = crate::store::lock_state(&cfg.state_dir, 1500) else { return 3 };
     crate::store::install_crash_log(cfg.logs_dir.clone(), cfg.state_dir.clone());
-    crate::updates::HOLD.store(true, SeqCst);
+    let over = crate::os::told_to_end(stay);
+    crate::updates::HOLD.store(!stay, SeqCst);
     let idle = std::env::var("QD_SERVE_IDLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5 * 60_000u64);
     let (be, rx): (Backend, _) = Shared::new(cfg);
     be.asks.served.store(true, SeqCst);
+    be.asks.stay.store(stay, SeqCst);
+    be.asks.trial.store(as_is, SeqCst);
     be.start_timers();
     std::thread::spawn(move || rx.iter().for_each(drop));
     if let Err(e) = be.ask_listen() {
         eprintln!("{}", e);
         return 4;
     }
+    if stay && as_is {
+        crate::renew::is_up(&be.cfg);
+    } else if stay {
+        crate::renew::is_up(&be.cfg);
+        be.nodes_start();
+        be.runs_start();
+        be.updates_start();
+        let b = be.clone();
+        std::thread::spawn(move || b.runs_resume_on_open());
+    }
     let began = now_ms();
+    let mut rests = (now_ms(), 0);
     loop {
         std::thread::sleep(Duration::from_millis(100));
+        if stay && !as_is && be.box_renews(&mut rests) {
+            be.asks.again.store(true, SeqCst);
+        }
         let quiet = be.asks.busy.load(SeqCst) == 0;
-        if quiet && (be.asks.leave.load(SeqCst) || now_ms() - be.asks.last.load(SeqCst).max(began) > idle) {
+        if over.load(SeqCst) || quiet && (be.asks.leave.load(SeqCst) || be.asks.again.load(SeqCst) || !stay && now_ms() - be.asks.last.load(SeqCst).max(began) > idle) {
             break;
         }
     }
     let _ = be.stop_model();
     be.shutdown();
-    0
+    if be.asks.again.load(SeqCst) && !over.load(SeqCst) { crate::boxunit::AGAIN } else { 0 }
 }
 
 #[cfg(test)]
@@ -474,8 +469,15 @@ mod tests {
     }
     #[test]
     fn both_programs_work_out_the_same_name() {
-        let n = crate::askname::pipe_name(Path::new("D:\\Vabrik\\app\\state"));
-        assert_eq!(n, crate::askname::pipe_name(Path::new("d:/vabrik/app/state/")));
-        assert_ne!(n, crate::askname::pipe_name(Path::new("D:\\Vabrik2\\app\\state")));
+        let of = |p: &str| crate::askname::pipe_name(Path::new(p));
+        if cfg!(windows) {
+            let n = of("D:\\Vabrik\\app\\state");
+            assert_eq!(n, of("d:/vabrik/app/state/"));
+            assert_ne!(n, of("D:\\Vabrik2\\app\\state"));
+        } else {
+            let n = of("/home/a/Vabrik/app/state");
+            assert_eq!(n, of("/home/a/Vabrik/app/state/"));
+            assert!(n != of("/home/a/Vabrik2/app/state") && n != of("/home/a/vabrik/app/state"));
+        }
     }
 }

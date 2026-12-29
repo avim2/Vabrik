@@ -15,39 +15,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub const NO_BROWSER: &str = "This page needs Microsoft Edge or Google Chrome: Vabrik opens it in a window of theirs that is cut off from the internet. Neither is on this PC, so the page was not opened. Save a copy puts it into the project's folder.";
+pub const NO_BROWSER: &str = "This weave needs Microsoft Edge or Google Chrome: Vabrik opens it in a window of theirs that is cut off from the internet. Neither is on this PC, so it was not opened. Save a copy puts it into the project's folder.";
 
 fn windows_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("pages-window")
 }
 
-/// Edge, else Chrome, from where they install themselves or where Windows has them registered; never searched for by name
-pub fn find_browser() -> Option<PathBuf> {
-    let known = |vars: &[&str], rest: &str| vars.iter().filter_map(|v| std::env::var_os(v)).map(|d| PathBuf::from(d).join(rest)).find(|p| usable(p));
-    known(&["ProgramFiles(x86)", "ProgramFiles"], r"Microsoft\Edge\Application\msedge.exe")
-        .or_else(|| registered("msedge.exe"))
-        .or_else(|| known(&["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"], r"Google\Chrome\Application\chrome.exe"))
-        .or_else(|| registered("chrome.exe"))
-}
-fn usable(p: &Path) -> bool {
-    p.is_absolute() && !off_pc(p) && p.is_file()
-}
-/// the program's place in Windows' App Paths list (read only)
-fn registered(exe: &str) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let key: Vec<u16> = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}", exe).encode_utf16().chain([0]).collect();
-    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
-        let mut buf = [0u16; 1024];
-        let mut n = std::mem::size_of_val(&buf) as u32;
-        let r = unsafe { RegGetValueW(root, key.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut n) };
-        if r != 0 {
-            return None;
-        }
-        let s = String::from_utf16_lossy(&buf[..(n as usize / 2).min(buf.len())]);
-        let p = PathBuf::from(s.trim_end_matches('\0').trim_matches('"'));
-        (p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(exe)) && usable(&p)).then_some(p)
-    })
-}
+pub use crate::os::find_browser;
 
 pub fn file_url(file: &Path) -> Result<String, String> {
     url::Url::from_file_path(file).map(String::from).map_err(|_| format!("Not a full path: {}", file.display()))
@@ -157,7 +131,7 @@ pub fn open(cfg: &Config, file: &Path) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;

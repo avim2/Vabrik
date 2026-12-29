@@ -136,7 +136,7 @@ fn draw(ui: &mut egui::Ui, m: &mut MoveUi) -> Option<MOp> {
     if let Some(s) = &m.saved {
         ui.add_space(TIGHT);
         text(ui, format!("Saved as {}", str_of(s, "path")), TEXT());
-        let b = button(ui, idle, "Show in Explorer");
+        let b = button(ui, idle, crate::os::SHOW);
         probe("move:show", &b);
         if b.clicked() {
             act = Some(MOp::Show);
@@ -293,7 +293,7 @@ mod tests {
             ..Default::default()
         };
         let b = widths(&mut m);
-        for t in ["Save settings file", "Load settings file", "Show in Explorer", "Show what is in it", "Use these", "Cancel"] {
+        for t in ["Save settings file", "Load settings file", crate::os::SHOW, "Show what is in it", "Use these", "Cancel"] {
             assert!(b.iter().any(|x| x.0 == t && x.1 > 20.0 && x.1 < 170.0), "{}: {:?}", t, b);
         }
     }

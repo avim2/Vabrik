@@ -10,7 +10,7 @@ mod md;
 mod play;
 mod pop;
 mod single;
-mod sys;
+pub(crate) mod sys;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -18,6 +18,7 @@ mod views;
 pub use play::play;
 pub use single::single;
 
+use crate::atnames;
 use crate::talk::{Item, Talk};
 use desk::{Desk, Msg};
 use edit::Edit;
@@ -76,7 +77,7 @@ pub enum Tab {
     Settings,
 }
 const TABS: [(Tab, &str); 7] = [(Tab::Chat, "Chat"), (Tab::Team, "Team"), (Tab::Board, "Board"), (Tab::Changes, "Changes"), (Tab::You, "For you"), (Tab::Time, "Time"), (Tab::Settings, "Settings")];
-/// how much a chat may do without asking, in the order Shift+Tab goes. (Auto+ is not among them: it is chosen, and then said yes to)
+/// how much a chat may do without asking, in the order Shift+Tab goes. (Auto+ wants a yes first, and Shift+Tab goes on from that question)
 const MODES: [(&str, &str, &str); 4] = [
     ("manual", "Manual", "asks before each change and each command"),
     ("edits", "Edits", "changes files in its folder without asking"),
@@ -160,6 +161,8 @@ pub struct App {
     laid: HashMap<usize, (u64, Vec<Line>)>,
     needs: Value,
     rows: Vec<Value>,
+    /// the list of chats has come, be it empty
+    listed: bool,
     projects: Value,
     catalog: Value,
     pages: HashMap<Tab, Value>,
@@ -174,12 +177,15 @@ pub struct App {
     peeked: Option<Instant>,
     run: u64,
     pop: Vec<Pop>,
-    /// commands for the list under "/", and files for the one under "@"
+    /// commands for the list under "/", skills for the one under "$", and files for the one under "@"
     commands: Vec<Value>,
+    skills: Vec<(String, String)>,
     files: Option<Vec<String>>,
     offer: Option<Offer>,
     toast: Option<(String, bool, Instant)>,
     answered: HashSet<String>,
+    /// what is ticked on the question in front, where several may be chosen
+    ticked: Vec<u64>,
     /// the card in front, and since when: a key that was on its way when it came does not answer it
     card: Option<String>,
     /// the question that one letter would answer (`question`), and since when it is in sight
@@ -198,6 +204,8 @@ pub struct App {
     began: Instant,
     working_since: Option<Instant>,
     leaving: Option<Instant>,
+    /// when it was told to end
+    ends: Option<Instant>,
     done: bool,
     hits: Vec<Hit>,
     boxed: Place,
@@ -255,7 +263,7 @@ pub fn run(p: crate::Place, begin: Begin) -> Result<String, String> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if a.done {
+        if a.over() {
             break;
         }
         if let Some(t) = a.copy.take() {
@@ -300,6 +308,7 @@ impl App {
             laid: HashMap::new(),
             needs: Value::Null,
             rows: vec![],
+            listed: false,
             projects: Value::Null,
             catalog: Value::Null,
             pages: HashMap::new(),
@@ -314,10 +323,12 @@ impl App {
             pop: vec![],
             commands: vec![],
             files: None,
+            skills: vec![],
             offer: None,
             toast: None,
             answered: HashSet::new(),
             card: None,
+            ticked: vec![],
             asked: None,
             typed: None,
             quick: false,
@@ -329,6 +340,7 @@ impl App {
             began: Instant::now(),
             working_since: None,
             leaving: None,
+            ends: None,
             done: false,
             hits: vec![],
             boxed: Place::default(),
@@ -356,9 +368,13 @@ impl App {
     fn greets(&self) -> bool {
         self.sid.is_none() && self.tab == Tab::Chat && self.began.elapsed() < Duration::from_millis(1600)
     }
+    /// it ends now. (What was sent a moment before arrives first: without it there is no chat yet to come back to)
+    fn over(&mut self) -> bool {
+        self.done && (self.sent.is_empty() || self.ends.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3))
+    }
     fn farewell(&self) -> String {
         match &self.sid {
-            Some(id) if self.talk.as_ref().is_some_and(|t| !t.items.is_empty()) => {
+            Some(id) if self.talk.as_ref().is_none_or(|t| !t.items.is_empty()) => {
                 let on = if self.busy() { "It goes on working in Vabrik.\n" } else { "" };
                 format!("{}To come back to this chat:  vabrik --chat {}", on, id)
             }
@@ -415,6 +431,9 @@ impl App {
     }
     fn commands_for(&self) {
         self.ask("commands", "commands", self.place());
+        let mut q = self.place();
+        (q["sign"], q["q"]) = (json!("$"), json!(""));
+        self.ask("skills", "names", q);
     }
     /// this chat or this project, as a request names it
     fn place(&self) -> Value {
@@ -469,6 +488,10 @@ impl App {
                 if let Some(t) = self.talk.as_mut() {
                     t.on(x);
                 }
+                // the chat went back (here, in the window or on another device): it is read anew
+                if s(x, "t") == "rewound" && self.sid.as_deref() == Some(s(x, "sid")) {
+                    self.load_chat(s(x, "sid"));
+                }
                 if x["seq"].is_u64() && self.early.len() < 4000 {
                     self.early.push(x.clone());
                 }
@@ -518,7 +541,7 @@ impl App {
                         self.answered.clear();
                         self.say(&e, true);
                     }
-                    "" | "needs" | "sessions" | "projects" | "usage" | "commands" | "peek" | "catalog" => {}
+                    "" | "needs" | "sessions" | "projects" | "usage" | "commands" | "skills" | "peek" | "catalog" => {}
                     _ => self.say(&e, true),
                 }
                 return;
@@ -527,6 +550,7 @@ impl App {
         match what {
             "sessions" => {
                 self.keep_bar(Tab::You, |a| a.rows = list(&v, "list").to_vec());
+                self.listed = true;
                 if let (Some(id), None) = (self.sid.clone(), self.pid.as_ref()) {
                     self.pid = self.row(&id).and_then(|r| r["project"].as_str().map(String::from));
                 }
@@ -546,6 +570,12 @@ impl App {
             }
             "usage" => self.usage = list(&v, "list").iter().map(|x| (s(x, "t").to_string(), x["used"].as_u64().unwrap_or(0))).collect(),
             "commands" => self.commands = list(&v, "list").to_vec(),
+            "skills" => self.skills = list(&v, "list").iter().map(|x| (s(x, "t").to_string(), s(x, "say").to_string())).collect(),
+            "suggest" => {
+                if let Some(t) = self.talk.as_mut().filter(|t| t.sid == of) {
+                    t.suggested(&v);
+                }
+            }
             "transcript" => {
                 if self.sid.as_deref() != Some(of) {
                     return;
@@ -617,6 +647,13 @@ impl App {
                         self.say(s(&v, k), false);
                     }
                 }
+                // back to a chat, with words in its box
+                if let (true, Some(sid)) = (what == "setdo", v["sid"].as_str()) {
+                    self.open_chat(&sid.to_string());
+                    if !s(&v, "draft").trim().is_empty() {
+                        self.edit.set(s(&v, "draft"));
+                    }
+                }
                 self.lists();
                 self.load_tab();
             }
@@ -656,7 +693,7 @@ impl App {
     }
     /// what the terminal was started for, as soon as what it needs is known
     fn start(&mut self) {
-        if self.rows.is_empty() && self.projects.is_null() || self.catalog.is_null() || self.projects.is_null() {
+        if !self.listed || self.catalog.is_null() || self.projects.is_null() {
             return;
         }
         let b = std::mem::take(&mut self.begin);
@@ -814,11 +851,39 @@ impl App {
             // (somebody who is writing goes on writing)
             self.writes = !self.edit.is_empty();
             self.card = id;
+            self.ticked.clear();
             self.asked = self.question().map(|q| (q, Instant::now()));
         }
     }
+    /// a number, d, or Enter (\n) on a question. False: that is no answer
+    fn question_key(&mut self, c: &Value, k: char) -> bool {
+        let n = list(&c["input"], "choices").len() as u64;
+        let several = c["input"]["several"] == json!(true);
+        let pick = k.to_digit(10).map(u64::from).filter(|x| (1..=n).contains(x)).map(|x| x - 1);
+        let picks = match (k, pick) {
+            ('d', _) => vec![],
+            ('\n', _) if several && !self.ticked.is_empty() => std::mem::take(&mut self.ticked),
+            (_, Some(p)) if several => {
+                match self.ticked.iter().position(|x| *x == p) {
+                    Some(i) => drop(self.ticked.remove(i)),
+                    None => self.ticked.push(p),
+                }
+                return true;
+            }
+            (_, Some(p)) => vec![p],
+            _ => return false,
+        };
+        let id = s(c, "reqId").to_string();
+        self.answered.insert(id.clone());
+        self.ask("do", "answer", json!({"sid": s(c, "sid"), "reqId": id, "choice": "said", "a": {"picks": picks, "words": ""}}));
+        self.look_at_card();
+        true
+    }
     /// y, n, a or e on a card. False: that is no answer
     fn card_key(&mut self, c: &Value, k: char) -> bool {
+        if s(c, "tool") == "ask_owner" {
+            return self.question_key(c, k);
+        }
         let never = s(c, "never");
         let secret = c["secrets"] == json!(true);
         let choice = match k {
@@ -877,6 +942,13 @@ impl App {
             let tag = self.sending("command", text);
             return self.ask(&tag, "command", a);
         }
+        // "# ...": something to remember, and no message
+        if atnames::to_keep(&text).is_some() {
+            let mut a = self.place();
+            a["text"] = json!(text.trim());
+            let tag = self.sending("command", text);
+            return self.ask(&tag, "command", a);
+        }
         self.send_words(&text);
     }
     /// keeps the words until they have arrived; gives the tag under which the answer comes
@@ -886,6 +958,15 @@ impl App {
         format!("{}:{}", what, self.nth)
     }
     fn send_words(&mut self, text: &str) {
+        // the owner's own command, in the chat's folder
+        if let Some(cmd) = text.trim().strip_prefix('!').filter(|c| !c.trim().is_empty() && !c.starts_with(['!', '?'])) {
+            let Some(sid) = self.sid.clone() else {
+                self.edit.set(text);
+                return self.say("Send a first message in this chat, then run a command in it", true);
+            };
+            let tag = self.sending("run", text.to_string());
+            return self.ask(&tag, "run", json!({"sid": sid, "cmd": cmd.trim()}));
+        }
         let (words, files) = self.with_files(text);
         match self.sid.clone() {
             Some(sid) => {
@@ -917,7 +998,7 @@ impl App {
             let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             (matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "pdf" | "docx" | "xlsx" | "pptx" | "mp4" | "mov" | "mkv" | "webm" | "mp3" | "wav" | "m4a" | "flac" | "ogg") && p.is_file()).then(|| p.to_string_lossy().into_owned())
         };
-        let files = names(text).into_iter().filter_map(|w| is(&w)).collect();
+        let files = atnames::names(text, '@').into_iter().filter_map(|w| is(&w)).collect();
         (text.to_string(), files)
     }
     /// what this terminal does itself. False: Vabrik knows it
@@ -947,7 +1028,7 @@ impl App {
             "board" => self.go(Tab::Board),
             "timeline" => self.go(Tab::Time),
             "diff" => self.go(Tab::Changes),
-            "help" => self.pop.push(Pop::written("Keys", HELP)),
+            "help" | "keys" | "shortcuts" => self.pop.push(Pop::written("Keys", HELP)),
             "find" | "search" if !rest.is_empty() => self.ask(&format!("search:{}", rest), "search", json!({"q": rest})),
             "stop" => self.stop(),
             "open" => self.done = crate::open_window(),
@@ -992,7 +1073,7 @@ impl App {
                 }
             }
             "look" => self.say("Colours are chosen in Vabrik's window or on the phone. This terminal wears them too.", false),
-            "help" => self.pop.push(Pop::written("Keys", HELP)),
+            "help" | "keys" | "shortcuts" => self.pop.push(Pop::written("Keys", HELP)),
             x => {
                 let t = format!("/{} is done in Vabrik's window. \"/open\" opens it.", x);
                 self.say(&t, false);
@@ -1053,6 +1134,7 @@ impl App {
         let next = match i {
             0 => "edits",
             1 if !no_auto => "auto",
+            2 if self.talk.as_ref().is_none_or(|t| t.no_plus.is_none()) => return self.set_mode("auto+"),
             _ => "manual",
         };
         self.put_mode(next);
@@ -1065,6 +1147,7 @@ impl App {
         }
         match e {
             Event::Size => self.last = None,
+            Event::Gone => self.done = true,
             Event::Key(k, m) => self.key(k, m),
             Event::Paste(t) => self.paste(&t),
             Event::Wheel(n, _, y) => self.wheel(n, y),
@@ -1189,11 +1272,17 @@ impl App {
                 self.writes = true;
                 return;
             }
+            if k == Key::Enter && s(&c, "tool") == "ask_owner" && self.meant() {
+                self.question_key(&c, '\n');
+                return;
+            }
             if let Key::Char(x) = k
                 && !m.ctrl
                 && !m.alt
             {
                 // (one that was on its way to the box when the card came is no answer)
+                // (numbers that only tick something may follow each other as fast as they like)
+                self.quick &= !(c["input"]["several"] == json!(true) && s(&c, "tool") == "ask_owner" && x.is_ascii_digit());
                 if self.meant() {
                     self.card_key(&c, x.to_ascii_lowercase());
                 } else {
@@ -1239,7 +1328,7 @@ impl App {
                     let whole = sign == '/' && self.edit.text.trim_end() == format!("/{}", t);
                     self.offer = None;
                     if !(whole && k == Key::Enter) {
-                        let t = if sign == '@' && t.contains(' ') { format!("\"{}\"", t) } else { t };
+                        let t = if sign != '/' && t.contains(' ') { format!("\"{}\"", t) } else { t };
                         let stay = sign == '@' && t.ends_with('/');
                         self.edit.swap(a, &format!("{}{}{}", sign, t, if stay { "" } else { " " }));
                         if stay {
@@ -1266,6 +1355,10 @@ impl App {
                 self.writes = false;
             }
             Key::Tab if m.shift => self.next_mode(),
+            Key::Tab | Key::Right if self.suggested().is_some() => {
+                let t = self.suggested().unwrap_or("").to_string();
+                self.edit.set(&t);
+            }
             Key::Tab => self.go(Tab::Team),
             Key::Esc => {
                 if self.back > 0 {
@@ -1339,12 +1432,24 @@ impl App {
                 }
             }
             (at, '/', l)
-        } else if let Some((at, w)) = self.edit.word('@') {
-            let w = w.trim_start_matches('"').replace('\\', "/").to_lowercase();
-            let l = self.files.get_or_insert_with(|| files_of(self.folder.as_deref())).iter().filter_map(|f| rank(&f.to_lowercase(), &w).map(|r| (r, f))).collect::<Vec<_>>();
-            let mut l = l;
-            l.sort_by_key(|x| (x.0, x.1.len()));
-            (at, '@', l.into_iter().take(40).map(|x| (x.1.clone(), String::new())).collect())
+        } else if let Some((at, w)) = self.edit.named('@') {
+            let l = atnames::best(self.files.get_or_insert_with(|| atnames::files_of(self.folder.as_deref())), &w, 40);
+            // (a few other chats, by their titles)
+            let q = w.to_lowercase();
+            let q = q.strip_prefix("chat: ").unwrap_or(&q).trim().to_string();
+            let me = self.sid.clone().unwrap_or_default();
+            let chats = self.rows.iter().filter(|r| s(r, "id") != me && !s(r, "title").trim().is_empty() && s(r, "title").to_lowercase().contains(&q)).take(6);
+            let chats: Vec<(String, String)> = chats.map(|r| (format!("{}{}", atnames::CHAT, cut_title(s(r, "title"))), "what was said there".into())).collect();
+            let near = l.len().min(if w.is_empty() { 4 } else { 40 });
+            let mut l: Vec<(String, String)> = l.into_iter().map(|x| (x, String::new())).collect();
+            l.splice(near..near, chats);
+            (at, '@', l)
+        } else if let Some((at, w)) = self.edit.named('$').filter(|_| !self.edit.text.trim_start().starts_with('!')) {
+            // (those that begin with it first)
+            let w = w.to_lowercase();
+            let mut l: Vec<(String, String)> = self.skills.iter().filter(|x| x.0.to_lowercase().contains(&w)).cloned().collect();
+            l.sort_by_key(|x| !x.0.to_lowercase().starts_with(&w));
+            (at, '$', l)
         } else {
             return;
         };
@@ -1363,6 +1468,10 @@ impl App {
         }
         if self.leaving.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.leaving = None;
+        }
+        let empty = self.edit.text.is_empty();
+        if let Some(id) = self.talk.as_mut().and_then(|t| t.wants_one(empty).then(|| t.sid.clone())) {
+            self.ask(&format!("suggest:{}", id), "suggest", json!({"sid": id}));
         }
         match (self.busy(), self.working_since) {
             (true, None) => self.working_since = Some(Instant::now()),
@@ -1527,103 +1636,45 @@ fn free_of(mut v: Value, m: &str) -> Value {
     v["plus"] = json!(m == "auto+");
     v
 }
-/// what is named with @ in a message
-fn names(t: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut from = 0;
-    while let Some(i) = t[from..].find('@').map(|i| i + from) {
-        let alone = t[..i].chars().next_back().is_none_or(char::is_whitespace);
-        let r = &t[i + 1..];
-        let w = match r.strip_prefix('"') {
-            Some(q) => q.split('"').next().unwrap_or("").to_string(),
-            None => r.split_whitespace().next().unwrap_or("").to_string(),
-        };
-        from = i + 1 + w.len();
-        if alone && !w.is_empty() {
-            out.push(w);
-        }
-    }
-    out
-}
-/// the files under a folder, the near ones first. What tools made (.git, node_modules, target) is left out
-fn files_of(d: Option<&std::path::Path>) -> Vec<String> {
-    let Some(root) = d else { return vec![] };
-    let mut out = vec![];
-    let mut next = std::collections::VecDeque::from([root.to_path_buf()]);
-    let end = Instant::now() + Duration::from_millis(400);
-    while let Some(d) = next.pop_front() {
-        let mut l: Vec<_> = std::fs::read_dir(&d).into_iter().flatten().flatten().collect();
-        l.sort_by_key(|e| e.file_name());
-        for e in l {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let Ok(t) = e.file_type() else { continue };
-            if n.starts_with('.') && n != ".github" || matches!(n.as_str(), "node_modules" | "target" | "__pycache__" | "dist" | "build" | "venv") && t.is_dir() || t.is_symlink() {
-                continue;
-            }
-            let p = e.path();
-            let Ok(r) = p.strip_prefix(root) else { continue };
-            let r = r.to_string_lossy().replace('\\', "/");
-            if t.is_dir() {
-                out.push(format!("{}/", r));
-                next.push_back(p);
-            } else {
-                out.push(r);
-            }
-        }
-        if out.len() > 20_000 || Instant::now() > end {
-            break;
-        }
-    }
-    out
-}
-/// how well a file fits what was written; the least is the best
-fn rank(f: &str, w: &str) -> Option<usize> {
-    if w.is_empty() {
-        return Some(f.matches('/').count());
-    }
-    let name = f.trim_end_matches('/').rsplit('/').next().unwrap_or(f);
-    if name.starts_with(w) || f.starts_with(w) {
-        return Some(0);
-    }
-    if name.contains(w) {
-        return Some(1);
-    }
-    if f.contains(w) {
-        return Some(2);
-    }
-    // (letters in their order, as "smd" finds src/md.rs)
-    let mut c = f.chars();
-    w.chars().all(|x| c.any(|y| x == y)).then_some(3)
+/// a chat's title as Vabrik writes it behind an @
+fn cut_title(t: &str) -> String {
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    if t.chars().count() <= 60 { t } else { format!("{}\u{2026}", t.chars().take(59).collect::<String>()) }
 }
 /// commands of this terminal that Vabrik does not list
 const OWN: &[(&str, &str)] = &[
-    ("chats", "Go to another chat"),
-    ("projects", "Work in a project, or in none"),
-    ("mode", "How much it may do without asking"),
+    ("chats", "Switch to another chat"),
+    ("projects", "Choose the project to work in, or none"),
+    ("mode", "Choose the permission mode (manual/edit/auto/auto+)"),
     ("open", "Open Vabrik's window"),
-    ("exit", "Leave the terminal version. Work goes on"),
+    ("exit", "Leave the terminal version. Chats go on working in Vabrik"),
 ];
 const HELP: &str = "\
 ## Writing
-- **Enter** sends, **Shift+Enter** begins a new line (or **Ctrl+J**, or a \\ at the end)
-- **Up** and **Down** bring back what you wrote before
-- **/** shows the commands, **@** names a file of the folder
-- Drag a file into the terminal to name it
-- While it works you can go on writing: it gets your message as soon as it can
+- **Enter** Send. While the model works, your message is queued until it can take it
+- **Shift+Enter** Start a new line (also **Ctrl+J**, or a \\ at the end)
+- **Tab** Use the suggested next message (when the box is empty)
+- **Up**, **Down** Bring back what you wrote before
+- **/** Run a command, like /compact, /rewind or /review
+- **@** Mention a file, a folder or another chat. Dropping a file here does the same
+- **!** Run a terminal command yourself, like !git status. The model sees the result
+- **$** Use a skill (saved instructions for one kind of work)
+- **#** Save a note to memory, like: # I use metric units
 
-## While it works
-- **Esc** stops it
-- **Ctrl+O** shows everything it did, a press on a line shows that one
-- **Wheel**, **Page up** and **Page down** go through the chat, **Esc** goes back to its end
+## While the model works
+- **Esc** Stop the model
+- **Ctrl+O** Show or hide the details of every step. Click a step to open only that one
+- **Wheel**, **Page Up**, **Page Down** Scroll the chat. **Esc** goes back to its end
 
-## When it asks
-- **y** yes, **n** no, **a** always here, **e** shows everything about it
-- **Tab** lets you write first
+## When a model asks for permission
+- **y** Allow, **n** Deny, **a** Always allow in this folder or project, **e** Show the whole request
+- **Tab** Write a message first
 
 ## Getting around
-- **Tab** goes to the next page, **Alt+1** to **Alt+7** go to one of them
-- **Ctrl+P** goes to another chat, **Ctrl+N** begins one
-- **Shift+Tab** changes how much it may do, **Alt+M** the model, **Ctrl+T** the effort
-- Mark text with the mouse to copy it
-- **Ctrl+C** twice leaves. What is at work goes on in Vabrik
+- **Tab** Go to the next page, **Alt+1** to **Alt+7** go straight to one
+- **Ctrl+P** Switch to another chat, **Ctrl+N** Start a new chat
+- **Shift+Tab** Cycle through permission modes (manual/edit/auto/auto+)
+- **Alt+M** Choose the model, **Ctrl+T** Choose the effort
+- Select text with the mouse to copy it
+- **Ctrl+C** twice Leave the terminal version. Chats go on working in Vabrik
 ";

@@ -10,7 +10,8 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 2. **Agents that can be left alone.** Work goes on for hours, survives a closed window or a sleeping PC, and says clearly
    what is done, what failed and what waits for the owner.
 3. **The owner stays in charge.** They see what every agent did and what was sent to a cloud, and they decide what is
-   applied. Pushing is their button, or, for a project where they switched it on, automatic pull requests; merging is always theirs.
+   applied. Pushing is their button, or, for a project where they switched it on, automatic pull requests, which
+   the team also repairs and Vabrik merges, as far as they allowed (four steps, from "Wait for me" to "Do everything").
    Which models run and which one asks something is in sight on every page, and outside the window.
 4. **Any PC.** The setup looks at the PC, suggests an engine and models that fit, measures them and keeps what is fastest
    there. Nothing may assume this PC's card, folders or names.
@@ -72,11 +73,32 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - A change to Vabrik's own files is the owner's to allow. Its card says that Vabrik may become unstable and that the next update undoes it; after an update the page says what has to be made again and where the copies are
 - Devin works here like Claude, Gemini and Codex (`src/devin.rs`): through its own program, on the sign-in the owner made there, with Vabrik's tools and cards in place of its own. The menus hold its maker's models; any other of the account is ticked on the Setup page, with what it costs the plan in Devin's own words
 - In a terminal Vabrik is a full program of its own, as good to use as the makers' own ones, and its manager's side is there as pages, one Tab away from the chat
+- What goes on after its command is over (a server, a watcher) stands over the box of the chat it came from, in the sidebar, and with Stop on the For you page; so do the owner's own `!` commands and what Vabrik fetches. `/jobs`, also on the phone and in the terminal (`src/running.rs`, `src/ui/jobsui.rs`). The model hears of a Stop with the next message
+- A task can be done later, once or regularly: in a chat, in a new chat each time, or in a project, whose architect hands it to the role it is for. The time is written in words ("every weekday at 9", "after task t-12") and shown as it was understood. By the owner on the Schedules page, a project's Work page or with `/schedule`, by a model with the tool `schedule`; phone and terminal have the page too (`src/timed.rs`, `src/when.rs`, `src/ui/timedui.rs`). Vabrik must be open; what was missed is made up for once, unless switched off
+- On a Linux PC without a screen Vabrik runs as a service, and a phone is its window (`vabrik box`, `src/boxpc.rs`, `cli/src/boxpc.rs`, `src/wordsetup.rs`). The setup file asks its two questions in the terminal, signing in is the maker's own program there, and a new version goes in when nothing is at work
 - What a model declines can go to the next model of a list the owner made. Off at first; always in sight who declined and who took it over (SECURITY.md, rule 3)
+- A model can ask with a card: one question, two to six answers to tap, room for own words, and "You decide" (`src/question.rs`). On the PC, the phone, in the terminal, and by voice where cards are answered by voice
+- Every message of a chat is a place to go back to: the chat, the files, or both, with an undo (`src/points.rs`, `/rewind`). Under an answer stands how many files it changed; a press shows them line by line, and a line can be answered: it goes into the message box with its place
+- The box knows four signs besides `/`: `@` names a file, a folder or another chat, `$` a skill, `!` runs a command as the owner, `#` and a blank remembers a line (`src/shorts.rs`, `src/atnames.rs`). Up brings the last message back, Shift+Tab goes through the permission modes; at Auto+ it asks for Enter first, so nobody passes through it on the way to Manual, `?` lists all keys. A line over the box says what will happen when it is no message
+- A likely next message stands in grey in the empty box, and Tab takes it (`src/suggest.rs`). Claude says its own, a model that is loaded on this PC says one for the others, Codex its own when none is loaded. Off with one switch in the context panel
+- A chat without a project has all of its folder too: files, git, tests, a separate copy to try things in, another folder, and "Make this a project". Press the folder's name under the box, or `/folder` (`src/place.rs`, `src/ui/placeui.rs`)
+- Pull requests can finish themselves: opened, repaired when a check fails or somebody asks for changes, and merged. A project has four steps for it on its Git page (`src/pullfix.rs`), a chat two switches in its folder's panel (`src/chatpull.rs`). `/pr` leads to both
+- Hooks: the owner's own commands run by themselves after an answer, after one that changed files, before a commit, when a task is done, when something waits, or when a chat begins (`src/hooks.rs`, `src/ui/hooksui.rs`, `/hooks`). One that fails can go to the model, so that it puts it right. Those written for Claude Code in a folder are taken over with one press each
+- Connectors: services of the owner's (GitHub, Notion, Jira and Confluence, GitLab, Linear, Sentry, Figma, Slack, Gmail, Google Calendar and Drive, Azure DevOps, or any other with an address for connectors) for every model, with one sign-in (`src/connect.rs`, `src/ui/connectui.rs`, `/connectors`). Which chats and projects use one, and what each may do without asking, is set there
+- Skills: saved instructions for one kind of work. Models find the right one by themselves, `$name` in a role's instructions gives it to that role, `/skill` has a model write down how something was done, and the Notes page has a form for them (`src/skills.rs`, `src/ui/skillui.rs`)
+- Plugins: a folder or a .zip with skills, commands, hooks and connectors, as made for Claude Code. Each hook and connector in it starts with a press of its own (`src/plugins.rs`, `src/ui/plugui.rs`, `/plugins`)
+- Two things side by side: two chats, a chat and a project's board, or any page. Ctrl+click in the list, "Open beside" in a chat's menu, or `/beside`. In a window too narrow for both, one is shown and F6 changes to the other. A click or F6 changes the half that is written in; both stay where they are (`src/ui/besideui.rs`)
+- `/topic` moves a side topic into its own chat, which begins with a short summary (`src/topic.rs`). A line over the message box names another chat that is at work in the same folder, with a way to a copy of its own
+- One Notes page holds what models are to know: about the owner and how to answer (for all chats, or for one with `/style`), on each model, and the skills that are here (`src/ui/notesui.rs`, `src/toolbox/mind.rs`, `src/skills.rs`). Every chat knows the first part. Models may add to it, with the owner's own words as proof, until the switch is off; a tick keeps one chat out of it
 - A paid service's list of models is shown whole. Vabrik's own search for new models leaves builds out that are made to refuse nothing, and says so
-- Every chat can show a page (a report, a chart, a small tool), with or without a project; a card in the chat opens it, on the PC and on the phone
+- What a model makes to be looked at is a **weave** (in the code and in its tools still a page)
+- Every chat can show a weave (a report, a chart, a small tool), with or without a project; a card in the chat opens it, on the PC and on the phone
 - A spoken yes or no can answer a card, at the PC and on the phone, once the owner switched that on (SECURITY.md, rule 14)
 - The owner can speak to a chat on the phone and hear its answer there. The PC writes down what was said and makes the voice; the words go into the box or straight out. An answer is read when its question was spoken, or at a tap
+- A click on the microphone starts and stops talking; held, it is talking for as long as it is held, and sends. The words appear in the box while they are spoken, can be corrected meanwhile, and stay until Enter; a second take goes behind the first (`src/ui/takeui.rs`). The same on the phone (`android/src/speech.rs`)
+- The architect only acts as the architect: it plans, hands out, checks and decides, and every job goes to a role if one can do it. The project's Policies page has two milder settings and a box for the owner's own rule (`src/handover.rs`)
+- "Never use X", said in a project's chat, becomes a rule that every role follows. The chat shows it with Undo; the Memory page lists them (`src/toolbox/ruled.rs`)
+- A picture a model looks at is shown in the chat (`src/seen.rs`), and how much of the plan is used stands beside the model's name
 - Model mode is a switch in the list of models, on the PC and on the phone. It says what it would stop first
 - No Vabrik account; settings move in one readable file. no server to run or trust
 - The owner's own small relay for use away from home
@@ -101,7 +123,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - Commands with /
 - A model at work can be asked something, and answers without stopping
 - Download progress is in sight on a running step
-- Ctrl and the wheel, Ctrl and + or - change the size; the wheel held down scrolls. asked for by the owner
+- Ctrl+wheel up/down, or Ctrl with + and -, zooms the UI in and out; the wheel held down scrolls. The list of shortcuts says it in the owner's words
 - A role keeps one conversation in each of the architect's chats: its next task has its earlier ones, and what it answered, in front of it (`src/keeps.rs`). Whoever judges the work of others starts fresh: a role whose name says so, every review, the hidden checks. A switch at each role changes it, and the architect can ask for an empty head (`fresh`)
 - After five cards allowed by hand in a chat, a card offers to ask less there (Auto); it never does so by itself
 - Several helpers of one role stand under one row

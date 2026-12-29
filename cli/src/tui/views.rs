@@ -51,7 +51,7 @@ pub fn diff(v: &Value, l: &Look) -> Vec<Line> {
         }
         o.extend(chat::change_lines(path, &part, 98, l));
         if f["more"] == json!(true) {
-            o.push(vec![t("  It goes on. Vabrik's window shows all of it", l.muted)]);
+            o.push(vec![t("  There is more. Vabrik's window shows all of it", l.muted)]);
         }
     }
     if o.is_empty() {
@@ -294,6 +294,15 @@ impl App {
         o.extend(self.rows.iter().filter(|r| r["unread"].is_object() && s(r, "status") != "waiting").map(|r| ('n', r.clone())));
         o
     }
+    /// the answers of a model's question in one line, each with its number
+    fn choices_line(&self, x: &Value) -> String {
+        let i = &x["input"];
+        let l = list(i, "choices").iter().enumerate().map(|(n, c)| {
+            let on = if i["several"] != json!(true) { "" } else if self.ticked.contains(&(n as u64)) { "[x] " } else { "[ ] " };
+            format!("{} {}{}", n + 1, on, one(s(c, "label")))
+        });
+        l.chain(["d you decide".to_string(), "Enter opens the chat".to_string()]).collect::<Vec<_>>().join("   ")
+    }
     fn page_you(&self, w: usize) -> Vec<Put> {
         let l = &self.look;
         let (mut o, mut was) = (vec![], ' ');
@@ -314,9 +323,10 @@ impl App {
                 'c' => {
                     let wh = if s(x, "projectName").is_empty() { self.row(s(x, "sid")).map(|r| one(s(r, "title"))).unwrap_or_default() } else { format!("{}, {}", s(x, "projectName"), s(x, "role")) };
                     let says = crate::doing::says(&x["input"]);
-                    let what = if says.is_empty() { steps::say(&[steps::Did::of(s(x, "tool"), &x["input"])], true).replace('\u{1f}', ", ") } else { says };
+                    let what = if s(x, "tool") == "schedule" { "Plan a task for later".into() } else if s(x, "tool") == "skill" { "Save a skill".into() } else if s(x, "tool") == "apps" { format!("Do something in {}", x["input"]["app"].as_str().unwrap_or("a connected service")) } else if says.is_empty() { steps::say(&[steps::Did::of(s(x, "tool"), &x["input"])], true).replace('\u{1f}', ", ") } else { says };
                     o.push(stop(i, vec![t("  ", l.text), t(cut(&one(&what), w / 2), l.text), t(format!("  {}", cut(&wh, w / 3)), l.muted)], vec![t(x["at"].as_u64().map(ago).unwrap_or_default(), l.line)]));
-                    o.push(put(vec![t(format!("    {}", cut(&one(s(x, "what")), w.saturating_sub(5))), l.muted)]));
+                    let under = if s(x, "tool") == "ask_owner" { self.choices_line(x) } else { one(s(x, "what")) };
+                    o.push(put(vec![t(format!("    {}", cut(&under, w.saturating_sub(5))), l.muted)]));
                     for y in list(x, "warn").iter().filter_map(Value::as_str).take(2) {
                         o.push(put(vec![t(format!("    Look closely: {}", cut(&one(y), w.saturating_sub(20))), l.warn)]));
                     }
@@ -403,6 +413,14 @@ impl App {
             if s(x, "k") == "card" {
                 o.extend(list(x, "items").iter().cloned());
                 o.push(json!({"k": "gap"}));
+            } else if s(x, "k") == "diff" {
+                // (line by line: each can be chosen)
+                let l = crate::lines::rows(s(x, "diff"));
+                let more = l.len() > 1500;
+                o.extend(l.into_iter().take(1500).map(|r| json!({"k": "code", "sign": r.kind.to_string(), "no": r.no, "t": r.text, "key": crate::lines::key(&r), "path": x["path"]})));
+                if more {
+                    o.push(json!({"k": "note", "t": "There is more. Vabrik's window shows all of it"}));
+                }
             } else {
                 o.push(x.clone());
             }
@@ -435,6 +453,12 @@ impl App {
                     o.push(put(vec![span(tt, Style::fg(l.text).bold())]));
                 }
                 "gap" => o.push(put(vec![])),
+                "code" => {
+                    let k = s(&x, "sign").chars().next().unwrap_or(' ');
+                    let mut line = vec![t(format!("{:>5} ", x["no"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default()), l.line)];
+                    line.extend(chat::change_lines(s(&x, "path"), &[(k, s(&x, "t").to_string())], w.saturating_sub(6), l).into_iter().flatten());
+                    if k == '~' { o.push(put(line)) } else { one_of(line, vec![], &mut o) }
+                }
                 "note" => o.extend(md::lay(s(&x, "t"), w, l).into_iter().map(|y| put(y.into_iter().map(|z| if s(&x, "tone") == "warn" { span(z.t, Style { fg: Some(l.warn), ..z.s }) } else { z }).collect()))),
                 "switch" => {
                     let on = x["on"] == json!(true);
@@ -651,7 +675,7 @@ impl App {
     }
     /// the lines of the settings that Enter does something with
     fn lines_of(&self) -> Vec<Value> {
-        self.items().into_iter().filter(|x| matches!(s(x, "k"), "switch" | "go" | "pick" | "words" | "do") || s(x, "k") == "line" && (x["act"].is_object() || !s(x, "key").is_empty())).collect()
+        self.items().into_iter().filter(|x| matches!(s(x, "k"), "switch" | "go" | "pick" | "words" | "do") || s(x, "k") == "code" && s(x, "sign") != "~" || s(x, "k") == "line" && (x["act"].is_object() || !s(x, "key").is_empty())).collect()
     }
     /// Enter on a line of the settings
     fn change(&mut self, i: usize) {
@@ -679,6 +703,10 @@ impl App {
                 let mut r = sure(Value::Null);
                 r["value"] = json!("");
                 self.pop.push(Pop::words(&title, &one(s(&x, "say")), s(&x, "value"), "setdo", "set_do", r, "value"));
+            }
+            "code" => {
+                let r = sure(json!(""));
+                self.pop.push(Pop::words(&format!("Line {}", x["no"]), &one(s(&x, "t")), "", "setdo", "set_do", r, "value"));
             }
             "do" if x["sure"] == json!(true) => self.pop.push(Pop::ask(&format!("{}?", title), "Yes", "setdo", "set_do", sure(Value::Null))),
             "do" => self.set_do(&key, Value::Null),

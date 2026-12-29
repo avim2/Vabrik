@@ -5,23 +5,11 @@
 // How big the whole file is, its server says (one HEAD request to the very address that is being fetched, without cookies or
 // a sign-in, only https, only to a public name). For a folder that stays on this PC nothing is asked: the amount so far is shown.
 use crate::core::Shared;
+use crate::os::tree;
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows_sys::Win32::System::Threading::{GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn NtQueryInformationProcess(p: HANDLE, what: i32, out: *mut c_void, len: u32, got: *mut u32) -> i32;
-}
-#[link(name = "iphlpapi", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn GetExtendedTcpTable(t: *mut c_void, size: *mut u32, order: i32, family: u32, class: i32, r: u32) -> u32;
-}
 
 /// less than this is over before anybody wonders
 const MUCH: u64 = 4 << 20;
@@ -43,32 +31,6 @@ struct Load {
     resumes: bool,
 }
 
-struct Open(HANDLE);
-impl Drop for Open {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-pub(crate) fn programs() -> Vec<(u32, u32)> {
-    let mut out = vec![];
-    unsafe {
-        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if s == INVALID_HANDLE_VALUE {
-            return out;
-        }
-        let s = Open(s);
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(s.0, &mut e) != 0;
-        while ok {
-            out.push((e.th32ProcessID, e.th32ParentProcessID));
-            ok = Process32NextW(s.0, &mut e) != 0;
-        }
-    }
-    out
-}
-/// what runs below `known` joins it (a program whose parent is gone meanwhile stays, once it was seen)
 fn below(list: &[(u32, u32)], known: &mut HashSet<u32>) {
     loop {
         let n = known.len();
@@ -83,24 +45,6 @@ fn below(list: &[(u32, u32)], known: &mut HashSet<u32>) {
     }
 }
 
-fn command_line(h: HANDLE) -> String {
-    unsafe {
-        let mut n = 0u32;
-        NtQueryInformationProcess(h, 60, std::ptr::null_mut(), 0, &mut n);
-        if n == 0 || n > 1 << 20 {
-            return String::new();
-        }
-        let mut b = vec![0u64; (n as usize).div_ceil(8) + 1];
-        if NtQueryInformationProcess(h, 60, b.as_mut_ptr() as *mut c_void, n, &mut n) != 0 {
-            return String::new();
-        }
-        let u = &*(b.as_ptr() as *const UNICODE_STRING);
-        if u.Buffer.is_null() {
-            return String::new();
-        }
-        String::from_utf16_lossy(std::slice::from_raw_parts(u.Buffer, u.Length as usize / 2))
-    }
-}
 /// the web addresses in a command line
 fn urls(line: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -126,57 +70,22 @@ fn resumes(line: &str) -> bool {
         && !line.to_ascii_lowercase().contains("python")
 }
 
-/// the programs that have a connection to a web server just now
-fn on_the_web() -> HashSet<u32> {
-    let mut out = HashSet::new();
-    // (family, bytes of a row, where in it are: state, the other side's address, its port, the program; in 32-bit steps)
-    for (family, row, state, addr, port, pid) in [(2u32, 6usize, 0usize, 3usize, 4usize, 5usize), (23, 14, 12, 6, 11, 13)] {
-        let mut n = 0u32;
-        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut n, 0, family, 4, 0) };
-        let mut b = vec![0u32; n as usize / 4 + 1024];
-        n = (b.len() * 4) as u32;
-        if unsafe { GetExtendedTcpTable(b.as_mut_ptr() as *mut c_void, &mut n, 0, family, 4, 0) } != 0 {
-            continue;
-        }
-        let rows = b[0] as usize;
-        for r in b[1..].chunks_exact(row).take(rows) {
-            let p = (r[port] as u16).swap_bytes();
-            let here = if family == 2 { r[addr] & 0xff == 127 } else { r[addr..addr + 4] == [0, 0, 0, 1u32.swap_bytes()] };
-            if r[state] == 5 && matches!(p, 443 | 80) && !here {
-                out.insert(r[pid]);
-            }
-        }
-    }
-    out
-}
+use crate::os::{begins, command_line, counted, on_the_web};
 
 fn loads(known: &HashSet<u32>, since: u64) -> Vec<Load> {
     let mut out = vec![];
     let mut web = None;
     for pid in known {
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *pid);
-            if h.is_null() {
-                continue;
-            }
-            let h = Open(h);
-            let (mut a, mut z): (FILETIME, FILETIME) = std::mem::zeroed();
-            let (mut k, mut u) = (z, z);
-            let mut io: IO_COUNTERS = std::mem::zeroed();
-            if GetProcessTimes(h.0, &mut a, &mut z, &mut k, &mut u) == 0 || GetProcessIoCounters(h.0, &mut io) == 0 {
-                continue;
-            }
-            let began = (a.dwHighDateTime as u64) << 32 | a.dwLowDateTime as u64;
-            if began < since || io.WriteTransferCount < MUCH || io.ReadTransferCount > io.WriteTransferCount / 2 {
-                continue;
-            }
-            let line = command_line(h.0);
-            let l = urls(&line);
-            if l.is_empty() && !web.get_or_insert_with(on_the_web).contains(pid) {
-                continue;
-            }
-            out.push(Load { pid: *pid, wrote: io.WriteTransferCount, resumes: resumes(&line), urls: l });
+        let Some((began, read, wrote)) = counted(*pid) else { continue };
+        if began < since || wrote < MUCH || read > wrote / 2 {
+            continue;
         }
+        let line = command_line(*pid);
+        let l = urls(&line);
+        if l.is_empty() && !web.get_or_insert_with(on_the_web).contains(pid) {
+            continue;
+        }
+        out.push(Load { pid: *pid, wrote, resumes: resumes(&line), urls: l });
     }
     out.sort_by_key(|l| l.pid);
     out
@@ -197,49 +106,7 @@ fn askable(u: &str, test: bool) -> bool {
         _ => false,
     }
 }
-/// what its server says the file is long
-fn size_of_url(u: &str) -> Option<u64> {
-    use windows_sys::Win32::Networking::WinHttp::*;
-    let u = url::Url::parse(u).ok()?;
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    struct H(*mut c_void);
-    impl Drop for H {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { WinHttpCloseHandle(self.0) };
-            }
-        }
-    }
-    let (null, tls) = (std::ptr::null(), u.scheme() == "https");
-    let path = match u.query() {
-        Some(q) => format!("{}?{}", u.path(), q),
-        None => u.path().to_string(),
-    };
-    unsafe {
-        let s = H(WinHttpOpen(wide("Vabrik").as_ptr(), if tls { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY }, null, null, 0));
-        if s.0.is_null() {
-            return None;
-        }
-        WinHttpSetTimeouts(s.0, 8_000, 8_000, 8_000, 8_000);
-        let c = H(WinHttpConnect(s.0, wide(u.host_str()?).as_ptr(), u.port_or_known_default()?, 0));
-        if c.0.is_null() {
-            return None;
-        }
-        let r = H(WinHttpOpenRequest(c.0, wide("HEAD").as_ptr(), wide(&path).as_ptr(), null, null, std::ptr::null(), if tls { WINHTTP_FLAG_SECURE } else { 0 }));
-        let off = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
-        if r.0.is_null() || WinHttpSetOption(r.0, WINHTTP_OPTION_DISABLE_FEATURE, &off as *const u32 as *const c_void, 4) == 0 {
-            return None;
-        }
-        if WinHttpSendRequest(r.0, null, 0, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(r.0, std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let head = |what: u32| {
-            let (mut b, mut n) = ([0u16; 64], 126u32);
-            (WinHttpQueryHeaders(r.0, what, null, b.as_mut_ptr() as *mut c_void, &mut n, std::ptr::null_mut()) != 0).then(|| String::from_utf16_lossy(&b[..n as usize / 2])).and_then(|t| t.trim().parse::<u64>().ok())
-        };
-        (head(WINHTTP_QUERY_STATUS_CODE) == Some(200)).then(|| head(WINHTTP_QUERY_CONTENT_LENGTH)).flatten().filter(|n| *n > 0)
-    }
-}
+use crate::os::size_of_url;
 
 /// "640 MB"; with the whole of it "1.2 of 3.4 GB"
 fn amount(n: u64, of: Option<u64>) -> String {
@@ -301,17 +168,11 @@ impl Watch {
     }
 }
 
-fn filetime_now() -> u64 {
-    let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut t) };
-    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
-}
-
 impl Shared {
     /// step `tool` of a chat's child began: its thread goes when the step is over (Live::far)
     pub(crate) fn far_watch(self: &Arc<Self>, lid: u64, tool: String, ask: bool) {
         // (a step that asks for a card waits first; what it starts comes later than now)
-        let since = filetime_now();
+        let since = begins();
         let me = self.clone();
         std::thread::spawn(move || {
             let mut known: HashSet<u32> = HashSet::new();
@@ -327,7 +188,7 @@ impl Shared {
                     }
                 };
                 known.insert(pid);
-                below(&programs(), &mut known);
+                below(&tree(), &mut known);
                 let l = loads(&known, since);
                 for x in l.iter().filter(|x| ask && x.wrote >= ASK && x.urls.len() == 1 && !x.resumes) {
                     let u = x.urls[0].clone();

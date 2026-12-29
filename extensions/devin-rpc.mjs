@@ -22,6 +22,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { job } from "./shared.mjs";
 import { serveAll, kill, rd } from "./served.mjs";
+import { WIN, word } from "./procs.mjs";
 
 const conf = JSON.parse(process.env.OD_DEVIN_CONF || "{}");
 const HERE = path.dirname(fileURLToPath(import.meta.url)), HOOK = path.join(HERE, "devin-hook.mjs"), TOOLS = path.join(HERE, "devin-tools.mjs");
@@ -43,7 +44,9 @@ function settings(system, web) {
   const dir = path.join(RUN, randomBytes(8).toString("hex")), turn = randomBytes(8).toString("hex");
   mkdirSync(path.join(dir, "devin"), { recursive: true });
   runs.add(dir);
-  const hook = [{ matcher: "", hooks: [{ type: "command", command: "node \"" + HOOK.replaceAll("\\", "/") + "\" \"" + dir.replaceAll("\\", "/") + "\"", timeout: 30 }] }];
+  // (on Linux nobody has to have a Node of their own: the one that runs this)
+  const guard = (dir) => (WIN ? ["node", word(HOOK.replaceAll("\\", "/")), word(dir.replaceAll("\\", "/"))] : [process.execPath, HOOK, dir].map(word)).join(" ");
+  const hook = [{ matcher: "", hooks: [{ type: "command", command: guard(dir), timeout: 30 }] }];
   const from = Object.fromEntries(["cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed"].map((k) => [k, false]));
   writeFileSync(path.join(dir, "say.json"), JSON.stringify({ turn, system, pass: web ? [...PASS, ...WEB] : PASS }));
   writeFileSync(path.join(dir, "devin", "config.json"), JSON.stringify({
@@ -148,7 +151,7 @@ let cx = null, thinking = conf.thinking || "medium", lastTokens = 0, lastSystem 
 const queue = [];
 const OWN_TOOLS = "Your tools here are the ones of the MCP server \"vabrik\": read, ls, find and grep for files" + (WRITES ? ", edit and write to change them" : "; you change nothing") + (RUNS ? ", bash for commands" : "") +
   ". Your built-in tools for files, commands, the web and the screen are switched off in Vabrik and are always refused; that is a setting, not the owner refusing your work. Your working folder is " + CWD + ", and paths are relative to it. Devin may name another one, " + ROOM + ": that is an empty folder of Vabrik's, and not yours to use.";
-const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), instructions(), OWN_TOOLS].filter(Boolean).join("\n\n");
+const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), rd(conf.mindFile), instructions(), OWN_TOOLS].filter(Boolean).join("\n\n");
 /// Devin takes a message that begins with one of these for a command of its own (/share, /handoff, /bypass, !command)
 const plain = (t) => (/^\s*[\/!@#$]/.test(t) ? "The message:\n" + t : t);
 const LIMIT = /quota|usage limit|rate limit|out of (usage|credits)|limit (is |was )?reached|insufficient/i, SIGNIN = /not (logged|signed) in|unauthenticated|unauthorized|log ?in (again|required)|authentication (is )?required|invalid (api key|credentials|token)/i;
@@ -219,14 +222,18 @@ async function turn(text, files, scan, before, set) {
   const stop = (why) => { if (stopped) return; stopped = true; if (cx) kill(cx.pid); end({ why }); };
   V.stopTurn = () => stop("(Vabrik stopped this turn after the tool result above.)");
   const strange = (what) => stop("!Vabrik stopped this turn: Devin used a tool of its own that must be off here (" + what + "). This version of Devin may need a Vabrik update.");
+  const guarded = () => {
+    guard ||= rd(path.join(set.dir, "guard.txt")) === set.turn;
+    if (!guard) stop("!Vabrik stopped this turn: its guard did not run inside Devin, so Devin's own tools might be on. This version of Devin may need a Vabrik update.");
+    return guard;
+  };
+  // (a call for one of Vabrik's tools comes by another way than Devin's words, and may be here before them)
+  V.unfit = () => (guarded() ? "" : "Vabrik did not run this (stopped or cancelled).");
   const onNote = (m, p) => {
     if (m !== "session/update" || !live || stopped) return;
     const u = p.update || {}, kind = u.sessionUpdate || "", own = String(u._meta?.["cognition.ai/inferenceToolName"] || "");
     // the guard leaves a mark when it gets the message: without it nothing Devin does here is let on
-    if (!guard && /^(agent_|tool_call)/.test(kind)) {
-      if (rd(path.join(set.dir, "guard.txt")) !== set.turn) return stop("!Vabrik stopped this turn: its guard did not run inside Devin, so Devin's own tools might be on. This version of Devin may need a Vabrik update.");
-      guard = true;
-    }
+    if (/^(agent_|tool_call)/.test(kind) && !guarded()) return;
     switch (kind) {
       case "agent_message_chunk": return delta("text", u.content?.text);
       case "agent_thought_chunk": return delta("think", u.content?.text);

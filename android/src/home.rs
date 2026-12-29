@@ -726,7 +726,7 @@ impl PhoneApp {
                 b.insert(0, (Ic::Changes, "Changes", some(n("work")), if n("work") > 0 { ACCENT() } else { TEXT() }, Screen::Changes(pid.into())));
             }
             if self.can("pages") {
-                b.insert(0, (Ic::Page, "Pages", if n("newPages") > 0 { format!("{} new", n("newPages")) } else { String::new() }, if n("newPages") > 0 { ACCENT() } else { TEXT() }, Screen::Pages(pid.into())));
+                b.insert(0, (Ic::Page, "Weaves", if n("newPages") > 0 { format!("{} new", n("newPages")) } else { String::new() }, if n("newPages") > 0 { ACCENT() } else { TEXT() }, Screen::Pages(pid.into())));
             }
             if self.can("team") {
                 b.push((Ic::Team, "Team", String::new(), TEXT(), Screen::Team(pid.into())));

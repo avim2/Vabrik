@@ -37,10 +37,10 @@ impl App {
             return self.page_view(ui, p, &pid, &pg);
         }
         self.pj.pages.sel = None;
-        intro(ui, "Reports, charts and mock-ups the architect made for you.", "Ask the architect for a page (\"show me that as a page\"). Text pages are read here. The others open in a separate Edge or Chrome window that is started without a network connection, so they load nothing from the internet and send nothing to it. Every version is kept, up to 40 of a page, and pages stay on this PC.");
+        intro(ui, "Weaves are reports, charts and mock-ups the architect made for you.", "Ask the architect for one (\"show me that as a weave\"). A weave of text is read here. The others open in a separate Edge or Chrome window that is started without a network connection, so they load nothing from the internet and send nothing to it. Every version is kept, up to 40 of each, and weaves stay on this PC.");
         ui.add_space(TIGHT);
         if list.is_empty() {
-            muted(ui, "None yet. Ask the architect to show you something as a page.", 12.5);
+            muted(ui, "None yet. Ask the architect to show you something as a weave.", 12.5);
             return;
         }
         ui.spacing_mut().item_spacing.y = GAP;
@@ -68,7 +68,7 @@ impl App {
         let page = self.proj(&pid).and_then(|p| p["pages"].as_array()?.iter().find(|x| if id.is_empty() { str_of(x, "title").eq_ignore_ascii_case(title) } else { str_of(x, "id") == id }).cloned());
         let own = pid.is_empty().then(|| self.be.chat_page(sid, id, title)).flatten();
         let Some(pg) = page.or(own.clone()) else {
-            self.alert = Some("This page is no longer there: it was removed.".into());
+            self.alert = Some("This weave is no longer there: it was removed.".into());
             return;
         };
         let pid = if own.is_some() { crate::chats::PLAIN.to_string() } else { pid };
@@ -108,7 +108,7 @@ impl App {
         // (its words begin where the title does; what shows under the pointer reaches further out)
         let b = ui.horizontal(|ui| {
             ui.add_space(-ui.spacing().button_padding.x);
-            quiet(ui, |ui| ui.button(RichText::new(if own { "Back to the chat" } else { "All pages" }).font(sans(13.0))))
+            quiet(ui, |ui| ui.button(RichText::new(if own { "Back to the chat" } else { "All weaves" }).font(sans(13.0))))
         });
         let b = b.inner;
         probe("page:back", &b);
@@ -130,7 +130,7 @@ impl App {
         let mut act: Option<&'static str> = None;
         ui.horizontal_wrapped(|ui| {
             if html {
-                let b = primary(ui, true, "Open page").on_hover_text("In a window of its own, without a network connection");
+                let b = primary(ui, true, "Open weave").on_hover_text("In a window of its own, without a network connection");
                 probe("page:open", &b);
                 if b.clicked() {
                     act = Some("open");
@@ -177,7 +177,7 @@ impl App {
             _ => {}
         }
         if html {
-            muted(ui, if p["forcedLocal"] == json!(true) { "It opens in its own window, without a network connection. This folder stays on this PC, so the page's scripts, links and forms are off too." } else { "It opens in its own window, without a network connection." }, 12.5);
+            muted(ui, if p["forcedLocal"] == json!(true) { "It opens in its own window, without a network connection. This folder stays on this PC, so the weave's scripts, links and forms are off too." } else { "It opens in its own window, without a network connection." }, 12.5);
             return;
         }
         let key = (pid.to_string(), id.clone(), n);
@@ -193,7 +193,7 @@ impl App {
             Some(Some(Err(e))) => notice(ui, "error", None, e, &[]),
             Some(Some(Ok(t))) => {
                 if t["more"] == json!(true) {
-                    muted(ui, format!("This page is long: only its first {} KB are shown. Save a copy to read all of it.", crate::pages::SHOWN >> 10), 12.5);
+                    muted(ui, format!("This weave is long: only its first {} KB are shown. Save a copy to read all of it.", crate::pages::SHOWN >> 10), 12.5);
                     ui.add_space(TIGHT);
                 }
                 let r = card().show(ui, |ui| {

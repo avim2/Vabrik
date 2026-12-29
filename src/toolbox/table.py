@@ -1782,23 +1782,28 @@ def connect(files, tmp, better=True):
     con.text_factory = lambda b: b.decode("utf-8", "replace")
     tables, bases, taken = [], [], {"main", "temp"}
     for f in files:
+        # ("open": the file that was looked at and allowed, whatever lies at its place by now)
         path, source = f["path"], short(f["name"], 120)
+        seen = f.get("open") or path
         stem, _, end = re.split(r"[\\/]", source)[-1].rpartition(".")
         stem = stem or end
-        with open(path, "rb") as h:
+        with open(seen, "rb") as h:
             top = h.read(100)
         if not top:
             raise Told("%s is empty." % source)
         if top[:16] == b"SQLite format 3\0":
+            # (such a database has files beside it, so it is opened by its place)
+            if seen != path and not os.path.samefile(seen, path):
+                raise Told("%s was moved or replaced just now." % source)
             bases.append(attach(con, path, source, table_name(stem, taken), top, tmp, len(bases)))
         elif top[:4] in (b"PK\3\4", b"PK\5\6"):
-            tables += read_xlsx(path, source, stem, taken)
+            tables += read_xlsx(seen, source, stem, taken)
         elif top[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
             raise Told("%s is an old Excel file (.xls), or one with a password. Saved as .xlsx without one it can be read." % source)
         elif top[:5] == b"%PDF-":
             raise Told("%s is a PDF, not a table." % source)
         else:
-            tables += read_csv(path, source, table_name(stem, taken), end.lower() in ("tsv", "tab"), taken)
+            tables += read_csv(seen, source, table_name(stem, taken), end.lower() in ("tsv", "tab"), taken)
     kinds = {"integer": "INTEGER", "decimal": "REAL", "date": "TEXT", "text": "TEXT"}
     for t in tables:
         if not t.cols:

@@ -10,7 +10,7 @@ pub struct NewsUi {
     asked: bool,
     /// how many versions stand there, the newest first
     pub(super) open: Option<usize>,
-    /// "Show this after an update"
+    /// "Show this window after every update"
     show: bool,
 }
 
@@ -66,6 +66,8 @@ impl App {
             ui.label(RichText::new("What's new in Vabrik").font(display(22.0)).color(TEXT()));
             ui.add_space(TIGHT);
             egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 220.0).auto_shrink([false, true]).show(ui, |ui| {
+                // (the bar at the right has its own room)
+                ui.set_max_width(ui.available_width() - PAD);
                 ui.spacing_mut().item_spacing.y = TIGHT;
                 for (i, x) in l.iter().take(n.max(1)).enumerate() {
                     if i > 0 {
@@ -75,7 +77,7 @@ impl App {
                 }
             });
             ui.add_space(GAP);
-            let b = tick(ui, true, &mut self.news.show, "Show this after an update");
+            let b = tick(ui, true, &mut self.news.show, "Show this window after every update");
             probe("news:show", &b);
             ui.add_space(TIGHT);
             ui.horizontal(|ui| {
@@ -83,7 +85,7 @@ impl App {
                 probe("news:close", &b);
                 close = b.clicked();
                 if n < l.len() {
-                    let b = button(ui, true, "Older versions");
+                    let b = button(ui, true, "Show older versions");
                     probe("news:older", &b);
                     more = b.clicked();
                 }

@@ -30,7 +30,7 @@ fn backend(dir: &Path, llm: &Path, cards: &Path, roots: &Path) -> (Backend, std:
     over.insert("QD_WORKSPACE", dir.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", dir.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
     over.insert("QD_LOCAL_ONLY_ROOTS", roots.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());

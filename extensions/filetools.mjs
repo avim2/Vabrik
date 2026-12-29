@@ -2,11 +2,12 @@
 // and one command. They only do the work: whether a call is allowed is decided before (shared.mjs `judge`, the approval
 // card), and `skip(path)` keeps withheld files, .git and credential files out of every listing and search. A search never
 // follows a link, so it cannot leave its folder.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, existsSync } from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
+import { kill } from "./procs.mjs";
 
 const MAX_TEXT = 100_000, MAX_LINES = 2000, MAX_LINE = 2000, MAX_FILE = 20 * 1024 * 1024, MAX_HITS = 200, MAX_FOUND = 1000, MAX_WALK = 200_000;
 const HEAVY = new Set(["node_modules", ".git", "__pycache__", ".venv", "target"]);
@@ -80,7 +81,7 @@ export function run(command, o) {
       if (e) return done(bad("The command did not start: " + e));
       done({ text: (late ? "Stopped after " + limit + " seconds.\n" : "Exit code " + code + "\n") + (text.trim() ? text : "(no output)"), isError: late || code !== 0 });
     };
-    const timer = setTimeout(() => { late = true; try { execFileSync("taskkill", ["/T", "/F", "/PID", String(p.pid)], { stdio: "ignore", windowsHide: true }); } catch {} }, limit * 1000);
+    const timer = setTimeout(() => { late = true; kill(p.pid); }, limit * 1000);
     if (p.pid) o.running?.add(p.pid);
     p.stdout.on("data", eat); p.stderr.on("data", eat);
     p.on("error", (e) => end(null, e)); p.on("close", (c) => end(c));

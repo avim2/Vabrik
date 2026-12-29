@@ -3,7 +3,7 @@
 // opens its own files without a card and nobody else's, files of the private folders stay in chats of those folders, and
 // the files go with a deleted chat. Nothing is sent anywhere; no speech is recognized here (selftest_voice.rs does that).
 use super::arch_t::{runs_log, turn, turn_with};
-use super::{Ev, T, exec_out};
+use super::{Ev, T};
 use crate::attach::{self, Give};
 use crate::chain::git;
 use crate::core::{Backend, Shared};
@@ -45,20 +45,14 @@ fn zip(dir: &Path, name: &str, parts: &[(&str, &str)]) -> PathBuf {
         let _ = std::fs::write(f, t);
     }
     let z = dir.join(format!("{}.zip", name));
-    let mut a = vec!["-a".to_string(), "-cf".into(), z.to_string_lossy().into_owned(), "-C".into(), d.to_string_lossy().into_owned()];
-    a.extend(parts.iter().map(|p| p.0.to_string()));
-    exec_out(r"C:\Windows\System32\tar.exe", &a.iter().map(String::as_str).collect::<Vec<_>>(), 60000);
+    crate::os::packed(&z, &d, &parts.iter().map(|p| p.0.to_string()).collect::<Vec<_>>());
     let to = dir.join(name);
     let _ = std::fs::rename(&z, &to);
     to
 }
 /// a white picture with these words in it, in big letters
 pub(super) fn draw(to: &Path, words: &str, w: u32, h: u32) {
-    let draw = format!(
-        "Add-Type -AssemblyName System.Drawing; $b = New-Object Drawing.Bitmap {w},{h}; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::White); $f = New-Object Drawing.Font 'Arial',{size}; $g.DrawString('{words}', $f, [Drawing.Brushes]::Black, {x}, {y}); $b.Save('{to}'); $b.Dispose()",
-        size = h * 9 / 100, x = w / 15, y = h * 3 / 10, to = to.display()
-    );
-    exec_out("powershell.exe", &["-NoProfile", "-Command", &draw], 60000);
+    crate::os::draw(to, words, w, h);
 }
 fn lines(p: &Path) -> Vec<Value> {
     std::fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
@@ -87,7 +81,7 @@ pub fn attach_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         over.insert(k, test.join(f).to_string_lossy().into());
     }
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced.to_string_lossy().into());
     // two cards for the fake local model: one that sees pictures, one that does not
     let mut card: Value = super::fake_card(llm);
@@ -408,9 +402,9 @@ pub fn chain_files(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     for (k, d) in [("QD_CARDS", "cards"), ("QD_SESSIONS", "sessions"), ("QD_STATE", "state"), ("QD_WORKSPACE", "default-ws"), ("QD_QWEN_FLAG", "qwen-mode.on")] {
         over.insert(k, cb.join(d).to_string_lossy().into());
     }
-    over.insert("QD_CHAIN_CMD", desk_dir(llm).join(r"test\fake-qchain.mjs").to_string_lossy().into());
+    over.insert("QD_CHAIN_CMD", desk_dir(llm).join(crate::os::rel(r"test\fake-qchain.mjs")).to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced.to_string_lossy().into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     let (be, _rx) = Shared::new(cfg.clone());

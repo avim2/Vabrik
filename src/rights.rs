@@ -136,12 +136,12 @@ mod tests {
         assert!(others(&home.join("x")));
         // a new folder in a new folder; one that was there, empty; and what is made in them afterwards
         std::fs::create_dir_all(t.join("was there")).unwrap();
-        for d in [t.join(r"new\Vabrik"), t.join("was there")] {
+        for d in [t.join(crate::os::rel(r"new\Vabrik")), t.join("was there")] {
             assert_eq!(make(&d, Some(&home)), Ok(None), "{}", d.display());
             std::fs::create_dir_all(d.join("desk")).unwrap();
-            std::fs::write(d.join(r"desk\vabrik.exe"), "x").unwrap();
+            std::fs::write(d.join(crate::os::rel(r"desk\vabrik.exe")), "x").unwrap();
             let mine = format!(";;;{})", me().unwrap());
-            for p in [d.clone(), d.join("desk"), d.join(r"desk\vabrik.exe")] {
+            for p in [d.clone(), d.join("desk"), d.join(crate::os::rel(r"desk\vabrik.exe"))] {
                 let r = rights(&p);
                 assert!(!others(&p) && r.contains(";;;SY)") && r.contains(";;;BA)") && r.contains(&mine) && r.matches("(A;").count() == 3, "{} {}", p.display(), r);
             }
@@ -151,8 +151,8 @@ mod tests {
         // inside the own folder nothing is changed; and a folder that is no folder of its own keeps what it has, with a word about it
         assert_eq!(make(&home.join("Vabrik"), Some(&home)), Ok(None));
         assert!(others(&home.join("Vabrik")));
-        std::fs::write(t.join(r"home\x\a.txt"), "x").unwrap();
-        assert!(make(&home.join("x"), None).unwrap().is_some_and(|s| s.contains("Everybody who uses this PC")) && home.join(r"x\a.txt").is_file());
+        std::fs::write(t.join(crate::os::rel(r"home\x\a.txt")), "x").unwrap();
+        assert!(make(&home.join("x"), None).unwrap().is_some_and(|s| s.contains("Everybody who uses this PC")) && home.join(crate::os::rel(r"x\a.txt")).is_file());
         let _ = std::fs::remove_dir_all(&t);
     }
 

@@ -21,7 +21,7 @@ page in a light palette too.
 
 - Text is Hanken Grotesk, in the program itself (`assets/fonts`, SIL Open Font License), on the PC and on the phone: the owner chose it on 26 Dec 2026
   for its calm ("a bit wider and nicely spaced"). Lines of a text stand 1.45 to 1.55 letter sizes apart (small grey ones 1.42), never tighter. Code is Geist Mono, also
-  their choice and also in the program, a comment in its slanted cut. Icons are Segoe Fluent Icons, from Windows; Segoe UI, Consolas and Roboto stand
+  their choice and also in the program, a comment in its slanted cut. Icons are Segoe Fluent Icons, from Windows; where these are missing (Linux) Vabrik draws the same signs itself (`assets/icons/make.py`: a new icon is drawn there too); Segoe UI, Consolas and Roboto stand
   behind for signs that these two lack. Use the helpers
   (`sans`, `bold`, `display`, `din`, `mono`, `icons`).
 - No narrow or industrial font: the owner turned Bahnschrift down.
@@ -87,7 +87,7 @@ page in a light palette too.
 - The owner's message is a bubble (on the palette's colours; `PAPER2`, the palette's paper, with Vabrik's own) as wide as its words, its pictures above the text as pictures. An answer has no box.
 - What a model did between two answers is one quiet line in plain words (`steps::say`) that opens to everything. Errors, cards and
   whatever waits for the owner are never folded.
-- An answer beside the work ("You, on the side", `render_aside`) stands behind a line of its own, so that it is no part of what the model does. Under it one quiet
+- An answer beside the work ("You, side question", `render_aside`) stands behind a line of its own, so that it is no part of what the model does. Under it one quiet
   sentence says what becomes of the message.
 - `/` in an empty box shows the commands above it (`slashui.rs`, on the phone `ask.rs`): name, what it takes, what it does; one line each. Everything a command does
   can also be reached with the mouse.
@@ -121,6 +121,13 @@ animations. Nothing moves for its own sake: no pulsing dot, no glow. Only the wo
 
 - Plain, short sentences, spoken to not "Pending user action".
 - Say what happened, why, and what can be done now. A failed step gives its reason and a way on (Try again, Undo).
+- **Helper texts**. Their two examples: "Zoom UI in and out" and
+  "Cycle through permission modes (manual/edit/auto/auto+)". So a shortcut, a command, a tooltip or the line under a setting
+  - begins with what it does: Start, Show, Open, Choose, Set, Run, Save, Edit;
+  - uses the usual name of the thing: permission mode, context, queue, tokens, subagents, commit, archive; not a picture of it ("how much this chat asks", "put away");
+  - gives the choices in brackets when there are a few, and an example when one says more than a sentence;
+  - says who does it: "the model", "Vabrik", "your message"; never an "it" or a "this" whose owner has to be guessed ("Goes when this is done");
+  - for a switch says what On does and what Off does.
 - Name things by what the owner sees: a PC by its name, a model by its label, never a port, an id or a flag.
 - No blame, no exclamation marks, no "simply".
 

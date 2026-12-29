@@ -64,6 +64,9 @@ pub struct Shared {
     pub sec_waits: Mutex<HashMap<String, Sender<String>>>,
     /// per chat and maker, by fingerprint: what the owner let go there, and what the chat was told about (egress.rs)
     pub sec_gone: Mutex<HashMap<String, HashSet<String>>>,
+    /// what the owner kept back in a chat without a project, and one lock per project for the card about its files
+    pub sec_kept: Mutex<HashMap<String, HashSet<String>>>,
+    pub sec_gate: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub sec_told: Mutex<HashMap<String, HashSet<String>>>,
     /// per chat: how many cards the owner said yes to by hand (freedom.rs offers Auto after some)
     pub by_hand: Mutex<HashMap<String, usize>>,
@@ -79,6 +82,11 @@ pub struct Shared {
     pub phones: crate::phone::PhoneHub,
     /// questions asked in a terminal (ask.rs)
     pub asks: crate::ask::AskBox,
+    /// what began to wait for the owner, and chats whose hooks run (hooks.rs)
+    pub(crate) hook_waits: Mutex<Vec<(String, String, u64)>>,
+    pub(crate) hook_busy: Mutex<Vec<String>>,
+    /// connected services: connect.rs
+    pub(crate) links: crate::connect::Links,
     pub(crate) screens: crate::termdesk::Screens,
     /// the model that plays the tutorial's team
     pub practice: crate::practice::Practice,
@@ -236,6 +244,8 @@ pub struct Live {
     pub lease: Option<crate::sched::Lease>,
     /// command lines that run in it just now: how far their downloads are is looked at (far.rs)
     pub far: HashSet<String>,
+    /// calls that read a picture, and its file (seen.rs)
+    looks: HashMap<String, PathBuf>,
     /// how far the tool is that said so last: (its call, the words) (far.rs, pictures.rs; read by aside.rs)
     pub tool_now: Option<(String, String)>,
     /// Vabrik tool requests (delegate / fan_out / ask) this child is waiting on
@@ -360,6 +370,8 @@ impl Shared {
         for d in [&cfg.sessions_dir, &cfg.state_dir, &cfg.workspace, &cfg.logs_dir] {
             let _ = std::fs::create_dir_all(d);
         }
+        // chats, settings, this PC's own key for pairing, and the makers' sign-ins: nobody else's on a PC that several people use
+        [&cfg.sessions_dir, &cfg.state_dir, &cfg.logs_dir, &cfg.llm_root.join("state")].into_iter().for_each(|d| crate::os::only_mine(d));
         let _ = std::fs::create_dir_all(cfg.sessions_dir.join("chains"));
         let ap = cfg.state_dir.join("approval.json");
         let had = read_json(&ap);
@@ -416,6 +428,8 @@ impl Shared {
             devin: Mutex::new(json!({"state": "checking", "text": "Devin: checking the sign-in..."})),
             sec_waits: Mutex::new(HashMap::new()),
             sec_gone: Mutex::new(HashMap::new()),
+            sec_kept: Mutex::new(HashMap::new()),
+            sec_gate: Mutex::new(HashMap::new()),
             sec_told: Mutex::new(HashMap::new()),
             by_hand: Mutex::new(HashMap::new()),
             egress_seen: Mutex::new(HashMap::new()),
@@ -424,6 +438,9 @@ impl Shared {
             nodes: Default::default(),
             phones: Default::default(),
             asks: Default::default(),
+            hook_waits: Default::default(),
+            hook_busy: Default::default(),
+            links: Default::default(),
             screens: Default::default(),
             practice: Default::default(),
             service: Default::default(),
@@ -494,6 +511,7 @@ impl Shared {
     pub fn emit(&self, v: Value) {
         self.phones.tap(&v, &self.notices);
         self.asks.tap(&v);
+        self.hooks_tap(&v);
         let _ = self.tx.lock().unwrap().send(v);
         if let Some(n) = self.notify.lock().unwrap().clone() {
             n();
@@ -540,6 +558,10 @@ impl Shared {
     // ---------------------------------------------------------------- index.json
     pub(crate) fn save_index(&self, c: &Core) {
         let _ = crate::store::save_state(&self.cfg.sessions_dir.join("index.json"), &c.index);
+    }
+    /// a chat's file was written anew: its first line is read again
+    pub(crate) fn header_anew(&self, f: &Path) {
+        self.lock().header_cache.remove(f);
     }
     pub fn add_recent(&self, c: &mut Core, dir: &str) {
         let mut list: Vec<Value> = vec![json!(dir)];
@@ -672,11 +694,13 @@ impl Shared {
                 ("idle" | "error", true) => "working",
                 (s, _) => s,
             };
-            let folder = if !r.asked.is_empty() { format!("{}{}", r.asked, if r.about.is_empty() { String::new() } else { format!(": {}", r.about) }) } else if r.research { r.about.clone() } else { let b = basename(&r.cwd); if b.is_empty() { r.cwd.clone() } else { b } };
+            // (a chat that works in a copy is still one of the folder the copy was made of: place.rs)
+            let home = c.index["chats"][&r.id]["copy"]["folder"].as_str().unwrap_or(&r.cwd).to_string();
+            let folder = if !r.asked.is_empty() { format!("{}{}", r.asked, if r.about.is_empty() { String::new() } else { format!(": {}", r.about) }) } else if r.research { r.about.clone() } else { let b = basename(&home); if b.is_empty() { home.clone() } else { b } };
             let title = c.index["titles"][&r.id].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| crate::attach::title(&self.cfg, &r.first));
             out.push(json!({
-                "id": r.id, "file": r.file, "cwd": r.cwd, "folder": folder, "updated": r.updated, "title": title, "research": r.research, "asked": r.asked,
-                "pinned": c.index["pinned"][&r.id] == json!(true), "archived": c.index["archived"][&r.id] == json!(true),
+                "id": r.id, "file": r.file, "cwd": r.cwd, "home": home, "folder": folder, "updated": r.updated, "title": title, "research": r.research, "asked": r.asked,
+                "pinned": c.index["pinned"][&r.id] == json!(true), "archived": c.index["archived"][&r.id] == json!(true), "offRecord": c.index["chats"][&r.id]["offRecord"] == json!(true), "style": c.index["chats"][&r.id]["style"],
                 "status": status, "live": l.is_some(), "run": l.and_then(crate::atwork::run_of), "unread": c.index["unread"][&r.id], "levels": l.map(|l| l.levels.clone()), "thinking": l.map(|l| l.thinking_level.clone()),
                 "last": r.last, "model": self.row_model(c, &r.id, &r.by, l), 
             }));
@@ -696,7 +720,7 @@ impl Shared {
             });
             out.push(json!({
                 "id": id, "kind": "chain", "chainState": r["state"], "file": null, "cwd": cwd, "folder": folder, "updated": r["updated"],
-                "title": title, "pinned": c.index["pinned"][&id] == json!(true), "archived": c.index["archived"][&id] == json!(true),
+                "title": title, "pinned": c.index["pinned"][&id] == json!(true), "archived": c.index["archived"][&id] == json!(true), "offRecord": c.index["chats"][&id]["offRecord"] == json!(true), "style": c.index["chats"][&id]["style"],
                 "status": crate::chain::chain_status(str_of(r, "state")), "live": false, "unread": c.index["unread"][&id],
             }));
         }
@@ -900,7 +924,7 @@ impl Shared {
         let extra = [rocm_bin(&self.cfg.llm_root, str_of(sv, "build")), vc.is_dir().then(|| vc.to_string_lossy().into_owned())];
         for dir in extra.into_iter().flatten() {
             match env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
-                Some((_, v)) => *v = format!("{};{}", dir, v),
+                Some((_, v)) => *v = format!("{}{}{}", dir, crate::os::PATH_SEP, v),
                 None => env.push(("PATH".into(), dir)),
             }
         }
@@ -909,7 +933,7 @@ impl Shared {
         } else if let Some(cmdline) = sv.get("command").and_then(Value::as_str) {
             (cmdline.to_string(), sv["args"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default())
         } else {
-            let exe = self.cfg.llm_root.join(str_of(sv, "build")).join("llama-server.exe");
+            let exe = self.cfg.llm_root.join(str_of(sv, "build")).join(format!("llama-server{}", crate::os::EXE));
             let mut args: Vec<String> = vec![
                 "-m".into(),
                 abs_in(&self.cfg.llm_root, str_of(sv, "model")),
@@ -1168,11 +1192,7 @@ impl Shared {
             c.model.pid
         };
         let Some(pid) = pid else { return };
-        let ps = format!(
-            "$v=0; try{{$v=[int](((Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction Stop).CounterSamples | Measure-Object CookedValue -Maximum).Maximum/1MB)}}catch{{}}; $p=Get-Process -Id {} -ErrorAction SilentlyContinue; $r=0; if($p){{$r=[int]($p.WorkingSet64/1MB)}}; \"$v $r\"",
-            pid
-        );
-        let out = exec_out("powershell", &["-NoProfile", "-Command", &ps], 30000);
+        let out = crate::os::weighs(pid);
         {
             let mut c = self.lock();
             c.model.metrics_busy = false;
@@ -1192,10 +1212,12 @@ impl Shared {
     pub fn start_timers(self: &Arc<Self>) {
         self.notices_start();
         let me = self.clone();
+        std::thread::spawn(move || crate::points::tidy(&me.cfg));
+        let me = self.clone();
         std::thread::spawn(move || {
             let idle_every = (me.cfg.idle_ms / 3).clamp(200, 30000);
             let tick = idle_every.min(1000);
-            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls, mut t_timed) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             loop {
                 std::thread::sleep(Duration::from_millis(tick));
                 if me.quitting.load(Ordering::SeqCst) {
@@ -1221,6 +1243,15 @@ impl Shared {
                     t_pulls = now;
                     let m2 = me.clone();
                     std::thread::spawn(move || m2.pulls_tick());
+                }
+                // (a test looks by itself, with a clock of its own)
+                if now - t_timed >= 3000 && !me.cfg.test_mode {
+                    t_timed = now;
+                    let m2 = me.clone();
+                    std::thread::spawn(move || {
+                        m2.timed_tick();
+                        m2.hooks_tick(now_ms());
+                    });
                 }
                 if now - t_metrics >= 10000 {
                     t_metrics = now;
@@ -1313,7 +1344,7 @@ impl Shared {
             let ext = crate::projects::ext_dir(&self.cfg).join("toolbox.ts");
             if ext.is_file() {
                 o.pre_ext.push(ext);
-                o.env.push(("OD_TOOLBOX".into(), crate::toolbox::way::offer(&|_| true).to_string()));
+                o.env.push(("OD_TOOLBOX".into(), crate::toolbox::way::offer_in(&self.cfg, cwd, 900).to_string()));
             }
             // (grep and find that work without programs which are not here; a chat without a list of tools gets them where there are files)
             let ext = crate::projects::ext_dir(&self.cfg).join("search.ts");
@@ -1485,6 +1516,7 @@ impl Shared {
             asked_at: 0,
             open_tools: vec![],
             far: Default::default(),
+            looks: Default::default(),
             tool_now: None,
         };
         c.lives.insert(lid, live);
@@ -1577,6 +1609,7 @@ impl Shared {
             asked_at: 0,
             open_tools: vec![],
             far: Default::default(),
+            looks: Default::default(),
             tool_now: None,
         };
         c.lives.insert(lid, live);
@@ -1661,6 +1694,8 @@ impl Shared {
         let mut push = false;
         let mut stats = false;
         let mut far = None;
+        let mut left = None;
+        let mut seen = None;
         let mut sessions_now = false;
         let mut turn_end = false;
         let mut odtool: Option<(String, Value)> = None;
@@ -1672,6 +1707,7 @@ impl Shared {
         let mut disp_end: Option<bool> = None;
         let mut usage_rec: Option<(LiveKind, Value, Option<String>)> = None;
         let mut plan: Option<(Value, Option<String>)> = None;
+        let mut suggest: Option<(String, String)> = None;
         let mut _lease = None;
         let mut auto_yes: Option<(crate::rules::ApprovalCtx, Value, Value, Option<String>)> = None;
         // the run timeline (timeline.rs): who this child is, and what to append once the lock is released
@@ -1712,6 +1748,8 @@ impl Shared {
                     }
                 }
                 // how full the owner's subscription is, as Claude's program said with an answer (plans.rs)
+                // the next message, as Claude's own program expects it (suggest.rs)
+                "od_suggest" => suggest = l.id.clone().map(|id| (id, str_of(&ev, "text").to_string())),
                 "od_plan" => plan = Some((ev["info"].clone(), l.id.clone().filter(|_| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })))),
                 "response" => {
                     if let Some(tx) = l.reqs.remove(str_of(&ev, "id")) {
@@ -1779,6 +1817,7 @@ impl Shared {
                     match m["role"].as_str() {
                         Some("user") => {
                             let mut e = json!({"t": "user", "sid": sid, "text": crate::keeps::shown(&text_of(&m["content"])), "at": m["timestamp"]});
+                            crate::timed::dress(&text_of(&m["content"]), &mut e);
                             crate::attach::dress(&self.cfg, &mut e);
                             out.push(e);
                         }
@@ -1859,9 +1898,14 @@ impl Shared {
                 }
                 "tool_execution_start" => {
                     out.push(json!({"t": "tool_start", "sid": sid, "id": ev["toolCallId"], "name": ev["toolName"], "args": ev["args"]}));
+                    if let Some(p) = crate::seen::file_of(str_of(&ev, "toolName"), &ev["args"], &l.cwd).filter(|_| l.remote.is_none()) {
+                        l.looks.insert(str_of(&ev, "toolCallId").into(), p);
+                    }
                     if crate::far::runs(str_of(&ev, "toolName")) && l.pid != 0 {
                         l.far.insert(str_of(&ev, "toolCallId").into());
                         far = Some((str_of(&ev, "toolCallId").to_string(), l.cwd.clone()));
+                        // (what it leaves running belongs to the chat of the owner: a sub-agent's to its architect's)
+                        left = Some((l.pid, str_of(&ev, "toolCallId").to_string(), match &l.kind { LiveKind::Sub { parent, .. } | LiveKind::Disp { parent, .. } => parent.clone(), _ => l.id.clone().unwrap_or_default() }, ev["args"].clone()));
                     }
                     if let Some((_, st)) = &tl_ag {
                         let name = str_of(&ev, "toolName");
@@ -1876,6 +1920,11 @@ impl Shared {
                 }
                 "tool_execution_end" => {
                     l.far.remove(str_of(&ev, "toolCallId"));
+                    let (file, pics) = (l.looks.remove(str_of(&ev, "toolCallId")), crate::seen::data_of(&ev["result"]["content"]));
+                    if let Some(id) = l.id.clone().filter(|_| !truthy(&ev["isError"])) {
+                        let w = if pics.is_empty() { file.map(crate::seen::Look::File) } else { Some(crate::seen::Look::Data(pics)) };
+                        seen = w.map(|w| (id, str_of(&ev, "toolCallId").to_string(), w));
+                    }
                     let mut e = json!({"t": "tool_end", "sid": sid, "id": ev["toolCallId"], "name": ev["toolName"],
                         "text": text_of(&ev["result"]["content"]), "isError": truthy(&ev["isError"])});
                     if let Some(rec) = l.kind.record().and_then(|p| c.projects.recs.get(p)) {
@@ -1927,7 +1976,7 @@ impl Shared {
                                 p["never"] = json!("It changes Vabrik itself.");
                                 None
                             } else {
-                                crate::rules::on_card(&c.projects, &l.kind, &mut p)
+                                crate::rules::on_card(&c.projects, &l.kind, l.remote.is_none().then_some(l.cwd.as_str()), &mut p)
                             };
                             if let Some((mut ctx, rule)) = ruled {
                                 if is_arch {
@@ -2069,6 +2118,10 @@ impl Shared {
         if let Some((kind, card, sid)) = egress {
             self.record_egress(&kind, card.as_deref(), sid.as_deref(), &ev);
         }
+        if let Some((id, t)) = suggest {
+            let me = self.clone();
+            std::thread::spawn(move || me.suggest_got(&id, Some(t.as_str()).filter(|t| !t.is_empty()), true));
+        }
         if let Some((rows, id)) = plan.map(|(v, id)| (crate::plans::claude_event(&v), id)).filter(|r| !r.0.is_empty()) {
             self.plans_put("claude", rows, false);
             // (it may come after the count of this answer)
@@ -2114,6 +2167,7 @@ impl Shared {
         }
         // (declined, and somebody else takes it over: that turn has no end yet. passon.rs)
         if let Some(aborted) = over.filter(|aborted| *aborted || !self.pass_on(lid)) {
+            self.point_over(lid, aborted);
             out.extend(self.turn_ended(lid, aborted));
         }
         for o in out {
@@ -2124,6 +2178,13 @@ impl Shared {
         }
         if push {
             self.push_sessions();
+        }
+        if let Some((id, call, w)) = seen {
+            self.seen_keep(id, call, w);
+        }
+        if let Some((pid, tool, sid, args)) = left {
+            let me = self.clone();
+            crate::running::began(self, pid, &sid, &args, move || !me.lock().lives.get(&lid).is_some_and(|l| l.far.contains(&tool)));
         }
         if let Some((tool, cwd)) = far {
             // (from a folder that stays on this PC nothing is asked of anybody)
@@ -2367,6 +2428,9 @@ impl Shared {
         // (with a next message in the queue the chat is not at its end: nothing to tell the owner yet)
         let queued = who.as_ref().is_some_and(|(id, _)| c.index["chats"][id]["queue"].is_array());
         let go = who.as_ref().is_some_and(|(id, well)| crate::queue::goes_on(&mut c, id, *well && !aborted));
+        if let Some((id, well)) = who.as_ref().filter(|_| c.lives.get(&lid).is_some_and(|l| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. }))) {
+            if *well && !aborted && !go { self.suggest_open(id) } else { self.suggest_drop(id) }
+        }
         let e = if go { None } else { crate::atwork::turn_over(&mut c, lid, aborted) };
         if e.is_some() {
             self.save_index(&c);
@@ -2380,6 +2444,9 @@ impl Shared {
             }
         }
         drop(c);
+        if let Some((id, well)) = &who {
+            self.chat_pull_turned(id, *well && !aborted);
+        }
         if let Some((id, _)) = who.filter(|_| queued) {
             let me = self.clone();
             std::thread::spawn(move || me.queue_after(&id, go));
@@ -2429,7 +2496,39 @@ impl Shared {
         if let Some(r) = research {
             extra["research"] = r;
         }
+        // what the owner ran here since the last message (shorts.rs)
+        let head = self.short_head(id, text)?;
+        // (and of the owner's commands that run when a chat begins: hooks.rs)
+        if let Some(h) = if streaming0 { None } else { self.hooks_first(id) } {
+            extra["message"] = json!(format!("{}{}", crate::shorts::front(&h), str_of(&extra, "message")));
+        }
+        if let Some(h) = &head {
+            extra["message"] = json!(format!("{}{}", h, str_of(&extra, "message")));
+        }
+        // the files as they are now, to go back to; and what went back before is told to the model (points.rs)
+        if !streaming0 {
+            self.point_settled(id);
+            self.point_before(id);
+            if let Some(n) = self.lock().index["chats"][id]["note"].as_str() {
+                extra["message"] = json!(format!("{}\n\n{}", n, str_of(&extra, "message")));
+            }
+        }
+        // (what was suggested is over with it: suggest.rs)
+        if !streaming0 {
+            let card = self.lock().lives.get(&lid).and_then(|l| l.card_id.clone());
+            if self.suggest_sent(id, &crate::chats::provider(card.as_deref()), &kind) {
+                extra["suggest"] = json!(true);
+            }
+        }
+        // (the chat's program reads it before it answers: mind.rs)
+        self.mind_now(id);
         let r = self.request(lid, "prompt", extra, 15000)?;
+        if head.is_some() {
+            self.short_told(id);
+        }
+        if !streaming0 && self.lock().index["chats"][id]["note"].is_string() {
+            self.chat_put(id, |r| r["note"] = Value::Null);
+        }
         if over.is_some() {
             let who = self.lock().lives.get(&lid).map(|l| l.label.clone()).unwrap_or_default();
             self.emit(json!({"t": "notice", "sid": id, "level": "info", "text": format!("{} goes on from here and has the chat so far as text.", who)}));
@@ -2441,8 +2540,8 @@ impl Shared {
 
     /// pending approvals count as denied, then abort
     pub fn session_abort(self: &Arc<Self>, id: &str) -> Result<Value, String> {
-        // a message that waits for its model is taken back first
-        let back = self.waiting_back(id);
+        // a command of the owner's that runs here ends with it (shorts.rs), and a message that waits for its model is taken back first
+        let back = self.waiting_back(id) | crate::shorts::stop_runs(id);
         let lid = match self.need_live(id) {
             Ok(l) => l,
             Err(_) if back => return Ok(json!({"ok": true})),
@@ -2629,12 +2728,16 @@ impl Shared {
             let _ = std::fs::remove_file(f);
             c.header_cache.remove(Path::new(f));
         }
+        let copy = c.index["chats"][id]["copy"].clone();
         for k in ["titles", "pinned", "archived", "unread", "chats"] {
             c.index[k].as_object_mut().map(|m| m.remove(id));
         }
         self.save_index(&c);
         drop(c);
         self.chat_pages_forget(id);
+        self.points_drop(id);
+        self.seen_drop(id);
+        self.copy_drop(&copy);
         self.push_sessions();
         Ok(json!({"ok": true}))
     }
@@ -2762,6 +2865,7 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
         match m["role"].as_str() {
             Some("user") => {
                 let mut e = json!({"role": "user", "text": crate::keeps::shown(&text_of(&m["content"])), "at": m["timestamp"]});
+                crate::timed::dress(&text_of(&m["content"]), &mut e);
                 crate::attach::dress(cfg, &mut e);
                 out.push(e);
             }
@@ -2837,7 +2941,8 @@ pub fn http_status(u: &str, timeout_ms: u64) -> Option<u16> {
 
 /// the model servers among the programs that run: `image`, and beside llama.cpp's the one that makes pictures
 fn servers_in(list: &[(u32, String)], image: &str) -> Vec<u32> {
-    let same = |n: &str| n.eq_ignore_ascii_case(image) || image == "llama-server.exe" && n.eq_ignore_ascii_case("sd-server.exe");
+    let bare = |n: &str| n.to_ascii_lowercase().trim_end_matches(".exe").to_string();
+    let same = |n: &str| bare(n) == bare(image) || bare(image) == "llama-server" && bare(n) == "sd-server";
     list.iter().filter(|(p, n)| *p != 0 && same(n)).map(|x| x.0).collect()
 }
 #[cfg(test)]

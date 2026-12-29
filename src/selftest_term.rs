@@ -5,14 +5,13 @@ use super::{Ev, T, wait_until};
 use crate::core::Backend;
 use crate::util::*;
 use serde_json::{Value, json};
-use std::io::Write;
-use std::os::windows::process::CommandExt;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn cli() -> Option<PathBuf> {
-    let built = |d: &Path| d.join("cli").join("target").join("release").join("vabrik.exe");
+    let built = |d: &Path| d.join("cli").join("target").join("release").join(format!("vabrik{}", crate::os::EXE));
     let own = std::env::current_exe().ok()?.ancestors().map(built).find(|p| p.is_file());
     std::env::var_os("QD_CLI").map(PathBuf::from).or(own)
 }
@@ -30,7 +29,8 @@ impl Desk {
     fn start(&self, args: &[&str], dir: &Path) -> std::io::Result<Child> {
         let mut c = Command::new(&self.cli);
         c.args(args).current_dir(dir).envs(self.env.iter().cloned()).env("QD_STATE", &self.state).env("QD_APP", std::env::current_exe()?);
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn()
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::util::hidden(&mut c).spawn()
     }
     /// asked with `input` piped in (nothing: an empty pipe that ends)
     fn ask(&self, args: &[&str], dir: &Path, input: &str) -> Said {
@@ -165,7 +165,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path) {
     let name = crate::askname::pipe_name(&d.state);
     let raw = |v: Value| {
         use std::io::BufRead;
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&name).ok()?;
+        let mut f = crate::os::to_door(&name).ok()?;
         f.write_all(format!("{}\n", v).as_bytes()).ok()?;
         let mut l = String::new();
         std::io::BufReader::new(f).read_line(&mut l).ok()?;
@@ -215,7 +215,7 @@ fn screen(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path, raw: &dyn F
     // ---- what it cannot ask for
     use std::io::BufRead;
     let name = crate::askname::pipe_name(&d.state);
-    let held = std::fs::OpenOptions::new().read(true).write(true).open(&name).ok().and_then(|mut f| {
+    let held = crate::os::to_door(&name).ok().and_then(|mut f| {
         f.write_all(b"{\"op\": \"desk\"}\n").ok()?;
         let mut l = String::new();
         let mut r = std::io::BufReader::new(f);
@@ -260,7 +260,8 @@ fn console(t: &mut T, be: &Backend, d: &Desk, dir: &Path) {
     c.keys("@say From a real console.");
     let two = c.until(5000, |s| s.contains("Say it") && s.contains("@say From a real"));
     c.keys("\r");
-    let said = c.until(15000, |s| s.contains("From a real console.") && s.contains("Write a message"));
+    // (once in what was sent, once in the answer)
+    let said = c.until(15000, |s| s.matches("From a real console.").count() > 1 && s.contains("Write a message"));
     t.check("terminal in a real console: it draws, takes keys, and a message is answered", up && two && said, format!("{} {} {}\n{}", up, two, said, c.text()));
     // the wide sign, the umlaut and the smaller window
     c.keys("Gr\u{fc}\u{df}e \u{65e5}\u{672c}");
@@ -277,7 +278,7 @@ fn console(t: &mut T, be: &Backend, d: &Desk, dir: &Path) {
     let asked = c.until(5000, |s| s.contains("Ctrl+C"));
     c.keys("\x03");
     let left = c.code(8000);
-    std::thread::sleep(Duration::from_millis(300));
+    c.until(5000, |s| s.contains("vabrik --chat"));
     let end = c.text();
     t.check("terminal in a real console: Shift+Tab, and Ctrl+C twice leaves it with the way back to the chat", mode && empty && asked && left == Some(0) && end.contains("vabrik --chat"), format!("{} {} {} {:?}\n{}", mode, empty, asked, left, end));
     // (its last line is longer than this console is wide)
@@ -309,4 +310,90 @@ fn served(t: &mut T, cli: &Path, llm: &Path, ab: &Path) {
     let up = !free();
     let ends = wait_until(12000, free);
     t.check("terminal: when nobody asks any more it ends by itself", c.code == 0 && up && ends, format!("{} {} {}", show(&c), up, ends));
+    stays(t, &d, &dir);
+}
+
+/// a PC without a screen: Vabrik was started to stay, and a person at a terminal pairs a phone there. Nobody else does
+fn stays(t: &mut T, d: &Desk, dir: &Path) {
+    let free = || crate::store::lock_state(&d.state, 0).is_some();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_or(0, |a| a.port());
+    let _ = std::fs::create_dir_all(d.state.join("nodes"));
+    let _ = std::fs::write(d.state.join("nodes").join("settings.json"), json!({"port": port}).to_string());
+    let mut c = Command::new(std::env::current_exe().unwrap_or_default());
+    c.args(["--serve", "--stay"]).envs(d.env.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut own) = crate::util::hidden(&mut c).spawn() else {
+        t.check("box: it starts", false, String::new());
+        return;
+    };
+    let door = |v: Value| -> Value {
+        let Ok(mut f) = crate::os::to_door(&crate::askname::pipe_name(&d.state)) else { return Value::Null };
+        let mut l = String::new();
+        let _ = f.write_all(format!("{}\n", v).as_bytes()).and_then(|_| BufReader::new(f).read_line(&mut l));
+        serde_json::from_str(&l).unwrap_or_default()
+    };
+    let state = || door(json!({"op": "box", "do": "state"}));
+    let up = wait_until(20000, || state()["ok"] == json!(true));
+    std::thread::sleep(Duration::from_millis(4000));
+    let s = state();
+    t.check("box: Vabrik that was started to stay goes on when nobody asks, and says how it does", up && s["ok"] == json!(true) && s["addr"].is_null() && s["phones"] == json!([]), format!("{} {}", up, s));
+    // (a test that is started by hand has a terminal, so a program of its own session asks)
+    #[cfg(unix)]
+    let door2 = |v: Value| -> Value {
+        const ASK: &str = "import os,socket,sys\ntry: os.setsid()\nexcept OSError: pass\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(sys.argv[2].encode()+b'\\n')\nprint(s.makefile().readline())";
+        serde_json::from_str(exec_out("python3", &["-c", ASK, &crate::askname::pipe_name(&d.state), &v.to_string()], 10_000).trim()).unwrap_or_default()
+    };
+    #[cfg(windows)]
+    let door2 = door;
+    let asked = [door2(json!({"op": "box", "do": "phone", "addr": "127.0.0.1"})), door2(json!({"op": "box", "do": "quiet"})), door2(json!({"op": "box", "do": "signin", "prov": "claude"})), door2(json!({"op": "box", "do": "update"}))];
+    let s = state();
+    t.check("box: a program without a terminal gets no code for a phone, and nothing listens", asked.iter().all(|a| a["ok"] == json!(false) && str_of(a, "error").contains("by a person at a terminal")) && s["addr"].is_null() && s["code"] == json!(false), format!("{:?} {}", asked, s));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let open = std::fs::metadata(&d.state).map_or(0o777, |m| m.mode() & 0o777);
+        t.check("box: other people on this PC cannot look into Vabrik's own folder", open == 0o700, format!("{:o}", open));
+        let mut env = d.env.clone();
+        env.push(("QD_STATE".into(), d.state.to_string_lossy().into_owned()));
+        env.push(("QD_APP".into(), std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned()));
+        let shown = |c: &super::conpty::Console| c.until(10000, |s| s.contains("The code works once"));
+        if let Some(c) = super::conpty::Console::start(&d.cli, &["box", "phone", "127.0.0.1"], dir, &env, 90, 28) {
+            let code = shown(&c);
+            let (text, s) = (c.text(), state());
+            t.check("box: a person at a terminal gets the address and a code, and Vabrik listens there alone", code && text.contains(&format!("127.0.0.1:{}", port)) && s["code"] == json!(true) && str_of(&s, "addr") == format!("127.0.0.1:{}", port) && !s.to_string().contains(text.lines().find_map(|l| l.trim().strip_prefix("Code")).unwrap_or("Code").trim()), format!("{}\n{}", text, s));
+            c.keys("\x03");
+            let ended = c.code(5000);
+            t.check("box: Ctrl+C takes the code back", ended == Some(130) && state()["code"] == json!(false), format!("{:?} {}", ended, state()));
+        } else {
+            t.check("box: a terminal starts", false, String::new());
+        }
+        // a program that Vabrik runs for a model has a terminal of its own, and is still refused
+        if let Some(c) = super::conpty::Console::start(&d.cli, &["box", "phone", "off"], dir, &env, 90, 28) {
+            let ended = c.code(8000);
+            t.check("box: \"phone off\" lets no phone in any more", ended == Some(0) && state()["addr"].is_null(), format!("{:?} {} {}", ended, c.text(), state()));
+        }
+        // (the stand-in for Claude's program says that it is signed in; a Vabrik that was built here is never renewed)
+        for (words, code, says, name) in [
+            (&["box", "sign-in", "claude"][..], 0, "Claude is signed in here already.", "signing in asks the maker's own program first"),
+            (&["box", "sign-in", "somebody"][..], 1, "Vabrik knows these: claude, codex, gemini, devin.", "and knows no other makers"),
+            (&["box", "update"][..], 1, "does not renew itself", "a Vabrik that somebody built is not renewed"),
+        ] {
+            if let Some(c) = super::conpty::Console::start(&d.cli, words, dir, &env, 90, 28) {
+                let ended = c.code(20000);
+                t.check(&format!("box: {}", name), ended == Some(code) && c.text().contains(says), format!("{:?} {}", ended, c.text()));
+            }
+        }
+        // SAFETY: a signal to the child that this test started and still holds
+        unsafe { libc::kill(own.id() as i32, libc::SIGTERM) };
+        let gone = wait_until(15000, free);
+        let code = own.wait().ok().and_then(|s| s.code());
+        t.check("box: told to end, it puts everything away first", gone && code == Some(0), format!("{} {:?}", gone, code));
+    }
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        crate::ask::make_room(&d.state);
+        let gone = wait_until(15000, free);
+        t.check("box: told to end, it makes room", gone, String::new());
+        let _ = own.wait();
+    }
 }

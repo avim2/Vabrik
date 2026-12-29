@@ -1,6 +1,7 @@
 // The settings: this PC's, a project's, and the colours. The PC says what stands on a page in a few plain kinds of lines (its
 // src/phoneset.rs) and does what is pressed; here they are only drawn. The colours are chosen by their pictures, which this app draws itself.
 use super::home::list;
+use super::work::change_lines;
 use super::*;
 use crate::palette::{picture, Look, PALETTES, SKIES, TEXTURES};
 use crate::platform::Kind;
@@ -130,7 +131,12 @@ impl PhoneApp {
         self.net.call(&format!("setp:{}", place(page, pid)), "set_page", json!({"page": page, "pid": pid}));
     }
     fn set_item(&self, at: &str, key: &str) -> Option<Value> {
-        list(&self.sets.get(at)?["items"]).into_iter().find(|i| s(i, "key") == key)
+        let l = list(&self.sets.get(at)?["items"]);
+        // (a line of a change is asked about like any other line of a page)
+        if key.starts_with("say:") {
+            return l.iter().find(|i| s(i, "k") == "diff").and_then(|d| crate::lines::about(d, key));
+        }
+        l.into_iter().find(|i| s(i, "key") == key)
     }
     fn set_do(&mut self, page: &str, pid: &str, key: &str, v: Value) {
         let at = place(page, pid);
@@ -155,6 +161,16 @@ impl PhoneApp {
         }
         if let Some(t) = v["say"].as_str() {
             self.toast(t.to_string(), true);
+        }
+        // back to a chat, with words in its box
+        if let Some(sid) = v["sid"].as_str().map(String::from) {
+            if let Some(d) = v["draft"].as_str().filter(|d| !d.trim().is_empty()) {
+                self.drafts.insert(format!("sid:{}", sid), d.into());
+            }
+            self.back.retain(|x| !matches!(x, Screen::Set(p, _) if p.starts_with("back:")) && *x != Screen::Session(sid.clone()));
+            self.screen = Screen::Home;
+            self.go(Screen::Session(sid));
+            self.back.pop();
         }
     }
     fn set_screen(&self, at: &str) -> Screen {
@@ -264,6 +280,11 @@ impl PhoneApp {
                     });
                     i += n - 1;
                 }
+                "diff" => {
+                    if let Some(k) = change_lines(ui, s(x, "diff"), 1500) {
+                        *out = Some(Press::Words(k));
+                    }
+                }
                 // (a kind that a newer PC has)
                 _ => {}
             }
@@ -296,7 +317,7 @@ impl PhoneApp {
         if page.is_empty() {
             ui.add_space(GAP);
             heading(ui, &capital(&format!("this {}", self.plat.this())));
-            if set_row(ui, "Connection and notices", "", End::Next(""), false, 0.0).clicked() {
+            if set_row(ui, "Connection and notifications", "", End::Next(""), false, 0.0).clicked() {
                 return self.go(Screen::Pc);
             }
         }
@@ -398,7 +419,7 @@ impl PhoneApp {
         let new = self.field.trim() != s(&i, "value").trim();
         ui.add_space(GAP);
         buttons(ui, |ui| {
-            if (primary(ui, new, "Save").clicked() || enter) && new {
+            if (primary(ui, new, if key.starts_with("say:") { "Send" } else { "Save" }).clicked() || enter) && new {
                 let t = std::mem::take(&mut self.field).trim().to_string();
                 self.set_do(page, pid, key, json!(t));
                 self.sheet_off = true;
@@ -416,7 +437,7 @@ impl PhoneApp {
         if let Some(i) = segments(ui, now.light as usize, &["Dark", "Light"]) {
             next.light = i == 1;
         }
-        if now.palette != 0 && set_row(ui, "Show the picture", "Behind the lists, the message box and your own messages. Off, only the colours are used.", End::Switch(now.gradient), false, 0.0).clicked() {
+        if now.palette != 0 && set_row(ui, "Show the picture", "Shows the theme's picture behind the lists, the message box and your messages. Off: plain colours.", End::Switch(now.gradient), false, 0.0).clicked() {
             next.gradient = !now.gradient;
         }
         let of = |i: usize| (i, if i == 0 { "" } else { now.tex.unwrap_or(PALETTES[i].tex) }, PALETTES[i].name.to_string());

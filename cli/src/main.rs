@@ -1,6 +1,8 @@
 // vabrik for a terminal: the whole of Vabrik on a terminal's screen (tui), and single commands. It holds nothing itself: it finds the
 // running Vabrik (or starts one without a window), asks it and shows what comes back. What a model may do is decided over there
 // (src\ask.rs), never here.
+#[path = "../../src/atnames.rs"]
+mod atnames;
 #[path = "../../src/askname.rs"]
 mod askname;
 // (how a chat is put together from what Vabrik tells is the phone app's own: one way to read it, in two places)
@@ -14,21 +16,34 @@ mod flow;
 #[path = "../../android/src/ink.rs"]
 mod ink;
 #[allow(dead_code)]
+#[path = "../../android/src/lines.rs"]
+mod lines;
 #[path = "../../android/src/steps.rs"]
 mod steps;
 #[allow(dead_code)]
 #[path = "../../android/src/talk.rs"]
 mod talk;
 mod tui;
+mod boxpc;
+#[path = "../../src/boxunit.rs"]
+#[allow(dead_code)]
+mod boxunit;
+#[cfg(windows)]
+#[path = "os/win.rs"]
+mod os;
+#[cfg(unix)]
+#[path = "os/linux.rs"]
+mod os;
 
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use os::open;
 
 const HELP: &str = "\
 vabrik                       Vabrik in this terminal: chats, team, board, settings
@@ -65,21 +80,6 @@ What is piped in goes along:   git diff | vabrik ask \"What could break here?\"
 It ends with 0 if there is an answer, 1 if not, 2 if it was called wrongly and
 3 if it was not allowed something because nobody was there to say yes.";
 
-unsafe extern "system" {
-    fn SetConsoleCtrlHandler(f: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
-    fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
-    fn GetConsoleProcessList(list: *mut u32, n: u32) -> u32;
-    fn SetHandleInformation(h: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
-}
-/// what is started from here outlives this program, so it must not hold on to where this one writes: whoever reads that
-/// (`vabrik ask ... | clip`) would wait for the end of Vabrik, not of the answer
-fn let_go() {
-    for which in [-10i32, -11, -12] {
-        // SAFETY: this program's own three ends; only whether a child gets them is changed
-        unsafe { SetHandleInformation(GetStdHandle(which as u32), 1, 0) };
-    }
-}
-
 struct Place {
     app: PathBuf,
     state: PathBuf,
@@ -89,19 +89,9 @@ fn place() -> Option<Place> {
     let exe = std::env::current_exe().ok()?;
     let root = exe.ancestors().skip(1).find(|d| d.join("llmroot.py").is_file()).map(Path::to_path_buf);
     let named = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let app = named("QD_APP").or_else(|| root.as_ref().map(|r| r.join("desk").join("vabrik.exe"))).filter(|p| p.is_file())?;
+    let app = named("QD_APP").or_else(|| root.as_ref().map(|r| r.join("desk").join(os::PROGRAM))).filter(|p| p.is_file())?;
     let state = named("QD_STATE").or_else(|| root.map(|r| r.join("app").join("state")))?;
     Some(Place { app, state })
-}
-fn open(name: &str) -> std::io::Result<File> {
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(name) {
-            // (every end of the pipe is taken for a moment)
-            Err(e) if e.raw_os_error() == Some(231) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            r => return r,
-        }
-    }
 }
 /// the running Vabrik; where there is none, one without a window is started
 fn reach(p: &Place, note: &dyn Fn(&str)) -> Result<File, String> {
@@ -111,8 +101,7 @@ fn reach(p: &Place, note: &dyn Fn(&str)) -> Result<File, String> {
     }
     note("Vabrik is not open, so it is started without its window.");
     // (no window of its own, and it outlives this terminal)
-    let_go();
-    let mut ch = Command::new(&p.app).arg("--serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0208).spawn().map_err(|e| format!("Vabrik does not start: {}", e))?;
+    let mut ch = os::apart(Command::new(&p.app).arg("--serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), false).spawn().map_err(|e| format!("Vabrik does not start: {}", e))?;
     let end = Instant::now() + Duration::from_secs(30);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
@@ -149,9 +138,14 @@ fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
 
+/// the code that Ctrl+C takes back (boxpc.rs): the pipe's name
+pub(crate) static BACK: Mutex<Option<String>> = Mutex::new(None);
 /// what Ctrl+C stops: the pipe's name and the question's ticket
 static OPEN: Mutex<Option<(String, String)>> = Mutex::new(None);
-unsafe extern "system" fn stop(_: u32) -> i32 {
+pub(crate) fn stop() -> ! {
+    if let Some(name) = BACK.lock().map(|mut b| b.take()).unwrap_or(None) {
+        let _ = once(&name, &json!({"op": "box", "do": "hide"}));
+    }
     let o = OPEN.lock().map(|mut o| o.take()).unwrap_or(None);
     if let Some((name, ticket)) = o {
         let _ = once(&name, &json!({"op": "stop", "ticket": ticket}));
@@ -189,10 +183,31 @@ fn piped() -> Option<String> {
         }
     }
 }
+/// the answer to a question of the model, from the person at this terminal: numbers, words, or nothing ("you decide")
+fn question(q: &Value) -> Option<Value> {
+    eprintln!("\n{}", safe(&text(q, "question")));
+    let l = q["choices"].as_array().cloned().unwrap_or_default();
+    for (i, c) in l.iter().enumerate() {
+        let n = text(c, "note");
+        eprintln!("  {}  {}{}", i + 1, safe(&text(c, "label")), if n.is_empty() { String::new() } else { format!("  ({})", safe(&n)) });
+    }
+    eprint!("{}, your own words, or only Enter to leave it to the model: ", if q["several"] == json!(true) { "Numbers" } else { "A number" });
+    let mut t = String::new();
+    BufReader::new(File::open(os::KEYS).ok()?).read_line(&mut t).ok().filter(|n| *n > 0)?;
+    Some(picked(&t, l.len(), q["several"] == json!(true)))
+}
+/// "2", "1 3" or "1, 3" are choices; everything else is words
+fn picked(t: &str, n: usize, several: bool) -> Value {
+    let p: Option<Vec<usize>> = t.split([' ', ',']).map(str::trim).filter(|x| !x.is_empty()).map(|x| x.parse().ok().filter(|i| (1..=n).contains(i)).map(|i: usize| i - 1)).collect();
+    match p {
+        Some(p) if p.len() < 2 || several => json!({"picks": p, "words": ""}),
+        _ => json!({"picks": [], "words": t.trim()}),
+    }
+}
 /// yes or no, from the person at this terminal (never from what was piped in)
 fn yes() -> Option<bool> {
     let mut l = String::new();
-    BufReader::new(File::open("CONIN$").ok()?).read_line(&mut l).ok().filter(|n| *n > 0)?;
+    BufReader::new(File::open(os::KEYS).ok()?).read_line(&mut l).ok().filter(|n| *n > 0)?;
     match l.trim().to_lowercase().as_str() {
         "y" | "yes" | "j" | "ja" => Some(true),
         _ => Some(false),
@@ -268,7 +283,7 @@ fn parse(args: &[String]) -> Ask {
 fn broad(d: &Path) -> bool {
     let is = |k: &str| std::env::var_os(k).map(PathBuf::from).is_some_and(|p| !p.as_os_str().is_empty() && (p == d || p.starts_with(d)));
     let below = |k: &str| std::env::var_os(k).map(PathBuf::from).is_some_and(|p| !p.as_os_str().is_empty() && d.starts_with(&p));
-    d.parent().is_none() || is("USERPROFILE") || below("SystemRoot")
+    d.parent().is_none() || is(os::HOME) || os::SYSTEM.iter().any(|p| d.starts_with(p)) || below("SystemRoot")
 }
 
 /// what a model or a file wrote, for a terminal: no letter in it is a command to the terminal (its colours, its title, its clipboard)
@@ -296,7 +311,7 @@ fn ask(p: &Place, args: &[String]) -> i32 {
         eprintln!("{}", e);
         return 1;
     }
-    unsafe { SetConsoleCtrlHandler(Some(stop), 1) };
+    os::on_break(stop);
     // an answer that is read by a person appears while it is written; one that goes into a file or another program comes whole
     let live = !a.json && std::io::stdout().is_terminal();
     let person = std::io::stderr().is_terminal() && !a.json;
@@ -339,6 +354,18 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                 let what = safe(&format!("{} {}", text(&v, "tool"), text(&v, "what")));
                 if v["window"] == json!(true) {
                     eprintln!("Something in what would be sent looks secret. Answer that in Vabrik's window, where you see it.");
+                    continue;
+                }
+                // (a question of the model: a number, or words of one's own; nobody here means no answer, and it goes on)
+                if v["ask"].is_object() && !(a.wait && !person) {
+                    let said = if person { question(&v["ask"]) } else { None };
+                    let r = match said {
+                        Some(x) => json!({"op": "answer", "ticket": ticket, "id": v["id"], "a": x}),
+                        None => json!({"op": "answer", "ticket": ticket, "id": v["id"], "allow": false}),
+                    };
+                    if let Err(e) = once(&name, &r) {
+                        note(&e);
+                    }
                     continue;
                 }
                 if a.wait && !person {
@@ -407,16 +434,9 @@ fn list(p: &Place, what: &str) -> i32 {
     }
 }
 
-/// does this console belong to this program alone, as after a double-click? Then there is no terminal to stay in
-fn alone() -> bool {
-    let mut l = [0u32; 4];
-    // SAFETY: room for four numbers, and their count
-    unsafe { GetConsoleProcessList(l.as_mut_ptr(), 4) == 1 }
-}
 /// Vabrik's window
 fn window(p: &Place) -> bool {
-    let_go();
-    Command::new(&p.app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0000_0208).spawn().is_ok()
+    os::apart(Command::new(&p.app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), true).spawn().is_ok()
 }
 pub(crate) fn open_window() -> bool {
     place().is_some_and(|p| window(&p))
@@ -481,22 +501,40 @@ fn main() {
     let first = args.first().map(String::as_str).unwrap_or("");
     if matches!(first, "help" | "--help" | "-h" | "/?") {
         println!("{}", HELP);
+        if cfg!(unix) {
+            println!("\nOn a PC without a screen:\n{}", boxpc::HELP);
+        }
         return;
     }
     let Some(p) = place() else {
-        eprintln!("Vabrik is not where this program expects it (desk\\vabrik.exe beside its folder bin).");
+        eprintln!("Vabrik is not where this program expects it (desk/{} beside its folder bin).", os::PROGRAM);
         std::process::exit(1);
     };
     let code = match first {
         // (a double-click, or a script that has no screen to give: the window, as ever)
-        "" if std::env::var_os("QD_SCREEN").is_none() && (alone() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal()) => i32::from(!window(&p)),
+        "" if std::env::var_os("QD_SCREEN").is_none() && (os::alone() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal()) => i32::from(!window(&p)),
         "open" => i32::from(!window(&p)),
         "ask" => ask(&p, &args[1..]),
         "models" | "chats" => list(&p, first),
+        "box" => boxpc::run(&p, &args[1..]),
         "cards" | "yes" | "no" | "team" | "board" => tui::single(p, first, &args[1..]),
         // (one word that is no command is more likely a slip than a message)
         w if !w.starts_with('-') && args.len() == 1 && !w.contains(' ') => wrong(&format!("vabrik {} is not known.", first)),
         _ => screen(p, &args),
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    #[test]
+    fn numbers_are_choices_and_the_rest_is_words() {
+        assert_eq!(picked("2\n", 3, false), json!({"picks": [1], "words": ""}));
+        assert_eq!(picked("1, 3\n", 3, true), json!({"picks": [0, 2], "words": ""}));
+        assert_eq!(picked("\n", 3, false), json!({"picks": [], "words": ""}), "only Enter: the model decides");
+        for (t, several) in [("1 2", false), ("4", true), ("two of them", true)] {
+            assert_eq!(picked(t, 3, several), json!({"picks": [], "words": t}));
+        }
+    }
 }

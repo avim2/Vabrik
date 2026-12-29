@@ -340,7 +340,7 @@ pub(crate) fn set_status(t: &mut Value, st: &str, by: &str, why: &str) {
 pub(crate) fn task_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     r["board"].as_array_mut().and_then(|a| a.iter_mut().find(|t| t["id"] == json!(id)))
 }
-fn new_task(r: &mut Value, title: &str, kind: &str, by: &str, sid: &str) -> String {
+pub(crate) fn new_task(r: &mut Value, title: &str, kind: &str, by: &str, sid: &str) -> String {
     let n = r["boardSeq"].as_u64().unwrap_or(0) + 1;
     r["boardSeq"] = json!(n);
     let id = format!("t-{}", n);
@@ -375,7 +375,10 @@ impl Shared {
     pub(crate) fn write_memory_file(&self, pid: &str) {
         let rec = self.lock().projects.recs.get(pid).cloned();
         if let Some(r) = rec {
-            let _ = std::fs::write(memory_file(&self.cfg, pid), memory_text(&r));
+            // (one file for the architect and the dispatcher: if either is a company's, it holds what may go to one)
+            let of = |k: &str| crate::projects::is_cloud_provider(str_of(&r[k], "provider"));
+            let ruled = crate::toolbox::ruled::told(&self.cfg, pid, of("architect") || of("orchestrator") || of("dispatcher"));
+            let _ = std::fs::write(memory_file(&self.cfg, pid), format!("{}{}", memory_text(&r), ruled));
         }
     }
 
@@ -882,7 +885,7 @@ impl Shared {
     }
 
     /// sign_off: the named tasks (or every task in review) become done; returns (done ids, lines about the rest)
-    pub(crate) fn board_signoff(&self, pid: &str, tasks: Option<Vec<String>>, summary: &str, by: &str) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn board_signoff(self: &Arc<Self>, pid: &str, tasks: Option<Vec<String>>, summary: &str, by: &str) -> (Vec<String>, Vec<String>) {
         let mut done = vec![];
         let mut other = vec![];
         let _ = self.with_proj(pid, |r| {
@@ -921,6 +924,7 @@ impl Shared {
         for id in &done {
             self.score_task(pid, id);
         }
+        self.hooks_tasks(pid, &done);
         (done, other)
     }
 

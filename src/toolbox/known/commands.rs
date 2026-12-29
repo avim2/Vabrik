@@ -324,12 +324,13 @@ fn row<'a>(l: &[Row], prog: &str, args: &[&'a str]) -> Option<Given<'a>> {
 pub fn place(w: &str, at: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     let b = w.as_bytes();
     // (/d/work/x in a bash is D:\work\x)
-    let w = if b.len() > 1 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b.get(2).is_none_or(|c| *c == b'/') { format!("{}:\\{}", b[1] as char, w.get(3..).unwrap_or("")) } else { w.to_string() };
+    let w = if cfg!(windows) && b.len() > 1 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b.get(2).is_none_or(|c| *c == b'/') { format!("{}:\\{}", b[1] as char, w.get(3..).unwrap_or("")) } else { w.to_string() };
     // (another PC is not even asked whether there is such a file)
     if w.starts_with(['~', '%']) || w.starts_with("//") || w.starts_with("\\\\") || w.contains("://") || w.trim().is_empty() {
         return None;
     }
-    let p = at.join(w.replace('/', "\\"));
+    // (a shell takes a \ away)
+    let p = at.join(if cfg!(windows) { w.replace('/', "\\") } else { w.replace('\\', "") });
     let real = realpath(&p).ok().or_else(|| realpath(p.parent()?).ok().map(|d| d.join(p.file_name().unwrap_or_default())))?;
     roots.iter().any(|r| real == *r || inside(&real, r)).then_some(real)
 }
@@ -500,7 +501,7 @@ mod tests {
         let ws = d.join("ws");
         std::fs::create_dir_all(ws.join("src")).unwrap();
         std::fs::write(ws.join("a.toml"), "x").unwrap();
-        std::fs::write(ws.join("src\\b.rs"), "x").unwrap();
+        std::fs::write(ws.join("src/b.rs"), "x").unwrap();
         std::fs::write(d.join("out.txt"), "x").unwrap();
         let ws = realpath(&ws).unwrap();
         let roots = [ws.clone()];
@@ -519,7 +520,7 @@ mod tests {
         }
         for (c, files, loose) in [
             ("cat a.toml", 1, false), ("cat a.toml src/b.rs", 2, false), ("head -n 5 a.toml", 1, false), ("Get-Content a.toml -TotalCount 5", 1, false), ("grep -n port a.toml", 1, false), ("cat a.toml | grep -v localhost", 1, false), ("sed -n '1,5p' src/b.rs", 1, false), ("cd src; cat b.rs", 1, false), ("rg port", 0, true), ("grep -rn port src", 0, true),
-            ("cat *.toml", 0, true), ("type src\\b.rs", 1, false), ("Select-String port a.toml", 1, false), ("sort a.toml", 1, false),
+            ("cat *.toml", 0, true), (if cfg!(windows) { "type src\\b.rs" } else { "cat src/b.rs" }, 1, false), ("Select-String port a.toml", 1, false), ("sort a.toml", 1, false),
             ("Get-Content -Path a.toml -Tail 3", 1, false), ("gc a.toml -Raw", 1, false), ("sls -Pattern port -Path a.toml", 1, false), ("grep -e port a.toml", 1, false), ("grep -rnA2 port a.toml", 1, false), ("head -5 a.toml", 1, false), ("cut -d= -f2 a.toml", 1, false), ("uniq a.toml", 1, false), ("findstr /n /c:port a.toml", 1, false), ("findstr /i port a.toml", 1, false), ("rg -n port a.toml", 1, false),
         ] {
             let s = shown(c, &ws, &roots).unwrap_or_else(|| panic!("{}", c));

@@ -2,10 +2,14 @@
 #[cfg(test)]
 mod eventest;
 mod atworkui;
+mod jobsui;
 mod boardui;
 mod chainui;
 mod composer;
 pub mod again;
+mod backui;
+mod placeui;
+mod suggestui;
 mod roomui;
 mod slashui;
 mod wheel;
@@ -22,6 +26,7 @@ mod maxui;
 mod newsui;
 mod tour;
 pub mod toursteps;
+mod askcard;
 mod attachui;
 mod engineui;
 mod updatesui;
@@ -50,9 +55,19 @@ pub mod uitest;
 #[cfg(feature = "voice")]
 pub mod learnedui;
 pub mod knownui;
+mod ruledui;
+mod notesui;
+mod timedui;
+mod hooksui;
+mod besideui;
+mod connectui;
+mod plugui;
+mod skillui;
 mod noticesui;
 #[cfg(feature = "voice")]
 pub mod voiceui;
+#[cfg(feature = "voice")]
+mod takeui;
 
 use crate::freedom::Freedom;
 use crate::chain::newer_chain;
@@ -87,8 +102,28 @@ pub enum Op {
     Compacted { sid: String },
     RoomSet,
     RoomCap { sid: String },
+    /// going back in a chat, and what an answer changed (backui.rs)
+    Back(backui::BackOp),
+    /// the folder of a chat without a project (placeui.rs)
+    Place { sid: String, op: placeui::PlaceOp },
+    /// the next message, as it is likely to be (suggestui.rs)
+    Suggest { sid: String },
     /// the / commands of this place; one of them ran (slashui.rs)
     Slashes,
+    /// the Notes page was read, or something on it changed
+    Notes,
+    /// the Schedules page was read, or something on it changed
+    Timed,
+    Hooks,
+    Connect,
+    Skills,
+    Plug,
+    /// what fits behind an @ or a $ in the box
+    Names { key: String },
+    /// Stop on something that runs (jobsui.rs)
+    Job,
+    /// the owner's own command (shorts.rs)
+    Run { sid: String, text: String },
     /// asked on the side: the answer comes as an event
     Aside,
     Slash { text: String, sid: Option<String> },
@@ -234,6 +269,9 @@ pub struct App {
     wheel: wheel::Wheel,
     /// what fills the context of the open chat (the panel at the right)
     room: roomui::RoomUi,
+    back: backui::BackUi,
+    folderp: placeui::PlaceUi,
+    suggest: suggestui::SuggestUi,
     /// the / commands over the message box
     slash: slashui::SlashUi,
     att: attachui::AttUi,
@@ -257,6 +295,14 @@ pub struct App {
     /// the words of it that are good news: they stand there without the warning sign
     toast_good: String,
     max: maxui::MaxUi,
+    notes: notesui::NotesUi,
+    timed: timedui::TimedUi,
+    hooks: hooksui::HooksUi,
+    connect: connectui::ConnectUi,
+    plug: plugui::PlugUi,
+    /// a second thing beside the open one, and where the one that is written in lies
+    beside: Option<besideui::Beside>,
+    here: Rect,
     /// the tutorial
     news: newsui::NewsUi,
     tour: tour::TourUi,
@@ -310,6 +356,10 @@ pub struct App {
     pub(crate) notices: Vec<(String, String, String)>,
     /// the list of what is at work keeps its height while the pointer is over the sidebar (atworkui.rs)
     work_rows: usize,
+    /// what runs besides the models (jobsui.rs)
+    jobs: Vec<Value>,
+    /// the For you page is to show them
+    jobs_see: bool,
     win_title: String,
     // projects, roster, sub-agents
     pj: projui::ProjUi,
@@ -332,23 +382,13 @@ pub fn run_live(cfg: Config, live: livetest::LiveTest) -> i32 {
     run_inner(cfg, None, None, Some(live))
 }
 
-/// Vabrik is already open on these records: bring that window to the front
-fn show_open_window() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
-    // its title starts with what waits ("2 for you - Vabrik"), so it is found by how the title ends
-    let h = outside::open_window();
-    if h.is_null() {
-        return false;
-    }
-    unsafe {
-        if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
-        }
-        SetForegroundWindow(h) != 0
-    }
-}
+use outside::show_open_window;
 
 fn run_inner(cfg: Config, shot: Option<ShotCfg>, test: Option<uitest::UiTest>, live: Option<livetest::LiveTest>) -> i32 {
+    if shot.is_none() && test.is_none() && live.is_none() && crate::os::no_screen() {
+        eprintln!("There is no screen here for Vabrik's window. In this terminal:\n\nvabrik\n      starts a chat\nvabrik box on\n      runs Vabrik all the time, for your phone and your other PCs");
+        return 1;
+    }
     // two windows on one state folder would write over each other's records; a window that is closing gets a moment
     let lock = crate::store::lock_state(&cfg.state_dir, 0).or_else(|| {
         crate::ask::make_room(&cfg.state_dir);
@@ -576,6 +616,9 @@ impl App {
             msg: String::new(),
             wheel,
             room: Default::default(),
+            back: Default::default(),
+            folderp: Default::default(),
+            suggest: Default::default(),
             slash: Default::default(),
             att: Default::default(),
             pick: Default::default(),
@@ -590,6 +633,13 @@ impl App {
             // (the restart out of max mode has just been: maxmode.rs)
             toast: std::env::args().any(|a| a == "--back").then(|| (BACK.to_string(), 12.0)),
             max: maxui::MaxUi::default(),
+            notes: Default::default(),
+            timed: Default::default(),
+            hooks: Default::default(),
+            connect: Default::default(),
+            plug: Default::default(),
+            beside: None,
+            here: Rect::NOTHING,
             leave: false,
             drawn: 0,
             news: newsui::NewsUi::default(),
@@ -628,6 +678,8 @@ impl App {
             attention_sent: 0,
             notices: vec![],
             work_rows: 0,
+            jobs: vec![],
+            jobs_see: false,
             win_title: String::new(),
             pj: Default::default(),
             desk: Default::default(),
@@ -704,6 +756,14 @@ impl App {
             self.toast = Some((format!("{}: {}", name, str_of(&ev, "text")), self.now() + 8.0));
             self.notices.push((name, str_of(&ev, "text").into(), pid));
         }
+        // the same of a chat's own (chatpull.rs)
+        if str_of(&ev, "t") == "chat_note" {
+            let sid = str_of(&ev, "sid").to_string();
+            let name = self.sessions.iter().find(|s| s["id"] == json!(sid)).map(|s| str_of(s, "title").to_string()).unwrap_or_default();
+            self.attention = true;
+            self.toast = Some((str_of(&ev, "text").to_string(), self.now() + 8.0));
+            self.notices.push((name, str_of(&ev, "text").into(), sid));
+        }
         // voice chat: the open conversation's agent may speak; cards are announced
         #[cfg(feature = "voice")]
         self.voice_on_event(&ev);
@@ -746,6 +806,7 @@ impl App {
                 let old = std::mem::replace(&mut self.sessions, ev["list"].as_array().cloned().unwrap_or_default());
                 self.view_check(&old);
             }
+            "mind" => self.notes.due = true,
             "settings" => {
                 self.free_all = free_of(&ev);
                 self.guard_on = ev["guardEnabled"] != json!(false);
@@ -798,6 +859,11 @@ impl App {
                         self.pick.took = None;
                         self.words_back(str_of(&ev["back"], "text").into(), ev["back"]["files"].as_array().into_iter().flatten().map(|f| str_of(f, "id").to_string()).collect());
                     }
+                    self.back_event(&ev);
+                    self.suggest_event(&ev);
+                    if matches!(ev["t"].as_str(), Some("place" | "moved" | "changed" | "settled")) {
+                        self.place_event(sid);
+                    }
                     // (what fills the open chat's context changed: roomui.rs)
                     if self.room.sid == sid && matches!(ev["t"].as_str(), Some("ctx" | "room" | "settled" | "msg_end" | "user")) {
                         self.room.due = true;
@@ -831,7 +897,29 @@ impl App {
             }
             Op::Nothing => {}
             Op::Room { sid } => self.on_room(&sid, r),
+            Op::Back(b) => self.on_back(b, r),
+            Op::Place { sid, op } => self.on_place(&sid, op, r),
+            Op::Suggest { sid } => {
+                if let Ok(v) = r {
+                    self.on_suggest(&sid, &v);
+                }
+            }
             Op::Slashes => self.on_slashes(r),
+            Op::Notes => self.on_notes(r),
+            Op::Timed => self.on_timed(r),
+            Op::Hooks => self.on_hooks(r),
+            Op::Connect => self.on_connect(r),
+            Op::Skills => self.on_skills(r),
+            Op::Plug => self.on_plug(r),
+            Op::Names { key } => self.on_names(key, r),
+            Op::Run { sid, text } => {
+                if let Err(e) = r {
+                    if self.cur_session() == Some(sid) && self.msg.is_empty() {
+                        self.msg = text;
+                    }
+                    self.toast = Some((e, self.now() + 6.0));
+                }
+            }
             Op::Aside => {
                 if let Err(e) = r {
                     self.toast = Some((e, self.now() + 8.0));
@@ -924,6 +1012,8 @@ impl App {
                         c.seq = v["seq"].as_u64().unwrap_or(0);
                         c.waiting = Some(v["view"]["waiting"].clone()).filter(|w| w.is_object());
                         c.queue = v["view"]["queue"].clone();
+                        c.changed = v["view"]["changed"].as_array().cloned().unwrap_or_default();
+                        self.back_may(&sid, v["view"]["undo"] == json!(true));
                         for ev in &held {
                             if ev["t"] != json!("approval") || !c.has_approval(str_of(ev, "reqId")) {
                                 c.apply(ev);
@@ -947,6 +1037,7 @@ impl App {
             }
             Op::Attach { n } => self.on_attach(n, r),
             Op::Picked => self.on_picked(r),
+            Op::Job => self.on_job(r),
             Op::SvcLook => self.svc_looked(r),
             Op::SvcKept => self.svc_kept(r),
             Op::OwnFile => self.own_picked(r.ok().and_then(|v| v.as_str().map(String::from))),
@@ -1111,12 +1202,24 @@ impl App {
         if self.slash() {
             return;
         }
+        #[cfg(feature = "voice")]
+        self.voice_mark(&text);
         match self.cur_session() {
             Some(sid) => {
+                // the owner's own command (shorts.rs)
+                if let Some(cmd) = text.strip_prefix('!').filter(|c| !c.trim().is_empty() && !c.starts_with(['!', '?']) && self.att.chips.is_empty()) {
+                    let (cmd, s) = (cmd.trim().to_string(), sid.clone());
+                    self.msg.clear();
+                    self.op(Op::Run { sid, text }, move |be| be.short_run(&s, &cmd));
+                    return;
+                }
                 // (the next message goes out now: the last answer is not read on)
                 #[cfg(feature = "voice")]
                 if !self.busy_here() {
                     self.voice_hush();
+                }
+                if self.send_again(&sid) {
+                    return;
                 }
                 self.msg.clear();
                 let files = self.att_out();
@@ -1371,6 +1474,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.connect_browser(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         uitest::clear_probes();
         ctx.input(|i| {
@@ -1457,33 +1561,16 @@ impl eframe::App for App {
         let mut sheet_ui = ui.new_child(egui::UiBuilder::new().max_rect(sheet.shrink(1.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         {
             let ui = &mut sheet_ui;
-            egui::Panel::top("top").show_separator_line(false).frame(Frame::new().inner_margin(pad4(WIDE, WIDE, GAP, GAP))).show(ui, |ui| self.topbar(ui));
-            // a short note, on whatever page: above what scrolls, since a long chat stands at its end
-            let now = self.now();
-            if let Some((t, till)) = self.toast.clone().filter(|t| now < t.1) {
-                egui::Panel::top("toast").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, HAIR, TIGHT))).show(ui, |ui| {
-                    centered_w(ui, COLUMN, |ui| notice(ui, if t == self.toast_good { "info" } else { "warn" }, None, &t, &[]));
-                });
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((till - now).clamp(0.05, 60.0)));
-            }
-            self.look.words(ui, COLUMN);
-            if self.composer_shown() {
-                let works = self.busy_here();
-                self.look.glow(ui, sheet.shrink(1.0), works);
-            }
-            self.room_panel(ui);
-            // no message box where a message can go nowhere: the Timeline (its own transport), My PCs, a sub-agent's page
-            if self.composer_shown() {
-                egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, TIGHT, PAD))).show(ui, |ui| self.composer(ui));
-            }
-            uitest::probe_at("page", ui.available_rect_before_wrap());
-            egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| self.main_area(ui));
+            self.halves(ui, sheet);
         }
 
         if narrow {
             self.side_over(&ctx);
         }
-        self.room_over(&ctx, sheet);
+        let here = self.here;
+        self.room_over(&ctx, here);
+        self.back_over(&ctx, here);
+        self.place_over(&ctx, here);
         self.results_panel(&ctx);
         self.dialogs(&ctx);
         self.palette(&ctx);
@@ -1531,6 +1618,34 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// the half of the work area that is written in; the only one unless two things stand side by side (besideui.rs)
+    pub(super) fn half(&mut self, ui: &mut egui::Ui, sheet: Rect) {
+        self.here = sheet;
+        egui::Panel::top("top").show_separator_line(false).frame(Frame::new().inner_margin(pad4(WIDE, WIDE, GAP, GAP))).show(ui, |ui| self.topbar(ui));
+        // a short note, on whatever page: above what scrolls, since a long chat stands at its end
+        let now = self.now();
+        if let Some((t, till)) = self.toast.clone().filter(|t| now < t.1) {
+            egui::Panel::top("toast").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, HAIR, TIGHT))).show(ui, |ui| {
+                centered_w(ui, COLUMN, |ui| notice(ui, if t == self.toast_good { "info" } else { "warn" }, None, &t, &[]));
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((till - now).clamp(0.05, 60.0)));
+        }
+        self.look.words(ui, COLUMN);
+        if self.composer_shown() {
+            let works = self.busy_here();
+            self.look.glow(ui, if self.beside.is_some() { sheet.shrink(GAP) } else { sheet.shrink(1.0) }, works);
+        }
+        self.room_panel(ui);
+        self.back_panel(ui);
+        self.place_panel(ui);
+        // no message box where a message can go nowhere: the Timeline (its own transport), My PCs, a sub-agent's page
+        if self.composer_shown() {
+            egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, TIGHT, PAD))).show(ui, |ui| self.composer(ui));
+        }
+        uitest::probe_at("page", ui.available_rect_before_wrap());
+        egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| self.main_area(ui));
+    }
+
     /// a narrow window: the sidebar slides in from the left over the page, which darkens; a press beside it sends it away
     fn side_over(&mut self, ctx: &egui::Context) {
         let t = ease(ctx, egui::Id::new("side-over"), self.side_open);
@@ -1571,6 +1686,9 @@ impl App {
         }
         if self.alert.is_some() || self.confirm.is_some() || self.desk.pal.is_some() || self.large.is_some() || self.crash_shown {
             return;
+        }
+        if self.beside.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F6)) {
+            self.beside_other();
         }
         let search_focused = ctx.memory(|m| m.focused()) == Some(egui::Id::new("search-box"));
         if !search_focused && !self.look.open && self.renaming.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1630,7 +1748,17 @@ impl App {
         if self.pj.upd.open {
             egui::ScrollArea::vertical().id_salt("updates-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, |ui| {
-                    if self.max.open {
+                    if self.plug.open {
+                        self.plug_page(ui)
+                    } else if self.connect.open {
+                        self.connect_page(ui)
+                    } else if self.hooks.open {
+                        self.hooks_page(ui)
+                    } else if self.timed.open {
+                        self.timed_page(ui)
+                    } else if self.notes.open {
+                        self.notes_page(ui)
+                    } else if self.max.open {
                         self.max_page(ui)
                     } else if self.pj.bring.open {
                         self.bring_page(ui)
@@ -1776,7 +1904,8 @@ impl App {
                     Some(conv) => {
                         let flash = self.flash.as_mut().filter(|f| f.sid == sid);
                         let home = self.be.cfg.workspace.clone();
-                        let mut rc = convo::Rc { sid: &sid, home: &home, flash, actions: vec![], busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: orch_unverified.clone(), flags: flags.clone(), spoken: spoken.as_ref() };
+                        let state = self.be.cfg.state_dir.clone();
+                        let mut rc = convo::Rc { sid: &sid, home: &home, state: &state, flash, actions: vec![], back: !conv.working && conv.waiting.is_none(), busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: orch_unverified.clone(), flags: flags.clone(), spoken: spoken.as_ref() };
                         convo::render(ui, conv, &mut rc);
                         actions = rc.actions;
                     }
@@ -1890,6 +2019,8 @@ impl App {
         if self.alert.is_none() {
             self.proj_dialog(ctx);
             self.reassign_dialog(ctx);
+            self.back_dialog(ctx);
+            self.keys_card(ctx);
         }
         if let Some(text) = self.alert.clone() {
             let r = egui::Modal::new(egui::Id::new("alert")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {

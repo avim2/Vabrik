@@ -64,7 +64,9 @@ const deny = (reason) => answer("deny", "Vabrik's gate: " + reason);
 
 // a path to another computer or a device (\\server\share, //server/share, \\?\..., \\.\...): only looking at it makes Windows
 // call that computer, so it is judged by its text, unless the role's own folder is there
-const offPc = (p) => /^[\\/]{2}|^\\\?\?\\/.test(String(p));
+// (Linux has no such paths: //server/share is /server/share there)
+const WIN = process.platform === "win32";
+const offPc = (p) => WIN && /^[\\/]{2}|^\\\?\?\\/.test(String(p));
 const under = (dir, abs) => { if (!dir) return false; const r = path.relative(path.resolve(dir), abs); return !r.startsWith("..") && !path.isAbsolute(r); };
 function real(p) {
   let cur = path.resolve(p); const rest = [];
@@ -76,13 +78,23 @@ function real(p) {
   }
   return path.resolve(p);
 }
-const norm = (p) => real(p).replace(/\//g, "\\").toLowerCase();
-const inside = (dir, abs) => { if (!dir) return false; const d = norm(dir), a = norm(abs); return a === d || a.startsWith(d.endsWith("\\") ? d : d + "\\"); };
+// Windows takes Keys and keys for one folder, Linux does not. What the role MAY open is compared as this PC does (inside); what is
+// KEPT from it counts in every spelling (near, flat)
+const norm = (p) => (WIN ? real(p).replace(/\//g, "\\").toLowerCase() : real(p));
+const within = (d, a) => a === d || a.startsWith(d.endsWith(path.sep) ? d : d + path.sep);
+const inside = (dir, abs) => !!dir && within(norm(dir), norm(abs));
+const near = (dir, abs) => !!dir && within(norm(dir).toLowerCase(), norm(abs).toLowerCase());
+const flat = (s) => String(s).replace(/\\/g, "/").toLowerCase();
 const isSecret = (abs) => SECRET.some((r) => r.test(abs.replace(/\\/g, "/").toLowerCase()));
 const segs = (abs) => abs.split(/[\\/]+/).map((s) => s.toLowerCase());
 function resolveArg(s, cwd) {
   let v = String(s).trim().replace(/^~(?=$|[\\/])/, () => homedir());
-  if (/^file:/i.test(v)) v = v.replace(/%(2f|5c)/gi, (x) => decodeURIComponent(x));
+  // (as the program will read it: %2e%2e is .. in such an address)
+  if (/^file:/i.test(v)) { try { v = decodeURIComponent(v); } catch { v = v.replace(/%(2f|5c|2e)/gi, (x) => decodeURIComponent(x)); } }
+  if (!WIN) {
+    v = v.replace(/^file:(\/\/(localhost)?(?=\/))?/i, "").replace(/%20/g, " ");
+    return real(path.isAbsolute(v) ? v : path.join(cwd, v));
+  }
   // file://server/share and file:////server/share name another computer; file:///C:/x and file:/C:/x do not
   const u = /^file:([\\/]*)(.*)$/is.exec(v);
   if (u) v = (u[1].length > 3 || (u[1].length === 2 && !/^([A-Za-z]:|localhost[\\/])/i.test(u[2])) ? "\\\\" : "") + u[2].replace(/^localhost[\\/]+/i, "");
@@ -95,10 +107,12 @@ function resolveArg(s, cwd) {
 const PATHKEY = /path|file|uri|target|dir|folder|root/i;
 const NOTPATH = /content|query|pattern|instruction|description|code|text|chunk/i;
 const ABS = /^(file:\/|[A-Za-z]:[\\/]|\\\\|\/[A-Za-z]:)/;
+// ... and what begins with ~ or, on Linux, with a stroke, unless the key is one for words (many a text begins so)
+const full = (k, v) => { const t = v.trim(); return WIN && ABS.test(t) || ((PATHKEY.test(k) || !NOTPATH.test(k)) && (WIN ? /^~([\\/]|$)/ : /^(file:|\/|~(\/|$))/i).test(t)); };
 function pathArgs(args) {
   const out = [];
   const walk = (v, k) => {
-    if (typeof v === "string") { if ((PATHKEY.test(k) && !NOTPATH.test(k)) || ABS.test(v.trim()) || (!NOTPATH.test(k) && offPc(v.trim()))) out.push(v); }
+    if (typeof v === "string") { if ((PATHKEY.test(k) && !NOTPATH.test(k)) || full(k, v) || (!NOTPATH.test(k) && offPc(v.trim()))) out.push(v); }
     else if (Array.isArray(v)) v.forEach((x) => walk(x, k));
     else if (v && typeof v === "object") for (const [kk, vv] of Object.entries(v)) walk(vv, kk);
   };
@@ -141,8 +155,8 @@ async function main() {
   const cwd = conf.cwd || p.cwd || process.cwd();
   const roots = (conf.readRoots || []).filter(Boolean);
   const files = (conf.readFiles || []).filter(Boolean).map(norm);
-  const hd = conf.holdoutDir ? norm(conf.holdoutDir) : "";
-  const hidden = (abs) => segs(abs).some((s) => s === ".agents" || s === ".git" || s === "holdouts") || isSecret(abs) || (hd && (norm(abs) === hd || norm(abs).startsWith(hd + "\\")));
+  const hd = conf.holdoutDir ? real(conf.holdoutDir) : "";
+  const hidden = (abs) => segs(abs).some((s) => s === ".agents" || s === ".git" || s === "holdouts") || isSecret(abs) || (!!hd && near(hd, abs));
   // Vabrik's own tools (architect / dispatcher), served by the adapter's MCP server: allowed by exact name; Vabrik
   // checks the role again when the call arrives
   if (mcpNames(conf.mcpTools).has(tool.toLowerCase())) { answer("allow"); await event({ tool, args }); return; }
@@ -156,7 +170,7 @@ async function main() {
     const abs = ps.map((s) => resolveArg(s, cwd));
     logEntry.paths = abs.slice(0, 4);
     if (!abs.length) { deny("this read names no path."); await event({ tool, args }); return; }
-    const ok = abs.every((a) => files.includes(norm(a)) || (roots.some((r) => inside(r, a)) && !hidden(a) && !(conf.mainFolder && inside(conf.mainFolder, a) && !roots.some((r) => inside(conf.mainFolder, r)))));
+    const ok = abs.every((a) => files.includes(norm(a)) || (roots.some((r) => inside(r, a)) && !hidden(a) && !(conf.mainFolder && near(conf.mainFolder, a) && !roots.some((r) => inside(conf.mainFolder, r)))));
     // (a chat of its own with the owner: a file elsewhere is a card, as with the other models)
     const far = conf.ownerChat === true && !conf.mainFolder && !ok && !abs.some(hidden);
     if (far) {
@@ -178,7 +192,7 @@ async function main() {
     if (!abs.length) { deny("this write names no path."); await event({ tool, args }); return; }
     const own = conf.ownerChat === true && !conf.mainFolder;
     const far = own ? abs.filter((a) => !inside(conf.writeRoot, a)) : [];
-    const bad = abs.find((a) => (!own && !inside(conf.writeRoot, a)) || norm(a) === norm(conf.writeRoot) || hidden(a) || (conf.mainFolder && inside(conf.mainFolder, a) && !inside(conf.mainFolder, conf.writeRoot)));
+    const bad = abs.find((a) => (!own && !inside(conf.writeRoot, a)) || norm(a).toLowerCase() === norm(conf.writeRoot).toLowerCase() || hidden(a) || (conf.mainFolder && near(conf.mainFolder, a) && !inside(conf.mainFolder, conf.writeRoot)));
     if (bad) { deny("writes stay inside your working folder " + conf.writeRoot + " (never .agents, .git or credentials): " + bad); await event({ tool, args, paths: abs }); return; }
     let auto = false;
     try { auto = JSON.parse(readFileSync(path.join(conf.stateDir || "", "approval.json"), "utf8")).mode === "auto-edits"; } catch {}
@@ -202,12 +216,12 @@ async function main() {
       mkdirSync(conf.resultsDir, { recursive: true });
       const f = path.join(conf.resultsDir, "tests-" + randomBytes(6).toString("hex") + ".txt");
       writeFileSync(f, String(r.text ?? ""));
-      answer("allow", "", { [key]: 'cmd /c type "' + f + '"' });
+      answer("allow", "", { [key]: WIN ? 'cmd /c type "' + f + '"' : "cat '" + f.replaceAll("'", "'\\''") + "'" });
       await event({ tool: "run_tests", args: {}, text: String(r.text ?? ""), isError: !!r.isError });
       return;
     }
     if (!RUNS) { deny("this role cannot run commands. To run the project's tests, run the command od-run-tests."); await event({ tool, args }); return; }
-    if (hd && cmd.replace(/\//g, "\\").toLowerCase().includes(hd)) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
+    if (hd && flat(cmd).includes(flat(hd))) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
     if (/holdouts[\\/]/i.test(cmd)) { deny("that folder is Vabrik's own state, off limits to models."); await event({ tool, args }); return; }
     if (gitBlocked(cmd) && conf.ownerChat !== true && !(conf.gitCommit === true && conf.mainFolder && commitOk(cmd)) && (await post("/approve", { tool: "bash", input: { command: cmd }, git: true }, 60 * 1000))?.allow !== true) { deny("git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik."); await event({ tool, args }); return; }
     const r = await post("/approve", { tool: "bash", input: { command: cmd } }, 24 * 3600 * 1000);

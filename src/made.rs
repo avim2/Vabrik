@@ -73,6 +73,22 @@ fn named(text: &str, cwd: &Path) -> Vec<Vec<PathBuf>> {
                 i += 1;
             }
         }
+        // /home/...  where a word begins
+        let starts = |i: usize| b[i] == b'/' && b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c >= 0x80 || b"._-".contains(c)) && (i == 0 || b[i - 1].is_ascii_whitespace() || b"\"'`(=".contains(&b[i - 1]));
+        let mut i = 0;
+        while cfg!(unix) && i + 1 < b.len() {
+            if !starts(i) {
+                i += 1;
+                continue;
+            }
+            // (two places in one line: the first one ends where the next one begins)
+            let next = (i + 1..b.len()).find(|n| starts(*n)).unwrap_or(b.len());
+            let rest = &line[i..next];
+            let end = rest.char_indices().skip(1).find(|(_, c)| matches!(c, '"' | '<' | '>' | '|' | '*' | '?' | '`' | ':') || (*c as u32) < 32).map(|x| x.0).unwrap_or(rest.len());
+            whole.push((i, i + end));
+            add(ends(&rest[..end]).into_iter().map(PathBuf::from).collect());
+            i += end.max(1);
+        }
         // `build\app.apk`, [the app](build/app.apk)
         let mut spans: Vec<(usize, usize)> = vec![];
         let ticks: Vec<usize> = line.match_indices('`').map(|x| x.0).collect();
@@ -287,9 +303,7 @@ impl Shared {
             if self.cfg.test_mode {
                 return self.made_note("show", &p);
             }
-            use std::os::windows::process::CommandExt;
-            let (exe, arg) = crate::projects::reveal_cmdline(&p);
-            std::process::Command::new(exe).raw_arg(arg).spawn().map_err(|e| e.to_string())?;
+            crate::projects::reveal(&p)?;
             return Ok(json!({"ok": true}));
         }
         if self.cfg.test_mode {
@@ -407,9 +421,29 @@ pub fn for_device(l: &Value) -> Value {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     fn first(t: &str) -> Vec<String> {
         named(t, Path::new(r"D:\test")).into_iter().map(|l| l[0].to_string_lossy().replace('/', "\\")).collect()
     }
+    #[cfg(unix)]
+    #[test]
+    fn the_files_an_answer_names() {
+        let first = |t: &str| named(t, Path::new("/home/a/test")).into_iter().map(|l| l[0].to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(first("**The app file:** `/home/a/test/build/Dance-debug.apk` (17 KB).\n\n`adb install -r /home/a/test/build/Dance-debug.apk`"), ["/home/a/test/build/Dance-debug.apk"; 2]);
+        for (t, want) in [
+            ("It is in /home/a/test/My Reports/May 2026.pdf, 3 pages.", "/home/a/test/My Reports/May 2026.pdf"),
+            ("Saved as `out/song.mp3`.", "/home/a/test/out/song.mp3"),
+            ("Open [the report](docs/Report%202.docx).", "/home/a/test/docs/Report 2.docx"),
+            ("Take `My Reports/May 2026.pdf`", "/home/a/test/My Reports/May 2026.pdf"),
+        ] {
+            assert_eq!(first(t).first().map(String::as_str), Some(want), "{}", t);
+        }
+        assert_eq!(first("Made /home/a/test/a.pdf and /home/a/test/b.pdf, \"/home/a/c d.pdf\""), ["/home/a/test/a.pdf", "/home/a/test/b.pdf", "/home/a/c d.pdf"]);
+        for t in ["Changed `src/main.rs` and `Cargo.toml`.", "See https://example.com/a.pdf", "`//server/a.pdf`", "e.g. a.pdf without a sign", "`~/a.pdf`", "`$HOME/a.pdf`"] {
+            assert!(first(t).is_empty(), "{} {:?}", t, first(t));
+        }
+    }
+    #[cfg(windows)]
     #[test]
     fn the_files_an_answer_names() {
         // the answer of 26 Dec that this is for

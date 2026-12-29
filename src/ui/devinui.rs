@@ -39,7 +39,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = button(ui, !l.is_empty(), if open { "Close" } else { "Choose models" });
                 probe("devin:choose", &b);
-                turn = b.on_hover_text("Which of the models of your Devin account stand in Vabrik's menus").clicked();
+                turn = b.on_hover_text("Choose which models of your Devin account Vabrik offers in its menus").clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let t = if on.is_empty() { "Its program has not named its models yet.".to_string() } else { format!("In your menus: {}", on.join(", ")) };
                     let r = ui.add(egui::Label::new(egui::RichText::new(t).font(sans(12.5)).color(MUTED())).truncate());

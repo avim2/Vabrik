@@ -29,6 +29,9 @@ impl App {
     pub(super) fn room_toggle(&mut self, open: Option<bool>) {
         self.room.open = open.unwrap_or(!self.room.open);
         self.room.due = self.room.open;
+        if self.room.open {
+            self.folderp.open = false;
+        }
     }
     fn room_shown(&self) -> bool {
         self.room.open && self.cur_session().is_some() && !self.cur_research()
@@ -126,7 +129,7 @@ impl App {
         let n = |k: &str| v[k].as_u64().unwrap_or(0);
         let (total, window) = (n("total"), n("window").max(1));
         let share = total as f32 / window as f32;
-        muted(ui, "What the model has in mind of this chat. It is sent with every message.", 12.0);
+        muted(ui, "Everything the model reads with each message in this chat.", 12.0);
         ui.add_space(TIGHT);
         let r = ui.label(RichText::new(format!("{} of {} tokens", group(total), group(window))).font(din(15.0)).color(TEXT()));
         probe("room:total", &r);
@@ -153,7 +156,7 @@ impl App {
             let r = self.room_row(ui, str_of(p, "name"), t, Some(t as f32 / most as f32));
             probe(&format!("room:{}", str_of(p, "key")), &r);
             if p["key"] == json!("setup") {
-                r.on_hover_text("What the model is told before you say anything, and what its tools are and do. Its maker's program or Vabrik puts it there");
+                r.on_hover_text("Instructions and tool descriptions that the model gets before your first message, from its maker's program or from Vabrik");
             }
         }
         let big = v["big"].as_array().cloned().unwrap_or_default();
@@ -191,7 +194,7 @@ impl App {
         ui.add_space(PAD);
         eyebrow(ui, "When it gets full");
         if v["can"] != json!(true) {
-            muted(ui, format!("{}'s program sums up older messages by itself and takes no order about it.", crate::projects::provider_name(str_of(v, "maker"))), 12.5);
+            muted(ui, format!("{}'s program sums up older messages by itself. This cannot be changed here.", crate::projects::provider_name(str_of(v, "maker"))), 12.5);
             return;
         }
         let (auto, at) = (v["auto"] == json!(true), v["at"].as_u64().unwrap_or(80) as u32);
@@ -223,7 +226,7 @@ impl App {
             };
             muted(ui, t, 12.0);
         } else {
-            muted(ui, "A chat that is full can then only go on after \"Compact now\".", 12.0);
+            muted(ui, "Off: a full chat can only go on after \"Compact now\".", 12.0);
         }
         ui.add_space(GAP);
         self.room_now(ui);
@@ -231,12 +234,21 @@ impl App {
         ui.add_space(PAD);
         eyebrow(ui, "While it works");
         let on = v["aside"] == json!(true);
-        let r = toggle(ui, on, "Answer my messages at once").on_hover_text("For all chats. The same model answers beside its work, and the work goes on");
+        let r = toggle(ui, on, "Answer my messages at once").on_hover_text("For all chats. The same model answers while its work goes on");
         probe("room:aside", &r);
         if r.clicked() {
             self.op(Op::RoomSet, move |be| be.aside_set(!on));
         }
-        muted(ui, if on { "What you write while it works gets a short answer beside the work. Each one reads part of the chat again, so it uses a few thousand tokens." } else { "What you write waits until the work is done. /btw still asks at once." }, 12.0);
+        muted(ui, if on { "A message you send while the model works gets a short answer at once, and the work goes on. Each answer uses a few thousand tokens." } else { "A message you send while the model works waits until it is done. /btw still gets an answer at once." }, 12.0);
+        ui.add_space(PAD);
+        eyebrow(ui, "When it is done");
+        let on = v["suggest"] == json!(true);
+        let r = toggle(ui, on, "Suggest my next message").on_hover_text("For all chats. Nothing is ever sent by itself");
+        probe("room:suggest", &r);
+        if r.clicked() {
+            self.op(Op::RoomSet, move |be| be.suggest_set(!on));
+        }
+        muted(ui, if on { "A likely next message appears in grey in the empty box. Press Tab to use it. Claude and Codex use a little of your plan for it, a model on this PC costs nothing." } else { "The empty box stays empty." }, 12.0);
         if let Some((auto, at)) = set {
             self.op(Op::RoomSet, move |be| be.context_set(auto, at));
         }
@@ -285,8 +297,8 @@ impl App {
         let own = cap.filter(|n| !v["steps"].as_array().is_some_and(|a| a.contains(&json!(n))));
         muted(ui, match (own, str_of(v, "maker")) {
             (Some(n), _) => format!("Now {} tokens. Older messages are summed up before that.", group(n)),
-            (None, "local") => "Its setup on this PC allows no more. Less is quicker. Only for this chat.".to_string(),
-            _ => "Less uses less of what you pay for: all of it is read with every message. Only for this chat.".to_string(),
+            (None, "local") => "This is the most this model's setup on this PC allows. A lower limit is faster. Only for this chat.".to_string(),
+            _ => "A lower limit uses less of your plan, because the whole context is read with every message. Only for this chat.".to_string(),
         }, 12.0);
         if let (Some(n), Some(sid)) = (set, self.cur_session()) {
             self.room.cap_why.clear();
@@ -306,7 +318,7 @@ impl App {
     fn room_now(&mut self, ui: &mut egui::Ui) {
         let going = self.conv().is_some_and(|c| c.room);
         let busy = self.busy_here();
-        let e = ui.add_enabled(!going, egui::TextEdit::singleline(&mut self.room.words).hint_text("What must it keep? (optional)").desired_width(ui.available_width()).font(sans(13.0)));
+        let e = ui.add_enabled(!going, egui::TextEdit::singleline(&mut self.room.words).hint_text("What should the summary keep? (optional)").desired_width(ui.available_width()).font(sans(13.0)));
         probe("room:words", &e);
         let go = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {

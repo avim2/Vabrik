@@ -73,35 +73,7 @@ fn batching_on() -> bool {
     std::env::var("QD_BATCH").map(|v| v != "0").unwrap_or(true)
 }
 
-#[repr(C)]
-struct MemStatus {
-    len: u32,
-    load: u32,
-    total_phys: u64,
-    avail_phys: u64,
-    total_page: u64,
-    avail_page: u64,
-    total_virt: u64,
-    avail_virt: u64,
-    avail_ext: u64,
-}
-#[link(name = "kernel32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn GlobalMemoryStatusEx(p: *mut MemStatus) -> i32;
-}
-/// free physical RAM in bytes
-pub fn free_ram() -> Option<u64> {
-    let mut m = MemStatus { len: std::mem::size_of::<MemStatus>() as u32, load: 0, total_phys: 0, avail_phys: 0, total_page: 0, avail_page: 0, total_virt: 0, avail_virt: 0, avail_ext: 0 };
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
-    if ok != 0 { Some(m.avail_phys) } else { None }
-}
-
-/// memory in use by all programs together, in bytes
-pub fn used_ram() -> Option<u64> {
-    let mut m = MemStatus { len: std::mem::size_of::<MemStatus>() as u32, load: 0, total_phys: 0, avail_phys: 0, total_page: 0, avail_page: 0, total_virt: 0, avail_virt: 0, avail_ext: 0 };
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
-    (ok != 0).then(|| m.total_phys.saturating_sub(m.avail_phys))
-}
+pub use crate::os::{free_ram, used_ram};
 
 /// the model files of a card: the GGUF, a draft model, a projector
 pub fn card_files(llm: &std::path::Path, card: &Value) -> Vec<std::path::PathBuf> {
@@ -419,7 +391,7 @@ impl Shared {
         static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let starts = STARTS.lock().unwrap_or_else(|e| e.into_inner());
         let running = self.sched.m.lock().unwrap_or_else(|e| e.into_inner()).cpu.get(card).copied();
-        let alive = |pid: u32| crate::util::exec_out("tasklist", &["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"], 10000).contains(&format!("\"{}\"", pid));
+        let alive = |pid: u32| crate::util::programs().iter().any(|p| p.0 == pid);
         let port = match running {
             Some((pid, port)) if alive(pid) => port,
             _ => {

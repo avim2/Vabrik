@@ -175,7 +175,8 @@ impl App {
                         }
                     });
                     let home = self.be.cfg.workspace.clone();
-                    let mut rc = convo::Rc { sid: &c.sid, home: &home, flash: None, actions: vec![], busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
+                    let state = self.be.cfg.state_dir.clone();
+                    let mut rc = convo::Rc { sid: &c.sid, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
                     ui.push_id(("card", &c.a.req_id), |ui| convo::render_approval(ui, &mut rc, &c.a));
                     act.extend(rc.actions.into_iter().map(|a| (c.sid.clone(), a)));
                 })
@@ -198,6 +199,11 @@ impl App {
                 let (s2, r2) = (sid.to_string(), req_id.clone());
                 self.op(Op::Approval { req: req_id }, move |be| be.session_approval(&s2, &r2, allow));
             }
+            convo::Action::Answer { req_id, a } => {
+                self.busy_approvals.insert(req_id.clone());
+                let (s2, r2) = (sid.to_string(), req_id.clone());
+                self.op(Op::Approval { req: req_id }, move |be| be.question_answer(&s2, &r2, &a));
+            }
             convo::Action::Freer => {
                 let s2 = sid.to_string();
                 self.op(Op::Alert, move |be| be.freedom_from_card(&s2));
@@ -209,6 +215,24 @@ impl App {
                 self.op(Op::Alert, move |be| be.made_open(&s2, &id, show));
             }
             convo::Action::Page { id, title, n } => self.open_page(sid, &id, &title, n),
+            convo::Action::Unkeep { rule, id, .. } => match self.be.kept_undo(sid, rule, &id) {
+                Ok(()) => {}
+                Err(e) => self.toast = Some((e, self.now() + 6.0)),
+            },
+            convo::Action::Unplan { id } => {
+                if let Err(e) = self.be.timed_drop(&id) {
+                    self.toast = Some((e, self.now() + 6.0));
+                }
+            }
+            convo::Action::Plans => self.timed_open(),
+            convo::Action::Unskill { name } => {
+                if let Err(e) = self.be.skill_undo(&name) {
+                    self.toast = Some((e, self.now() + 8.0));
+                }
+            }
+            convo::Action::Skills => self.notes_open(2),
+            convo::Action::GoBack { at } => self.back_ask(sid, at),
+            convo::Action::Changes { at } => self.back_changes(sid, at),
             convo::Action::Again => self.send_prompt(sid.into(), String::new(), vec![]),
             convo::Action::Back => self.take_back(sid.into()),
             convo::Action::Always { req_id } => {
@@ -242,7 +266,7 @@ impl App {
         } else if new > 0 {
             pill(p, egui::pos2(rect.right() - 8.0, c.y), &format!("{} new", new), OK());
         }
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Every card and question that waits for you, every reply you have not read, and every model at work, from all projects").clicked() {
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Approvals and questions waiting for you, unread answers and working models, from all projects").clicked() {
             if self.desk.inbox {
                 self.desk.inbox = false;
             } else {
@@ -381,15 +405,17 @@ impl App {
         add(50, "Clone a repository", act(ic::CLONE, "Clone a repository", Do::Clone));
         add(50, "My PCs and phone", act(ic::PC, "My PCs and phone", Do::Pcs));
         add(60, "Research", act(ic::SEARCH, "Research: ask a question", Do::Research));
-        add(44, "Bring", act(ic::CHAT, "Bring chats over from another program", Do::Bring));
-        add(44, "Max mode", act(ic::PC, "Max mode: restart with almost nothing beside Vabrik", Do::Max));
+        add(44, "Bring", act(ic::CHAT, "Bring chats over from Claude Code, Codex, OpenCode or Pi", Do::Bring));
+        if crate::maxmode::HERE {
+            add(44, "Max mode", act(ic::PC, "Max mode: restart the PC with only Vabrik and what it needs", Do::Max));
+        }
         add(44, "Service", act(ic::CLOUD, "Add a paid service: DeepSeek, OpenRouter and others", Do::Service));
-        add(44, "Tutorial", act(ic::PLAY, "Tutorial: a walk through everything", Do::Tour));
+        add(44, "Tutorial", act(ic::PLAY, "Tutorial: a guided tour of Vabrik", Do::Tour));
         add(50, "Updates and new models", act(ic::REFRESH, "Updates and new models", Do::Updates));
         add(50, "Set up this PC", act(ic::PC, "Set up this PC", Do::Setup));
         add(50, "Colours: look, light or dark", act(ic::LOOK, "Colours, light or dark", Do::Look));
         for (f, t, _) in super::pickui::FREE {
-            add(45, "Permissions: how much this chat asks", act(ic::CHECK, &format!("Permissions: {}", t), Do::Free(f)));
+            add(45, "Permission mode: how much this chat asks first", act(ic::CHECK, &format!("Permissions: {}", t), Do::Free(f)));
         }
         add(45, "Loop guard", act(ic::REFRESH, if self.guard_on { "Turn the loop guard off" } else { "Turn the loop guard on" }, Do::Guard));
         add(40, "Archived chats", act(ic::ARCHIVE, if self.show_archived { "Hide archived chats" } else { "Show archived chats" }, Do::Archived));
@@ -428,7 +454,7 @@ impl App {
         let m = egui::Modal::new(egui::Id::new("palette")).area(area).backdrop_color(dim(120)).frame(frame).show(ctx, |ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = HAIR;
-            let r = ui.add(TextEdit::singleline(&mut pal.q).id(egui::Id::new("palette-q")).font(sans(17.0)).frame(egui::Frame::new().inner_margin(pad(GAP, GAP))).hint_text("Go to a chat, a project, a page, or do something").desired_width(f32::INFINITY));
+            let r = ui.add(TextEdit::singleline(&mut pal.q).id(egui::Id::new("palette-q")).font(sans(17.0)).frame(egui::Frame::new().inner_margin(pad(GAP, GAP))).hint_text("Go to a chat, a project or a page, or run a command").desired_width(f32::INFINITY));
             probe("palette", &r);
             if !pal.seen {
                 pal.seen = true;

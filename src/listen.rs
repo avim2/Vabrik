@@ -180,7 +180,7 @@ pub fn answer(ask: &Ask, name: &str, p: &Path, second: Option<(&str, &Path)>, se
     };
     let hear = |name: &str, p: &Path, from: Option<f64>, to: Option<f64>, rows: usize| -> Result<Heard, String> {
         let from = from.unwrap_or(0.0);
-        let kind = media::sound_kind(p).map_err(|e| format!("There is no sound in {} that Windows can read ({}).", name, e))?.ok_or_else(|| format!("There is no sound in {}.", name))?;
+        let kind = media::sound_kind(p).map_err(|e| format!("There is no sound in {} that this PC can read ({}).", name, e))?.ok_or_else(|| format!("There is no sound in {}.", name))?;
         if kind.secs > 0.0 && from >= kind.secs {
             return Err(format!("{} ends at {}, before from.", name, time(kind.secs, 0.1)));
         }
@@ -672,7 +672,9 @@ pub(crate) fn users_words(file: &Path) -> Vec<String> {
         c => c.as_array().into_iter().flatten().map(|p| str_of(p, "text")).collect::<Vec<_>>().join(" "),
     };
     let t = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
-    t.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["message"]["role"] == json!("user")).map(|v| crate::attach::split(&text(&v["message"])).0.to_string()).collect()
+    t.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["message"]["role"] == json!("user")).map(|v| text(&v["message"]))
+        // (what the clock or Vabrik itself sent may be the words of a model or of a reviewer: timed.rs, pullfix.rs)
+        .filter(|t| crate::timed::sent(t).is_none()).map(|t| crate::attach::split(&t).0.to_string()).collect()
 }
 /// one of the owner's switches for sounds
 pub fn set(cfg: &Config, key: &str, on: bool) -> Result<(), String> {
@@ -843,13 +845,13 @@ mod tests {
         let own = |id: &str| crate::attach::dir(&cfg).join(id).join("song.wav");
         att(one, false, own(one));
         att(two, true, own(two));
-        let _ = crate::util::hidden(&mut std::process::Command::new("cmd.exe")).args(["/c", "mklink", "/J"]).arg(ws.join("way-out")).arg(d.join("out")).output();
+        crate::os::way_to(&ws.join("way-out"), &d.join("out"));
         assert!(ws.join("way-out").join("in.wav").is_file(), "the link was not made");
         let ids = [one.to_string(), two.to_string()];
         let cwd = ws.to_string_lossy().into_owned();
         let ask = |ids: &[String], raw: &str, away: bool| allowed(&cfg, ids, raw, &crate::toolbox::Shut::new(&cfg, Path::new(&cwd), Path::new(&cwd), away, &[]));
         // what may be: the folder, and what is attached to this chat by name, number or place
-        for raw in ["in.wav", "sub/in.wav", r"sub\..\in.wav", &ws.join("in.wav").to_string_lossy(), "\"in.wav\""] {
+        for raw in ["in.wav", "sub/in.wav", if cfg!(windows) { r"sub\..\in.wav" } else { "sub/../in.wav" }, &ws.join("in.wav").to_string_lossy(), "\"in.wav\""] {
             assert!(ask(&[], raw, false).is_ok_and(|f| f.attached.is_none()) && ask(&[], raw, true).is_ok(), "{}", raw);
         }
         for raw in ["Song 01.wav", "song 01.WAV", one, &own(one).to_string_lossy()] {

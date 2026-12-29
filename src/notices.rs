@@ -356,7 +356,7 @@ impl Shared {
         } else if wrong.is_empty() && public.is_none() && there("phone.json") {
             wrong = "What was kept of google-services.json cannot be read. Choose the file again.".into();
         } else if wrong.is_empty() && sender.is_none() && there("sender.dat") {
-            wrong = "The key file can only be used in the Windows account it was chosen in. Choose it again.".into();
+            wrong = crate::os::says("The key file can only be used in the Windows account it was chosen in. Choose it again.", "The key file can only be used in the account it was chosen in. Choose it again.").into();
         }
         if let (Some(p), Some(s)) = (&public, &sender)
             && p.project != s.project
@@ -440,7 +440,7 @@ impl Shared {
             (g.access, g.last) = (None, Value::Null);
         }
         self.notices_changed(was);
-        self.node_log("removed", "notices on the phone: both files and the phones' addresses were deleted".into());
+        self.node_log("removed", "notifications on the phone: both files and the phones' addresses were deleted".into());
         Ok(())
     }
     /// for the page: what is there, never what stands in it
@@ -468,7 +468,7 @@ impl Shared {
     /// the address that Google gave a phone, or why it has none. The answer brings the key that its notices are sealed with
     pub(crate) fn notices_address(&self, peer: &str, req: &Value) -> Result<Value, String> {
         let mut g = self.notices.g();
-        let project = g.public.as_ref().filter(|_| g.ready()).map(|p| p.project.clone()).ok_or("Notices through Google are not set up on this PC.")?;
+        let project = g.public.as_ref().filter(|_| g.ready()).map(|p| p.project.clone()).ok_or("Notifications through Google are not set up on this PC.")?;
         let addr = ["fid", "token"].into_iter().find_map(|k| req[k].as_str().filter(|a| !a.is_empty()).map(|a| (k, a.to_string())));
         let mut p = g.phones.get(peer).cloned().unwrap_or_default();
         match addr {
@@ -588,10 +588,10 @@ impl Shared {
                 None if self.cfg.test_mode => return Err(Said::No("A test sends nothing to Google.".into())),
                 None => Way::Google,
             };
-            let s = g.sender.clone().filter(|_| g.reachable().iter().any(|p| p == peer)).ok_or(Said::No("Notices are switched off.".into()))?;
+            let s = g.sender.clone().filter(|_| g.reachable().iter().any(|p| p == peer)).ok_or(Said::No("Notifications are switched off.".into()))?;
             (way, s, g.phones[peer].clone(), g.access.clone().filter(|a| a.1 > Instant::now()))
         };
-        let (n, c) = odlink::unhex(&phone.seal).and_then(|k| seal(&k, body).ok()).ok_or(Said::No("The notice could not be sealed.".into()))?;
+        let (n, c) = odlink::unhex(&phone.seal).and_then(|k| seal(&k, body).ok()).ok_or(Said::No("The notification could not be sealed.".into()))?;
         let pass = match pass {
             Some(p) => p.0,
             None => {
@@ -627,7 +627,7 @@ impl Shared {
             }
             g.last = json!({"at": now_ms(), "ok": r.is_ok(), "text": text, "phone": name});
         }
-        self.node_log(if r.is_ok() { "phone" } else { "refused" }, if r.is_ok() { format!("a notice went to {} through Google, sealed", name) } else { format!("no notice to {}: {}", name, text) });
+        self.node_log(if r.is_ok() { "phone" } else { "refused" }, if r.is_ok() { format!("a notification went to {} through Google, sealed", name) } else { format!("no notification to {}: {}", name, text) });
         next.filter(|_| !again)
     }
     /// "Send a test notice": to every phone, now. Ok = to how many
@@ -785,7 +785,7 @@ pub(crate) fn try_out(state: &Path, phone: Option<&str>, from: Option<&Path>, wa
     let one = |addr: (&str, &str), key: &[u8], how: How, mut body: Value| {
         let now = now_ms();
         (body["id"], body["at"]) = (json!(now), json!(now));
-        let (n, c) = seal(key, &body).map_err(|_| Said::No("The notice could not be sealed.".into()))?;
+        let (n, c) = seal(key, &body).map_err(|_| Said::No("The notification could not be sealed.".into()))?;
         google::send(way, &s.project, &pass, addr, &json!({"n": n, "c": c}), how)
     };
     // (an address that nobody has: that it is wrong is said only to who may send)
@@ -821,7 +821,7 @@ pub(crate) fn try_out(state: &Path, phone: Option<&str>, from: Option<&Path>, wa
             each("The card is over", How::Quiet, json!({"k": "done", "reqId": req}));
         }
         "answer" => each("Made-up answer", How::Wake, json!({"k": "answered", "sid": "", "about": "This is a test", "failed": false})),
-        _ => each("Test notice", How::Wake, json!({"k": "test"})),
+        _ => each("Test notification", How::Wake, json!({"k": "test"})),
     }
     all
 }
@@ -832,7 +832,7 @@ fn try_files(d: &Path, from: Option<&Path>) -> Result<String, String> {
     match from {
         Some(f) => {
             let (p, s) = (read_json(&f.join("phone.json")).and_then(|v| public_of(&v)), read_locked(&f.join("sender.dat")).filter(signs));
-            let (p, s) = p.zip(s).ok_or("The other folder has no locked-up files that this Windows account can use.")?;
+            let (p, s) = p.zip(s).ok_or(crate::os::says("The other folder has no locked-up files that this Windows account can use.", "The other folder has no locked-up files that this account can use."))?;
             all.extend([Given::Public(p), Given::Sender(s)]);
         }
         None => {
@@ -852,7 +852,7 @@ fn try_files(d: &Path, from: Option<&Path>) -> Result<String, String> {
         }
     }
     let public = public.ok_or("google-services.json is not there.")?;
-    let sender = sender.ok_or("The key file is not there, or this Windows account cannot use the one that was locked up.")?;
+    let sender = sender.ok_or(crate::os::says("The key file is not there, or this Windows account cannot use the one that was locked up.", "The key file is not there, or this account cannot use the one that was locked up."))?;
     if public != sender {
         return Err("The two files belong to different projects at Google. Take both from the same one.".into());
     }
@@ -861,7 +861,7 @@ fn try_files(d: &Path, from: Option<&Path>) -> Result<String, String> {
     }
     keep(d, &all)?;
     let left = own.iter().filter(|p| std::fs::remove_file(p).is_err()).count();
-    let t = "Both are kept, the key locked up for this Windows account. It was read back, and its public half knows its signature.";
+    let t = crate::os::says("Both are kept, the key locked up for this Windows account. It was read back, and its public half knows its signature.", "Both are kept, the key locked up for this account. It was read back, and its public half knows its signature.");
     Ok(match (from.is_some(), left) {
         (true, _) => t.into(),
         (_, 0) => format!("{} The plain files are deleted.", t),

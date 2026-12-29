@@ -27,6 +27,11 @@ pub enum Go {
     /// the page for a paid service, with one chosen and nothing typed
     Service,
     Bring,
+    Notes,
+    Timed,
+    Hooks,
+    Connect,
+    Plug,
     Pcs,
     Look,
     NewProject,
@@ -77,8 +82,8 @@ pub const CHAPTERS: &[Chapter] = &[
         }),
         act(Go::Chat, "allow:", "It asks first", "It wants to write a file. Read what it is, then press Allow.", |a| a.tour_file("garden.txt")),
         act(Go::Chat, "work", "What it did", "All its steps are folded into this line. Press it to open them.", |a| a.tour_open_steps()),
-        act(Go::Chat, "room:meter", "Its memory", "How full the memory of this chat is. Press it.", |a| a.room.open),
-        look(Go::Stay, "room:panel", "What fills it", "All the model has in mind, by size. It sums up by itself before it is full. You set when, and how much at most."),
+        act(Go::Chat, "room:meter", "Its memory", "This shows how full this chat's context is. Press it.", |a| a.room.open),
+        look(Go::Stay, "room:panel", "What fills it", "Everything the model reads with each message, by size. Older messages are summed up before it is full."),
         ready(act(Go::Chat, "plus", "Files and more", "Files, plans, research and talking are behind the plus. Press it.", |a| a.pick.open == Some(Fly::Add)), |a| a.room.open = false),
         look(Go::Fly(Fly::Add), "fly", "Behind the plus", "You can also drop files anywhere on the window. Each model gets them in a form it can read."),
         ready(look(Go::Chat, "slashes", "Commands", "A / in the box lists every command. Keep typing to find one, by its name or by what it does."), |a| {
@@ -86,7 +91,7 @@ pub const CHAPTERS: &[Chapter] = &[
             a.msg = "/".into();
             a.focus_msg = true;
         }),
-        ready(look(Go::Chat, "msgbox", "While it works", "You can keep writing. A question is answered beside the work, anything else waits its turn."), |a| a.msg.clear()),
+        ready(look(Go::Chat, "msgbox", "While it works", "You can keep writing. A question is answered while it works, anything else is queued."), |a| a.msg.clear()),
     ] },
     Chapter { id: "models", name: "Models", about: "What fits this PC, and any model of your own", project: false, steps: &[
         look(Go::Setup, "setuppc", "This PC", "Vabrik looks at your graphics card, memory and drive. What fits comes from that."),
@@ -113,7 +118,7 @@ pub const CHAPTERS: &[Chapter] = &[
         act(Go::Proj(Tab::Team), "addrole", "One more", "Add a third role.", |a| a.tour_roles().len() >= 3),
         act(Go::Proj(Tab::Team), "role:2:name+role:2:job", "Your second one", "Name it and say what it does. A critic, a poet, a safety officer: anything.", |a| a.tour_named(2)),
         look(Go::Proj(Tab::Team), "role:2:name+role:2:perm:run", "What it may do", "Read, write, or run commands. Beside it: its model, its effort, and how many may work at once."),
-        look(Go::Proj(Tab::Team), "role:2:remembers", "What it remembers", "Its next task goes on where the last one ended. Switch it off for a role that judges the others."),
+        look(Go::Proj(Tab::Team), "role:2:remembers", "What it remembers", "On: one chat for all its tasks. Off: a fresh chat for each task, best for a role that judges others."),
         act(Go::Proj(Tab::Team), "saveroster", "Save", "Press Save roles.", |a| a.tour_saved()),
     ] },
     Chapter { id: "rules", name: "House rules", about: "Notes, rules, policies and what leaves the PC", project: true, steps: &[
@@ -130,7 +135,7 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Stay, "board:detail", "In full", "The report has to have these parts. One with a gap goes back once."),
         ready(act(Go::Proj(Tab::Queue), "queue:apply:", "Take the change", "The coder worked in a copy. Nothing reaches your folder before you press Apply.", |a| a.tour_applied()), |a| a.pj.board_sel = None),
         look(Go::Proj(Tab::Files), "page", "Files", "Every file of the project, and who changed it."),
-        look(Go::Proj(Tab::Pages), "page", "Pages", "What was made to be looked at. A page opens in a window without internet."),
+        look(Go::Proj(Tab::Pages), "page", "Weaves", "Reports, charts and mock-ups the models made. A weave opens in a window without internet."),
         look(Go::Proj(Tab::Git), "page", "Git", "Every change can be taken back. Pushing is your button, or a pull request if you switch it on."),
         look(Go::Proj(Tab::Home), "page", "Home", "Where the project stands, on one page."),
     ] },
@@ -146,7 +151,7 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Proj(Tab::Score), "page", "Scores", "How each model did in each role, from your own work. It helps to choose the next one."),
         look(Go::Proj(Tab::Escalations), "page", "Escalations", "Questions a role could not decide alone, and how they were answered."),
         look(Go::Proj(Tab::Sessions), "page", "Chats and refusals", "Every talk of every role, word for word, and what a role declined."),
-        look(Go::ForYou, "page", "For you", "All that waits for you, from every project. Vabrik also tells you in Windows and on the phone."),
+        look(Go::ForYou, "page", "For you", crate::os::says("All that waits for you, from every project. Vabrik also tells you in Windows and on the phone.", "All that waits for you, from every project. Vabrik also tells you on this PC and on the phone.")),
     ] },
     Chapter { id: "tools", name: "More tools", about: "Research, pictures, voice, search", project: false, steps: &[
         look(Go::Research, "resq", "Research", "Ask a question and get a short answer with its sources. With files from Kiwix it works without internet."),
@@ -160,6 +165,11 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Pcs, "notices", "Notices", "The phone tells you when something waits for you or is done."),
         look(Go::Look, "look:panel", "Colours", "31 palettes, light and dark, and the size of everything. The logo takes the colours too."),
         look(Go::Bring, "page", "Bring chats over", "Chats from Claude Code, Codex, OpenCode or Pi can go on here. They are copied."),
+        look(Go::Timed, "timed:new", "Schedules", "Plan work for later, once or regularly. Vabrik sends it to a chat or to a project's architect at its time."),
+        look(Go::Connect, "page", "Connectors", "Connect services such as GitHub, Notion or Jira. Every model can use them then, and asks before it changes something."),
+        look(Go::Hooks, "hooks:new", "Hooks", "Have your own commands run by themselves, such as a formatter after an answer that changed files."),
+        look(Go::Notes, "notes:you", "Notes", "What every model knows about you. In a chat, a line that begins with # comes here too."),
+        #[cfg(windows)]
         look(Go::Max, "page", "Max mode", "It restarts the PC with almost nothing else running, for the largest models. A flame shows that it is on."),
         look(Go::Fly(Fly::Foot), "fly", "More", "All of this is behind More, and so is this tutorial."),
     ] },
@@ -178,7 +188,7 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Fly(Fly::Free), "free", "Fewer questions", "New: Auto does the everyday work in its folder by itself. It asks before it sends, publishes or deletes work."),
     look(Go::Fly(Fly::Free), "free", "Never ask", "New: Auto+ never asks, so it can do anything on this PC. It takes two presses."),
     look(Go::Start, "newproject", "Roles remember", "New: a role of a project keeps its conversation. Judges start fresh. There is a switch at each role."),
-    look(Go::Fly(Fly::Model), "fly", "Your subscriptions", "New: how full each one is stands beside its name. A chat tells you when one is nearly used up."),
+    look(Go::Fly(Fly::Model), "fly", "Your subscriptions", "New: see how much of each subscription is used. A chat tells you when one is nearly used up."),
     look(Go::Start, "msgbox", "A chat's memory", "New: hold one chat to fewer tokens. Write /context 300k, or press the meter in the chat."),
 ]), ("2026-12-28 b", &[
     look(Go::Setup, "setupdeclined", "A declined task", "New: another model can take over what one declines. You choose which, and the chat says who did it."),
@@ -187,7 +197,29 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Setup, "sub:devin", "Devin", "New: the models of your Devin plan can work here too. You sign in yourself, and choose which ones stand in the menus."),
 ]), ("2026-12-28 d", &[
     look(Go::Setup, "setupterminal", "All of it in a terminal", "New: type vabrik in a terminal for your chats, team, board and settings. Tab goes from page to page."),
-    look(Go::Setup, "svc:deepseek", "DeepSeek", "New: it stands with the other accounts. Add a key of yours, and you pay them for what you use."),
+    look(Go::Setup, "svc:deepseek", "DeepSeek", "New: DeepSeek is listed with the other accounts. Add your own key, and you pay them for what you use."),
+]), ("2026-12-28 e", &[
+    look(Go::Start, "msgbox", "Going back", "New: /rewind, or the arrow beside a message, takes the chat and its files back to before it."),
+    look(Go::Start, "msgbox", "What it changed", "New: a line under an answer opens its changes. Press one of them to say something about it."),
+    look(Go::Start, "msgbox", "Questions", "New: a model can ask with answers to tap. Not even Auto+ answers them: they are yours."),
+    look(Go::Start, "msgbox", "Signs in the box", "New: type @ for a file or chat, $ for a skill, # to save a note. Press ? in an empty box for all shortcuts."),
+    look(Go::Start, "where", "The chat's folder", "New: press the folder's name under the box for its files, git, tests and a separate copy to try things in."),
+    look(Go::Start, "msgbox", "Next message", "New: a likely next message stands in grey in the empty box. Tab takes it, and nothing is sent by itself."),
+    look(Go::Notes, "notes:you", "Notes", "New: tell every model about you and how to answer, in one place. You can leave single chats out of it."),
+]), ("2026-12-28 f", &[
+    look(Go::Start, "msgbox", "Talking", "New: click the microphone to start and stop talking. Your words appear as you speak, and you can fix them."),
+    look(Go::Start, "msgbox", "Rules in passing", "New: say \"never use this\" in a project's chat, and it becomes a rule for the team. Undo is beside it."),
+    look(Go::Start, "msgbox", "Pictures it saw", "New: a picture a model looks at is shown in the chat. How much of your plan is used stands beside the model."),
+]), ("2026-12-28 g", &[
+    look(Go::ForYou, "page", "Still running", "New: programs a model's command left running, such as a server, are listed here with Stop. /jobs opens it too."),
+    look(Go::Timed, "timed:new", "Schedules", "New: have a task done later or regularly, such as every weekday at 9. Models can plan too, and you can undo it."),
+    look(Go::Start, "msgbox", "Pull requests", "New: they can be repaired and merged from here, and even by themselves. Write /pr. You set how far they go."),
+    look(Go::Hooks, "hooks:new", "Hooks", "New: your own commands can run by themselves, such as your tests after each answer. Write /hooks."),
+]), ("2026-12-29 a", &[
+    look(Go::Connect, "page", "Connectors", "New: connect GitHub, Notion, Jira and others once, and every model can use them. Write /connectors."),
+    look(Go::Stay, "page", "Side by side", "New: hold Ctrl and click a chat or a project in the list to open it beside the open one. F6 switches sides."),
+    look(Go::Plug, "page", "Plugins", "New: add skills, commands and hooks that somebody put together, also those made for Claude Code. Write /plugins."),
+    look(Go::Notes, "notes:tab:2", "Skills", "New: models find your saved instructions by themselves. /skill has a model write down how something was done."),
 ])];
 
 /// a card holds two short sentences, not more

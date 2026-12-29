@@ -134,6 +134,11 @@ impl Fake {
         if ask.contains("@read") && !ask.contains("@hand") && after == 0 {
             ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"note.txt\"}"}}]}), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
+        } else if let Some((n, v)) = say.split("@call ").nth(1).filter(|_| after == 0).and_then(|t| t.split_once(' ')) {
+            // (any tool by its name)
+            let one = serde_json::Deserializer::from_str(v).into_iter::<Value>().next().and_then(Result::ok).unwrap_or_default();
+            ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": n, "arguments": one.to_string()}}]}), Value::Null))?;
+            ev("", &piece(json!({}), json!("tool_calls")))?;
         } else if let Some(v) = say.split("@hand ").nth(1).filter(|_| after == 0) {
             // (subagents: the pieces of work stand in the message itself)
             let call = |n: &str, a: String| json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": n, "arguments": a}}]});
@@ -145,9 +150,9 @@ impl Fake {
             ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "write", "arguments": a}}]}), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
         // ("@refuse-by deep-1 ...": only that model declines)
-        } else if ask.contains("@hand") || ask.contains("@say") || ask.contains("@refuse") || ask.contains("@write") {
+        } else if ask.contains("@hand") || ask.contains("@call") || ask.contains("@say") || ask.contains("@refuse") || ask.contains("@write") {
             let heard = msgs.last().map(|m| words(&m["content"])).unwrap_or_default();
-            let t = if ask.contains("@hand") { format!("HEARD {}", heard) } else if declines { "DECLINED: this one is not for me".into() } else if let Some(x) = say.split("@refuse-by ").nth(1) { format!("TOOK OVER {}", x.lines().next().unwrap_or("")) } else if ask.contains("@write") { "It is written.".into() }
+            let t = if ask.contains("@hand") || ask.contains("@call") { format!("HEARD {}", heard) } else if declines { "DECLINED: this one is not for me".into() } else if let Some(x) = say.split("@refuse-by ").nth(1) { format!("TOOK OVER {}", x.lines().next().unwrap_or("")) } else if ask.contains("@write") { "It is written.".into() }
                 else { format!("REPORT {}", say.split("@say ").nth(1).and_then(|x| x.lines().next()).unwrap_or("")) };
             ev("", &piece(json!({"role": "assistant", "content": t}), Value::Null))?;
             ev("", &piece(json!({}), json!("stop")))?;
@@ -361,13 +366,16 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let _ = be.chat_send(&c3, "@broke", &[]);
     let e = ev.wait(40000, |e| e["t"] == json!("msg_end") && e["sid"] == json!(c3) && e["stopReason"] == json!("error"));
     t.check("Paid services: an empty account is said in plain words", e.as_ref().is_some_and(|e| str_of(e, "error").contains("no money left")), format!("{:?}", e));
+    // (a message that comes before that turn is over waits in the queue, which rests after a fault)
+    ev.wait(10000, |e| e["t"] == json!("turn_over") && e["sid"] == json!(c3));
     let mut low = with(0.0001, json!([of("deep-1"), of("a/b:free")]));
     low["id"] = json!(sid);
     let kept = be.service_keep(&low, "");
     let n = f.posts().len();
-    let _ = be.chat_send(&c3, "one more", &[]);
+    let k = ev.mark();
+    let more = be.chat_send(&c3, "one more", &[]);
     let e = ev.wait(40000, |e| e["t"] == json!("msg_end") && e["sid"] == json!(c3) && e["stopReason"] == json!("error"));
-    t.check("Paid services: at the limit nothing more is sent, and the chat says why", kept.is_ok() && e.as_ref().is_some_and(|e| str_of(e, "error").contains("limit for Stand-in is reached")) && f.posts().len() == n, format!("{:?} {:?} {}", kept, e, f.posts().len() - n));
+    t.check("Paid services: at the limit nothing more is sent, and the chat says why", kept.is_ok() && e.as_ref().is_some_and(|e| str_of(e, "error").contains("limit for Stand-in is reached")) && f.posts().len() == n, format!("{:?} {:?} {} {:?} {:?}", kept, e, f.posts().len() - n, more, ev.since(k).iter().filter(|v| v["sid"] == json!(c3)).map(|v| v.to_string().chars().take(200).collect::<String>()).collect::<Vec<_>>()));
     let r = be.service_try(&sid, "deep-1");
     t.check("Paid services: ... a try neither", r.is_err() && f.posts().len() == n, format!("{:?}", r));
     let mut moved = low.clone();

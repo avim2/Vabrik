@@ -33,7 +33,7 @@ pub struct Look {
 
 /// the folder is under a private folder or holds one, as typed and as it really is
 pub(crate) fn stays_here(roots: &[PathBuf], folder: &Path) -> bool {
-    let hit = |p: &Path| roots.iter().any(|r| same_path(p, r) || inside(p, r) || inside(r, p));
+    let hit = |p: &Path| roots.iter().any(|r| under(p, r) || under(r, p));
     hit(&normalize(folder)) || realpath(folder).map(|p| hit(&p)).unwrap_or(false)
 }
 
@@ -285,12 +285,22 @@ impl Shared {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn a_question_with_something_private_in_it_is_refused() {
         let no = |q: &str| private_in(q, &[r"D:\work\acme-billing", ""], r"C:\Users\jdoe_7").is_some();
         assert!(!no("Which Python version added tomllib?") && !no(r"What is C:\Windows\WinSxS for?") && !no("How does git@github.com SSH differ from HTTPS?"));
         assert!(no(r"Why does D:\work\acme-billing\src fail to build?") && no("why does d:/work/acme-billing fail"));
         assert!(no(r"What is in C:\Users\jdoe_7\Documents?") && no("Who is jdoe_7?"));
+        assert!(no(&format!("Is {}{} still valid?", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_question_with_something_private_in_it_is_refused() {
+        let no = |q: &str| private_in(q, &["/home/jdoe_7/work/acme-billing", ""], "/home/jdoe_7").is_some();
+        assert!(!no("Which Python version added tomllib?") && !no("What is /usr/lib/systemd for?") && !no("How does git@github.com SSH differ from HTTPS?"));
+        assert!(no("Why does /home/jdoe_7/work/acme-billing/src fail to build?") && no("why does /home/JDOE_7/work/acme-billing fail"));
+        assert!(no("What is in /home/jdoe_7/Documents?") && no("Who is jdoe_7?"));
         assert!(no(&format!("Is {}{} still valid?", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")));
     }
     #[test]
@@ -302,6 +312,23 @@ mod tests {
         assert!(!claude_may(&rec("cloud-ok", json!(["gemini"]), false)) && !claude_may(&rec("cloud-ok", json!(["claude"]), true)));
         assert!(!claude_may(&rec("local-only", json!(["claude"]), false)) && !claude_may(&json!({})));
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_private_folder_in_the_chat_is_found_however_it_is_written() {
+        let d = std::env::temp_dir().join(format!("od-look-{}", rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        let roots = [PathBuf::from("/home/a/h/programs/")];
+        let f = d.join("s.jsonl");
+        let hit = |t: &str| {
+            std::fs::write(&f, json!({"content": t}).to_string()).unwrap();
+            came_up(&roots, &f).is_some()
+        };
+        assert!(hit("see /home/a/h/programs/x/notes.md") && hit("ls /home/a/h/programs") && hit("/Home/A/h/Programs"));
+        assert!(!hit("/home/a/h/programs-old/x") && !hit("the programs folder") && !hit("/home/a/h/other"));
+        assert!(stays_here(&roots, Path::new("/home/a/h/programs/x")) && stays_here(&roots, Path::new("/home/a/h")) && stays_here(&roots, Path::new("/")) && !stays_here(&roots, Path::new("/home/a/work")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[cfg(windows)]
     #[test]
     fn a_private_folder_in_the_chat_is_found_however_it_is_written() {
         let d = std::env::temp_dir().join(format!("od-look-{}", std::process::id()));

@@ -92,7 +92,7 @@ let cx = null, thinking = conf.thinking || "medium", lastTokens = 0, lastSystem 
 const queue = [];
 const OWN_TOOLS = "Your tools here are the ones of the vabrik server: read, ls, find and grep for files" + (WRITES ? ", edit and write to change them" : "; you change nothing") + (RUNS ? ", bash for commands" : "") +
   ". Your built-in shell and patch tools are switched off in Vabrik and are always declined; that is a setting, not the owner refusing your work. Paths are relative to the working folder " + CWD + ".";
-const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), OWN_TOOLS].filter(Boolean).join("\n\n");
+const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), rd(conf.mindFile), OWN_TOOLS].filter(Boolean).join("\n\n");
 // a stop by OpenAI's own safety checks is a refusal of the task: final, shown to the owner, never handed to another model
 const REFUSED = new Set(["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"]);
 const LIMIT = new Set(["usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded", "organizationSpendLimitExceeded", "projectSpendLimitExceeded"]);

@@ -27,11 +27,11 @@ fn behind(key: &str) -> Option<&'static str> {
         Some("pill")
     } else if of(&["free:", "freeall"]) {
         Some("free")
-    } else if of(&["att:add", "chainbtn", "add:research", "voice:settings", "voice:mode"]) {
+    } else if of(&["att:add", "chainbtn", "add:", "voice:settings", "voice:mode"]) {
         Some("plus")
     } else if of(&["folder", "place:", "where:"]) {
         Some("where")
-    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "lookbtn", "archive"]) {
+    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "lookbtn", "archive"]) {
         Some("foot")
     } else if of(&["cloneproject"]) {
         Some("pbnew")
@@ -240,6 +240,10 @@ mod asktest;
 mod tourtest;
 #[path = "svctest.rs"]
 mod svctest;
+#[path = "backtest.rs"]
+mod backtest;
+#[path = "sidetest.rs"]
+mod sidetest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -287,6 +291,8 @@ const PARTS: &[(&str, u32)] = &[
     ("commands", asktest::ASK_STAGE),
     ("tutorial", tourtest::TOUR_STAGE),
     ("paid services", svctest::SVC_STAGE),
+    ("going back", backtest::BACK_STAGE),
+    ("side by side", sidetest::SIDE_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -936,6 +942,10 @@ impl App {
                     self.ut.as_mut().unwrap().steps.push_front((key, text));
                     return;
                 }
+                // (one role by now, a reader: the page says what that means)
+                if key == "addrole" {
+                    self.ut_check("UI: a team that can only read is told what that means", probe_rect("roles:readers").is_some(), String::new());
+                }
                 if !text.is_empty() {
                     self.ut_text(&text);
                 }
@@ -955,6 +965,7 @@ impl App {
                 }
                 wait!(ok, 8.0, "UI: + Role rows (name, permission, job) saved as the roster", END_STAGE);
                 self.ut_check("UI: + Role rows (name, permission, job) saved as the roster", true, String::new());
+                self.ut_check("UI: a role named like a reader starts with reading only, and the note goes when one may write", ro[0]["permission"] == json!("read") && probe_rect("roles:readers").is_none(), ro.to_string());
                 next!();
             }
             59 => {
@@ -962,8 +973,8 @@ impl App {
                     return;
                 }
                 self.ut_shoot("desk-roster.png");
-                // the model list (with the notes boxes) sits below the roster: scroll it into view
-                self.scroll_probe = Some("note:claude/claude-opus-5-5".into());
+                // the model list (with the notes boxes) sits below the roster: scroll it into view (the row between the two looked for)
+                self.scroll_probe = Some("note:claude/claude-sonnet-5-6".into());
                 next!(91);
             }
             91 => {
@@ -1684,7 +1695,7 @@ impl App {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
                 let folder = PathBuf::from(&self.ut.as_ref().unwrap().proj2).with_file_name("ui-cloud");
                 let _ = std::fs::write(folder.join("inside.txt"), "inside\n");
-                let _ = std::fs::write(folder.join("check.cmd"), "@echo off\r\necho ALL 3 TESTS PASSED\r\n");
+                crate::os::put_check(&folder, None);
                 let _ = std::fs::write(folder.with_file_name("ui-outside.txt"), "UI-OUTSIDE-SECRET\n");
                 let _ = self.be.project_update(&cpid, &json!({"boundary": {"mode": "cloud-ok", "providers": ["claude", "gemini"]}}));
                 let roster = json!([
@@ -1821,7 +1832,7 @@ impl App {
                     return;
                 }
                 wait!(self.ut_click("tests:cmd", PointerButton::Primary), 5.0, "UI: the test command box on the Team tab", END_STAGE);
-                self.ut_text(".\\check.cmd");
+                self.ut_text(crate::os::CHECK);
                 next!();
             }
             148 => {
@@ -1833,7 +1844,7 @@ impl App {
             }
             149 => {
                 let (cpid, asid, sub) = (self.ut.as_ref().unwrap().s1.clone(), self.ut.as_ref().unwrap().fx[0].clone(), self.ut.as_ref().unwrap().fx[1].clone());
-                let saved = self.be.project_get(&cpid).map(|p| p["tests"]["cmd"] == json!(".\\check.cmd")).unwrap_or(false);
+                let saved = self.be.project_get(&cpid).map(|p| p["tests"]["cmd"] == json!(crate::os::CHECK)).unwrap_or(false);
                 wait!(saved, 8.0, "UI: the owner sets the project's test command", END_STAGE);
                 let r = self.be.run_tool(&cpid, &asid, &json!({"tool": "run_tests", "sub": sub}));
                 self.ut_check("UI: the owner sets the test command; run_tests runs it in the coder's folder and records it on its board task", str_of(&r, "text").starts_with("run_tests PASSED") && str_of(&r, "text").contains("Recorded on board task"), str_of(&r, "text").to_string());
@@ -2269,8 +2280,11 @@ impl App {
                 let f = PathBuf::from(&self.ut.as_ref().unwrap().proj2).parent().unwrap().with_file_name("gh").join("prs.json");
                 let mut v: Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([{}]));
                 v[0]["statusCheckRollup"] = json!([{"name": "build", "conclusion": "FAILURE"}, {"name": "lint", "conclusion": "SUCCESS"}]);
-                v[0]["reviews"] = json!([{"author": {"login": "ann"}, "body": "Please add a test for the empty case."}]);
+                v[0]["reviews"] = json!([{"author": {"login": "ann"}, "authorAssociation": "MEMBER", "state": "COMMENTED", "submittedAt": "2026-12-28T10:00:00Z", "body": "Please add a test for the empty case."}]);
                 let _ = std::fs::write(&f, v.to_string());
+                // (the stand-in reads and changes the branches there)
+                let host = PathBuf::from(&self.ut.as_ref().unwrap().proj2).with_file_name("host.git");
+                let _ = std::fs::write(f.with_file_name("host.txt"), host.to_string_lossy().as_ref());
                 wait!(self.ut_click("tab:git", PointerButton::Primary), 5.0, "UI: Git tab (pull requests)", END_STAGE);
                 self.ut_check("UI: Open a pull request on finished work pushes its branch and opens it on the host", p["state"] == json!("open"), p.to_string());
                 next!();
@@ -2314,6 +2328,95 @@ impl App {
                     return;
                 }
                 self.msg.clear();
+                next!();
+            }
+            // ---- repaired and merged from the card (pullfix.rs)
+            517 => {
+                wait!(self.ut_click("tab:git", PointerButton::Primary), 5.0, "UI: Git tab (repair and merge)", END_STAGE);
+                next!();
+            }
+            518 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let mine = self.pj_ut_projects().iter().find(|p| p["id"] == json!(cpid)).cloned().unwrap_or(Value::Null);
+                let id = str_of(&mine["pulls"][0], "id").to_string();
+                if probe_rect("pulls:all").is_none() {
+                    scroll_to("pulls:all", egui::Align::Center);
+                }
+                wait!(ut_still("pulls:all"), 10.0, "UI: the four steps of the setting are on the card", END_STAGE);
+                self.ut_check("UI: pull requests: Repair is offered where a check failed, and Merge cannot be pressed there", probe_rect(&format!("pull:fix:{}", id)).is_some() && crate::pullfix::can_merge(&mine["pulls"][0], false, false, 0).is_err(), mine["pulls"][0].to_string());
+                wait!(self.ut_click("pulls:all", PointerButton::Primary), 5.0, "UI: Do everything", END_STAGE);
+                next!();
+            }
+            519 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let lv = || self.be.project_get(&cpid).map(|p| crate::pullfix::level(&p)).unwrap_or("?");
+                wait!(ut_still("pulls:all:yes"), 10.0, "UI: Do everything asks first", END_STAGE);
+                if self.ut.as_ref().unwrap().frames < 30 {
+                    return;
+                }
+                self.ut_check("UI: pull requests: Do everything says what it means and changes nothing before a yes", lv() == "press", lv().to_string());
+                self.ut_shoot("pull-all.png");
+                next!();
+            }
+            520 => {
+                if self.ut.as_ref().unwrap().frames < 5 {
+                    return;
+                }
+                wait!(self.ut_click("pulls:all:no", PointerButton::Primary), 5.0, "UI: Do everything: Cancel", END_STAGE);
+                // its checks pass now
+                let f = PathBuf::from(&self.ut.as_ref().unwrap().proj2).parent().unwrap().with_file_name("gh").join("prs.json");
+                let mut v: Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([{}]));
+                v[0]["statusCheckRollup"] = json!([{"name": "build", "conclusion": "SUCCESS"}]);
+                let _ = std::fs::write(&f, v.to_string());
+                next!();
+            }
+            521 => {
+                if probe_rect("pulls:refresh").is_none() {
+                    scroll_to("pulls:refresh", egui::Align::Max);
+                }
+                wait!(ut_still("pulls:refresh") && probe_rect("pulls:all:yes").is_none(), 10.0, "UI: Cancel takes the question away", END_STAGE);
+                wait!(self.ut_click("pulls:refresh", PointerButton::Primary), 5.0, "UI: Refresh their status (merge)", END_STAGE);
+                next!();
+            }
+            522 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let mine = self.pj_ut_projects().iter().find(|p| p["id"] == json!(cpid)).cloned().unwrap_or(Value::Null);
+                let k = format!("pull:merge:{}", str_of(&mine["pulls"][0], "id"));
+                wait!(crate::pullfix::can_merge(&mine["pulls"][0], false, false, 0).is_ok() && !self.pj.busy.contains(&cpid) && ut_still(&k), 20.0, "UI: with its checks passed it can be merged", END_STAGE);
+                self.ut_check("UI: pull requests: one that can be merged is said on Home", super::pullsui::pull_needs(&mine).iter().any(|n| n.1.contains("can be merged")), String::new());
+                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Merge", END_STAGE);
+                next!();
+            }
+            523 => {
+                wait!(ut_still("pull:merge:yes"), 10.0, "UI: Merge asks once", END_STAGE);
+                if self.ut.as_ref().unwrap().frames < 30 {
+                    return;
+                }
+                self.ut_shoot("pull-merge.png");
+                next!();
+            }
+            524 => {
+                if self.ut.as_ref().unwrap().frames < 5 {
+                    return;
+                }
+                wait!(self.ut_click("pull:merge:yes", PointerButton::Primary), 5.0, "UI: Yes, merge", END_STAGE);
+                next!();
+            }
+            525 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let mine = self.pj_ut_projects().iter().find(|p| p["id"] == json!(cpid)).cloned().unwrap_or(Value::Null);
+                wait!(mine["pulls"][0]["state"] == json!("merged") && !self.pj.busy.contains(&cpid), 30.0, "UI: Merge merges it on the host", END_STAGE);
+                if self.ut.as_ref().unwrap().frames < 40 {
+                    return;
+                }
+                self.ut_check("UI: pull requests: Merge and one yes merge it on the host", mine["pulls"][0]["mergedBy"] == json!("owner"), mine["pulls"][0].to_string());
+                self.ut_shoot("pull-merged.png");
+                next!();
+            }
+            526 => {
+                if self.ut.as_ref().unwrap().frames < 30 {
+                    return;
+                }
                 next!(182);
             }
             182 => {
@@ -3253,13 +3356,23 @@ impl App {
                     next!(s);
                 }
             }
-            asktest::ASK_STAGE..=1099 => {
+            asktest::ASK_STAGE..=1649 => {
                 if let Some(s) = self.ut_ask(ctx, stage, el) {
                     next!(s);
                 }
             }
             queuetest::QUEUE_STAGE..=1002 => {
                 if let Some(s) = self.ut_queue(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            backtest::BACK_STAGE..=1599 => {
+                if let Some(s) = self.ut_back(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            sidetest::SIDE_STAGE..=1749 => {
+                if let Some(s) = self.ut_side(ctx, stage, el) {
                     next!(s);
                 }
             }

@@ -2,6 +2,7 @@
 """The signed list of a release, which every Vabrik reads before it takes a new version (src\\renew.rs).
 
   py -3 -X utf8 installer/release.py keys                         once: two key pairs. The private halves go to state\\release, outside git; the public ones are release-key-1.txt and -2.txt here
+  py -3 -X utf8 installer/release.py linux "What is new" "..."    the same for out\\Vabrik-update-linux: out\\release-linux.json (make_linux.py wrote its version and checksum beside it)
   py -3 -X utf8 installer/release.py list "What is new" "..."     out\\release.json for out\\Vabrik-update.exe, signed; needs the version in Cargo.toml to be the one in the file
 
 Then the files go to a GitHub release with the tag v<version>. Whoever has a private key can give every Vabrik a program to run: it is never shown, copied or sent anywhere.
@@ -27,7 +28,10 @@ def signed(text, n=1):
 def make(says, exe=None, version=None):
     v = version or re.search(r'(?m)^version = "([^"]+)"', open(os.path.join(DESK, "Cargo.toml"), encoding="utf-8").read()).group(1)
     exe = exe or os.path.join(OUT, "Vabrik-update.exe")
-    inside = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+    if exe.endswith("-linux"):
+        # (it does not run here: what Linux said about this very file stands beside it)
+        j = json.load(open(exe + ".json", encoding="utf-8")); inside = j["version"] if j["sha256"] == hashlib.sha256(open(exe, "rb").read()).hexdigest() else "another one"
+    else: inside = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
     if inside != v: die("the file is version %s, not %s" % (inside or "unknown", v))
     if not re.fullmatch(r"\d+\.\d+\.\d+", v): die("a version is three numbers: %s" % v)
     if not says or len(says) > 6 or any(len(s) > 160 for s in says): die("one to six lines of at most 160 letters say what is new")
@@ -38,5 +42,7 @@ def main():
     if a[:1] == ["keys"]: keys(); print("two keys made; the spare is %s: keep a copy away from this PC, then delete it here" % os.path.join(KEYS, "spare-key.txt"))
     elif a[:1] == ["list"]:
         t = make(a[1:]); open(os.path.join(OUT, "release.json"), "w", encoding="utf-8", newline="\n").write(signed(t)); print(t)
+    elif a[:1] == ["linux"]:
+        t = make(a[1:], os.path.join(OUT, "Vabrik-update-linux")); open(os.path.join(OUT, "release-linux.json"), "w", encoding="utf-8", newline="\n").write(signed(t)); print(t)
     else: sys.exit(__doc__)
 if __name__ == "__main__": main()

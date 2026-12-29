@@ -25,6 +25,8 @@ mod layout;
 pub mod look;
 pub mod opened;
 mod make;
+pub mod mind;
+pub mod ruled;
 pub(crate) mod page;
 pub mod papers;
 pub mod part;
@@ -142,7 +144,9 @@ pub fn may_search(me: &Me, chat: &Chat, roots: &[Vec<PathBuf>]) -> bool {
     }
     // what a folder that stays on this PC has touched (the chat works in it or around it, or it came up in it) is for chats in that folder
     let under = |p: &Path, r: &Path| same_path(p, r) || inside(p, r);
-    let touches = |i: usize, r: &Vec<PathBuf>| up.contains(&i) || r.iter().any(|r| [&chat.cwd, real].iter().any(|p| under(p, r) || inside(r, p)));
+    // (what is kept from others: capitals do not count)
+    let near = crate::util::under;
+    let touches = |i: usize, r: &Vec<PathBuf>| up.contains(&i) || r.iter().any(|r| [&chat.cwd, real].iter().any(|p| near(p, r) || near(r, p)));
     let mine = |r: &Vec<PathBuf>| !me.away && r.iter().any(|r| under(&me.folder, r) || under(my, r));
     if up.iter().any(|i| *i >= roots.len()) || roots.iter().enumerate().any(|(i, r)| touches(i, r) && !mine(r)) {
         return false;
@@ -241,6 +245,8 @@ pub struct Here<'a> {
     pub project: Option<String>,
     /// the owner has the memory of the project on (known.rs): without it nothing of it is offered, searched or told
     pub knows: bool,
+    /// something about the user may be kept from this chat for later ones (mind.rs)
+    pub minds: bool,
     /// this chat's own file, if it has one yet: what the user said in it and what commands put out
     pub chat: Option<PathBuf>,
     /// what stands in it as the user's words is the owner's: a chat of theirs or an architect's, not a role another model talks to
@@ -286,7 +292,7 @@ impl Here<'_> {
 pub fn in_folder<R>(cfg: &Config, cwd: &Path, f: impl FnOnce(&Here) -> R) -> R {
     let shut = Shut::new(cfg, cwd, cwd, false, &[]);
     let seen = files(cwd, SEEN, &shut, &|| false);
-    f(&Here { cfg, cwd: cwd.into(), project: None, knows: true, chat: None, owner_talks: true, model: "the model".into(), chats: &Vec::new, away: false, edge: 0, card: false, writes: true, save: &|p, n, b, _| way::write_new(&shut, p, n, b, "me", &|_| true), room: 12_000, seen: &seen, file: &|n| way::allowed(cfg, &[], n, &shut), stop: &|| false, sound: &|_| Err("Sounds are measured in a chat only.".into()), show: &|_| Err("A page is shown in a chat only.".into()), open: Arc::new(|| true) })
+    f(&Here { cfg, cwd: cwd.into(), project: None, knows: true, minds: true, chat: None, owner_talks: true, model: "the model".into(), chats: &Vec::new, away: false, edge: 0, card: false, writes: true, save: &|p, n, b, _| way::write_new(&shut, p, n, b, "me", &|_| true), room: 12_000, seen: &seen, file: &|n| way::allowed(cfg, &[], n, &shut), stop: &|| false, sound: &|_| Err("Sounds are measured in a chat only.".into()), show: &|_| Err("A page is shown in a chat only.".into()), open: Arc::new(|| true) })
 }
 /// the same with other things about the model
 pub fn as_model<R>(h: &Here, edge: u32, away: bool, room: usize, f: impl FnOnce(&Here) -> R) -> R {
@@ -325,7 +331,7 @@ pub const SEEN: usize = 5_000;
 
 /// every tool there is, in the order the owner sees them
 pub fn all() -> Vec<&'static Tool> {
-    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &known::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
+    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &known::TOOL, &ruled::TOOL, &mind::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::question::TOOL, &crate::timed::TOOL, &crate::connect::TOOL, &crate::skills::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
 }
 
 /// folders that hold no work of the owner: what a build made, what a package manager fetched
@@ -386,13 +392,13 @@ mod tests {
     fn only_files_a_model_may_read() {
         let d = std::env::temp_dir().join(format!("od-toolbox-{}", std::process::id()));
         for (f, t) in [("a.txt", "1"), ("sub\\b.rs", "2"), (".git\\config", "3"), (".env", "KEY=1"), ("node_modules\\x\\y.js", "4"), ("sub\\deep\\c.md", "5"), ("id_rsa", "6")] {
-            let p = d.join(f);
+            let p = d.join(crate::os::rel(f));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, t).unwrap();
         }
         let shut = Shut::new(&docs::sample::cfg(&d.join("app")), &d, &d, false, &[]);
         let l: Vec<String> = files(&d, 100, &shut, &|| false).into_iter().map(|f| f.name).collect();
-        assert_eq!(l, ["a.txt", "sub\\b.rs", "sub\\deep\\c.md"]);
+        assert_eq!(l, ["a.txt", "sub/b.rs", "sub/deep/c.md"].map(crate::os::native));
         assert_eq!(files(&d, 1, &shut, &|| false).len(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -415,7 +421,7 @@ mod tests {
             for p in t.parts {
                 assert!(p.about.chars().count() <= PART_MOST, "{} {}", t.name, p.name);
                 // (a list only where several pieces of work are handed out in one call)
-                assert!(["string", "integer", "number", "boolean"].contains(&p.kind) || (t.name, p.kind) == (crate::subagents::NAME, "array"));
+                assert!(["string", "integer", "number", "boolean"].contains(&p.kind) || [(crate::subagents::NAME, "array"), (crate::question::NAME, "array")].contains(&(t.name, p.kind)));
             }
         }
         // what a model is told about them costs a part of its context in every request. Counted with Qwen's vocabulary, these texts
@@ -429,21 +435,44 @@ mod tests {
         const SUBS: &str = crate::subagents::NAME;
         let n = cost(&|t| t == SUBS);
         assert!(n > 0 && n < 200, "{SUBS}: about {n} tokens");
+        // (nor this one for a role, a step of a chain or a subagent: nobody looks at them)
+        const ASKS: &str = crate::question::NAME;
+        let n = cost(&|t| t == ASKS);
+        assert!(n > 0 && n < 170, "{ASKS}: about {n} tokens");
+        // (nor this one)
+        const LATER: &str = crate::timed::NAME;
+        let n = cost(&|t| t == LATER);
+        assert!(n > 0 && n < 190, "{LATER}: about {n} tokens");
+        // (and this one only where the owner connected a service)
+        const APPS: &str = crate::connect::NAME;
+        let n = cost(&|t| t == APPS);
+        assert!(n > 0 && n < 190, "{APPS}: about {n} tokens");
+        // (and this one only where there is a skill; their names come on top, way.rs)
+        const SKILL: &str = crate::skills::NAME;
+        let n = cost(&|t| t == SKILL);
+        assert!(n > 0 && n < 160, "{SKILL}: about {n} tokens");
+        const MIND: &str = mind::TOOL.name;
+        let n = cost(&|t| t == MIND);
+        assert!(n > 0 && n < 170, "{MIND}: about {n} tokens");
+        // (and this one only where the owner talks to a project)
+        const RULE: &str = ruled::TOOL.name;
+        let n = cost(&|t| t == RULE);
+        assert!(n > 0 && n < 200, "{RULE}: about {n} tokens");
         // each is offered where it fits, so what counts is what comes together: a folder with a page and its code, one with papers and tables, one with films
         for (kind, not) in [("a page and its code", &["open_document", "ask_table", "subtitles", "make_file"][..]), ("papers and tables", &["code_map", "check_page", "subtitles"]), ("films", &["code_map", "check_page", "ask_table", "make_file"])] {
             assert!(not.iter().all(|n| way::names().contains(n)), "{not:?} {:?}", way::names());
-            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS].contains(&t) && !not.contains(&t));
+            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, MIND, RULE].contains(&t) && !not.contains(&t));
             assert!(n < 840, "{kind}: about {n} tokens");
         }
-        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS].contains(&t));
+        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, MIND, RULE].contains(&t));
         assert!(n < 1200, "a folder with everything in it: about {n} tokens");
     }
 
     // a chat that everybody may search, and a chat that searches; each test changes the one thing it is about
     fn plain() -> (Me, Chat, Vec<Vec<PathBuf>>) {
-        let me = Me { id: "me".into(), folder: r"C:\work".into(), real: Some(r"C:\work".into()), ..Default::default() };
-        let chat = Chat { id: "other".into(), cwd: r"C:\work\a".into(), real: Some(r"C:\work\a".into()), companies_only: Some(false), came_up: Some(vec![]), ..Default::default() };
-        (me, chat, vec![vec![r"C:\shut".into(), r"E:\really".into()], vec![r"C:\second".into()]])
+        let me = Me { id: "me".into(), folder: crate::os::placed(r"C:\work").into(), real: Some(crate::os::placed(r"C:\work").into()), ..Default::default() };
+        let chat = Chat { id: "other".into(), cwd: crate::os::placed(r"C:\work\a").into(), real: Some(crate::os::placed(r"C:\work\a").into()), companies_only: Some(false), came_up: Some(vec![]), ..Default::default() };
+        (me, chat, vec![vec![crate::os::placed(r"C:\shut").into(), crate::os::placed(r"E:\really").into()], vec![crate::os::placed(r"C:\second").into()]])
     }
     #[test]
     fn a_chat_is_searched_by_others_only() {
@@ -471,8 +500,8 @@ mod tests {
     #[test]
     fn what_stays_here_is_for_chats_in_that_folder() {
         let (me, chat, roots) = plain();
-        let at = |p: &str, real: &str| Chat { cwd: p.into(), real: Some(real.into()), ..chat.clone() };
-        let i = |p: &str, real: &str| Me { folder: p.into(), real: Some(real.into()), ..me.clone() };
+        let at = |p: &str, real: &str| Chat { cwd: crate::os::placed(p).into(), real: Some(crate::os::placed(real).into()), ..chat.clone() };
+        let i = |p: &str, real: &str| Me { folder: crate::os::placed(p).into(), real: Some(crate::os::placed(real).into()), ..me.clone() };
         for (p, real) in [(r"C:\shut", r"C:\shut"), (r"C:\shut\x", r"C:\shut\x"), (r"C:\link", r"E:\really\x"), (r"c:/SHUT/x", r"C:\other"), (r"C:\", r"C:\")] {
             assert!(!may_search(&me, &at(p, real), &roots), "{} {}", p, real);
         }
@@ -489,7 +518,7 @@ mod tests {
     fn a_chat_in_which_such_a_folder_came_up_counts_as_in_it() {
         let (me, chat, roots) = plain();
         let up = |l: &[usize]| Chat { came_up: Some(l.to_vec()), ..chat.clone() };
-        let shut = Me { folder: r"C:\shut".into(), real: Some(r"C:\shut".into()), ..me.clone() };
+        let shut = Me { folder: crate::os::placed(r"C:\shut").into(), real: Some(crate::os::placed(r"C:\shut").into()), ..me.clone() };
         assert!(!may_search(&me, &up(&[0]), &roots));
         assert!(may_search(&shut, &up(&[0]), &roots));
         assert!(!may_search(&shut, &up(&[0, 1]), &roots));
@@ -505,9 +534,9 @@ mod tests {
         assert!(!may_search(&away, &held(Some(false)), &roots));
         assert!(!may_search(&away, &held(None), &roots));
         // and nothing of a folder that stays here, wherever it says it works
-        let shut = Me { folder: r"C:\shut".into(), real: Some(r"C:\shut".into()), ..away };
+        let shut = Me { folder: crate::os::placed(r"C:\shut").into(), real: Some(crate::os::placed(r"C:\shut").into()), ..away };
         assert!(!may_search(&shut, &Chat { came_up: Some(vec![0]), ..held(Some(true)) }, &roots));
-        assert!(!may_search(&shut, &Chat { cwd: r"C:\shut\a".into(), real: Some(r"C:\shut\a".into()), ..held(Some(true)) }, &roots));
+        assert!(!may_search(&shut, &Chat { cwd: crate::os::placed(r"C:\shut\a").into(), real: Some(crate::os::placed(r"C:\shut\a").into()), ..held(Some(true)) }, &roots));
     }
     #[test]
     fn outside_a_project_a_company_gets_only_what_it_had_itself() {

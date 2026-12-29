@@ -144,7 +144,7 @@ impl App {
             8 => {
                 wait!(!self.signed.is_empty() && self.getting.is_none(), "UI: when Claude has come, its sign-in opens by itself");
                 let s = std::mem::take(&mut self.signed);
-                self.ut_check("UI: when Claude has come, its sign-in opens by itself, the maker's own program and nothing else", s == self.be.cfg.llm_root.join("claude-signin.cmd").to_string_lossy() && self.sign_gets() == 2, format!("{} after {} installs", s, self.sign_gets()));
+                self.ut_check("UI: when Claude has come, its sign-in opens by itself, the maker's own program and nothing else", s == self.be.cfg.llm_root.join(crate::os::says("claude-signin.cmd", "claude-signin.sh")).to_string_lossy() && self.sign_gets() == 2, format!("{} after {} installs", s, self.sign_gets()));
                 next
             }
             9 => {
@@ -157,7 +157,7 @@ impl App {
             10 => {
                 wait!(!self.signed.is_empty(), "UI: Get it from Google opens Windows' installer");
                 let s = std::mem::take(&mut self.signed);
-                self.ut_check("UI: Get it from Google opens Windows' installer with Google's program and accepts nothing for the owner", s.contains("winget.exe\" install --id Google.AntigravityCLI -e --source winget") && !s.contains("accept"), s);
+                self.ut_check("UI: Get it from Google opens Windows' installer with Google's program and accepts nothing for the owner", if cfg!(unix) { s == crate::signin::GOOGLE_PAGE } else { s.contains("winget.exe\" install --id Google.AntigravityCLI -e --source winget") && !s.contains("accept") }, s);
                 self.ut_check("UI: (setup) Google's program has come", std::fs::rename(self.sign_bin("agy.mjs.away"), self.sign_bin("agy.mjs")).is_ok(), String::new());
                 next
             }

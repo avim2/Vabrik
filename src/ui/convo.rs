@@ -3,7 +3,7 @@ use super::markdown::{hl_job, md};
 use super::theme::*;
 use crate::search::lower_keep;
 use crate::util::{js_string, str_of};
-use eframe::egui::{self, collapsing_header::CollapsingState, Align, Color32, Frame, Id, RichText, Stroke, Ui};
+use eframe::egui::{self, collapsing_header::CollapsingState, Align, Color32, Frame, Id, RichText, Sense, Stroke, Ui};
 use vabrik_phone::flow::{settled, Flow};
 use vabrik_phone::steps::{self, Did};
 use serde_json::{json, Value};
@@ -29,6 +29,8 @@ pub struct Tool {
     pub now: String,
     /// a page it made: {id, title, n, kind}
     pub page: Value,
+    /// pictures it looked at (seen.rs)
+    pub pics: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -51,6 +53,8 @@ pub struct Approval {
     pub answer: Option<bool>,
     /// what "Always allow for this project" would make (rules.rs), or why this card can never be automatic
     pub always: Option<String>,
+    /// that rule counts in the chat's folder: there is no project
+    pub here: bool,
     pub never: Option<String>,
     /// the chat has Auto, and this asks all the same (freedom.rs)
     pub why: Option<String>,
@@ -84,6 +88,10 @@ pub struct Item {
     pub away: bool,
     /// when it came in while the window was open (None: it was there already); it eases in
     pub born: Option<Instant>,
+    /// when a message of the owner's was sent (ms): its name for going back (points.rs)
+    pub at: Option<u64>,
+    /// the clock sent it (timed.rs), and which time it was
+    pub timed: Option<String>,
 }
 
 /// what each picture showed of a text that was being written: letters, and whether a word was cut (window test only)
@@ -115,6 +123,8 @@ pub struct Conv {
     pub waiting: Option<Value>,
     /// messages that wait until the model is done (queue.rs): {list, how}
     pub queue: Value,
+    /// the points before its messages, and what the answers to them changed: {at, files?, plus, minus} (points.rs)
+    pub changed: Vec<Value>,
     next_uid: u64,
     /// the texts that are being written, by (item, part)
     writing: RefCell<HashMap<(u64, usize), Writing>>,
@@ -124,6 +134,8 @@ pub enum Action {
     Approve { req_id: String, allow: bool },
     /// "Always allow for this project": a project rule from this card, then Allow
     Always { req_id: String },
+    /// the answer to a question of the model (askcard.rs)
+    Answer { req_id: String, a: Value },
     /// "Ask less in this chat": the chat goes to Auto, and what waits and is fine there goes ahead
     Freer,
     /// a file that went along with a message: show it in Explorer
@@ -137,6 +149,18 @@ pub enum Action {
     /// a message that did not go out: try it again, or give its words back to the box
     Again,
     Back,
+    /// back to before a message of the owner's (backui.rs)
+    GoBack { at: u64 },
+    /// what an answer changed
+    Changes { at: u64 },
+    /// take back what the model just kept: a rule of the project, or a line about the owner (ruledui.rs)
+    Unkeep { tool: String, rule: bool, id: String },
+    /// what the model planned is taken back; the page of all of it (timed.rs)
+    Unplan { id: String },
+    Plans,
+    /// take back a skill that the model just saved (skillui.rs), and show them all
+    Unskill { name: String },
+    Skills,
 }
 
 /// search-hit flash: outline + highlight for 4 s, scroll once
@@ -153,7 +177,7 @@ pub struct Flash {
 impl Conv {
     fn push(&mut self, kind: Kind) -> usize {
         self.next_uid += 1;
-        self.items.push(Item { uid: self.next_uid, kind, files: vec![], by: String::new(), away: false, born: None });
+        self.items.push(Item { uid: self.next_uid, kind, files: vec![], by: String::new(), away: false, born: None, at: None, timed: None });
         self.items.len() - 1
     }
     /// something that happens now, not history: it eases in
@@ -165,6 +189,8 @@ impl Conv {
     fn push_user(&mut self, m: &Value) {
         let i = self.push(Kind::User(str_of(m, "text").into()));
         self.items[i].files = m["files"].as_array().cloned().unwrap_or_default();
+        self.items[i].at = m["at"].as_u64();
+        self.items[i].timed = m["sent"].as_str().map(String::from);
     }
     /// the answer finds the line its question began
     fn push_aside(&mut self, v: &Value, now: bool) {
@@ -295,6 +321,11 @@ impl Conv {
                     t.now = str_of(ev, "text").into();
                 }
             }
+            "tool_pics" => {
+                if let Some(t) = self.find_tool(str_of(ev, "id")) {
+                    t.pics = ev["pics"].as_array().cloned().unwrap_or_default();
+                }
+            }
             "tool_end" => {
                 let id = str_of(ev, "id").to_string();
                 self.pre_wait.remove(&id);
@@ -361,6 +392,10 @@ impl Conv {
                 }
             }
             "aside" => self.push_aside(ev, true),
+            "changed" => match self.changed.iter_mut().find(|c| c["at"] == ev["at"]) {
+                Some(c) => *c = ev.clone(),
+                None => self.changed.push(ev.clone()),
+            },
             "room" => {
                 self.room = ev["on"] == json!(true);
                 if !self.room {
@@ -481,6 +516,7 @@ impl Conv {
                         t.result = Some(text.clone());
                         t.is_error = err;
                         t.page = h["page"].clone();
+                        t.pics = h["pics"].as_array().cloned().unwrap_or_default();
                         t.done = true;
                         if err && text.starts_with("The user denied") {
                             t.denied = true;
@@ -625,8 +661,12 @@ pub struct Rc<'a> {
     pub sid: &'a str,
     /// where chats without a project work
     pub home: &'a std::path::Path,
+    /// where the pictures lie that models looked at
+    pub state: &'a std::path::Path,
     pub flash: Option<&'a mut Flash>,
     pub actions: Vec<Action>,
+    /// the owner's messages have a way back beside them: a chat of their own that is not at work
+    pub back: bool,
     pub busy_approvals: &'a HashSet<String>,
     pub screen_h: f32,
     pub now: f64,
@@ -691,6 +731,7 @@ enum Block<'a> {
     Work(Vec<Step<'a>>),
     /// a page the model made: title and version
     Page(&'a Item, usize, &'a Tool),
+    Asked(&'a Item, usize, &'a Tool),
     /// files the model made
     Made(&'a Item, usize, &'a [Value]),
     Notice(&'a Item, &'a str, Option<&'a str>, &'a str),
@@ -703,6 +744,8 @@ enum Block<'a> {
     /// older messages are being summed up
     Room,
     Aside(&'a Item),
+    /// the files that the answer above changed
+    Changed(&'a Value),
     /// another model answers from here on
     By(&'a Item, &'a str),
     /// the owner's message, which waits for its model
@@ -742,6 +785,23 @@ fn did(t: &Tool) -> Did {
 fn made_page(t: &Tool) -> bool {
     matches!(t.name.rsplit("__").next(), Some("publish_page" | "show_page")) && t.done && !t.is_error && !t.denied
 }
+/// a question of the model that the owner answered: what was asked, and what they said
+fn asked(t: &Tool) -> Option<(String, String)> {
+    steps::asked(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
+
+/// a rule or a memory it kept because the owner said so (toolbox/ruled.rs)
+fn kept(t: &Tool) -> Option<(bool, String, String)> {
+    crate::toolbox::ruled::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
+/// a skill that it saved
+fn skilled(t: &Tool) -> Option<String> {
+    crate::skills::kept(&t.name, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
+/// a task for later that it planned: (number, time, name)
+fn planned(t: &Tool) -> Option<(String, String, String)> {
+    crate::timed::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
 
 fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
     let mut out: Vec<Block> = Vec::with_capacity(conv.items.len());
@@ -753,7 +813,16 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
     }
     let (mut calls, mut has_text) = (vec![], false);
     let mut by = "";
+    // (a message sent into a running answer has no point of its own: the line stands under the whole answer)
+    let (mut before, mut open): (u64, Option<&Value>) = (0, None);
+    let done = |out: &mut Vec<Block<'a>>, c: Option<&'a Value>| out.extend(c.filter(|c| c["files"].as_u64().is_some_and(|n| n > 0)).map(Block::Changed));
     for it in &conv.items {
+        if let (Kind::User(_), Some(at)) = (&it.kind, it.at) {
+            if let Some(c) = conv.changed.iter().rev().find(|c| c["at"].as_u64().is_some_and(|t| t <= at && t >= before)) {
+                done(&mut out, open.replace(c));
+            }
+            before = at;
+        }
         if !it.by.is_empty() && it.by != by {
             // (a chat's first model is on the button; one from another program is not)
             if !by.is_empty() || it.away {
@@ -780,8 +849,13 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
                         }
                         Part::Tool(t) => {
                             calls.push(t.id.as_str());
+                            // (it stands in the chat like what both of them say, not among the steps)
+                            if asked(t).is_some() {
+                                out.push(Block::Asked(it, pi, t));
+                                continue;
+                            }
                             step(&mut out, Step::Part(it, pi, p));
-                            if made_page(t) {
+                            if made_page(t) || kept(t).is_some() || planned(t).is_some() || skilled(t).is_some() {
                                 out.push(Block::Page(it, pi, t));
                             }
                         }
@@ -792,13 +866,15 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
                 }
             }
             // (a new page has its card)
-            Kind::Notice { level, title: None, text } if level == "info" && text.starts_with("New page: ") => {}
+            Kind::Notice { level, title: None, text } if level == "info" && text.starts_with("New weave: ") => {}
             Kind::Aside { .. } => out.push(Block::Aside(it)),
             Kind::Notice { level, title, text } => out.push(Block::Notice(it, level, title.as_deref(), text)),
+            Kind::Approval(a) if a.answer.is_some() && a.tool == crate::question::NAME => {}
             Kind::Approval(a) if a.answer.is_some() => step(&mut out, Step::Card(it, a)),
             Kind::Approval(a) => out.push(Block::Card(it, a)),
         }
     }
+    done(&mut out, open);
     if conv.working && matches!(out.last(), Some(Block::User(..))) {
         out.push(Block::Begins);
     }
@@ -831,14 +907,14 @@ impl Block<'_> {
                 for s in l {
                     match s {
                         Step::Part(_, _, Part::Thinking { text, live, .. }) => (text.len(), live).hash(&mut h),
-                        Step::Part(_, _, Part::Tool(t)) => (t.done, t.is_error, t.denied, &t.now, t.result.as_ref().map(|r| r.len())).hash(&mut h),
+                        Step::Part(_, _, Part::Tool(t)) => (t.done, t.is_error, t.denied, &t.now, t.pics.len(), t.result.as_ref().map(|r| r.len())).hash(&mut h),
                         _ => 1u8.hash(&mut h),
                     }
                 }
                 let (u, p) = l[0].at();
                 (2, u, p)
             }
-            Block::Page(it, pi, _) => (3, it.uid, *pi),
+            Block::Page(it, pi, _) | Block::Asked(it, pi, _) => (3, it.uid, *pi),
             Block::Made(it, pi, l) => {
                 l.len().hash(&mut h);
                 (3, it.uid, *pi)
@@ -860,6 +936,10 @@ impl Block<'_> {
                 }
                 (11, it.uid, 0)
             }
+            Block::Changed(c) => {
+                (c["files"].as_u64(), c["plus"].as_u64(), c["minus"].as_u64()).hash(&mut h);
+                (12, c["at"].as_u64().unwrap_or(0), 0)
+            }
             Block::By(it, _) => (8, it.uid, 0),
             Block::Waits(w) => {
                 (str_of(w, "text").len(), str_of(w, "why").len(), w["files"].as_array().map_or(0, |a| a.len())).hash(&mut h);
@@ -870,7 +950,7 @@ impl Block<'_> {
     }
     fn born(&self) -> Option<Instant> {
         match self {
-            Block::User(it, _) | Block::Page(it, ..) | Block::Made(it, ..) | Block::Notice(it, ..) | Block::Card(it, _) => it.born,
+            Block::User(it, _) | Block::Page(it, ..) | Block::Asked(it, ..) | Block::Made(it, ..) | Block::Notice(it, ..) | Block::Card(it, _) => it.born,
             Block::Work(l) => match &l[0] {
                 Step::Part(it, 0, _) | Step::Card(it, _) => it.born,
                 _ => None,
@@ -881,7 +961,7 @@ impl Block<'_> {
     }
     fn has(&self, uid: u64) -> bool {
         match self {
-            Block::User(it, _) | Block::Text(it, ..) | Block::Page(it, ..) | Block::Made(it, ..) | Block::Notice(it, ..) | Block::Card(it, _) => it.uid == uid,
+            Block::User(it, _) | Block::Text(it, ..) | Block::Page(it, ..) | Block::Asked(it, ..) | Block::Made(it, ..) | Block::Notice(it, ..) | Block::Card(it, _) => it.uid == uid,
             Block::Work(l) => l.iter().any(|s| s.at().0 == uid),
             _ => false,
         }
@@ -930,7 +1010,12 @@ pub fn render(ui: &mut Ui, conv: &Conv, rc: &mut Rc) {
 }
 fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
     match b {
-        Block::User(it, text) => flash_frame(ui, rc, it.uid, None, |ui, rc| render_user(ui, rc, it.uid, text, &it.files)),
+        Block::User(it, text) => flash_frame(ui, rc, it.uid, None, |ui, rc| {
+            if let Some(t) = &it.timed {
+                super::timedui::by_the_clock(ui, t);
+            }
+            render_user(ui, rc, it.uid, text, &it.files, it.at)
+        }),
         Block::Text(it, pi, text) => flash_frame(ui, rc, it.uid, Some(*pi), |ui, rc| {
             let (t, going) = conv.let_out(it.uid, *pi, text, rc.now);
             if going {
@@ -939,7 +1024,17 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
             md(ui, &t, &rc.words_for(it.uid, Some(*pi)));
         }),
         Block::Work(l) => render_work(ui, conv, rc, l, last && conv.working),
-        Block::Page(_, _, t) => render_page(ui, rc, t),
+        Block::Page(_, _, t) => match kept(t) {
+            _ if skilled(t).is_some() => super::skillui::saved(ui, rc, &t.id, skilled(t).unwrap()),
+            _ if planned(t).is_some() => super::timedui::planned(ui, rc, &t.id, planned(t).unwrap()),
+            Some(k) => super::ruledui::kept(ui, rc, &t.id, k),
+            None => render_page(ui, rc, t),
+        },
+        Block::Asked(_, _, t) => {
+            if let Some((q, a)) = asked(t) {
+                super::askcard::answered(ui, &t.id, &q, &a);
+            }
+        }
         Block::Made(it, _, l) => l.iter().for_each(|f| render_made(ui, rc, it.uid, f)),
         Block::Notice(_, level, title, text) => notice(ui, level, *title, text, &[]),
         Block::Card(_, a) => render_approval(ui, rc, a),
@@ -950,6 +1045,12 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
         Block::Aside(it) => flash_frame(ui, rc, it.uid, None, |ui, rc| render_aside(ui, rc, it)),
         Block::Room => {
             work_line(ui, "Summing up older messages to make room", 0, None, true);
+        }
+        Block::Changed(c) => {
+            let n = |k: &str| c[k].as_u64().unwrap_or(0);
+            if super::backui::changed_line(ui, n("at"), n("files"), n("plus"), n("minus")) {
+                rc.actions.push(Action::Changes { at: n("at") });
+            }
         }
         Block::By(_, name) => {
             let r = muted(ui, *name, 12.5);
@@ -962,7 +1063,7 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
 /// the owner's message while it waits for its model: it stands where it will stand, and one line says what it waits for
 fn render_waits(ui: &mut Ui, rc: &mut Rc, w: &Value) {
     let files = w["files"].as_array().cloned().unwrap_or_default();
-    render_user(ui, rc, u64::MAX, str_of(w, "text"), &files);
+    render_user(ui, rc, u64::MAX, str_of(w, "text"), &files, None);
     if w["failed"] != json!(true) {
         let r = work_line(ui, str_of(w, "why"), 0, None, true);
         super::uitest::probe("waits", &r);
@@ -976,9 +1077,9 @@ fn render_waits(ui: &mut Ui, rc: &mut Rc, w: &Value) {
         if b.clicked() {
             rc.actions.push(Action::Again);
         }
-        let b = button(ui, true, "Change the message");
+        let b = button(ui, true, "Edit the message");
         super::uitest::probe("waits:back", &b);
-        if b.on_hover_text("Puts its words back into the box").clicked() {
+        if b.on_hover_text("Edit this message in the box").clicked() {
             rc.actions.push(Action::Back);
         }
     });
@@ -1055,6 +1156,38 @@ fn render_work(ui: &mut Ui, conv: &Conv, rc: &mut Rc, l: &[Step], live: bool) {
         });
         ui.painter().vline(r.response.rect.left() + 5.0, r.response.rect.y_range().shrink(4.0), Stroke::new(1.5, LINE()));
     });
+    if !st.is_open() {
+        looked_at(ui, rc, l);
+    }
+}
+/// closed, the line still shows the last pictures the model looked at, small; a press shows one large
+fn looked_at(ui: &mut Ui, rc: &mut Rc, l: &[Step]) {
+    const MOST: usize = 4;
+    let of = |s: &Step| if let Step::Part(_, _, Part::Tool(t)) = s { t.pics.iter().map(|p| (pic_name(t), p.clone())).collect() } else { vec![] };
+    let pics: Vec<(String, Value)> = l.iter().flat_map(of).collect();
+    if pics.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
+        for (name, p) in &pics[pics.len().saturating_sub(MOST)..] {
+            let Some(f) = crate::seen::path(rc.state, rc.sid, str_of(p, "id")) else { continue };
+            let f = f.to_string_lossy().into_owned();
+            let wide = 88.0 * p["w"].as_f64().unwrap_or(1.0).max(1.0) as f32 / p["h"].as_f64().unwrap_or(1.0).max(1.0) as f32;
+            let r = super::attachui::thumb(ui, &json!({"small": f, "name": name}), egui::vec2(wide.clamp(56.0, 180.0), 88.0));
+            super::uitest::probe("seen:small", &r);
+            if r.on_hover_text(format!("{}, as the model saw it", name)).clicked() {
+                rc.actions.push(Action::Look { file: json!({"id": "", "kind": "picture", "name": name, "path": f}) });
+            }
+        }
+        if pics.len() > MOST {
+            muted(ui, format!("and {} before", pics.len() - MOST), 12.5);
+        }
+    });
+    ui.add_space(TIGHT);
+}
+fn pic_name(t: &Tool) -> String {
+    first_str(&t.args, &["path", "file_path", "AbsolutePath"]).map(crate::util::basename).unwrap_or_else(|| "picture".into())
 }
 
 /// a page the model made, as a card: its title and one button
@@ -1078,9 +1211,9 @@ fn render_page(ui: &mut Ui, rc: &mut Rc, t: &Tool) {
     let g = one_line(&p, &title, bold(14.5), TEXT(), br.left() - x - 12.0);
     let cut = g.elided;
     p.galley(egui::pos2(x, rect.center().y - 1.0 - g.size().y), g, TEXT());
-    let g = one_line(&p, &if n > 1 { format!("Page, version {}", n) } else { "Page".into() }, sans(12.5), MUTED(), br.left() - x - 12.0);
+    let g = one_line(&p, &if n > 1 { format!("Weave, version {}", n) } else { "Weave".into() }, sans(12.5), MUTED(), br.left() - x - 12.0);
     p.galley(egui::pos2(x, rect.center().y + 2.0), g, MUTED());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the page {}", title)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the weave {}", title)));
     super::uitest::probe(&format!("pagecard:{}", title), &resp);
     let resp = if cut { resp.on_hover_text(&title) } else { resp };
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1194,6 +1327,9 @@ fn fold(ui: &mut Ui, id: Id, force: bool, f: Fold, body: impl FnOnce(&mut Ui)) {
 /// a question on the side and its answer: beside a line of its own, so that it is no part of the work
 fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
     let Kind::Aside { id, q, a, error, then } = &it.kind else { return };
+    if matches!(then.as_str(), "run" | "hook") {
+        return render_run(ui, rc, it.uid, id, q, a.as_deref(), if then == "run" { "You ran" } else { "Your hook failed" });
+    }
     let words = rc.words_for(it.uid, None);
     ui.add_space(TIGHT);
     let r = Frame::new()
@@ -1203,7 +1339,7 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
             ui.spacing_mut().item_spacing.y = TIGHT;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TIGHT;
-                ui.label(RichText::new("You, on the side").font(din(12.5)).color(ACCENT()));
+                ui.label(RichText::new("You, side question").font(din(12.5)).color(ACCENT()));
             });
             let mut job = hl_job(q, sans(14.0), TEXT(), &words);
             job.wrap.max_width = ui.available_width();
@@ -1214,13 +1350,13 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
                     muted(ui, e.as_str(), 13.0);
                 }
                 _ => {
-                    work_line(ui, "Answering beside the work", 0, None, true);
+                    work_line(ui, "Answering while the work goes on", 0, None, true);
                 }
             }
             let t = match then.as_str() {
-                "in" => "It got your message at its next step.",
-                "later" => "Your message goes to it when this is done.",
-                "stop" => "This changes the work. Your message waits: press \"Stop and send\" if it should not finish first.",
+                "in" => "The model got your message at its next step.",
+                "later" => "Your message is sent when the model is done.",
+                "stop" => "This changes the task, so your message waits until the model is done. Press \"Stop and send\" to send it now.",
                 _ => "",
             };
             if !t.is_empty() {
@@ -1233,10 +1369,29 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
     super::uitest::probe(&format!("aside:{}", id), &r);
     ui.add_space(TIGHT);
 }
-fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) {
+/// a command of the owner's own, and what it said
+fn render_run(ui: &mut Ui, rc: &mut Rc, uid: u64, id: &str, cmd: &str, out: Option<&str>, who: &str) {
+    let words = rc.words_for(uid, None);
+    ui.add_space(TIGHT);
+    let r = Frame::new().inner_margin(pad4(PAD, 0.0, HAIR, HAIR)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = TIGHT;
+        ui.label(RichText::new(who).font(din(12.5)).color(ACCENT()));
+        code_block_in(ui, "bash", cmd, 160.0, &words);
+        match out {
+            Some(o) => code_block(ui, o, 260.0, &words),
+            None => drop(work_line(ui, "Running", 0, None, true)),
+        }
+    }).response;
+    let line = egui::Rect::from_min_max(r.rect.left_top(), egui::pos2(r.rect.left() + 2.5, r.rect.bottom()));
+    ui.painter().rect_filled(line, line.width() / 2.0, alpha(ACCENT(), 0.6));
+    super::uitest::probe(&format!("run:{}", id), &r);
+    ui.add_space(TIGHT);
+}
+fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value], at: Option<u64>) {
     let words = rc.words_for(uid, None);
     if text.starts_with(STEER) {
-        let f = Fold { mark: (ic::REFRESH, WARN()), title: "The loop guard stopped the reply and steered the model", detail: "", right: ("", MUTED()) };
+        let f = Fold { mark: (ic::REFRESH, WARN()), title: "The model repeated itself. The loop guard stopped it and told it to answer", detail: "", right: ("", MUTED()) };
         fold(ui, Id::new(("steer", rc.sid, uid)), !words.is_empty(), f, |ui| code_block(ui, text, 320.0, &words));
         return;
     }
@@ -1292,7 +1447,7 @@ fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) 
                         for f in row {
                             let (r, _) = super::attachui::chip(ui, str_of(f, "name"), f, &crate::attach::what(f), false);
                             super::uitest::probe(&format!("sent:{}", str_of(f, "name")), &r);
-                            if r.on_hover_text(format!("{}\nClick to show it in Explorer", str_of(f, "name"))).clicked() {
+                            if r.on_hover_text(format!("{}\n{}", str_of(f, "name"), crate::os::SHOW)).clicked() {
                                 rc.actions.push(Action::Show { id: str_of(f, "id").into() });
                             }
                         }
@@ -1316,6 +1471,28 @@ fn render_user(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, files: &[Value]) 
             ui.painter().set(under, s);
         }
         super::uitest::probe(&format!("bubble:{}", uid), &r.response);
+        // the way back stands beside it while the pointer is on its row
+        if let Some(at) = at.filter(|_| rc.back) {
+            let b = r.response.rect;
+            let to = egui::Rect::from_center_size(egui::pos2(b.left() - 22.0, b.top() + 19.0), egui::vec2(26.0, 26.0));
+            let row = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), b.top()), b.max);
+            let id = Id::new(("go-back", rc.sid, uid));
+            let resp = ui.interact(to, id, Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go back to before this message"));
+            let on = resp.hovered() || resp.has_focus();
+            let t = ui.ctx().animate_bool(id.with("on"), on || ui.rect_contains_pointer(row));
+            if t > 0.0 {
+                let p = ui.painter();
+                if on {
+                    p.rect_filled(to, SMALL, alpha(TEXT(), 0.08));
+                }
+                p.text(to.center(), egui::Align2::CENTER_CENTER, ic::BACK, icons(12.0), alpha(if on { TEXT() } else { MUTED() }, t));
+            }
+            super::uitest::probe(&format!("goback:{}", uid), &resp);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Go back to before this message").clicked() {
+                rc.actions.push(Action::GoBack { at });
+            }
+        }
     });
     ui.add_space(GAP);
 }
@@ -1329,7 +1506,7 @@ fn tool_icon(name: &str) -> char {
         "grep" | "find" | "glob" | "search" | "research" => ic::SEARCH,
         "ls" => ic::FOLDER,
         "delegate" | "fan_out" | "dispatch" => ic::PEOPLE,
-        "ask" | "answer" => ic::CHAT,
+        "ask" | "answer" | crate::question::NAME => ic::CHAT,
         "run_tests" => ic::CHECKLIST,
         "library" => ic::PLAYBOOK,
         "publish_page" | "show_page" => ic::LOOK,
@@ -1378,14 +1555,14 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
             } else {
                 ("", MUTED())
             };
-            let body = |ui: &mut Ui| {
+            let mut body = |ui: &mut Ui| {
                 ui.spacing_mut().item_spacing.y = TIGHT;
                 // a question to the web: the whole question, and the answer as the model got it (lookup.rs)
                 if t.name == "research" && t.args["question"].is_string() {
                     ui.add(egui::Label::new(RichText::new(str_of(&t.args, "question")).font(sans(14.0)).color(TEXT())).wrap());
                     match &t.result {
                         Some(r) if !t.is_error => {
-                            muted(ui, "What the model was given", 12.0);
+                            muted(ui, "The message as the model got it", 12.0);
                             md(ui, r, &words);
                         }
                         Some(r) => {
@@ -1408,7 +1585,17 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
                 if cmd.is_none() || rest.as_object().is_some_and(|o| !o.is_empty()) {
                     code_block_in(ui, "json", &pretty(&rest), 300.0, &words);
                 }
-                if let Some(r) = &t.result {
+                for p in &t.pics {
+                    if let Some(f) = crate::seen::path(rc.state, rc.sid, str_of(p, "id")) {
+                        muted(ui, "The picture as the model saw it", 12.0);
+                        let name = pic_name(t);
+                        if super::attachui::wide(ui, &f.to_string_lossy(), &name, p).clicked() {
+                            rc.actions.push(Action::Look { file: json!({"id": "", "kind": "picture", "name": name, "path": f.to_string_lossy()}) });
+                        }
+                    }
+                }
+                // (where the picture stands, the word for it does not)
+                if let Some(r) = t.result.as_ref().filter(|r| t.pics.is_empty() || !r.trim().is_empty() && r.trim() != "[image]") {
                     muted(ui, if t.is_error { "The error" } else { "The result" }, 12.0);
                     let file = if t.name != "read" { "" } else { vabrik_phone::ink::of_file(first_str(&t.args, &["path", "file_path"]).unwrap_or("")) };
                     let file = if t.is_error { "" } else if file.is_empty() { vabrik_phone::ink::of_result(r) } else { file };
@@ -1492,7 +1679,7 @@ pub fn approval_view(tool: &str, input: &Value) -> (Vec<(char, String)>, Option<
 }
 
 /// a question to the owner: lit while it waits, one quiet line once answered
-fn ask_card(answered: bool, c: Color32) -> Frame {
+pub(super) fn ask_card(answered: bool, c: Color32) -> Frame {
     if answered {
         return Frame::new().inner_margin(pad(GAP, HAIR));
     }
@@ -1513,12 +1700,23 @@ fn render_secrets(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
             ui.set_width(ui.available_width());
             let inp = &a.input;
             if let Some(allow) = a.answer {
-                answered_line(ui, allow, if allow { "You allowed a send the secrets check had stopped" } else { "You kept a send with a possible secret blocked" });
+                answered_line(ui, allow, match (inp["kind"] == json!(crate::egress::FOLDER), allow) {
+                    (true, true) => "You let the model read files that may hold a secret",
+                    (true, false) => "You kept back files that may hold a secret",
+                    (_, true) => "You allowed a send the secrets check had stopped",
+                    _ => "You kept a send with a possible secret blocked",
+                });
                 return;
             }
-            let r = ui.label(RichText::new(format!("There may be a secret in what goes to {} ({})", str_of(inp, "provider"), str_of(inp, "model"))).font(display(15.5)).color(BAD()));
+            // (files in the folder that the model could read: the work goes on with either answer)
+            let folder = inp["kind"] == json!(crate::egress::FOLDER);
+            let one = inp["files"].as_array().is_some_and(|f| f.len() == 1);
+            let alone = inp["project"] == json!(crate::chats::PLAIN);
+            let title = if folder { crate::egress::folder_words(inp["hits"].as_array().map_or(&[], |h| h), str_of(inp, "provider")) } else { format!("There may be a secret in what goes to {} ({})", str_of(inp, "provider"), str_of(inp, "model")) };
+            let r = ui.add(egui::Label::new(RichText::new(title).font(display(15.5)).color(BAD())).wrap());
             super::uitest::probe(&format!("secrets:{}", a.req_id), &r);
-            ui.label(RichText::new(format!("{}, {}, {} bytes. Nothing has left this PC.", str_of(inp, "role"), str_of(inp, "kind"), inp["bytes"].as_u64().unwrap_or(0))).font(sans(12.0)).color(MUTED()));
+            let under = if folder { format!("For {}. Nothing has left this PC. If you keep a file back, the work goes on without it.", str_of(inp, "role")) } else { format!("{}, {}, {} bytes. Nothing has left this PC.", str_of(inp, "role"), str_of(inp, "kind"), inp["bytes"].as_u64().unwrap_or(0)) };
+            ui.add(egui::Label::new(RichText::new(under).font(sans(12.0)).color(MUTED())).wrap());
             for h in inp["hits"].as_array().cloned().unwrap_or_default().iter().take(12) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(str_of(h, "label")).font(sans(12.5)).color(WARN()));
@@ -1528,29 +1726,31 @@ fn render_secrets(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 });
             }
             let files = inp["files"].as_array().cloned().unwrap_or_default();
-            if !files.is_empty() {
+            if !files.is_empty() && !folder {
                 ui.label(RichText::new(format!("Files in this send: {}", files.iter().map(|f| crate::util::basename(str_of(f, "path"))).collect::<Vec<_>>().join(", "))).font(sans(11.5)).color(MUTED()));
             }
             let busy = rc.busy_approvals.contains(&a.req_id);
             ui.horizontal(|ui| {
-                let db = danger(ui, !busy, "Keep blocked");
+                let db = danger(ui, !busy, if folder { "Keep back" } else { "Keep blocked" });
                 super::uitest::probe(&format!("deny:{}", a.req_id), &db);
                 if db.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });
                 }
-                let ab = if inp["holds"] == json!(true) { primary(ui, !busy, "Allow in this chat").on_hover_text("Sends it now. The same words are not asked about again in this chat until Vabrik is closed.") } else { primary(ui, !busy, "Allow once") };
+                let ab = if folder {
+                    primary(ui, !busy, if one { "Let it read this" } else { "Let it read them" }).on_hover_text("Lets the model read what is named here in this chat, until Vabrik is closed")
+                } else if inp["holds"] == json!(true) { primary(ui, !busy, "Allow in this chat").on_hover_text("Sends it now. The same words are not asked about again in this chat until Vabrik is closed.") } else { primary(ui, !busy, "Allow once") };
                 super::uitest::probe(&format!("allow:{}", a.req_id), &ab);
                 if ab.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
                 }
-                let fb = button(ui, !busy, "Not a secret, in this project");
-                let fb = fb.on_hover_text("Sends it now and remembers these matches as harmless for this project (by a fingerprint, never the text). Undo it under Records, Sent to the cloud.");
+                let fb = button(ui, !busy, if alone { "Not a secret" } else { "Not a secret, in this project" });
+                let fb = fb.on_hover_text(if alone { "Goes on now, and is not asked about again in chats without a project" } else if folder { "Lets every model of this project read them from now on. Undo it under Records, Sent to the cloud." } else { "Sends it now and remembers these matches as harmless for this project (by a fingerprint, never the text). Undo it under Records, Sent to the cloud." });
                 super::uitest::probe(&format!("always:{}", a.req_id), &fb);
                 if fb.clicked() {
                     rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                 }
             });
-            ui.label(RichText::new("This check always asks you, in every mode.").font(sans(11.5)).color(MUTED()));
+            ui.label(RichText::new("This check asks you in every mode except Auto+.").font(sans(11.5)).color(MUTED()));
         });
 }
 
@@ -1565,6 +1765,7 @@ impl Approval {
             warn: ev["warn"].as_array().map(|w| w.iter().map(js_string).collect()).unwrap_or_default(),
             answer: None,
             always: ev["always"]["label"].as_str().map(String::from),
+            here: ev["always"]["folder"].is_string(),
             never: ev["never"].as_str().map(String::from),
             why: ev["why"].as_str().map(String::from),
             freer: ev["freer"] == json!(true),
@@ -1588,6 +1789,12 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
         render_secrets(ui, rc, a);
         return;
     }
+    if a.tool == crate::question::NAME {
+        if a.answer.is_none() {
+            super::askcard::render(ui, rc, a);
+        }
+        return;
+    }
     let path = a.input.get("path").or(a.input.get("file_path")).map(js_string).unwrap_or_default();
     ask_card(a.answer.is_some(), WAIT())
         .show(ui, |ui| {
@@ -1601,6 +1808,10 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 "edit" => format!("Change {}?", crate::util::basename(&path)),
                 "write" => format!("Write {}?", crate::util::basename(&path)),
                 "research" => "Ask the web this question?".to_string(),
+                crate::timed::NAME => "Plan this for later?".to_string(),
+                crate::connect::NAME => format!("Let it do this in {}?", str_of(&a.input, "app")),
+                crate::skills::NAME if a.input["changes"] == json!(true) => "Change this skill?".to_string(),
+                crate::skills::NAME => "Save this as a skill?".to_string(),
                 t => format!("Allow {}?", t),
             };
             ui.spacing_mut().item_spacing.y = GAP;
@@ -1632,6 +1843,29 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                         let r = ui.scope(|ui| notice(ui, "error", Some("No displayable change."), &w, &[])).response;
                         super::uitest::probe(&format!("approvalblind:{}", a.req_id), &r);
                         code_block(ui, &pretty(&a.input), max_h * 0.5, &[]);
+                    }
+                }
+                crate::timed::NAME => {
+                    let t = str_of(&a.input, "question");
+                    let (when, task) = t.split_once(":\n").unwrap_or(("", t));
+                    let r = ui.add(egui::Label::new(RichText::new(when).font(bold(14.5)).color(TEXT())).wrap());
+                    super::uitest::probe(&format!("approvalplan:{}", a.req_id), &r);
+                    ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
+                }
+                crate::skills::NAME => {
+                    let (name, body) = str_of(&a.input, "question").split_once("\n\n").unwrap_or((str_of(&a.input, "question"), ""));
+                    let r = ui.add(egui::Label::new(RichText::new(name).font(bold(14.5)).color(TEXT())).wrap());
+                    super::uitest::probe(&format!("approvalskill:{}", a.req_id), &r);
+                    code_block(ui, body, max_h, &[]);
+                }
+                crate::connect::NAME => {
+                    // (what it does there, and all that goes out)
+                    let t = str_of(&a.input, "question");
+                    let (_, body) = t.split_once("\n\n").unwrap_or((t, ""));
+                    let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
+                    super::uitest::probe(&format!("approvalapp:{}", a.req_id), &r);
+                    if !body.is_empty() {
+                        code_block(ui, body, max_h, &[]);
                     }
                 }
                 "research" if a.input["question"].is_string() => {
@@ -1667,8 +1901,8 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: true });
                 }
                 if let Some(label) = &a.always {
-                    let al = button(ui, !busy, "Always allow in this project");
-                    let al = al.on_hover_text(format!("Adds a project rule: {}. You can remove it under Team, Approval rules.", label));
+                    let al = button(ui, !busy, if a.tool == crate::connect::NAME { "Always allow this" } else if a.here { "Always allow in this folder" } else { "Always allow in this project" });
+                    let al = al.on_hover_text(if a.tool == crate::connect::NAME { "You can take it back under More, Connectors".to_string() } else if a.here { "For every chat in this folder. /folder lists what you allowed, and takes it back".to_string() } else { format!("Adds a project rule: {}. You can remove it under Team, Approval rules.", label) });
                     super::uitest::probe(&format!("always:{}", a.req_id), &al);
                     if al.clicked() {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });
@@ -1695,7 +1929,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 super::uitest::probe(&format!("why:{}", a.req_id), &r);
             }
             if let Some(label) = &a.always {
-                ui.label(RichText::new(format!("\"Always\" would add the rule: {}", label)).font(sans(11.5)).color(MUTED()));
+                ui.label(RichText::new(if a.here || a.tool == crate::connect::NAME { format!("\"Always\" means: {}", label) } else { format!("\"Always\" would add the rule: {}", label) }).font(sans(11.5)).color(MUTED()));
             } else if let (Some(n), None, None) = (&a.never, &a.why, &a.own) {
                 let r = ui.label(RichText::new(format!("No \"always\" for this one. {}", n)).font(sans(11.5)).color(MUTED()));
                 super::uitest::probe(&format!("never:{}", a.req_id), &r);
@@ -1755,13 +1989,13 @@ mod tests {
         let ctx = egui::Context::default();
         super::super::theme::setup(&ctx);
         let busy = HashSet::new();
-        let mut frame = |t: f64| -> (f32, std::time::Duration) {
+        let frame = |t: f64| -> (f32, std::time::Duration) {
             let mut full = 0.0;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), time: Some(t), ..Default::default() };
             let t0 = std::time::Instant::now();
             let mut out = ctx.run_ui(input, |ui| {
                 let o = egui::ScrollArea::vertical().id_salt("c").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    let mut rc = Rc { sid: "s", home: std::path::Path::new("C:/ws"), flash: None, actions: vec![], busy_approvals: &busy, screen_h: 800.0, now: t, orch_unverified: None, flags: vec![], spoken: None };
+                    let mut rc = Rc { sid: "s", home: std::path::Path::new("C:/ws"), state: std::path::Path::new("C:/none"), flash: None, actions: vec![], back: false, busy_approvals: &busy, screen_h: 800.0, now: t, orch_unverified: None, flags: vec![], spoken: None };
                     render(ui, &conv, &mut rc);
                 });
                 full = o.content_size.y;

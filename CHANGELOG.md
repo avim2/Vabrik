@@ -2,6 +2,63 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.1.7, 29 December 2026
+
+New
+- Connect GitHub, Notion, Jira and others once, for every model (/connectors)
+- Models find your skills by themselves, and /skill saves how something was done
+- Add plugins made for Claude Code: skills, commands, hooks (/plugins)
+- Two chats side by side, or a chat and a project: Ctrl+click one in the list
+- Move a side topic into its own chat, which begins with a summary (/topic)
+- A line tells you when another chat is at work in the same folder
+- The phone app is 0.21.0
+
+Fixed
+- "Do everything" without a repository host sometimes left finished work lying
+
+## 0.1.6, 29 December 2026
+
+New
+- Plan a task for later or regularly, such as "every weekday at 9" (/schedule)
+- Pull requests can repair themselves and be merged, as far as you allow (/pr)
+- Hooks: have your own commands run by themselves, such as a formatter (/hooks)
+- See what a model's command left running, such as a server, and stop it (/jobs)
+- Vabrik for Linux: with its window, or as a service that your phone steers
+- The phone app is 0.20.0
+
+## 0.1.5, 28 December 2026
+
+New
+- Click the microphone to start and stop talking, and see your words as you speak
+- Go back to before any message, with the chat, its files, or both (/rewind)
+- See what an answer changed, and say something about a single line
+- A model can ask you a question with answers to pick
+- A likely next message stands in the empty box, and Tab takes it
+- Type @ for a file, $ for a skill, ! for a terminal command, # to save a note
+- The chat's folder: its files, git, tests, and a separate copy to try things in
+- Notes: what every model knows about you and how you like your answers
+- Say "never use this" in a project's chat, and it becomes a rule for the team
+- Pictures a model looks at are shown in the chat
+- How much of your plan is used stands beside the model's name
+- A summary of Claude's thinking
+
+Better
+- The architect plans and checks, and the team does the work. The Policies page changes that
+- New roles may change files and run commands from the start. Judges and reviewers only read
+- The phone's microphone shows your words as you speak, and listens while you hold it
+- If a file does look like it holds a secret, you are asked once, by its name
+- "Always allow" works in chats without a project too
+- Pages are called weaves now
+- Clearer texts for buttons, settings and commands
+- The phone app is 0.19.0
+
+Fixed
+- Claude may read a project's code again when a line only looks like it holds a key
+- Auto+ no longer keeps files back without a word
+- Talking a second time no longer wipes what was in the box
+- A chat split off with /fork keeps its memory with every model
+- "vabrik -c" in a terminal always goes on with the last chat, never with a new one
+
 ## 0.1.4, 28 December 2026
 
 New

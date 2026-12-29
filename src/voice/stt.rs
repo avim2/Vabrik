@@ -20,8 +20,7 @@ pub fn quiet_logs() {
 
 /// vulkan-1.dll comes with every graphics driver; without it the library behind Whisper cannot be entered at all (build.rs)
 pub fn needs_vulkan() -> Result<(), String> {
-    let vk: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
-    if unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(vk.as_ptr()) }.is_null() {
+    if !crate::os::has_vulkan() {
         return Err("Voice needs a graphics driver with Vulkan, and this PC has none.".into());
     }
     Ok(())

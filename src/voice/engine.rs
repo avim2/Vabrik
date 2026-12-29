@@ -19,8 +19,11 @@ use std::time::{Duration, Instant};
 
 pub enum Cmd {
     Configure(Settings),
-    PttDown,
+    /// the talk key goes down: a turn with this number begins
+    PttDown(u64),
     PttUp,
+    /// ... and what was said in it is not wanted any more
+    PttDrop,
     StopSpeaking,
     Shutdown,
 }
@@ -34,6 +37,10 @@ pub const REST: Duration = Duration::from_secs(15 * 60);
 enum Hear {
     Wake,
     Turn(Vec<f32>, Instant),
+    /// somebody still speaks: what was said in turn `.0` from sample `.1` on, as far as it is here
+    Look(u64, u64, Vec<f32>),
+    /// the turn is over: all of it from sample `.1` on
+    End(u64, u64, Vec<f32>, Instant),
 }
 /// work for the worker that speaks: have the voice ready, or say a sentence
 enum Speak {
@@ -72,6 +79,12 @@ pub struct Live {
     pub recognising: AtomicBool,
     pub ready: AtomicBool,
     pub level: Mutex<f32>,
+    /// a turn that is being spoken: where its open phrase begins and where a voice was last heard (samples), whether it is being
+    /// read just now, and how long that took (ms)
+    from: AtomicU64,
+    voiced: AtomicU64,
+    looking: AtomicBool,
+    took: AtomicU64,
     pub gpu: AtomicBool,
     /// Whisper, and the small voice, lie in memory
     pub ear_in: AtomicBool,
@@ -95,32 +108,8 @@ pub struct Engine {
 
 /// a llama-server is running (Whisper then stays off the GPU in Auto)
 pub fn llama_server_running() -> bool {
-    // the process list through the Toolhelp API (no child process)
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
-        if Process32FirstW(snap, &mut e) != 0 {
-            loop {
-                let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-                if String::from_utf16_lossy(&e.szExeFile[..end]).eq_ignore_ascii_case("llama-server.exe") {
-                    found = true;
-                    break;
-                }
-                if Process32NextW(snap, &mut e) == 0 {
-                    break;
-                }
-            }
-        }
-        CloseHandle(snap);
-        found
-    }
+    let name = format!("llama-server{}", crate::os::EXE);
+    crate::os::programs().iter().any(|p| p.1.eq_ignore_ascii_case(&name))
 }
 
 pub fn use_gpu(s: &Settings, qwen_flag: &std::path::Path) -> bool {
@@ -167,6 +156,8 @@ impl Engine {
                 .name("voice-stt".into())
                 .spawn(move || {
                     let mut stt: Option<Stt> = None;
+                    let mut vad: Option<Vad> = None;
+                    let mut take = Take::default();
                     loop {
                         let job = match stt_rx.recv_timeout(rest) {
                             Ok(j) => j,
@@ -188,6 +179,7 @@ impl Engine {
                             let mut s = match Stt::load(&models, gpu, if gpu { 8 } else { 12 }) {
                                 Ok(s) => s,
                                 Err(e) => {
+                                    live2.looking.store(false, Ordering::Relaxed);
                                     send2(Event::Error(e));
                                     continue;
                                 }
@@ -202,13 +194,38 @@ impl Engine {
                             live2.ear_in.store(true, Ordering::Relaxed);
                             send2(Event::Loaded { ear: true, ms: t0.elapsed().as_millis() as u64 });
                         }
-                        let (Hear::Turn(audio, ended), Some(stt)) = (job, stt.as_mut()) else { continue };
+                        let Some(stt) = stt.as_mut() else { continue };
+                        let (audio, ended) = match job {
+                            Hear::Wake => continue,
+                            Hear::Turn(a, t) => (a, t),
+                            Hear::Look(turn, start, audio) => {
+                                let t0 = Instant::now();
+                                let p = prompt2.lock().unwrap().clone();
+                                if let Err(e) = take.look(stt, ear(&mut vad, &models), &p, (turn, start), &audio, false, &live2, &*send2) {
+                                    send2(Event::Error(e));
+                                }
+                                live2.took.store(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+                                live2.looking.store(false, Ordering::Relaxed);
+                                continue;
+                            }
+                            Hear::End(turn, start, audio, ended) => {
+                                live2.recognising.store(true, Ordering::Relaxed);
+                                let p = prompt2.lock().unwrap().clone();
+                                let r = take.look(stt, ear(&mut vad, &models), &p, (turn, start), &audio, true, &live2, &*send2);
+                                live2.recognising.store(false, Ordering::Relaxed);
+                                if let Err(e) = r {
+                                    send2(Event::Error(e));
+                                }
+                                send2(Event::Heard { turn, text: take.said.join(" "), stt_ms: ended.elapsed().as_millis() as u64, audio });
+                                continue;
+                            }
+                        };
                         live2.recognising.store(true, Ordering::Relaxed);
                         let p = prompt2.lock().unwrap().clone();
                         let r = stt.transcribe(&audio, &p);
                         live2.recognising.store(false, Ordering::Relaxed);
                         match r {
-                            Ok(text) => send2(Event::Heard { text, stt_ms: ended.elapsed().as_millis() as u64, audio }),
+                            Ok(text) => send2(Event::Heard { turn: 0, text, stt_ms: ended.elapsed().as_millis() as u64, audio }),
                             Err(e) => send2(Event::Error(e)),
                         }
                     }
@@ -390,7 +407,7 @@ struct Ctl {
 enum Cap {
     Idle,
     /// push-to-talk: from this sample; `up` once the key is released (a short tail is still taken)
-    Ptt { start: u64, up: Option<(Instant, u64)> },
+    Ptt { turn: u64, start: u64, looked: u64, up: Option<(Instant, u64)> },
     /// hands-free: a turn in progress
     Hands { start: u64, last_speech: u64, speech: u64 },
 }
@@ -448,7 +465,17 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
                         c.live.in_turn.store(false, Ordering::Relaxed);
                     }
                 }
-                Ok(Cmd::PttDown) => {
+                Ok(Cmd::PttDrop) => {
+                    if matches!(cap, Cap::Ptt { .. }) {
+                        cap = Cap::Idle;
+                        c.live.in_turn.store(false, Ordering::Relaxed);
+                        (c.send)(Event::TurnEnd { audio_ms: 0 });
+                        if !hands_free(&c.settings) && !c.test_audio {
+                            mic = None;
+                        }
+                    }
+                }
+                Ok(Cmd::PttDown(turn)) => {
                     if !c.settings.enabled {
                         continue;
                     }
@@ -459,7 +486,15 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
                     }
                     if let Some(m) = &mic {
                         let t = m.total();
-                        cap = Cap::Ptt { start: t.saturating_sub(IN_SR as u64 / 10), up: None };
+                        let start = t.saturating_sub(IN_SR as u64 / 10);
+                        // (the turn before was let go a moment ago: its words come first)
+                        if let Cap::Ptt { turn, start, up: Some((at, _)), .. } = &cap {
+                            let (audio, first) = m.since(*start);
+                            finish_ptt(&c, *turn, first, audio, *at);
+                        }
+                        c.live.from.store(start, Ordering::Relaxed);
+                        c.live.voiced.store(start, Ordering::Relaxed);
+                        cap = Cap::Ptt { turn, start, looked: t, up: None };
                         c.live.in_turn.store(true, Ordering::Relaxed);
                         (c.send)(Event::TurnStart);
                     }
@@ -528,13 +563,26 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
                 (c.send)(Event::Level(lv));
             }
         }
+        // push-to-talk, the key still down: what is said now and then as far as it goes, and an end when nobody says anything
+        if let (Cap::Ptt { turn, looked, up, .. }, Some(m)) = (&mut cap, &mic) {
+            let total = m.total();
+            let took = c.live.took.load(Ordering::Relaxed);
+            if up.is_none() && total >= *looked + IN_SR as u64 * took.clamp(600, 6000) / 1000 && !c.live.looking.swap(true, Ordering::Relaxed) {
+                *looked = total;
+                let (audio, first) = m.since(c.live.from.load(Ordering::Relaxed));
+                let _ = c.stt_tx.send(Hear::Look(*turn, first, audio));
+            }
+            if up.is_none() && total > c.live.voiced.load(Ordering::Relaxed) + IN_SR as u64 * 60 {
+                *up = Some((Instant::now(), total));
+                (c.send)(Event::Quiet);
+            }
+        }
         // push-to-talk: the key is up and the tail is in
-        if let (Cap::Ptt { start, up: Some((at, up_total)) }, Some(m)) = (&cap, &mic) {
+        if let (Cap::Ptt { turn, start, up: Some((at, up_total)), .. }, Some(m)) = (&cap, &mic) {
             let total = m.total();
             if total >= up_total + IN_SR as u64 / 5 || at.elapsed() > Duration::from_millis(400) {
-                let (audio, _) = m.since(*start);
-                let ended = *at;
-                finish_turn(&c, audio, ended);
+                let (audio, first) = m.since(*start);
+                finish_ptt(&c, *turn, first, audio, *at);
                 cap = Cap::Idle;
                 if !hands && !c.test_audio {
                     mic = None;
@@ -629,6 +677,100 @@ fn finish_turn(c: &Ctl, audio: Vec<f32>, ended: Instant) {
     }
 }
 
+/// ... of the talk key: its end is told in any case, for its words stand in a box already
+fn finish_ptt(c: &Ctl, turn: u64, start: u64, audio: Vec<f32>, ended: Instant) {
+    c.live.in_turn.store(false, Ordering::Relaxed);
+    (c.send)(Event::TurnEnd { audio_ms: audio.len() as u64 * 1000 / IN_SR as u64 });
+    let _ = c.stt_tx.send(Hear::End(turn, start, audio, ended));
+}
+
+fn ear<'a>(vad: &'a mut Option<Vad>, models: &std::path::Path) -> Option<&'a mut Vad> {
+    if vad.is_none() {
+        *vad = Vad::load(models).ok();
+    }
+    vad.as_mut()
+}
+
+/// how a piece of speech stands: (from, to) of its voices, in seconds, and how long it is
+#[derive(Debug, PartialEq)]
+pub(crate) enum Phrase {
+    Nobody,
+    Open,
+    /// it is over here: a pause, or it became too long to be read in one go
+    Whole(f32),
+}
+pub(crate) fn phrase(v: &[(f32, f32)], len: f32) -> Phrase {
+    let Some(end) = v.last().map(|x| x.1) else { return Phrase::Nobody };
+    if end + 0.7 <= len {
+        return Phrase::Whole(end + 0.25);
+    }
+    if len > 20.0 {
+        let gap = v.windows(2).filter(|w| w[0].1 > 5.0).max_by(|a, b| (a[1].0 - a[0].1).total_cmp(&(b[1].0 - b[0].1)));
+        if let Some(w) = gap {
+            return Phrase::Whole((w[0].1 + w[1].0) / 2.0);
+        }
+        if len > 26.0 {
+            return Phrase::Whole(len);
+        }
+    }
+    Phrase::Open
+}
+
+/// a turn of the talk key as it is being written down: the phrases that are over, and where the open one begins
+#[derive(Default)]
+struct Take {
+    turn: u64,
+    from: u64,
+    said: Vec<String>,
+}
+impl Take {
+    #[allow(clippy::too_many_arguments)]
+    fn look(&mut self, stt: &mut Stt, mut vad: Option<&mut Vad>, prompt: &str, (turn, start): (u64, u64), audio: &[f32], end: bool, live: &Live, send: &(dyn Fn(Event) + Send + Sync)) -> Result<(), String> {
+        if self.turn != turn {
+            *self = Take { turn, from: start, said: vec![] };
+        }
+        self.from = self.from.max(start);
+        let sr = IN_SR as f32;
+        loop {
+            let open = &audio[((self.from - start) as usize).min(audio.len())..];
+            let len = open.len() as f32 / sr;
+            let v: Vec<(f32, f32)> = match vad.as_mut() {
+                _ if open.len() < 512 => vec![],
+                Some(x) => x.segments(open, 300)?.iter().map(|s| (s.start_s, s.end_s)).collect(),
+                None => vec![(0.0, len)],
+            };
+            if let Some(x) = v.last() {
+                live.voiced.fetch_max(self.from + (x.1 * sr) as u64, Ordering::Relaxed);
+            }
+            let how = phrase(&v, len);
+            let n = self.said.len() as u32;
+            // (a whole turn in which no voice was found is read all the same: it may have been a very quiet one)
+            let quiet = how == Phrase::Nobody && !(end && n == 0 && len > 0.25);
+            let upto = if let Phrase::Whole(s) = how { ((s * sr) as usize).min(open.len()) } else { open.len() };
+            let last = end && upto + IN_SR as usize / 2 >= open.len() || end && quiet;
+            if quiet {
+                if !end && len > 1.5 {
+                    self.from += open.len() as u64 - IN_SR as u64 / 2;
+                }
+            } else {
+                // (what was said before it tells how it goes on)
+                let before: String = self.said.last().map(|s| s.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default();
+                let text = stt.transcribe(&open[..upto], format!("{} {}", prompt, before).trim())?;
+                let whole = end || matches!(how, Phrase::Whole(_));
+                if whole {
+                    self.from += upto as u64;
+                    self.said.push(text.clone());
+                }
+                send(Event::Part { turn, n, text, whole });
+            }
+            live.from.store(self.from, Ordering::Relaxed);
+            if last || !end {
+                return Ok(());
+            }
+        }
+    }
+}
+
 fn barge_in(c: &Ctl) {
     c.barge.fetch_add(1, Ordering::Relaxed);
     let pl = c.player.lock().unwrap().clone();
@@ -714,6 +856,16 @@ fn first_clause(text: &str, idx: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pause_ends_a_phrase() {
+        use super::{phrase, Phrase::*};
+        assert_eq!(phrase(&[], 3.0), Nobody);
+        assert_eq!(phrase(&[(0.2, 2.5)], 2.9), Open);
+        assert_eq!(phrase(&[(0.2, 1.0), (1.4, 2.0)], 2.8), Whole(2.25));
+        assert_eq!(phrase(&[(0.0, 8.0), (8.4, 12.0), (12.9, 20.9)], 21.0), Whole(12.45));
+        assert_eq!(phrase(&[(0.0, 21.0)], 21.0), Open);
+        assert_eq!(phrase(&[(0.0, 27.0)], 27.0), Whole(27.0));
+    }
     #[test]
     fn first_clause_split() {
         let v = super::first_clause("Here is the first sentence of a long reply, read out loud for the barge in check.", 0);

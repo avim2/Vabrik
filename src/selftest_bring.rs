@@ -63,7 +63,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
 
     let first = made_up(cfg, 1, &shop, "The till", &[("Fix the till, PLUM-7", "The till is fixed, PEAR-7")], 0);
     made_up(cfg, 2, &private, "A private", &[("Look at the login", "It looks fine")], 1);
-    made_up(cfg, 3, Path::new(r"Q:\gone\since"), "Names a folder", &[(&format!("Read {}", private.join("notes.txt").display()), "I read it")], 2);
+    made_up(cfg, 3, Path::new(crate::os::says(r"Q:\gone\since", "/srv/gone/since")), "Names a folder", &[(&format!("Read {}", private.join("notes.txt").display()), "I read it")], 2);
     let old = made_up(cfg, 4, &shop, "Long ago", &[("An old question", "An old answer")], 60);
     made_up(cfg, 5, &shop, "Left out", &[("Not this one", "Fine")], 3);
     let before = std::fs::read(&first).unwrap_or_default();

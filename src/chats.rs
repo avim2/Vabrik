@@ -130,6 +130,7 @@ pub fn last_said(p: &Path, size: u64) -> (String, String) {
             let role = str_of(m, "role");
             if last.is_empty() && matches!(role, "user" | "assistant") {
                 let t = text_of(&m["content"]);
+                let t = if role == "user" { crate::shorts::bare(&t).0.to_string() } else { t };
                 last = one_line(crate::attach::split(&t).0.trim(), 140);
             }
             if by.is_empty() && role == "assistant" {
@@ -167,10 +168,11 @@ fn went_to(msgs: &[Value], i: usize) -> Option<&str> {
 }
 /// what a maker's own program did not hear of this chat: all after its last answer, if others spoke there
 fn missed<'a>(msgs: &'a [Value], prov: &str) -> &'a [Value] {
-    let from = msgs.iter().rposition(|m| m["role"] == json!("assistant") && m["provider"] == json!(prov) && m["stopReason"] != json!("error")).map(|i| i + 1).unwrap_or(0);
+    let from = msgs.iter().rposition(|m| m["role"] == json!("assistant") && m["provider"] == json!(prov) && m["stopReason"] != json!("error") && m["anew"] != json!(true)).map(|i| i + 1).unwrap_or(0);
     let tail = &msgs[from..];
     let other = (0..tail.len()).any(|i| match str_of(&tail[i], "role") {
-        "assistant" => tail[i]["provider"].as_str().is_some_and(|p| p != prov),
+        // (its own words, of a chat that was copied or taken back a little: points.rs, told_anew)
+        "assistant" => tail[i]["anew"] == json!(true) || tail[i]["provider"].as_str().is_some_and(|p| p != prov),
         "user" => went_to(tail, i).is_some_and(|p| p != prov),
         _ => false,
     });
@@ -614,6 +616,15 @@ impl Shared {
                 None => SpawnOpts::default(),
             },
         };
+        // what every chat knows of its owner, and how this one's answers are to be (toolbox/mind.rs)
+        let mut opts = opts;
+        if !opts.card.as_ref().is_some_and(crate::pictures::draws) {
+            let f = self.cfg.state_dir.join("mind").join("now").join(format!("{}.md", id)).to_string_lossy().into_owned();
+            if let Some(rc) = opts.claude.as_mut() {
+                rc["mindFile"] = json!(f);
+            }
+            opts.env.push(("OD_MIND_FILE".into(), f));
+        }
         if let Some(f) = file.filter(|_| !opts.card.as_ref().is_some_and(|k| is_cli_provider(str_of(k, "provider")))) {
             let loaded = self.lock().model.card.clone();
             relink(Path::new(f), opts.card.as_ref().or(loaded.as_ref()), &|m| self.chat_label(str_of(m, "provider"), str_of(m, "model")))?;
@@ -647,7 +658,7 @@ impl Shared {
         Err(why)
     }
     /// where a chat without a project and without a folder of its own works
-    fn chats_folder(&self) -> PathBuf {
+    pub(crate) fn chats_folder(&self) -> PathBuf {
         self.cfg.workspace.join("Chats")
     }
     /// a new chat: in a project (`pid`), in a folder (`cwd`), or neither. It is there at once; nothing is started or loaded
@@ -791,7 +802,7 @@ impl Shared {
             model["label"] = json!(self.chat_label(str_of(&model, "provider"), str_of(&model, "id")));
         }
         let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held, "noPlus": held_plus, "cap": chat["cap"],
-            "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "subagents": helpers});
+            "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "subagents": helpers, "changed": self.point_marks(id), "undo": self.point_can_undo(id)});
         free.put(&mut v);
         Ok(v)
     }
@@ -811,6 +822,7 @@ impl Shared {
         let mut h = to_history(&self.cfg, &file_msgs(Path::new(str_of(&row, "file"))));
         self.finish(&mut h, row["project"].as_str(), None);
         self.made_dress(&mut h, Path::new(str_of(&row, "cwd")), row["project"].as_str());
+        crate::seen::dress(&self.cfg.state_dir, id, &mut h);
         self.passes_into(id, &mut h);
         self.asides_into(id, &mut h);
         Ok(json!({"history": h, "seq": seq, "streaming": false}))
@@ -848,6 +860,7 @@ impl Shared {
         self.finish(&mut h, pid.as_deref(), me.as_ref());
         self.made_dress(&mut h, Path::new(&cwd), pid.as_deref());
         if let Some(id) = &id {
+            crate::seen::dress(&self.cfg.state_dir, id, &mut h);
             self.passes_into(id, &mut h);
             self.asides_into(id, &mut h);
         }
@@ -875,6 +888,10 @@ impl Shared {
     /// start, another model is still at work in this chat) the message waits in the chat and says for what ("waiting")
     pub fn chat_send(self: &Arc<Self>, id: &str, text: &str, files: &[String]) -> Result<Value, String> {
         let text = text.trim();
+        // (its model asked something and waits: what the owner writes is the answer, whichever device it comes from)
+        if let Some(req) = self.question_open(id).filter(|_| files.is_empty() && !text.is_empty()) {
+            return self.question_answer(id, &req, &json!({"words": text}));
+        }
         let old = self.lock().index["chats"][id]["waiting"].clone();
         // ("Send again" on the phone comes with the words that did not go: they are there already)
         let again = old["failed"] == json!(true) && !text.is_empty() && text == str_of(&old, "text").trim();
@@ -886,6 +903,14 @@ impl Shared {
             // (a role of a team says itself why it takes no message)
             return self.session_prompt_with(id, text, files);
         };
+        // (what is named with @ goes along: shorts.rs)
+        // (but not for what a model wrote for the clock, nor where a reviewer is quoted: timed.rs, pullfix.rs)
+        let named = if again || crate::timed::by_model(text) || crate::pullfix::marked(text).is_some() || crate::hooks::marked(text).is_some() { vec![] } else { self.short_along(id, text)? };
+        let all = [files, &named[..]].concat();
+        let files = &all[..];
+        if crate::timed::sent(text).is_none() {
+            self.hooks_owner(id);
+        }
         // (a new message begins anew with who may take it over: passon.rs)
         self.pass_done(&mut self.lock(), id);
         let research = row["research"] == json!(true);

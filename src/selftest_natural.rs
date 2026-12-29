@@ -194,7 +194,7 @@ pub fn natural_e2e(t: &mut T, llm: &Path, base: &Path) {
         }
     }
     // ---- only natural.rs starts a program or opens a connection, and only to this PC
-    let src = desk_dir(llm).join(r"src\voice");
+    let src = desk_dir(llm).join(crate::os::rel(r"src\voice"));
     let mut hits = vec![];
     for f in std::fs::read_dir(&src).into_iter().flatten().flatten() {
         let (n, s) = (f.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(f.path()).unwrap_or_default());

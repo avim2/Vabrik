@@ -15,17 +15,19 @@ HERE = os.path.dirname(os.path.abspath(__file__)); DESK = os.path.dirname(HERE);
 SHIP = os.path.join(DESK, "ship")          # the build that is given away; not under target\\, where some of whisper.cpp's build paths would pass 260 characters
 SETUP = os.path.join(DESK, "target", "setup")          # the setup program itself
 CLI = os.path.join(DESK, "cli", "target", "x86_64-pc-windows-msvc", "release", "vabrik.exe")          # the one for a terminal
+START = os.path.join(SETUP, "x86_64-pc-windows-msvc", "release", "vabrik.exe")
+TAR = lambda tgz: [r"C:\Windows\System32\tar.exe", "-czf", tgz, "--options", "gzip:compression-level=9"]
 OUT = os.path.join(HERE, "out"); STAGE = os.path.join(OUT, "stage"); CARGO = os.path.join(LLM, "runtime", "rust", "cargo", "bin", "cargo.exe")
 VC = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT"
 CRT = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 # (from the main folder or, with "desk:", from this source folder; where it goes; what is left out)
 ORT = "voice/runtime/ort/onnxruntime-win-x64-1.32.0/"; CPU = "llama.cpp-cpu-b13614"
 TAKE = [
-    ("llmroot.py", "llmroot.py", ()), ("desk:installer/claude-signin.cmd", "claude-signin.cmd", ()), ("codex-signin.cmd", "codex-signin.cmd", ()),
+    ("llmroot.py", "llmroot.py", ()), ("desk:installer/claude-signin.cmd", "claude-signin.cmd", ()), ("desk:installer/codex-signin.cmd", "codex-signin.cmd", ()),
     ("app/extensions/approve.ts", "app/extensions/approve.ts", ()), ("app/extensions/loopguard.ts", "app/extensions/loopguard.ts", ()),
     ("chain/qchain.py", "chain/qchain.py", ()), ("chain/given-gate.ts", "chain/given-gate.ts", ()), ("chain/step-gate.ts", "chain/step-gate.ts", ()),
     ("desk:extensions", "desk/extensions", ()), ("desk:playbooks", "desk/playbooks", ()), ("desk:testpacks", "desk/testpacks", ()),
-    ("desk:updates/updates.py", "desk/updates/updates.py", ()), ("desk:updates/setup.py", "desk/updates/setup.py", ()), ("desk:updates/own.py", "desk/updates/own.py", ()), ("desk:updates/pictures.py", "desk/updates/pictures.py", ()), ("desk:updates/voices.py", "desk/updates/voices.py", ()), ("desk:updates/library.py", "desk/updates/library.py", ()), ("desk:updates/eyes.py", "desk/updates/eyes.py", ()), ("desk:updates/hw.py", "desk/updates/hw.py", ()), ("desk:updates/jail.py", "desk/updates/jail.py", ()),
+    ("desk:updates/updates.py", "desk/updates/updates.py", ()), ("desk:updates/setup.py", "desk/updates/setup.py", ()), ("desk:updates/own.py", "desk/updates/own.py", ()), ("desk:updates/pictures.py", "desk/updates/pictures.py", ()), ("desk:updates/voices.py", "desk/updates/voices.py", ()), ("desk:updates/library.py", "desk/updates/library.py", ()), ("desk:updates/eyes.py", "desk/updates/eyes.py", ()), ("desk:updates/hw.py", "desk/updates/hw.py", ()), ("desk:updates/jail.py", "desk/updates/jail.py", ()), ("desk:updates/sysdep.py", "desk/updates/sysdep.py", ()), ("desk:updates/hw_win.py", "desk/updates/hw_win.py", ()), ("desk:updates/jail_win.py", "desk/updates/jail_win.py", ()),
     ("pi/package.json", "pi/package.json", ()), ("pi/package-lock.json", "pi/package-lock.json", ()), ("pi/node_modules", "pi/node_modules", ()),
     ("pi/extensions/loopguard-core.ts", "pi/extensions/loopguard-core.ts", ()),
     ("lab/qlab.py", "lab/qlab.py", ()), ("lab/calibrate/calibrate.py", "lab/calibrate/calibrate.py", ()), ("lab/lcb/lcb.py", "lab/lcb/lcb.py", ()),
@@ -55,8 +57,9 @@ BADNAME = re.compile(r"(^|/)(auth\.json|server-key.*|creds.*\.env|\.env|id_[a-z0
 # what only the person who makes the file knows: their name, their other work. One pattern per line in state\private-words.txt, outside git
 WORDS = os.path.join(LLM, "state", "private-words.txt")
 OWN = [l.strip() for l in open(WORDS, encoding="utf-8") if l.strip() and not l.startswith("#")] if os.path.exists(WORDS) else None
-BADTEXT = re.compile("".join(w + "|" for w in OWN or []).encode() + rb"192\.168\.|D:[\\/]+(h1|llm)\b|-----BEGIN [A-Z ]*PRIVATE KEY|\bsk-[A-Za-z0-9_-]{20}|\bhf_[A-Za-z0-9]{20}|\bgh[pousr]_[A-Za-z0-9]{20}|\bAIza[A-Za-z0-9_-]{30}|odrelay1/[A-Za-z0-9]", re.I)
+BADTEXT = re.compile("".join(w + "|" for w in OWN or []).encode() + rb"192\.168\.|D:[\\/]+(h1|llm)\b|-----BEGIN [A-Z ]*PRIVATE KEY|\bsk-[A-Za-z0-9_-]{20}|\bhf_[A-Za-z0-9]{20}|\bgh[pousr]_[A-Za-z0-9]{20}|\bAIza[A-Za-z0-9_-]{30}|odrelay1/[\w.:\[\]%-]{1,255}/", re.I)
 
+# (a relay's setup line is odrelay1/address/key/secret. Only the word itself with another text of the program right behind it, as Linux puts them, is none)
 # in our own programs, and known: made-up keys and addresses of the built-in tests and the texts of the pages
 KNOWN = (b"ghp_Ui7", b"192.168.1.20", b"odrelay1/127.0.0.1/", b"odrelay1/192.0.2.1/")
 
@@ -65,7 +68,11 @@ def hits(b):
     return sorted({m.group(0) for x in (b, b[::2], b[1::2]) for m in BADTEXT.finditer(x) if not x[m.start():m.start() + 24].startswith(KNOWN)})
 def die(s): print("STOP:", s); sys.exit(1)
 def put(src, dst):
-    os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.name == "nt": shutil.copyfile(src, dst); return
+    # (Linux: a second name stays one, and who may start a file goes along)
+    if os.path.islink(src): os.symlink(os.readlink(src), dst); return
+    shutil.copyfile(src, dst); os.chmod(dst, 0o755 if os.stat(src).st_mode & 0o100 else 0o644)
 def once(git):
     """Git comes with the same file under several names (173 copies, 116 MB). One of each goes in, and beside them the list of the other names: src\\install.rs (names_again) makes those again, as second names of the same file"""
     by = {}
@@ -78,9 +85,10 @@ def once(git):
         for f in g[1:]: os.remove(os.path.join(git, f))
     with open(os.path.join(git, "same.json"), "w", encoding="utf-8", newline="\n") as f: json.dump(same, f)
     return same
-def stage():
+def take(what):
+    """the listed files into the staged folder, a fresh one"""
     shutil.rmtree(STAGE, ignore_errors=True); os.makedirs(STAGE)
-    for src, dst, out in TAKE:
+    for src, dst, out in what:
         s = os.path.join(DESK, src[5:]) if src.startswith("desk:") else os.path.join(LLM, src); d = os.path.join(STAGE, dst)
         if os.path.isfile(s): put(s, d); continue
         if not os.path.isdir(s): die("missing: " + s)
@@ -102,6 +110,8 @@ def stage():
         elif n.get(d, 99) < 12: n[d] += 1; keep.append(l)
     if len(keep) != 32: die("expected 32 test problems, found %d" % len(keep))
     open(os.path.join(STAGE, "lab", "lcb", "set-v1.jsonl"), "w", encoding="utf-8", newline="\n").writelines(keep)
+def stage():
+    take(TAKE)
     # Microsoft's C++ runtime: beside the program, and for the engines
     vc = sorted(glob.glob(VC))
     if not vc: die("Microsoft's C++ runtime files were not found")
@@ -159,9 +169,9 @@ def update_of(stage):
 
 def pack(name, what, size, mark):
     """the setup program with the files behind it. `what`: arguments for tar, in the staged folder"""
-    tgz = os.path.join(OUT, "payload.tgz"); exe = open(os.path.join(SETUP, "x86_64-pc-windows-msvc", "release", "vabrik.exe"), "rb").read()
+    tgz = os.path.join(OUT, "payload.tgz"); exe = open(START, "rb").read()
     if hits(exe): die("in the setup program itself: %s" % ", ".join(h.decode("utf-8", "replace") for h in hits(exe)[:5]))
-    subprocess.run([r"C:\Windows\System32\tar.exe", "-czf", tgz, "--options", "gzip:compression-level=9", "-C", STAGE] + what, check=True)
+    subprocess.run(TAR(tgz) + ["-C", STAGE] + what, check=True)
     z = open(tgz, "rb").read(); out = os.path.join(OUT, name)
     with open(out, "wb") as f: f.write(exe + z + hashlib.sha256(z).digest() + struct.pack("<QQ", len(z), size) + mark)
     os.remove(tgz); print("%s  %.0f MB" % (out, os.path.getsize(out) / 1e6))
@@ -172,17 +182,18 @@ def pack_update():
     try: pack("Vabrik-update.exe", ["-T", names], size, b"ODUPDAT1")
     finally: os.remove(need); os.remove(names)          # (the staged folder is the whole setup's)
 
+PROGRAMS = ()          # (Linux: those of our own files that are programs, their names do not say so)
 def inspect():
     bad, n, size, longest = [], 0, 0, ""
     for r, _, fs in os.walk(STAGE):
         for f in fs:
-            p = os.path.join(r, f); rel = os.path.relpath(p, STAGE).replace("\\", "/"); b = open(p, "rb").read(); n += 1; size += len(b); longest = max(longest, rel, key=len)
+            p = os.path.join(r, f); rel = os.path.relpath(p, STAGE).replace("\\", "/"); b = b"" if os.path.islink(p) else open(p, "rb").read(); n += 1; size += len(b); longest = max(longest, rel, key=len)
             ours = not rel.startswith(THEIRS)
             if ours and BADNAME.search(rel): bad.append("name: " + rel)
-            if ours and not rel.endswith((".exe", ".dll", ".apk")):
+            if ours and not rel.endswith((".exe", ".dll", ".apk")) and rel not in PROGRAMS:
                 m = BADTEXT.search(b)
                 if m: bad.append("text %r: %s" % (m.group(0).decode("utf-8", "replace"), rel))
-            if ours and rel.endswith(".exe"): bad += ["text %r: %s" % (h.decode("utf-8", "replace"), rel) for h in hits(b)[:5]]
+            if ours and (rel.endswith(".exe") or rel in PROGRAMS): bad += ["text %r: %s" % (h.decode("utf-8", "replace"), rel) for h in hits(b)[:5]]
             if rel.endswith(".apk"):
                 # (the phone app is built by android\\build-apk.ps1, which leaves this PC's folder names in it: said, not stopped)
                 z = zipfile.ZipFile(p); h = [x for i in z.namelist() for x in hits(z.read(i))]

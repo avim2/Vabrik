@@ -230,7 +230,8 @@ impl App {
                 }
                 let none = HashSet::new();
                 let home = self.be.cfg.workspace.clone();
-                let mut rc = convo::Rc { sid: &tkey, home: &home, flash: None, actions: vec![], busy_approvals: &none, screen_h: 800.0, now: 0.0, orch_unverified: None, flags: vec![], spoken: None };
+                let state = self.be.cfg.state_dir.clone();
+                let mut rc = convo::Rc { sid: &tkey, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &none, screen_h: 800.0, now: 0.0, orch_unverified: None, flags: vec![], spoken: None };
                 convo::render(ui, &c, &mut rc);
                 ui.label("")
             }
@@ -268,7 +269,7 @@ impl App {
                 for f in &files {
                     let (r, _) = super::attachui::chip(ui, str_of(f, "name"), f, &crate::attach::what(f), false);
                     super::uitest::probe(&format!("chain:file:{}", str_of(f, "name")), &r);
-                    if r.on_hover_text(format!("{}\n{}\nClick to show it in Explorer", str_of(f, "name"), str_of(f, "say"))).clicked() {
+                    if r.on_hover_text(format!("{}\n{}\n{}", str_of(f, "name"), str_of(f, "say"), crate::os::SHOW)).clicked() {
                         let i = str_of(f, "id").to_string();
                         self.op(Op::Alert, move |be| be.attach_reveal(&i));
                     }

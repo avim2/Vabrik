@@ -47,7 +47,7 @@ fn gb(n: &Value) -> String {
 impl App {
     /// this program's own window onto another PC's desk
     pub(super) fn control_open(&mut self) {
-        let r = std::env::current_exe().map_err(|e| e.to_string()).and_then(|e| std::process::Command::new(e).arg("--control").spawn().map_err(|e| e.to_string()));
+        let r = crate::util::my_exe().map_err(|e| e.to_string()).and_then(|e| std::process::Command::new(e).arg("--control").spawn().map_err(|e| e.to_string()));
         if let Err(e) = r {
             self.nodes_act(move |_| Err(format!("The window did not open: {}", e)));
         }
@@ -134,7 +134,7 @@ impl App {
 
     /// every PC and phone with the name it is shown under
     fn nodes_names(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
-        section(ui, "Names", "With more than one PC, every local model is shown with the PC it runs on: \"Tower \u{b7} Glimmer\" plans, \"Laptop \u{b7} Qwen\" writes code. A PC starts with its Windows name. A name you give another device here is yours: it shows on this desk and on every device that controls it. Leave it empty to go back to the device's own name. Runs that already finished keep the name they had.");
+        section(ui, "Names", crate::os::says("With more than one PC, every local model is shown with the PC it runs on: \"Tower \u{b7} Glimmer\" plans, \"Laptop \u{b7} Qwen\" writes code. A PC starts with its Windows name. A name you give another device here is yours: it shows on this desk and on every device that controls it. Leave it empty to go back to the device's own name. Runs that already finished keep the name they had.", "With more than one PC, every local model is shown with the PC it runs on: \"Tower \u{b7} Glimmer\" plans, \"Laptop \u{b7} Qwen\" writes code. A PC starts with its own name. A name you give another device here is yours: it shows on this desk and on every device that controls it. Leave it empty to go back to the device's own name. Runs that already finished keep the name they had."));
         let mut rows = vec![("me".to_string(), "This PC", str_of(&v["me"], "name").to_string(), String::new())];
         for (key, word) in [("peers", "Paired PC"), ("phones", "Phone")] {
             for p in v[key].as_array().into_iter().flatten() {
@@ -250,7 +250,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     muted(ui, "Not listening. Turn it on only to pair, or when your other PCs should reach this one.", 12.0);
-                    about(ui, "Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. Windows asks for a firewall rule the first time; allow it for private networks only.");
+                    about(ui, crate::os::says("Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. Windows asks for a firewall rule the first time; allow it for private networks only.", "Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. If this PC has a firewall, it has to let this port through."));
                 });
             }
             ui.add_space(TIGHT);
@@ -317,7 +317,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     muted(ui, "Lets your phone and other PCs reach this one from anywhere.", 12.0);
-                    about(ui, "A relay is a small server of your own. This PC and your phone both connect out to it, so nothing has to be opened on your router or in Windows. It passes on encrypted data it cannot read: it sees that your devices are connected, when, from which addresses and how much they send, but no message, name or file. At home the phone still goes straight to this PC. The installer on the server prints the setup line; it holds the relay's secret, so treat it like a password.");
+                    about(ui, crate::os::says("A relay is a small server of your own. This PC and your phone both connect out to it, so nothing has to be opened on your router or in Windows. It passes on encrypted data it cannot read: it sees that your devices are connected, when, from which addresses and how much they send, but no message, name or file. At home the phone still goes straight to this PC. The installer on the server prints the setup line; it holds the relay's secret, so treat it like a password.", "A relay is a small server of your own. This PC and your phone both connect out to it, so nothing has to be opened on your router or in a firewall. It passes on encrypted data it cannot read: it sees that your devices are connected, when, from which addresses and how much they send, but no message, name or file. At home the phone still goes straight to this PC. The installer on the server prints the setup line; it holds the relay's secret, so treat it like a password."));
                 });
             }
         });

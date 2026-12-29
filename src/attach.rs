@@ -312,7 +312,7 @@ fn file_name(name: &str) -> String {
 
 /// where a file came from stays on this PC (boundary.json): it is in such a folder, as typed or as it really is
 pub(crate) fn stays(cfg: &Config, p: &Path) -> bool {
-    let hit = |p: &Path| cfg.local_only_roots.iter().any(|r| same_path(p, r) || inside(p, r));
+    let hit = |p: &Path| cfg.local_only_roots.iter().any(|r| under(p, r));
     hit(&normalize(p)) || realpath(p).map(|p| hit(&p)).unwrap_or(false)
 }
 
@@ -355,6 +355,15 @@ fn own_dir(n: &str) -> bool {
 /// a text or a picture that has no file yet (pasted)
 pub fn take_text(cfg: &Config, text: &str) -> Result<Value, String> {
     made(cfg, "Pasted text.txt", &|p| std::fs::write(p, text).map_err(|e| e.to_string()))
+}
+/// what was said in a chat, to go along with a message in another. `stays`: that chat works in a folder that stays on this PC
+pub fn take_chat(cfg: &Config, title: &str, text: &str, stays: bool) -> Result<Value, String> {
+    let mut v = made(cfg, &clean_name(&format!("Chat {}.md", title)), &|p| std::fs::write(p, text).map_err(|e| e.to_string()))?;
+    if stays {
+        v["stays"] = json!(true);
+        std::fs::write(dir(cfg).join(str_of(&v, "id")).join("info.json"), v.to_string()).map_err(|e| e.to_string())?;
+    }
+    Ok(v)
 }
 pub fn take_pix(cfg: &Config, p: &media::Pix) -> Result<Value, String> {
     made(cfg, "Pasted picture.png", &|to| media::save_png(p, to))
@@ -411,7 +420,7 @@ fn look(cfg: &Config, d: &Path, p: &Path, gpu: bool, now: &dyn Fn(&str)) -> Resu
         }
         "pdf" => {
             now("Reading the PDF");
-            let exe = cfg.llm_root.join("runtime").join("git").join("mingw64").join("bin").join("pdftotext.exe");
+            let exe = crate::os::pdf_words(&cfg.llm_root);
             let out = d.join("pdf.txt");
             exec_out(&exe.to_string_lossy(), &["-enc", "UTF-8", "-layout", &p.to_string_lossy(), &out.to_string_lossy()], 180_000);
             let t = std::fs::read_to_string(&out).unwrap_or_default();
@@ -832,10 +841,8 @@ impl Shared {
     /// Show in Explorer, from a file in the conversation. It is shown, never opened: what a file does when it is opened is the
     /// owner's own click there
     pub fn attach_reveal(&self, id: &str) -> Result<Value, String> {
-        use std::os::windows::process::CommandExt;
         let p = info(&self.cfg, id).map(|v| PathBuf::from(str_of(&v, "path"))).filter(|p| p.is_file()).ok_or("The file is no longer on this PC.")?;
-        let (exe, arg) = crate::projects::reveal_cmdline(&p);
-        std::process::Command::new(exe).raw_arg(arg).spawn().map_err(|e| e.to_string())?;
+        crate::projects::reveal(&p)?;
         Ok(json!({"ok": true}))
     }
 }

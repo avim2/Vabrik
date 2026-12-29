@@ -13,13 +13,14 @@
 // The gate's settings for the working folder are written for each turn, under a per-folder lock (two Gemini roles in one
 // folder take turns), and replaced by a deny-all setting when the turn ends: between turns the folder's gate allows nothing.
 // A turn does not run if the folder's .agents\hooks.json is not Vabrik's gate.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, statSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { job, makeToolbox, odToolList } from "./shared.mjs";
+import { kill, word } from "./procs.mjs";
 
 const conf = JSON.parse(process.env.OD_GEMINI_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -152,7 +153,7 @@ const LEVEL = (p) => (p === "architect" || p === "write" ? "write" : p === "run"
 // an architect's or dispatcher's standing context (roster, owner's notes, project memory, board), fresh each turn
 function context() {
   const parts = [];
-  for (const [k, title] of [["rosterFile", "ROSTER"], ["notesFile", "OWNER'S NOTES"], ["memoryFile", "PROJECT MEMORY"], ["boardFile", "TASK BOARD"]]) {
+  for (const [k, title] of [["rosterFile", "ROSTER"], ["notesFile", "OWNER'S NOTES"], ["memoryFile", "PROJECT MEMORY"], ["mindFile", "THE USER"], ["boardFile", "TASK BOARD"]]) {
     if (!conf[k]) continue;
     try { const t = readFileSync(conf[k], "utf8").trim(); if (t) parts.push(title + ":\n" + t); } catch {}
   }
@@ -222,14 +223,13 @@ function hookIsOurs() {
     const h = JSON.parse(readFileSync(path.join(CWD, ".agents", "hooks.json"), "utf8"));
     const keys = Object.keys(h);
     const cmd = h["vabrik-gate"]?.PreToolUse?.[0]?.hooks?.[0]?.command || "";
-    return keys.length === 1 && cmd.includes("gemini-gate.mjs") && cmd.includes(conf.gateConf);
+    return keys.length === 1 && cmd.includes("gemini-gate.mjs") && cmd.includes(word(conf.gateConf));
   } catch { return false; }
 }
 
 // ---------------------------------------------------------------- one turn = one CLI run
 let busy = false, child = null, aborted = false, thinking = conf.thinking || "high", lastTokens = 0;
 const queue = [];
-const kill = (pid) => { try { execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true }); } catch {} };
 function binCommand(args) {
   const b = conf.bin;
   if (/\.(mjs|js)$/i.test(b)) return [conf.node || process.execPath, [b, ...args]];

@@ -36,7 +36,7 @@ pub fn codex_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     for d in [&ab.join("cards"), &repo.join("secrets"), &forced_root.join("prog1"), &home] {
         let _ = std::fs::create_dir_all(d);
     }
-    let fake = crate::util::desk_dir(llm).join(r"test\fake-codex.mjs");
+    let fake = crate::util::desk_dir(llm).join(crate::os::rel(r"test\fake-codex.mjs"));
     let log = ab.join("fake-codex.jsonl");
     unsafe { std::env::set_var("FAKE_CODEX_LOG", &log) };
     let mut over: HashMap<&str, String> = HashMap::new();
@@ -45,7 +45,7 @@ pub fn codex_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         over.insert(k, ab.join(d).to_string_lossy().into());
     }
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", forced_root.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
     over.insert("QD_CODEX_BIN", fake.to_string_lossy().into());

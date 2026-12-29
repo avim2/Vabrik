@@ -2,7 +2,7 @@
 use super::T;
 use super::chats_t::desk_env;
 use crate::core::{Backend, Shared};
-use crate::renew::{FILE, TestKey, VERSION};
+use crate::renew::{FILE, LIST, TestKey, VERSION};
 use crate::util::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -90,7 +90,7 @@ pub fn renew_e2e(t: &mut T, llm: &Path, base: &Path) {
     };
     let at = format!("http://127.0.0.1:{}/r", port);
     be.renew_for_a_test(&at, &k.1);
-    let (new, latest) = ("901.2.3", "/r/latest/download/release.json");
+    let (new, latest) = ("901.2.3", &*format!("/r/latest/download/{}", LIST));
     let good = update("new ");
     let file = format!("/r/download/v{}/{}", new, FILE);
     let have = || std::fs::read(dir.join(FILE)).ok();
@@ -179,7 +179,7 @@ pub fn renew_e2e(t: &mut T, llm: &Path, base: &Path) {
     let v = be.renew_view();
     t.check("new versions: what may pass does not count against a version", v["bad"].is_null() && v["ready"] == json!(true) && v["error"] == json!("The disk is full.") && !dir.join("failed.json").exists(), &v.to_string());
     // a setup by hand was quicker than what lies ready
-    let _ = std::fs::write(dir.join("release.json"), k.list(&list(VERSION, &good)));
+    let _ = std::fs::write(dir.join(LIST), k.list(&list(VERSION, &good)));
     let r = be.renew_now();
     t.check("new versions: what lies ready never goes over the same version or a newer one", r.as_ref().is_err_and(|e| e.contains("not newer")) && be.renew_view()["ready"].is_null(), &format!("{:?}", r));
     let _ = std::fs::write(dir.join("state.json"), json!({"new": {"version": VERSION, "says": []}, "ready": true}).to_string());

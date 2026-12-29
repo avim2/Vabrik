@@ -75,32 +75,15 @@ fn tool(cfg: &Config) -> Option<PathBuf> {
     exe.ancestors().skip(1).map(|d| d.join("updates").join("updates.py")).find(|p| p.is_file())
 }
 pub(crate) fn python(cfg: &Config) -> PathBuf {
-    let own = cfg.llm_root.join("runtime").join("python").join("python.exe");
-    if own.is_file() { own } else { "python".into() }
+    let own = crate::os::python_in(&cfg.llm_root);
+    if own.is_file() { own } else if cfg!(unix) { "python3".into() } else { "python".into() }
 }
 /// a model id a CLI may be started with: letters, digits, dots and dashes
 fn id_ok(id: &str) -> bool {
     id.len() < 80 && !id.starts_with('-') && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-#[repr(C)]
-struct LastInput {
-    size: u32,
-    time: u32,
-}
-#[link(name = "user32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn GetLastInputInfo(p: *mut LastInput) -> i32;
-}
-#[link(name = "kernel32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn GetTickCount() -> u32;
-}
-/// how long nobody has touched this PC's mouse or keyboard
-fn idle_ms() -> u64 {
-    let mut l = LastInput { size: 8, time: 0 };
-    unsafe { if GetLastInputInfo(&mut l) == 0 { 0 } else { GetTickCount().wrapping_sub(l.time) as u64 } }
-}
+use crate::os::idle_ms;
 
 /// a setting of the right kind and within its limits
 pub(crate) fn norm_setting(key: &str, v: &Value) -> Result<Value, String> {

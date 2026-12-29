@@ -332,7 +332,7 @@ impl Place {
             return self.state.join(if all { "startup-all" } else { "startup" });
         }
         let v = std::env::var(if all { "ProgramData" } else { "APPDATA" }).unwrap_or_default();
-        PathBuf::from(v).join(r"Microsoft\Windows\Start Menu\Programs\Startup")
+        PathBuf::from(v).join(crate::os::rel(r"Microsoft\Windows\Start Menu\Programs\Startup"))
     }
     fn ask(&self, script: &str, arg: &Value) -> Value {
         if self.test() {
@@ -778,10 +778,12 @@ impl crate::core::Shared {
 }
 /// `--normal`: everything back without a window of Vabrik's; also what taking Vabrik off does first. `dir`: Vabrik's folder
 pub fn normal(dir: &Path) -> Result<bool, String> {
-    let p = Place { base: String::new(), state: dir.join(r"app\state"), exe: std::env::current_exe().unwrap_or_default(), home: dir.into() };
+    let p = Place { base: String::new(), state: dir.join(crate::os::rel(r"app\state")), exe: std::env::current_exe().unwrap_or_default(), home: dir.into() };
     let was = p.record().is_some();
     p.leave().map(|_| was)
 }
+/// is there such a mode on this system?
+pub const HERE: bool = cfg!(windows);
 /// started by Windows at signing in: Windows waits for such a program before it goes on, so this one only starts Vabrik and ends
 pub fn start_again(how: &str) {
     if let Ok(e) = std::env::current_exe() {
@@ -846,8 +848,8 @@ mod tests {
         p.set(LOGON, "RestartApps", reg::REG_DWORD, &1u32.to_le_bytes()).unwrap();
         p.set(&format!(r"Machine\{}", RUN), "RtkAudUService", reg::REG_SZ, &sz(r#""C:\Windows\System32\RtkAudUService64.exe" -background"#)).unwrap();
         p.set(&format!(r"Machine\{}", RUN32), "Launcher", reg::REG_SZ, &sz(r"C:\Program Files (x86)\Launcher\launch.exe /tray")).unwrap();
-        std::fs::write(p.state.join(r"startup\ShareX.lnk"), "x").unwrap();
-        std::fs::write(p.state.join(r"startup\desktop.ini"), "x").unwrap();
+        std::fs::write(p.state.join(crate::os::rel(r"startup\ShareX.lnk")), "x").unwrap();
+        std::fs::write(p.state.join(crate::os::rel(r"startup\desktop.ini")), "x").unwrap();
         write_json(&p.state.join("max-test.json"), &json!({"real": true, "tasks": {"at": r"\PowerToys\Autorun", "exe": r"C:\PT\PowerToys.exe"}, "open": ["Firefox"], "links": []})).unwrap();
     }
 

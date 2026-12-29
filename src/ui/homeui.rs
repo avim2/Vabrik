@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 pub const GROUPS: [(&str, &str, &[(Tab, &str, &str)]); 5] = [
     ("home", "Home", &[(Tab::Home, "Home", "tab:home")]),
     ("work", "Work", &[(Tab::Board, "Board", "tab:board"), (Tab::Queue, "Merge queue", "tab:queue"), (Tab::Timeline, "Timeline", "tab:timeline")]),
-    ("files", "Files", &[(Tab::Files, "Files", "tab:files"), (Tab::Pages, "Pages", "tab:pages"), (Tab::Git, "Git", "tab:git")]),
+    ("files", "Files", &[(Tab::Files, "Files", "tab:files"), (Tab::Pages, "Weaves", "tab:pages"), (Tab::Git, "Git", "tab:git")]),
     ("team", "Team", &[(Tab::Team, "Models and roles", "tab:team"), (Tab::Memory, "Memory", "tab:memory"), (Tab::Rules, "Approval rules", "tab:rules"), (Tab::Policies, "Policies", "tab:policies")]),
     ("records", "Records", &[(Tab::Escalations, "Escalations", "tab:escalations"), (Tab::Sessions, "Chats and refusals", "tab:sessions"), (Tab::Egress, "Sent to the cloud", "tab:egress"), (Tab::Score, "Scores", "tab:score")]),
 ];
@@ -148,7 +148,11 @@ impl App {
             });
         }
         if let Some(t) = to {
-            self.open_tab(pid, t);
+            if ui.input(|i| i.modifiers.command) {
+                self.beside_open(Some(pid), Some(t));
+            } else {
+                self.open_tab(pid, t);
+            }
         }
         egui::Rect::from_min_max(line.min, egui::pos2(ui.max_rect().right(), line.max.y))
     }
@@ -175,7 +179,7 @@ impl App {
         if bp > 0 {
             out.push((ic::EDIT, format!("The architect proposes {} to the project brief", if bp == 1 { "a change".into() } else { format!("{} changes", bp) }), "Accept or reject it on the Memory page".into(), "Review", Go::Tab(Tab::Memory)));
         }
-        let ready = p["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready")).count()).unwrap_or(0);
+        let ready = p["queue"]["items"].as_array().map(|a| a.iter().filter(|i| crate::pulls::waits_here(p, i)).count()).unwrap_or(0);
         if ready > 0 {
             out.push((ic::CHECK, format!("{} passed and can go into the folder", plural(ready, "change")), "Merged and tested in a temporary copy; the folder changes when you press Apply".into(), "Apply...", Go::Tab(Tab::Queue)));
         }
@@ -477,14 +481,14 @@ impl App {
     fn home_start(&mut self, ui: &mut egui::Ui, p: &Value, go: &mut Option<Go>) {
         let roles = p["roster"].as_array().map(|a| a.len()).unwrap_or(0);
         ui.label(RichText::new("Ready when you are").font(display(20.0)).color(TEXT()));
-        ui.add(egui::Label::new(RichText::new("Tell the architect below what you want. It asks you when something needs your say.").font(sans(14.0)).color(PRE_TEXT())).wrap());
+        ui.add(egui::Label::new(RichText::new("Tell the architect below what you want. It asks you when it needs a decision.").font(sans(14.0)).color(PRE_TEXT())).wrap());
         ui.add_space(GAP);
         let t = if roles == 0 { "Give the architect a team".to_string() } else { format!("The team has {}", plural(roles, "role")) };
-        let d = if roles == 0 { "Without one it does everything itself" } else { "Change who does what, and with which model" };
+        let d = if roles == 0 { "Without a team, the architect does everything itself" } else { "Change who does what, and with which model" };
         for (key, icon, t, d, tab) in [
             ("home:start:team", ic::PEOPLE, t.as_str(), d, Tab::Team),
-            ("home:start:brief", ic::EDIT, "Write down what everyone should know", "The project brief goes to every role with every task", Tab::Memory),
-            ("home:start:rules", ic::CHECKLIST, "Choose what runs without asking", "Everything asks you first until you say otherwise", Tab::Rules),
+            ("home:start:brief", ic::EDIT, "Write the project brief", "What every model in this project should know. Sent to every role with every task", Tab::Memory),
+            ("home:start:rules", ic::CHECKLIST, "Set what may run without asking", "Until you change this, everything asks you first", Tab::Rules),
         ] {
             if item(ui, key, (icon, ACCENT()), t, "", ("", MUTED()), false).on_hover_text(d).clicked() {
                 *go = Some(Go::Tab(tab));
@@ -514,7 +518,7 @@ impl App {
         let mut pages: Vec<&Value> = p["pages"].as_array().into_iter().flatten().collect();
         pages.sort_by_key(|x| std::cmp::Reverse(x["updated"].as_u64().unwrap_or(0)));
         if !pages.is_empty() {
-            heading(ui, "Pages");
+            heading(ui, "Weaves");
             for x in pages.iter().take(4) {
                 let new = x["seen"] != json!(true);
                 let c = if new { ACCENT() } else { MUTED() };

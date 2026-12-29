@@ -446,7 +446,7 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
     let mut off = 0;
     for line in text.split('\n') {
         if let Some((a, b)) = env_line(line.trim_end_matches('\r')) {
-            raw.push((off + a, off + b, "env-secret", ".env-style secret line"));
+            raw.push((off + a, off + b, "env-secret", "password or key in a setting"));
         }
         off += line.len() + 1;
     }
@@ -482,7 +482,7 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
             let e = entropy(tok.trim_end_matches('='));
             let need = entropy_min.min(0.85 * (n as f64).log2());
             if dg && (up as u8 + lo as u8) >= 1 && (up && lo) && !hex && !pathish && e >= need && !harmless(&text[..i], tok) {
-                extra.push((i, j, "high-entropy", "high-entropy string"));
+                extra.push((i, j, "high-entropy", "random-looking text"));
             }
         }
         i = j;
@@ -498,6 +498,31 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
             Hit { rule, label, start: s, end: e, line, text: text[s..e].to_string() }
         })
         .collect()
+}
+
+/// source code: a word without quotes is a name or a sum there, never a key itself
+const CODE: [&str; 44] = [
+    "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx", "inl", "m", "mm", "rs", "go", "js", "mjs", "cjs", "jsx", "ts", "tsx", "java", "kt", "swift", "cs", "gd", "gdshader", "glsl", "hlsl", "wgsl", "lua", "py", "rb", "php", "dart", "scala", "zig", "nim", "odin",
+    "jai", "asm", "s", "vala", "ex", "hs", "ml",
+];
+fn is_code(path: &str) -> bool {
+    basename(path).rsplit_once('.').is_some_and(|(_, e)| CODE.contains(&e.to_ascii_lowercase().as_str()))
+}
+/// `scan_text` for what stands in a file. In code `key = SOME_NAME;` and `"key": "ui_accept_button"` are no secrets, so of the
+/// lines that look like those of a .env file only these count: a text in quotes that is not made of words, any text in quotes
+/// under the name of a password or a secret, and whatever looks like a random key by itself
+pub fn scan_file(path: &str, text: &str, entropy_min: f64) -> Vec<Hit> {
+    let mut hits = scan_text(text, entropy_min);
+    if is_code(path) {
+        hits.retain(|h| {
+            let quoted = h.start > 0 && matches!(text.as_bytes()[h.start - 1], b'"' | b'\'');
+            let name = after(near(&text[..h.start]), |c| c == '\n').to_uppercase();
+            h.rule != "env-secret"
+                || quoted && (worded(&h.text) < 0.7 || ["PASS", "PWD", "SECRET", "CREDENTIAL"].iter().any(|w| name.contains(w)))
+                || !scan_text(&h.text, entropy_min).is_empty()
+        });
+    }
+    hits
 }
 
 /// a file whose name says it holds secrets (.env, keys, certificates with private parts, credential stores)
@@ -625,6 +650,22 @@ pub fn read_file_seen(p: &Path) -> Option<FileSeen> {
     Some(FileSeen { path: p.to_string_lossy().into_owned(), sha, bytes, text, name_rule: secret_name(&p.to_string_lossy()) })
 }
 
+/// the kind of a secrets card that asks about files in the folder, and not about words on their way out
+pub const FOLDER: &str = "folder";
+/// ... and what it asks: "shim.c may hold a secret. May Claude read it?"
+pub fn folder_words(hits: &[Value], who: &str) -> String {
+    let mut names: Vec<String> = vec![];
+    for h in hits {
+        let n = basename(str_of(h, "where"));
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let one = names.len() == 1;
+    let more = if names.len() > 3 { format!(" and {} more", names.len() - 3) } else { String::new() };
+    format!("{}{} may hold a secret. May {} read {}?", names.iter().take(3).cloned().collect::<Vec<_>>().join(", "), more, who, if one { "it" } else { "them" })
+}
+
 /// files in a folder the scan flags (by name or content), relative path -> hits; .git, node_modules, target, .agents skipped
 pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<Hit>)> {
     let mut out = vec![];
@@ -650,7 +691,7 @@ pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<
                 return out;
             }
             let Some(fs) = read_file_seen(&p) else { continue };
-            let hits = fs.text.as_deref().map(|t| scan_text(t, entropy_min)).unwrap_or_default();
+            let hits = fs.text.as_deref().map(|t| scan_file(&name, t, entropy_min)).unwrap_or_default();
             if fs.name_rule.is_some() || !hits.is_empty() {
                 let rel = p.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| fs.path.clone());
                 out.push((rel, fs, hits));
@@ -876,7 +917,7 @@ impl Shared {
     }
 
     /// who a child is (project, role, sub-agent, provider, model, cwd) for the egress log
-    fn egress_who(&self, lid: u64) -> Option<(String, String, Option<String>, Option<String>, String, String, String)> {
+    pub(crate) fn egress_who(&self, lid: u64) -> Option<(String, String, Option<String>, Option<String>, String, String, String)> {
         let c = self.lock();
         let l = c.lives.get(&lid)?;
         let (pid, role, sub) = match &l.kind {
@@ -1013,7 +1054,7 @@ impl Shared {
                 }
             }
             if let Some(t) = &f.text {
-                let mut found = scan_text(t, ent);
+                let mut found = scan_file(&f.path, t, ent);
                 // (the words of a picture, a scanned page or a film that the owner sent along)
                 if crate::attach::from_picture(&self.cfg, Path::new(p)) {
                     let more: Vec<Hit> = scan_picture(t).into_iter().filter(|h| !found.iter().any(|f| f.rule == h.rule)).collect();
@@ -1036,7 +1077,7 @@ impl Shared {
         scan_text(text, self.entropy_of(pid)).iter().any(|h| !fps.contains(str_of(&hit_json(h, ""), "fp")))
     }
     /// the card for a send the scan stopped: Keep blocked / Allow in this chat / False positive (this project). Blocks until the
-    /// owner answers, the child goes, or Vabrik closes ("block" for the last two). A chat with Auto+ gets no card ("auto+"): it goes,
+    /// owner answers, the child goes, or Vabrik closes ("gone" or "block" for the last two: neither lets it go). A chat with Auto+ gets no card ("auto+"): it goes,
     /// and the chat says so once for each key
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn secrets_card(self: &Arc<Self>, lid: u64, pid: &str, prov: &str, label: &str, role: &str, kind: &str, hits: &[Value], files: &[Value], bytes: u64, cwd: &str) -> String {
@@ -1059,10 +1100,10 @@ impl Shared {
             return "auto+".into();
         }
         let key = self.went_to(lid, pid, prov);
-        let never = if key.is_some() { "This check always asks you. A yes counts for the same words in this chat, until Vabrik is closed." } else { "This check always asks you." };
+        let never = if key.is_some() { "This check asks you each time, except on Auto+. A yes counts for the same words in this chat, until Vabrik is closed." } else { "This check asks you each time, except on Auto+." };
         let p = json!({"id": req, "tool": "secrets", "input": {"provider": who, "model": label, "role": role, "kind": kind, "hits": hits, "files": files, "bytes": bytes, "project": pid, "holds": key.is_some()},
             "cwd": cwd, "warn": [], "never": never});
-        let warn = format!("Vabrik's secrets scan stopped a send to {} ({} hit{}): you decide on the card.", who, hits.len(), if hits.len() == 1 { "" } else { "s" });
+        let warn = if kind == FOLDER { folder_words(hits, &who) } else { format!("Vabrik's secrets scan stopped a send to {} ({} hit{}): you decide on the card.", who, hits.len(), if hits.len() == 1 { "" } else { "s" }) };
         let decision = self.own_card(lid, &p, Some(warn));
         if decision == "fp" {
             let _ = self.project_egress_fp(pid, hits);
@@ -1072,8 +1113,66 @@ impl Shared {
         }
         decision
     }
+    /// files of the working folder with something like a key inside: may this maker's model read them? One card for all that are
+    /// new, and the answer stays: "not a secret" for the project, "allow" for the chat until Vabrik is closed, "keep" for the
+    /// project (in a chat without one: until Vabrik is closed). Gives the fingerprints that hold nothing back
+    #[allow(clippy::too_many_arguments)]
+    fn folder_ask(self: &Arc<Self>, lid: u64, pid: &str, prov: &str, label: &str, role: &str, cwd: &str, found: &[(String, FileSeen, Vec<Hit>)]) -> HashSet<String> {
+        let fine = || {
+            let mut s = self.fps_of(pid);
+            s.extend(self.let_go(lid, pid, prov));
+            s
+        };
+        let here = format!("{}|{}", pid, self.went_to(lid, pid, prov).unwrap_or_default());
+        let kept = || {
+            let mut s = self.sec_kept.lock().unwrap_or_else(|e| e.into_inner()).get(&here).cloned().unwrap_or_default();
+            if let Some(a) = self.lock().projects.recs.get(pid).and_then(|r| r["egressKept"].as_array().cloned()) {
+                s.extend(a.iter().map(js_string));
+            }
+            s
+        };
+        let open = |ok: &HashSet<String>| {
+            let kept = kept();
+            let new = |h: &Value| !ok.contains(str_of(h, "fp")) && !kept.contains(str_of(h, "fp"));
+            found.iter().filter(|(_, f, _)| f.name_rule.is_none())
+                .map(|(rel, f, hits)| (f, hits.iter().map(|h| hit_json(h, rel)).filter(new).collect::<Vec<_>>()))
+                .filter(|(_, hs)| !hs.is_empty()).collect::<Vec<_>>()
+        };
+        if open(&fine()).is_empty() {
+            return fine();
+        }
+        // (several roles may start at once in the same folder: the first one asks, the others take its answer)
+        let gate = self.sec_gate.lock().unwrap_or_else(|e| e.into_inner()).entry(pid.to_string()).or_default().clone();
+        let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ok = fine();
+        let ask = open(&ok);
+        if ask.is_empty() {
+            return ok;
+        }
+        let hits: Vec<Value> = ask.iter().flat_map(|(_, hs)| hs.iter().cloned()).collect();
+        let files: Vec<Value> = ask.iter().map(|(f, _)| json!({"path": f.path, "sha": f.sha, "bytes": f.bytes})).collect();
+        for (f, _) in &ask {
+            self.keep_blob(pid, f);
+        }
+        let fps = || hits.iter().map(|h| str_of(h, "fp").to_string());
+        match self.secrets_card(lid, pid, prov, label, role, FOLDER, &hits, &files, ask.iter().map(|(f, _)| f.bytes).sum(), cwd).as_str() {
+            "allow" | "fp" | "auto+" => ok.extend(fps()),
+            // (a chat that was stopped has not answered)
+            "gone" => {}
+            _ if pid == crate::chats::PLAIN => self.sec_kept.lock().unwrap_or_else(|e| e.into_inner()).entry(here.clone()).or_default().extend(fps()),
+            _ => {
+                let _ = self.with_proj(pid, |r| {
+                    let mut a: Vec<Value> = r["egressKept"].as_array().cloned().unwrap_or_default();
+                    a.extend(fps().map(|f| json!(f)));
+                    r["egressKept"] = json!(a.split_off(a.len().saturating_sub(2000)));
+                    Ok(())
+                });
+            }
+        }
+        ok
+    }
     /// a card of Vabrik's own, which no model's program waits for: put up, and waited for on this thread. "allow", "fp" or
-    /// "block"; a chat that ends or is stopped blocks. `p["id"]` begins with sec- or own- (waits_here)
+    /// "block"; a chat that ends or is stopped gives "gone", which lets nothing go either. `p["id"]` begins with sec- or own- (waits_here)
     pub(crate) fn own_card(self: &Arc<Self>, lid: u64, p: &Value, notice: Option<String>) -> String {
         let req = str_of(p, "id").to_string();
         let (tx, rx) = channel::<String>();
@@ -1097,7 +1196,7 @@ impl Shared {
             self.tl_card_open(tp, st, &req, p);
         }
         self.emit_sessions_now();
-        self.emit(json!({"t": "approval", "sid": sid, "reqId": req, "toolId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": [], "always": null, "never": p["never"], "secrets": p["tool"] == json!("secrets")}));
+        self.emit(json!({"t": "approval", "sid": sid, "reqId": req, "toolId": req, "tool": p["tool"], "input": p["input"], "cwd": p["cwd"], "warn": [], "always": p["always"], "never": p["never"], "secrets": p["tool"] == json!("secrets")}));
         if let Some(t) = notice {
             self.emit(json!({"t": "notice", "sid": sid, "level": "warn", "text": t}));
         }
@@ -1131,9 +1230,10 @@ impl Shared {
             }
         }
         self.push_sessions();
-        self.tl_answer(&req, if decision == "block" { "deny" } else { decision.as_str() });
+        self.tl_answer(&req, if decision == "block" { "deny" } else if decision.starts_with("said:") { "said" } else { decision.as_str() });
         if !said {
             self.emit(json!({"t": "approval_done", "sid": sid, "reqId": req, "allow": false, "decision": "block"}));
+            return "gone".into();
         }
         decision
     }
@@ -1158,6 +1258,8 @@ impl Shared {
             }
         }
         self.push_sessions();
+        // (what the owner answered to a question stands in the chat, with the call of the tool: question.rs)
+        let decision = if decision.starts_with("said:") { "said" } else { decision };
         self.emit(json!({"t": "approval_done", "sid": sid, "reqId": req, "allow": decision != "block", "decision": decision}));
         Ok(json!({"ok": true, "decision": decision}))
     }
@@ -1212,7 +1314,10 @@ impl Shared {
         fps.extend(self.let_go(lid, &pid, &prov));
         let ent = self.entropy_of(&pid);
         let mut ck = Checked { files: vec![], hits: vec![] };
-        for h in scan_text(&text, ent) {
+        let paths: Vec<String> = p["files"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default();
+        // (what a model read of a file of code is code too)
+        let code = matches!(kind.as_str(), "tool-result" | "file-read") && !paths.is_empty() && paths.iter().all(|f| is_code(f));
+        for h in if code { scan_file(&paths[0], &text, ent) } else { scan_text(&text, ent) } {
             let j = hit_json(&h, &kind);
             if !fps.contains(str_of(&j, "fp")) {
                 ck.hits.push(j);
@@ -1228,7 +1333,6 @@ impl Shared {
                 }
             }
         }
-        let paths: Vec<String> = p["files"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default();
         self.check_files(&pid, &paths, &fps, ent, &mut ck);
         // the project's instruction files a cloud CLI may load by itself (the known gap: the CLI adds them, not Vabrik)
         let mut deny_reads: Vec<String> = vec![];
@@ -1265,18 +1369,26 @@ impl Shared {
                     ck.files.extend(ic.files);
                 }
             }
-            // Claude reads files in its folder without asking: every flagged file is denied for this turn
+            // Claude reads files in its folder without asking: every flagged file is denied for this turn, unless the owner let it
+            // go. A file that has something like a key inside is asked about once (folder_ask); one whose name says that it holds
+            // keys (.env) is kept back without a card. Auto+ holds nothing back: what a step showed is told afterwards
             if p["scanFolder"] == json!(true) {
                 let root = PathBuf::from(&cwd);
+                let plus = {
+                    let c = self.lock();
+                    c.lives.get(&lid).is_some_and(|l| self.plus_now(&c, l))
+                };
+                let found = if plus { vec![] } else { scan_folder(&root, ent) };
+                let ok = self.folder_ask(lid, &pid, &prov, &label, &role, &cwd, &found);
                 let allow_next: Vec<Value> = self.lock().projects.recs.get(&pid).and_then(|r| r["egressAllowNext"].as_array().cloned()).unwrap_or_default();
                 let mut withheld = vec![];
                 let mut used = vec![];
-                for (rel, f, hits) in scan_folder(&root, ent) {
+                for (rel, f, hits) in found {
                     let mut hs: Vec<Value> = hits.iter().map(|h| hit_json(h, &rel)).collect();
                     if let Some(why) = f.name_rule {
                         hs.push(name_hit_json(&rel, why));
                     }
-                    hs.retain(|h| !harmless.contains(str_of(h, "fp")));
+                    hs.retain(|h| !ok.contains(str_of(h, "fp")));
                     if hs.is_empty() {
                         continue;
                     }
@@ -1438,6 +1550,22 @@ mod tests {
         assert_eq!(sha256_hex(&[b'a'; 1000]), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
     }
 
+    /// in code a name is no key; a key in quotes still is one, and so is a password made of words
+    #[test]
+    fn code_is_no_env_file() {
+        let found = |f: &str, t: &str| scan_file(f, t, ENTROPY_DEFAULT).iter().map(|h| h.rule).collect::<Vec<_>>();
+        for t in ["    key = SDL_SCANCODE_ESCAPE;", "token = next_token_kind;", "auth: some_handler_name,", "\"key\": \"ui_accept_button\",", "api_key = config->key_of_user_1;"] {
+            assert!(found("runtime/shim.c", t).is_empty(), "{t}");
+        }
+        // (the same words in a settings file are looked at as before)
+        assert_eq!(found("app.env", "TOKEN=next_token_kind"), ["env-secret"]);
+        for t in ["api_key = \"k8Vt2LmX9rB4\";", "password = \"correct_horse_battery\";", "DB_SECRET: 'summer-in-the-city'"] {
+            assert_eq!(found("a.py", t), ["env-secret"], "{t}");
+        }
+        assert_eq!(found("a.rs", "key: q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA").len(), 1, "a random key without quotes");
+        assert_eq!(folder_words(&[json!({"where": "a/x.c"}), json!({"where": "a/x.c"}), json!({"where": "b.txt"})], "Claude"), "x.c, b.txt may hold a secret. May Claude read them?");
+    }
+
     #[test]
     fn scan_finds_and_masks() {
         let t = "config:\nAWS=AKIAIOSFODNN7EXAMPLE\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789 end\nOPENAI_API_KEY=sk-proj-AbCdEf0123456789xyzXYZ\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\n";
@@ -1532,7 +1660,7 @@ mod tests {
         assert!(all > 3_500 && missed * 300 <= all, "{} of {}", missed, all);
         // what the chat hears about a send that already happened
         let hit = |rule: &str, label: &str| json!({"rule": rule, "label": label, "masked": "ab***cd"});
-        let (lv, t) = went_words(&[hit("high-entropy", "high-entropy string"), hit("github-token", "GitHub token")], "Claude", true).unwrap();
+        let (lv, t) = went_words(&[hit("high-entropy", "random-looking text"), hit("github-token", "GitHub token")], "Claude", true).unwrap();
         assert!(lv == "error" && t.contains("GitHub token (ab***cd)") && !t.contains("high-entropy"), "{}", t);
         assert!(went_words(&[hit("high-entropy", "x")], "Claude", false).is_some_and(|(lv, t)| lv == "info" && !t.contains("Records")) && went_words(&[], "Claude", true).is_none());
         let he = scan_text("blob: q8Zt3VxL0pR7mN2kW9yB4cF6hJ1sD5gA", ENTROPY_DEFAULT);

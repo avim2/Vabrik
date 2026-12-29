@@ -38,7 +38,7 @@ fn homes(cfg: &Config) -> Value {
     let Some(me) = env("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute()) else { return json!({}) };
     // (a folder of Vabrik's own is none of another program's)
     let named = |k: &str| env(k).map(PathBuf::from).filter(|p| p.is_absolute() && !inside(p, &cfg.llm_root));
-    let data = named("XDG_DATA_HOME").unwrap_or_else(|| me.join(r".local\share"));
+    let data = named("XDG_DATA_HOME").unwrap_or_else(|| me.join(crate::os::rel(r".local\share")));
     json!({"claude": named("CLAUDE_CONFIG_DIR").unwrap_or_else(|| me.join(".claude")), "codex": named("CODEX_HOME").unwrap_or_else(|| me.join(".codex")),
         "opencode": data.join("opencode"), "pi": me.join(".pi")})
 }
@@ -52,11 +52,12 @@ fn place(roots: &[PathBuf], home: Option<&Path>, chats: &Path, cwd: &str) -> (St
     }
     // (a folder on another computer is not looked for: that can take minutes)
     if off_pc(p) {
-        return (cwd.into(), roots.iter().any(|r| same_path(p, r) || inside(p, r)));
+        return (cwd.into(), roots.iter().any(|r| crate::util::under(p, r)));
     }
     let stays = |p: &Path| crate::lookup::stays_here(roots, p);
     let locked = stays(p);
-    let says = |d: &Path| d.parent().is_some() && !home.is_some_and(|h| same_path(h, d) || inside(h, d));
+    // (on Linux the folders right below / are the system's: /home, /mnt)
+    let says = |d: &Path| d.parent().is_some_and(|p| cfg!(windows) || p.parent().is_some()) && !home.is_some_and(|h| same_path(h, d) || inside(h, d));
     match p.ancestors().find(|d| d.is_dir()) {
         Some(d) if same_path(d, p) || (says(d) && (!locked || stays(d))) => (d.to_string_lossy().into_owned(), locked),
         _ if locked => (cwd.into(), true),
@@ -267,18 +268,20 @@ mod tests {
         let at = |p: &str| place(&roots, Some(&b), &chats, p);
         assert_eq!(at(&s(&shop)), (s(&shop), false));
         // a worktree that is gone: the folder it was made from
-        assert_eq!(at(&s(&shop.join(r".claude\worktrees\x"))), (s(&shop), false));
+        assert_eq!(at(&s(&shop.join(crate::os::rel(r".claude\worktrees\x")))), (s(&shop), false));
         // nothing is left but the owner's own folder, or a drive: the folder for chats
         assert_eq!(at(&s(&b.join("gone"))), (s(&chats), false));
         assert_eq!(at(r"Q:\nowhere\at all"), (s(&chats), false));
         assert_eq!((at(""), at("/home/me/x")), ((s(&chats), false), (s(&chats), false)));
         // what stays on this PC does so, also when its folder is gone
         assert_eq!(at(&s(&private.join("acme"))), (s(&private.join("acme")), true));
-        assert_eq!(at(&s(&private.join(r"old\one"))), (s(&private), true));
+        assert_eq!(at(&s(&private.join(crate::os::rel(r"old\one")))), (s(&private), true));
         std::fs::remove_dir_all(&private).unwrap();
         assert_eq!(at(&s(&private.join("acme"))), (s(&private.join("acme")), true));
         // another computer is not asked
-        assert_eq!(at(r"\\nas\work\x"), (r"\\nas\work\x".to_string(), false));
+        if cfg!(windows) {
+            assert_eq!(at(r"\\nas\work\x"), (r"\\nas\work\x".to_string(), false));
+        }
         let _ = std::fs::remove_dir_all(&b);
     }
 }

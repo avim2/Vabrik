@@ -306,10 +306,11 @@ impl Shared {
         v["steps"] = json!(steps(&maker, full));
         v["canCap"] = json!(v["can"] == json!(true) && row["research"] != json!(true) && !live.as_ref().is_some_and(|l| l.4));
         v["aside"] = json!(crate::aside::wanted(&self.cfg));
+        v["suggest"] = json!(crate::suggest::wanted(&self.cfg));
         v["busy"] = json!(live.is_some_and(|l| l.1));
         Ok(v)
     }
-    fn context_put(&self, f: impl FnOnce(&mut Value)) -> Result<(), String> {
+    pub(crate) fn context_put(&self, f: impl FnOnce(&mut Value)) -> Result<(), String> {
         let p = Room::file(&self.cfg.state_dir);
         let mut v = read_json(&p).filter(Value::is_object).unwrap_or(json!({}));
         f(&mut v);

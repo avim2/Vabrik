@@ -23,8 +23,30 @@ fn fitting(l: &[Value], typed: &str) -> Vec<Value> {
 }
 /// is it written like a command? ("/etc/hosts" and "/ " are words like others)
 pub(super) fn is_command(t: &str) -> bool {
+    // ("# ...": something to remember, and no message)
+    if t.trim().strip_prefix("# ").is_some_and(|x| !x.trim().is_empty() && !t.trim().contains('\n')) {
+        return true;
+    }
     let n = t.strip_prefix('/').and_then(|r| r.split_whitespace().next().filter(|w| r.starts_with(*w))).unwrap_or("");
     n.starts_with(|c: char| c.is_alphanumeric()) && n.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
+}
+
+/// the word at the end of the box, if it begins with a sign: where it begins, the sign, and what is behind it
+fn named(t: &str) -> Option<(usize, char, String)> {
+    // (in a command of the terminal a $ is the command's own)
+    let own = t.trim_start().starts_with('!');
+    for sign in ['@', '$'].into_iter().filter(|s| *s == '@' || !own) {
+        let open = format!("{}\"", sign);
+        let alone = |a: usize| t[..a].chars().next_back().is_none_or(char::is_whitespace);
+        if let Some(a) = t.rfind(&open).filter(|a| alone(*a) && !t[a + open.len()..].contains(['"', '\n'])) {
+            return Some((a, sign, t[a + open.len()..].into()));
+        }
+        let a = t.rfind(char::is_whitespace).map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8));
+        if let Some(w) = t[a..].strip_prefix(sign).filter(|w| !w.starts_with('"')) {
+            return Some((a, sign, w.into()));
+        }
+    }
+    None
 }
 
 impl PhoneApp {
@@ -70,6 +92,48 @@ impl PhoneApp {
                 if resp.clicked() {
                     let whole = s(c, "args").is_empty() && s(c, "from").is_empty();
                     out = Some((format!("/{}{}", s(c, "name"), if whole { "" } else { " " }), whole));
+                }
+            }
+        });
+        out
+    }
+    /// the rows over the box while a file, a chat or a skill is being named (@, $). Gives what the box should say
+    pub(super) fn names_view(&mut self, ui: &mut Ui, place: &str, text: &str) -> Option<String> {
+        if place.starts_with("board:") || !self.can("short") {
+            return None;
+        }
+        // (a finger writes at the end of the box, nearly always)
+        let (at, sign, q) = named(text)?;
+        let key = format!("{} {}{}", place, sign, q);
+        if self.named.0 != key {
+            self.named.0 = key.clone();
+            let mut a = self.cmd_args(place);
+            a["sign"] = json!(sign.to_string());
+            a["q"] = json!(q);
+            self.net.call(&format!("names:{}", key), "names", a);
+        }
+        let l: Vec<Value> = self.named.1.iter().take(20).cloned().collect();
+        if l.is_empty() {
+            return None;
+        }
+        let mut out = None;
+        const H: f32 = 46.0;
+        let h = H * (l.len() as f32).min(4.5);
+        ScrollArea::vertical().id_salt("names").max_height(h).min_scrolled_height(h).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for r in &l {
+                let (b, resp) = ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
+                let p = ui.painter();
+                if resp.is_pointer_button_down_on() {
+                    p.rect_filled(b, SMALL, BG3());
+                }
+                let more = galley(p, s(r, "say"), sans(14.0), MUTED(), b.width() * 0.45);
+                let name = galley(p, s(r, "t"), strong(16.0), TEXT(), b.width() - more.size().x - 3.0 * GAP);
+                p.galley(pos2(b.right() - GAP - more.size().x, b.center().y - more.size().y / 2.0), more, MUTED());
+                p.galley(pos2(b.left() + GAP, b.center().y - name.size().y / 2.0), name, TEXT());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s(r, "put")));
+                if resp.clicked() {
+                    out = Some(format!("{}{}{}", &text[..at], s(r, "put"), if r["more"] == json!(true) { "" } else { " " }));
                 }
             }
         });

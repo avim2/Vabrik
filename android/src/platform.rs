@@ -47,7 +47,7 @@ pub struct Keeper {
 pub type Shower = Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
 pub const NO_ROOM: &str = "There is no room for it here.";
 /// a saved file that is no longer where it was put
-pub const GONE: &str = "It is not where it was saved any more. Save it once more.";
+pub const GONE: &str = "The file is no longer where it was saved. Save it again.";
 /// shows a page (its title, the whole wrapped page) in a window without a network
 pub type Pager = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 /// (an app for Android)

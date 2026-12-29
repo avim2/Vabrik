@@ -16,7 +16,7 @@ use crate::util::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -313,9 +313,13 @@ impl Shared {
     /// it wants the owner's look first, and nothing left this PC; `anyway` = the owner read that and sends it all the same
     pub fn project_push(&self, pid: &str, anyway: bool) -> Result<Value, String> {
         let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
-        let dir = PathBuf::from(&folder);
+        self.push_from(pid, pid, Path::new(&folder), anyway)
+    }
+    /// the same for any folder. `key`: whose question it is when one is asked; `pid`: the record that says what was sent
+    pub(crate) fn push_from(&self, key: &str, pid: &str, dir: &Path, anyway: bool) -> Result<Value, String> {
+        let dir = dir.to_path_buf();
         if !self.git_top(&dir) {
-            return Err("This project's folder is not a git repository.".into());
+            return Err("This folder is not a git repository.".into());
         }
         let say = |a: &[&str]| git(&self.cfg, a, &dir).map(|o| String::from_utf8_lossy(&o).trim().to_string());
         let br = say(&["symbolic-ref", "--short", "HEAD"]);
@@ -343,7 +347,7 @@ impl Shared {
         let to = first.lines().find_map(|l| l.strip_prefix("To ")).unwrap_or("").trim();
         let place = crate::pulls::remote_of(to).map(|r| format!("{}/{}", r.host, r.slug)).unwrap_or(if to.is_empty() { remote.clone() } else { one_line(to, 200) });
         let what = format!("{} {}", to, shas.join(" "));
-        let known = if anyway { asked(|m| m.get(pid).filter(|a| a.what == what).map(|a| a.look.clone())) } else { None };
+        let known = if anyway { asked(|m| m.get(key).filter(|a| a.what == what).map(|a| a.look.clone())) } else { None };
         let (l, after) = match known {
             Some(l) => (l, true),
             None if shas.is_empty() => (Look { whole: true, ..Default::default() }, false),
@@ -351,7 +355,7 @@ impl Shared {
         };
         if !after && !l.clean() {
             let text = l.ask();
-            asked(|m| m.insert(pid.to_string(), Asked { what, text: text.clone(), look: l }));
+            asked(|m| m.insert(key.to_string(), Asked { what, text: text.clone(), look: l }));
             self.emit(json!({"t": "git_changed", "pid": pid}));
             return Ok(json!({"ask": text}));
         }
@@ -359,7 +363,7 @@ impl Shared {
             return Err("Nothing was sent: a new commit came in meanwhile. Push again.".into());
         }
         push(if up { &["-q"] } else { &["-q", "-u"] })?;
-        asked(|m| m.remove(pid));
+        asked(|m| m.remove(key));
         if !shas.is_empty() {
             let text = format!("{} commit{}", l.commits, if l.commits == 1 { "" } else { "s" });
             let mut hits: Vec<Value> = l.found.iter().map(|f| json!({"label": f.kind, "masked": "not shown", "where": if f.old { format!("{}, an older commit", f.file) } else { f.file.clone() }})).collect();
@@ -372,14 +376,16 @@ impl Shared {
         Ok(json!({"ok": true, "anyway": after}))
     }
     /// the question of a push that waits for its answer, as long as no newer commit has come
-    pub(crate) fn push_asked(&self, pid: &str, dir: &Path) -> Value {
+    pub(crate) fn push_asked(&self, key: &str, dir: &Path) -> Value {
         let head = git(&self.cfg, &["rev-parse", "HEAD"], dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
-        asked(|m| m.get(pid).filter(|a| !head.is_empty() && a.what.contains(&head)).map(|a| json!(a.text))).unwrap_or(Value::Null)
+        asked(|m| m.get(key).filter(|a| !head.is_empty() && a.what.contains(&head)).map(|a| json!(a.text))).unwrap_or(Value::Null)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::egress::mask;
 

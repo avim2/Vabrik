@@ -67,7 +67,7 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
     // (only for the copy of a SQLite file that another program has open)
     let tmp = here.cfg.state_dir.join("toolbox").join(format!("db-{}", rand_hex(6)));
     let job = json!({
-        "files": files.iter().map(|f| json!({ "path": f.path.to_string_lossy(), "name": f.name })).collect::<Vec<_>>(),
+        "files": files.iter().map(|f| json!({ "path": f.path.to_string_lossy(), "open": crate::os::held_at(&f.path, f.held.as_deref()).to_string_lossy(), "name": f.name })).collect::<Vec<_>>(),
         "sql": given(q, "sql"), "room": here.room, "secs": SECS.0, "tmp": tmp.to_string_lossy(),
     });
     let mut give = format!("{}\n{}", PROGRAM.len(), PROGRAM).into_bytes();

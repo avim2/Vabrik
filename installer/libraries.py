@@ -4,7 +4,7 @@
 import json, os, re, subprocess, sys
 DESK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(DESK, "installer", "licences-libraries.txt")
-WHAT = [("Cargo.toml", "x86_64-pc-windows-msvc"), ("cli/Cargo.toml", "x86_64-pc-windows-msvc"), ("android/Cargo.toml", "aarch64-linux-android")]
+WHAT = [("Cargo.toml", "x86_64-pc-windows-msvc"), ("cli/Cargo.toml", "x86_64-pc-windows-msvc"), ("Cargo.toml", "x86_64-unknown-linux-gnu"), ("cli/Cargo.toml", "x86_64-unknown-linux-gnu"), ("android/Cargo.toml", "aarch64-linux-android")]
 TEXT = re.compile(r"(?i)^(un)?licen[cs]e|^copying|^notice|^copyright")
 
 def crates():
@@ -49,6 +49,10 @@ def main():
         lines += ["", "These name a licence and bring no text of their own; the texts are further down.", ""]
         for n, v, l, who, at in bare:
             k = next((k for k in whole if k in l and whole[k]), None)
+            # (BSD's text names its owner: only the text of a sister out of the same source will do)
+            sis = None if k else next((read(f) for (m, w), (l2, d2, _, at2) in sorted(c.items()) if at and at2.rstrip("/") == at.rstrip("/") and l2 == l for f in texts(d2, l2) if len(read(f)) > 60), None)
+            if sis:
+                lines.append("  %-34s %s, with the text of its sister library, %s" % (n + " " + v, l, at)); said[sis].append("%s %s" % (n, v)); continue
             if not k: sys.exit("no licence text for %s %s (%s)" % (n, v, l))
             lines.append("  %-34s %s, by %s %s" % (n + " " + v, k, re.sub(r" *<[^>]*>", "", who) or "its authors", at))
             said[whole[k]].append("%s %s" % (n, v))

@@ -42,6 +42,15 @@ pub fn offer(which: &dyn Fn(&str) -> bool) -> Value {
             "parameters": {"type": "object", "properties": parts, "required": t.parts.iter().filter(|p| p.must).map(|p| p.name).collect::<Vec<_>>(), "additionalProperties": false}})
     }).collect::<Vec<_>>())
 }
+/// the same for a model that works in this folder: it is told which skills there are, and what each is for (skills.rs)
+pub fn offer_in(cfg: &Config, cwd: &str, most: usize) -> Value {
+    let mut v = offer(&|_| true);
+    let t = crate::skills::told(cfg, Path::new(cwd), most);
+    if let Some(s) = v.as_array_mut().into_iter().flatten().find(|x| x["name"] == json!(crate::skills::NAME)).filter(|_| !t.is_empty()) {
+        s["description"] = json!(format!("{} There are:{}", str_of(s, "description"), t));
+    }
+    v
+}
 /// is a tool on as long as nobody touched its switch? All but the memory of a project: what it brings was not worth its tokens when it
 /// was measured (docs/TOOLS.md), so the owner switches it on where they want it
 pub fn at_first(tool: &str) -> bool {
@@ -234,10 +243,11 @@ impl Shared {
             cwd: cwd.clone(),
             project: a.project.clone(),
             knows: on(cfg, &a.kind, super::known::TOOL.name),
+            minds: matches!(a.kind, LiveKind::Plain | LiveKind::Orch { .. }) && super::mind::learns(cfg) && !self.off_record(&a.id),
             chat: a.file.clone(),
             owner_talks: matches!(a.kind, LiveKind::Plain | LiveKind::Orch { .. }),
             model: a.label.clone(),
-            chats: &|| searchable(cfg, &me, &self.list_sessions()),
+            chats: &|| searchable(cfg, &me, &self.remembered()),
             away,
             edge: crate::attach::can(a.card.as_ref(), true).edge.unwrap_or(0),
             card: self.attach_gpu(),
@@ -264,7 +274,7 @@ impl Shared {
         if free {
             return true;
         }
-        let rule = { let c = self.lock(); crate::rules::on_card(&c.projects, &a.kind, &mut p) };
+        let rule = { let c = self.lock(); crate::rules::on_card(&c.projects, &a.kind, None, &mut p) };
         if let Some((ctx, rule)) = rule {
             self.rule_log(&ctx, &rule, &p, Some(&a.id).filter(|i| !i.is_empty()).map(String::as_str));
             return true;
@@ -272,6 +282,39 @@ impl Shared {
         p["always"] = Value::Null;
         p["never"] = json!("A file that one of Vabrik's own tools writes is asked about each time.");
         self.own_card(lid, &p, None) == "allow"
+    }
+    /// has this chat the tick "Don't remember this chat"?
+    pub(crate) fn off_record(&self, id: &str) -> bool {
+        self.lock().index["chats"][id]["offRecord"] == json!(true)
+    }
+    /// the chats that others may find: all but those with that tick
+    pub(crate) fn remembered(&self) -> Vec<Value> {
+        let mut l = self.list_sessions();
+        l.retain(|r| r["offRecord"] != json!(true));
+        l
+    }
+    /// what every chat knows of its owner (mind.rs), written down for the model of this one: its program reads the file before each
+    /// answer. Never for a chat that is not remembered: it is told the style of its answers, and nothing else
+    pub(crate) fn mind_now(&self, id: &str) -> PathBuf {
+        let f = self.cfg.state_dir.join("mind").join("now").join(format!("{}.md", id));
+        let (company, chat, cwd) = {
+            let c = self.lock();
+            let l = c.by_sid.get(id).and_then(|n| c.lives.get(n));
+            let card = l.and_then(|l| l.card_id.clone());
+            (card.as_deref().and_then(|c| c.split_once(':')).is_some_and(|x| crate::projects::is_cloud_provider(x.0)), c.index["chats"][id].clone(), l.map(|l| l.cwd.clone()).unwrap_or_default())
+        };
+        let style = str_of(&chat, "style");
+        let text = if chat["offRecord"] == json!(true) {
+            let s = super::mind::style_said(style);
+            if s.is_empty() { String::new() } else { format!("How the user wants the answers in this chat: {}", s) }
+        } else {
+            super::mind::told(&self.cfg, super::mind::home(&self.cfg, Path::new(&cwd)).as_deref(), company, style)
+        };
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        if std::fs::read_to_string(&f).unwrap_or_default() != text {
+            let _ = std::fs::write(&f, text);
+        }
+        f
     }
     /// what earlier work on the project found out (known.rs), for the words a project's role begins with: "" when there is nothing, or
     /// where the owner switched the tool off. It goes with the role's rules, so for a company's model through the same check before
@@ -291,10 +334,26 @@ impl Shared {
         let l = self.here(lid, true, |h, a| all().iter().filter(|t| on(&self.cfg, &a.kind, t.name) && (had.contains(&t.name) || (t.fits)(h))).map(|t| t.name).collect::<Vec<_>>()).unwrap_or_default();
         let mut l: Vec<&str> = l;
         // (the chat's subagents come and go with the owner's choice, also when the model was told of them)
-        l.retain(|t| *t != crate::subagents::NAME);
+        l.retain(|t| ![crate::subagents::NAME, crate::question::NAME, crate::timed::NAME, crate::connect::NAME, crate::skills::NAME].contains(t));
         let who = self.lock().lives.get(&lid).map(|x| (x.kind.clone(), x.id.clone().unwrap_or_default(), x.remote.is_some()));
+        let of = who.clone();
         if who.is_some_and(|(k, sid, far)| !far && on(&self.cfg, &k, crate::subagents::NAME) && self.has_subagents(&k, &sid)) {
             l.push(crate::subagents::NAME);
+        }
+        // (a question goes to the owner of the chat, from the one they talk with: question.rs)
+        if self.lock().lives.get(&lid).is_some_and(|x| x.remote.is_none() && Shared::may_ask(&x.kind) && on(&self.cfg, &x.kind, crate::question::NAME)) {
+            l.push(crate::question::NAME);
+        }
+        // (and who may ask may plan: timed.rs)
+        if self.lock().lives.get(&lid).is_some_and(|x| x.remote.is_none() && Shared::may_ask(&x.kind) && on(&self.cfg, &x.kind, crate::timed::NAME)) {
+            l.push(crate::timed::NAME);
+        }
+        // (the services the owner connected, where there are any for this chat: connect.rs)
+        if self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, crate::connect::NAME)) && self.connect_here(lid) {
+            l.push(crate::connect::NAME);
+        }
+        if of.is_some_and(|(k, _, far)| !far && k != LiveKind::Research && on(&self.cfg, &k, crate::skills::NAME)) && self.skills_here(lid) {
+            l.push(crate::skills::NAME);
         }
         json!({"tools": l})
     }
@@ -314,6 +373,32 @@ impl Shared {
         let mut given = p.clone();
         if let Some(o) = given.as_object_mut() {
             o.retain(|k, _| !["tool", "call"].contains(&k.as_str()));
+        }
+        // (this one waits for the owner, for as long as they take)
+        if tool == crate::question::NAME {
+            let may = self.lock().lives.get(&lid).is_some_and(|x| x.remote.is_none() && Shared::may_ask(&x.kind) && on(&self.cfg, &x.kind, tool));
+            if may {
+                let v = self.question_run(lid, &given);
+                self.odtool_answer(lid, req, &v);
+                return self.push_sessions();
+            }
+        }
+        if tool == crate::timed::NAME && self.lock().lives.get(&lid).is_some_and(|x| x.remote.is_none() && Shared::may_ask(&x.kind) && on(&self.cfg, &x.kind, tool)) {
+            let v = self.timed_call(lid, &given);
+            self.odtool_answer(lid, req, &v);
+            return self.push_sessions();
+        }
+        if tool == crate::skills::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
+            let mut v = self.skill_call(lid, &given);
+            self.toolbox_leaves(lid, tool, &mut v);
+            self.odtool_answer(lid, req, &v);
+            return self.push_sessions();
+        }
+        if tool == crate::connect::NAME && self.lock().lives.get(&lid).is_some_and(|x| on(&self.cfg, &x.kind, tool)) {
+            let mut v = self.connect_call(lid, &given);
+            self.toolbox_leaves(lid, tool, &mut v);
+            self.odtool_answer(lid, req, &v);
+            return self.push_sessions();
         }
         let r = self.here(lid, false, |h, a| if on(&self.cfg, &a.kind, tool) { call(tool, &given, h) } else { Err("The owner switched this tool off.".into()) }).and_then(|r| r);
         let mut v = match r {
@@ -448,8 +533,7 @@ pub fn write_new(shut: &Shut, beside: &Path, name: &str, b: &[u8], chat: &str, m
     let no = |e: std::io::Error| format!("{} could not be written: {}", name.display(), e);
     let mut f = if old.is_some() {
         // (held alone while it is looked at once more and written: what the user typed into it meanwhile is not lost)
-        use std::os::windows::fs::OpenOptionsExt;
-        let mut f = std::fs::File::options().read(true).write(true).share_mode(0).open(&full).map_err(|e| if e.raw_os_error() == Some(32) { format!("{} is open in another program. Ask the user to close it there, or give the file another name.", name.display()) } else { no(e) })?;
+        let mut f = crate::os::open_to_change(&full).map_err(|e| if e.raw_os_error() == Some(crate::os::BUSY) { format!("{} is open in another program. Ask the user to close it there, or give the file another name.", name.display()) } else { no(e) })?;
         if !same(&mut f) {
             return Err(there());
         }
@@ -543,13 +627,13 @@ mod tests {
         }
         let set = state.to_string_lossy().into_owned();
         let cfg = Config::load(&|k| (k == "QD_STATE").then(|| set.clone()));
-        let link = |at: &Path, to: &Path| { let _ = crate::util::hidden(&mut std::process::Command::new("cmd.exe")).args(["/c", "mklink", "/J"]).arg(at).arg(to).output(); assert!(at.is_dir(), "the link was not made"); };
+        let link = |at: &Path, to: &Path| { crate::os::way_to(at, to); assert!(at.is_dir(), "the link was not made"); };
         link(&ws.join("way-out"), &out);
         let yes = |_: &Path| true;
         let shut = Shut::new(&cfg, &ws, &ws, false, &[]);
         let save = |beside: &Path, name: &str| write_new(&shut, beside, name, b"words", "", &yes);
         // beside the recording; for one that was attached or lies elsewhere, in the chat's folder
-        assert_eq!(save(&ws.join("sub").join("talk.mp3"), "talk.srt").unwrap(), r"sub\talk.srt");
+        assert_eq!(save(&ws.join("sub").join("talk.mp3"), "talk.srt").unwrap(), crate::os::native("sub/talk.srt"));
         assert_eq!(save(&state.join("attached").join("a.mp3"), "a.srt").unwrap(), "a.srt");
         assert_eq!(save(&out.join("b.mp3"), "b.srt").unwrap(), "b.srt");
         assert_eq!(std::fs::read_to_string(ws.join("sub").join("talk.srt")).unwrap(), "words");
@@ -572,7 +656,7 @@ mod tests {
         std::fs::write(ws.join("old.srt"), "mine").unwrap();
         let asked = std::cell::Cell::new(0);
         let ask = |p: &Path| { asked.set(asked.get() + 1); p.file_name().is_some_and(|n| n == "yes.srt") };
-        for n in ["old.srt", "OLD.SRT", "sub"] {
+        for n in ["old.srt", if cfg!(windows) { "OLD.SRT" } else { "old.srt" }, "sub"] {
             assert!(write_new(&shut, &talk, n, b"words", "", &ask).unwrap_err().contains("already a file"), "{}", n);
         }
         assert!(asked.get() == 0 && std::fs::read_to_string(ws.join("old.srt")).unwrap() == "mine");
@@ -676,15 +760,15 @@ mod tests {
         let own = |id: &str| crate::attach::dir(&cfg).join(id).join("bill.pdf");
         att(one, false, own(one));
         att(two, true, own(two));
-        let _ = crate::util::hidden(&mut std::process::Command::new("cmd.exe")).args(["/c", "mklink", "/J"]).arg(ws.join("way-out")).arg(d.join("out")).output();
+        crate::os::way_to(&ws.join("way-out"), &d.join("out"));
         assert!(ws.join("way-out").join("in.pdf").is_file(), "the link was not made");
         let ids = [one.to_string(), two.to_string()];
         let ask = |ids: &[String], raw: &str, away: bool| allowed(&cfg, ids, raw, &Shut::new(&cfg, &ws, &ws, away, &[]));
         // what may be: the folder, and what is attached to this chat by name, number or place
-        for raw in ["in.pdf", "sub/in.pdf", r"sub\..\in.pdf", &ws.join("in.pdf").to_string_lossy(), "\"in.pdf\""] {
+        for raw in ["in.pdf", "sub/in.pdf", if cfg!(windows) { r"sub\..\in.pdf" } else { "sub/../in.pdf" }, &ws.join("in.pdf").to_string_lossy(), "\"in.pdf\""] {
             assert!(ask(&[], raw, false).is_ok() && ask(&[], raw, true).is_ok(), "{}", raw);
         }
-        assert_eq!(ask(&[], "SUB/in.pdf", false).unwrap().name, r"sub\in.pdf");
+        assert_eq!(ask(&[], if cfg!(windows) { "SUB/in.pdf" } else { "sub/in.pdf" }, false).unwrap().name, crate::os::native("sub/in.pdf"));
         for raw in ["Bill 01.pdf", "bill 01.PDF", one, &own(one).to_string_lossy()] {
             assert!(ask(&ids, raw, true).is_ok_and(|f| f.name == "Bill 01.pdf"), "{}", raw);
             assert!(ask(&ids[1..], raw, false).is_err(), "another chat's: {}", raw);
@@ -713,7 +797,7 @@ mod tests {
         let d = crate::toolbox::test_dir("way_stays");
         let (ws, c) = (d.join("ws"), crate::toolbox::docs::sample::cfg(&d));
         std::fs::create_dir_all(ws.join("kept")).unwrap();
-        std::fs::write(ws.join("kept\\costs.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(ws.join("kept/costs.csv"), "a,b\n1,2\n").unwrap();
         std::fs::write(ws.join("a.txt"), "x").unwrap();
         let at = ws.to_string_lossy().into_owned();
         let shut = |away: bool| Shut::new(&c, &ws, &ws, away, &[]);

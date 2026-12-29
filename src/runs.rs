@@ -48,44 +48,17 @@ impl Default for RunsBox {
     }
 }
 
-pub const ES_CONTINUOUS: u32 = 0x8000_0000;
-pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
-const PBT_APMSUSPEND: u32 = 4;
-const PBT_APMRESUMESUSPEND: u32 = 7;
-const PBT_APMRESUMEAUTOMATIC: u32 = 0x12;
-const DEVICE_NOTIFY_CALLBACK: u32 = 2;
-
-#[repr(C)]
-struct NotifyParams {
-    callback: Option<unsafe extern "system" fn(*const std::ffi::c_void, u32, *const std::ffi::c_void) -> u32>,
-    context: *mut std::ffi::c_void,
-}
-
-#[link(name = "kernel32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn SetThreadExecutionState(flags: u32) -> u32;
-}
-#[link(name = "powrprof", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn PowerRegisterSuspendResumeNotification(flags: u32, recipient: *mut std::ffi::c_void, handle: *mut *mut std::ffi::c_void) -> u32;
-}
-
 /// the live backends that get power events (tests make several; the app has one)
 static POWER: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 static REGISTERED: Mutex<Option<u32>> = Mutex::new(None);
 
-unsafe extern "system" fn power_cb(_ctx: *const std::ffi::c_void, typ: u32, _setting: *const std::ffi::c_void) -> u32 {
-    let ev = match typ {
-        PBT_APMSUSPEND => "suspend",
-        PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => "resume",
-        _ => return 0,
-    };
+/// Windows is about to sleep ("suspend") or woke up ("resume")
+fn power(ev: &'static str) {
     let list: Vec<Arc<Shared>> = POWER.lock().map(|v| v.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default();
     for be in list {
-        // the callback must return quickly: the work goes to a thread
+        // whoever says so wants to go on quickly: the work goes to a thread
         std::thread::spawn(move || be.power_event(ev));
     }
-    0
 }
 
 fn settings_file(cfg: &Config) -> PathBuf {
@@ -216,10 +189,7 @@ impl Shared {
         {
             let mut reg = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
             if reg.is_none() {
-                let params = Box::leak(Box::new(NotifyParams { callback: Some(power_cb), context: std::ptr::null_mut() }));
-                let mut h: *mut std::ffi::c_void = std::ptr::null_mut();
-                let rc = unsafe { PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, params as *mut NotifyParams as *mut std::ffi::c_void, &mut h) };
-                *reg = Some(rc);
+                *reg = Some(crate::os::on_power(power));
             }
             let rc = reg.unwrap_or(1);
             drop(reg);
@@ -228,20 +198,20 @@ impl Shared {
         let me = Arc::downgrade(self);
         let tick = env_ms("QD_KEEPAWAKE_TICK_MS", 2000).clamp(50, 60000);
         std::thread::spawn(move || {
-            // SetThreadExecutionState holds for the thread that called it: this thread keeps it, and clears it on the way out
+            // (on Windows this holds for the thread that called it: this thread keeps it, and clears it on the way out)
             let mut applied = false;
             loop {
                 let Some(be) = me.upgrade() else { break };
                 if be.quitting.load(Ordering::SeqCst) {
                     if applied {
-                        let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+                        let prev = crate::os::keep_awake(false);
                         be.runs_note(json!({"ev": "keep-awake", "on": false, "prev": prev, "why": "closing"}));
                     }
                     break;
                 }
                 let want = be.runs_settings()["keepAwake"] == json!(true) && be.runs_active() && !be.runs_paused();
                 if want != applied {
-                    let prev = unsafe { SetThreadExecutionState(if want { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+                    let prev = crate::os::keep_awake(want);
                     applied = want;
                     be.runs.st.lock().unwrap_or_else(|e| e.into_inner()).awake_applied = want;
                     be.runs_note(json!({"ev": "keep-awake", "on": want, "prev": prev}));
@@ -263,7 +233,7 @@ impl Shared {
                     st.suspended_at = Some(now_ms());
                     if on {
                         st.paused = true;
-                        st.reason = "Windows went to sleep: the run is paused".into();
+                        st.reason = crate::os::says("Windows went to sleep: the run is paused", "the PC went to sleep: the run is paused").into();
                     }
                 }
                 self.runs_presence(false);
@@ -297,7 +267,7 @@ impl Shared {
                                 .collect()
                         };
                         for (pid, s) in failed {
-                            let r = me.runs_restart_sub(&pid, &s, "it failed while Windows slept");
+                            let r = me.runs_restart_sub(&pid, &s, crate::os::says("it failed while Windows slept", "it failed while the PC slept"));
                             me.runs_note(json!({"ev": "restart-after-sleep", "pid": pid, "sub": s["id"], "result": r}));
                         }
                     }

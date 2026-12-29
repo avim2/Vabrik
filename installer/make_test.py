@@ -12,8 +12,9 @@ def ok(name, c, d=""):
 # ---- the search for this PC's names, home addresses and keys is as strong as it was (put together here, so that this file is no find itself)
 two = lambda b: b"\0".join(bytes([c]) for c in b) + b"\0"
 for t in ("192.168." + "0.7", "192.168." + "178.20", "D:\\" + "llm\\models", "d:/" + "h1/x", "ghp_" + "a" * 36, "gho_" + "Zz9" * 8, "sk-" + "proj" * 6, "hf_" + "Ab1" * 8, "AIza" + "x" * 32,
-          "-----BEGIN RSA " + "PRIVATE KEY", "odrelay1/" + "relay.example.com/x"):
+          "-----BEGIN RSA " + "PRIVATE KEY", "odrelay1/" + "relay.example.com:8130/" + "ab" * 32 + "/" + "cd" * 32, "odrelay1/" + "[2001:db8::1]:8130/" + "ab" * 32, "odrelay1/" + "h/x"):
     b = ("some text " + t + " more").encode(); ok("found, also as Windows' two-byte text: " + t[:12] + "…", make.BADTEXT.search(b) and make.hits(b) and make.hits(two(b)), t)
+ok("a text that begins like a relay's line and is none is let through", not make.hits(b"odrelay1/" + b"relay: setup prints one line, and/or") and not make.hits(b"odrelay1/" + b"... and"))
 ok("the maker's own private words are looked for too", make.OWN is not None and all(make.BADTEXT.search(("a %s b" % w).encode()) for w in make.OWN if w.isidentifier()), make.WORDS)
 ok("only four made-up texts are let through", make.KNOWN == (b"ghp_" + b"Ui7", b"192.168." + b"1.20", b"odrelay1/" + b"127.0.0.1/", b"odrelay1/" + b"192.0.2.1/"), make.KNOWN)
 
@@ -124,5 +125,11 @@ c = json.load(open(staged("app/cards/lfm3-1.7b.json") or os.devnull, encoding="u
 ok("the small model comes with its engine, its licence and a card that names both", c.get("packed") is True and c.get("device") == "cpu" and c.get("id") == "lfm3-1.7b" and all(staged(p) for p in (sv["build"] + "/llama-server.exe", sv["model"].replace("\\", "/"), "models/lfm3-1.7b/LICENSE")), c)
 got = {os.path.basename(p).lower() for d in [os.path.join(make.LLM, make.CPU)] for p in os.listdir(d)}
 ok("its engine is the one for the processor alone", {"ggml-cpu-x64.dll", "ggml-cpu-haswell.dll", "libomp.dll", "license-llvm-openmp"} <= got and not [f for f in got if re.search("cuda|hip|vulkan|rocm|amd", f)], got)
+
+# ---- Linux: what a program asks of the system's libraries, as readelf names it (last: that packer takes make.py's lists for its own)
+import make_linux
+line = "  0x00b0:   Name: %s  Flags: %s  Version: 9\n"
+ok("what starts on Ubuntu 22.04 is let through", not make_linux.too_new("".join(line % x for x in (("GLIBC_2.34", "none"), ("GLIBC_2.2.5", "none"), ("GLIBC_2.39", "WEAK"), ("GLIBCXX_3.4.30", "none"), ("GCC_3.0", "none")))))
+ok("and what asks for a newer Linux is not", make_linux.too_new("".join(line % x for x in (("GLIBC_2.43", "none"), ("GLIBC_2.39", "none"), ("GLIBC_2.39", "WEAK"), ("GLIBCXX_3.4.31", "none")))) == ["GLIBCXX_3.4.31", "GLIBC_2.39", "GLIBC_2.43"])
 
 print("ALL PASS (%d)" % n[0] if not bad else "%d FAILED of %d" % (len(bad), n[0])); sys.exit(bool(bad))

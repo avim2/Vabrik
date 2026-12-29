@@ -60,17 +60,17 @@ fn root(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("known")
 }
 /// the file of a project's folder: the general one, and the one that is for models on this PC only
-fn general(cfg: &Config, folder: &Path) -> PathBuf {
+pub(super) fn general(cfg: &Config, folder: &Path) -> PathBuf {
     root(cfg).join(format!("{}.json", key(folder)))
 }
-fn apart(cfg: &Config, folder: &Path) -> PathBuf {
+pub(super) fn apart(cfg: &Config, folder: &Path) -> PathBuf {
     root(cfg).join("apart").join(format!("{}.json", key(folder)))
 }
 fn record(cfg: &Config, pid: &str) -> Option<Value> {
     (!pid.is_empty() && pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| read_json(&cfg.state_dir.join("projects").join(format!("{}.json", pid))))?
 }
 /// a project's folder, and whether what is found out in it is for models on this PC only
-fn of_project(cfg: &Config, pid: &str) -> Option<(PathBuf, bool)> {
+pub(super) fn of_project(cfg: &Config, pid: &str) -> Option<(PathBuf, bool)> {
     let r = record(cfg, pid)?;
     let f = PathBuf::from(str_of(&r, "folder"));
     if f.as_os_str().is_empty() {
@@ -81,20 +81,20 @@ fn of_project(cfg: &Config, pid: &str) -> Option<(PathBuf, bool)> {
     Some((f, stays))
 }
 /// the files this model may read
-fn files(cfg: &Config, folder: &Path, stays: bool, away: bool) -> Vec<PathBuf> {
+pub(super) fn files(cfg: &Config, folder: &Path, stays: bool, away: bool) -> Vec<PathBuf> {
     match (away, stays) {
         (true, true) => vec![],
         (true, false) => vec![general(cfg, folder)],
         (false, _) => vec![general(cfg, folder), apart(cfg, folder)],
     }
 }
-fn read(p: &Path) -> Vec<Value> {
+pub(super) fn read(p: &Path) -> Vec<Value> {
     if !p.is_file() {
         return vec![];
     }
     crate::store::read_state(p, shape_ok).and_then(|mut v| v["entries"].as_array_mut().map(std::mem::take)).unwrap_or_default()
 }
-fn change<T>(p: &Path, folder: &Path, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
+pub(super) fn change<T>(p: &Path, folder: &Path, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
     let new = || json!({"about": "What earlier work on a project found out. Vabrik writes this file; the project's page shows it.", "folder": folder.to_string_lossy(), "next": 1, "entries": []});
     change_in(p, new, "The memory of the project", f)
 }
@@ -118,7 +118,7 @@ fn place(here: &Here) -> Result<(PathBuf, Place), String> {
 // ------------------------------------------------------------------------------------------------ a fact in words
 
 /// one line of plain words, or why it is refused
-fn plain(s: &str) -> Result<String, String> {
+pub(super) fn plain(s: &str) -> Result<String, String> {
     if s.chars().any(|c| (c.is_control() && !c.is_whitespace()) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')) {
         return Err("The fact holds signs that cannot be seen. Write it in plain words.".into());
     }
@@ -143,7 +143,7 @@ fn plain(s: &str) -> Result<String, String> {
     }
     Ok(t)
 }
-fn link(low: &str) -> bool {
+pub(super) fn link(low: &str) -> bool {
     let mine = |h: &str| ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].iter().any(|m| h.strip_prefix(m).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '@'))));
     low.match_indices("://").any(|(i, _)| !mine(&low[i + 3..]))
         || low.contains("www.")
@@ -159,7 +159,7 @@ fn link(low: &str) -> bool {
         })
 }
 /// "the password is x", "token=x"
-fn secret(low: &str) -> bool {
+pub(super) fn secret(low: &str) -> bool {
     ["password", "passwort", "passwd", "passphrase", "kennwort", "api key", "api-key", "api_key", "apikey", "secret key", "access token", "private key", "token", "pin"].iter().any(|w| {
         low.match_indices(w).any(|(i, _)| {
             if low[..i].ends_with(|c: char| c.is_alphanumeric()) {
@@ -189,7 +189,7 @@ fn order(low: &str) -> Option<&'static str> {
 // ------------------------------------------------------------------------------------------------ proof
 
 /// blanks as one, no colours of a terminal
-fn even(s: &str) -> String {
+pub(super) fn even(s: &str) -> String {
     let mut t = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
@@ -201,7 +201,7 @@ fn even(s: &str) -> String {
     }
     t.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
-fn low(s: &str) -> String {
+pub(super) fn low(s: &str) -> String {
     crate::search::lower_keep(s).into_iter().collect()
 }
 /// the whole pieces (lines, sentences; each made even()) in which these words stand: at most three in a row, and the one that is
@@ -419,6 +419,10 @@ fn by_line(t: &Talk, fact: &str, rel: &str, f: &File, kept: String, cut: bool) -
     agree(fact, &kept, rel)?;
     let kind = if firm { "file" } else { "text" };
     Ok(Proof { kind, value: json!({"kind": kind, "file": rel, "line": at, "words": kept, "part": cut, "at": now_ms()}) })
+}
+/// (for mind.rs) the user's own words in this chat that say it, as they stand there
+pub(super) fn agree_with_user(here: &Here, fact: &str, words: &str) -> Result<String, String> {
+    proof(here, Path::new(""), fact, "user", words).map(|p| str_of(&p.value, "words").to_string())
 }
 fn proof(here: &Here, folder: &Path, fact: &str, kind: &str, words: &str) -> Result<Proof, String> {
     if kind.is_empty() || kind == "none" {
@@ -665,6 +669,9 @@ fn mood(s: &str) -> Mood {
 
 // ------------------------------------------------------------------------------------------------ an entry
 
+pub(super) fn rank_of(by: &str) -> u8 {
+    rank(by)
+}
 fn rank(by: &str) -> u8 {
     match by {
         "owner" => 4,
@@ -720,23 +727,23 @@ fn may_go(e: &Value) -> bool {
     e["away"] == json!(true) || matches!(str_of(e, "by"), "owner" | "file" | "run" | "text")
 }
 /// do two facts speak of the same thing? The share of telling words they have in common
-fn same_thing(a: &str, b: &str) -> f32 {
+pub(super) fn same_thing(a: &str, b: &str) -> f32 {
     let (a, b) = (telling(a), telling(b));
     let n = a.iter().filter(|w| b.contains(w)).count() as f32;
     n / (a.len() + b.len()) as f32 * 2.0
 }
 /// the same sentence with another value in it ("the port is 8123", "the port is 8200"): one of them may be out of date
-fn rivals(a: &str, b: &str) -> bool {
+pub(super) fn rivals(a: &str, b: &str) -> bool {
     let (x, y) = (values(a), values(b));
     let rest = |s: &str| telling(s).into_iter().filter(|w| values(w).is_empty()).collect::<Vec<_>>().join(" ");
     x.iter().any(|v| !y.contains(v) && y.iter().any(|w| w.0 == v.0 && !x.contains(w))) && same_thing(&rest(a), &rest(b)) >= 0.72
 }
 /// the least useful entry goes when the file is full: guesses first, then what is doubted, then what was of use longest ago; what the
 /// user or the owner said goes never
-fn make_room(l: &mut Vec<Value>) -> Result<(), String> {
+pub(super) fn make_room(l: &mut Vec<Value>) -> Result<(), String> {
     while l.len() >= ENTRIES {
         let class = |e: &Value| (if firm(e) { 2 } else if rank(str_of(e, "by")) > 0 { 1 } else { 0 }, e["used"].as_u64().unwrap_or(0));
-        let i = (0..l.len()).filter(|i| rank(str_of(&l[*i], "by")) < rank("user")).min_by_key(|i| class(&l[*i])).ok_or("The memory of this project is full of what the user said. The owner can delete entries on the project's page.")?;
+        let i = (0..l.len()).filter(|i| rank(str_of(&l[*i], "by")) < rank("user")).min_by_key(|i| class(&l[*i])).ok_or("This memory is full of what the user said. The owner can delete entries on the project's page.")?;
         l.remove(i);
     }
     Ok(())
@@ -1064,7 +1071,7 @@ mod tests {
         }
         fn project(&self, mode: &str) {
             std::fs::create_dir_all(self.cfg.state_dir.join("projects")).unwrap();
-            std::fs::write(self.cfg.state_dir.join("projects\\p1.json"), json!({"id": "p1", "folder": self.ws.to_string_lossy(), "boundary": {"mode": mode}}).to_string()).unwrap();
+            std::fs::write(self.cfg.state_dir.join("projects/p1.json"), json!({"id": "p1", "folder": self.ws.to_string_lossy(), "boundary": {"mode": mode}}).to_string()).unwrap();
         }
         fn file(&self, n: &str, t: &str) {
             let p = self.ws.join(n);

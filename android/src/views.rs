@@ -21,6 +21,9 @@ fn card_title(c: &Value) -> String {
         ("read", p) if !p.is_empty() => format!("Read {}?", p),
         ("bash" | "powershell" | "shell", _) => "Run this command?".into(),
         ("research", _) => "Ask the web this question?".into(),
+        ("schedule", _) => "Plan this for later?".into(),
+        ("skill", _) => "Save this as a skill?".into(),
+        ("apps", _) => format!("Let it do this in {}?", c["input"]["app"].as_str().unwrap_or("a connected service")),
         (t, _) => format!("Allow {}?", t),
     }
 }
@@ -178,6 +181,9 @@ impl PhoneApp {
     pub(super) fn card_view(&mut self, ui: &mut Ui, c: &Value) {
         let req = s(c, "reqId").to_string();
         let sid = s(c, "sid").to_string();
+        if s(c, "tool") == "ask_owner" {
+            return self.question_view(ui, c, &sid, &req);
+        }
         card_wait(WAIT()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = GAP;
@@ -239,7 +245,13 @@ impl PhoneApp {
                 if (if own.is_empty() { primary(ui, !busy, "Allow once") } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
-                let t = if self.wide { "Always allow in this project" } else { "Always allow" };
+                let t = if !self.wide {
+                    "Always allow"
+                } else if c["always"]["folder"].is_string() {
+                    "Always allow in this folder"
+                } else {
+                    "Always allow in this project"
+                };
                 if c["always"].is_object() && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
@@ -251,11 +263,75 @@ impl PhoneApp {
                 muted(ui, format!("Auto asks here: {}.", w.trim_end_matches('.')), 13.0);
             }
             if c["always"].is_object() {
-                muted(ui, format!("\"Always\" adds the rule: {}", s(&c["always"], "label")), 13.0);
+                muted(ui, format!("\"Always\" {}: {}", if c["always"]["folder"].is_string() { "means, in this folder" } else { "adds the rule" }, s(&c["always"], "label")), 13.0);
             } else if let (Some(nv), None) = (c["never"].as_str(), c["why"].as_str().or(c["own"]["title"].as_str())) {
                 muted(ui, format!("Never automatic: {}", nv), 13.0);
             }
         });
+    }
+    /// a question of the model, with answers to tap and room for own words
+    fn question_view(&mut self, ui: &mut Ui, c: &Value, sid: &str, req: &str) {
+        let i = &c["input"];
+        let (l, several) = (list(&i["choices"]), i["several"] == json!(true));
+        let mut say: Option<(Vec<u64>, String)> = None;
+        card_wait(WAIT()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = GAP;
+            if !s(c, "projectName").is_empty() {
+                muted(ui, s(c, "projectName"), 14.0);
+            }
+            ui.add(egui::Label::new(RichText::new(s(i, "question")).font(display(19.0)).color(TEXT())).wrap());
+            let busy = self.busy.contains(req);
+            let bare = l.iter().all(|x| s(x, "note").is_empty());
+            let mut one = |ui: &mut Ui, n: usize, x: &Value| {
+                let n = n as u64;
+                let on = self.ticked.get(req).is_some_and(|t| t.contains(&n));
+                let t = s(x, "label");
+                // (the first is the model's own pick; with several, what is ticked is lit)
+                let lit = if several { on } else { n == 0 };
+                let hit = if lit { primary(ui, !busy, t) } else { fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))) }.clicked();
+                if hit && several {
+                    let t = self.ticked.entry(req.to_string()).or_default();
+                    if !t.remove(&n) {
+                        t.insert(n);
+                    }
+                } else if hit {
+                    say = Some((vec![n], String::new()));
+                }
+            };
+            if bare {
+                buttons(ui, |ui| l.iter().enumerate().for_each(|(n, x)| one(ui, n, x)));
+            } else {
+                for (n, x) in l.iter().enumerate() {
+                    one(ui, n, x);
+                    if !s(x, "note").is_empty() {
+                        muted(ui, s(x, "note"), 14.0);
+                    }
+                }
+            }
+            let t = self.esc_text.entry(req.to_string()).or_default();
+            let id = egui::Id::unique(("answer", req));
+            self.plat.text_field(ui, id, t, Kind::Message, |ui, t| {
+                rich::edit(ui, t, sans(16.0), true, |e| e.id(id).hint_text(if several { "Add something" } else { "Something else" }).desired_rows(1).desired_width(f32::INFINITY).margin(Margin::symmetric(16, 12)))
+            });
+            let words = t.trim().to_string();
+            let mut picks: Vec<u64> = self.ticked.get(req).into_iter().flatten().copied().collect();
+            picks.sort();
+            buttons(ui, |ui| {
+                let ok = !busy && !(words.is_empty() && picks.is_empty());
+                if ok && primary(ui, true, "Send").clicked() {
+                    say = Some((picks.clone(), words.clone()));
+                }
+                if fit(ui, !busy, Button::new(RichText::new("You decide").font(strong(15.0)))).clicked() {
+                    say = Some((vec![], String::new()));
+                }
+            });
+        });
+        if let Some((picks, words)) = say {
+            self.busy.insert(req.to_string());
+            self.answered.insert(req.to_string());
+            self.net.call(&format!("act:{}", req), "answer", json!({"sid": sid, "reqId": req, "choice": "said", "a": {"picks": picks, "words": words}}));
+        }
     }
     fn answer(&mut self, sid: &str, req: &str, choice: &str) {
         self.busy.insert(req.to_string());
@@ -477,8 +553,8 @@ impl PhoneApp {
         ui.add_space(TIGHT);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Notices are off").font(strong(16.0)).color(TEXT()));
-            muted(ui, "While you use another app, this phone does not tell you when an answer is ready or when something waits for you.", 14.0);
+            ui.label(RichText::new("Notifications are off").font(strong(16.0)).color(TEXT()));
+            muted(ui, "Notifications are off: while you use another app, you are not told about finished answers or questions.", 14.0);
             ui.add_space(HAIR);
             buttons(ui, |ui| {
                 if fit(ui, true, Button::new(RichText::new("Turn on").font(strong(15.0)))).clicked() {

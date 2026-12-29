@@ -155,23 +155,29 @@ pub fn next_auto(rec: &Value) -> Option<String> {
             matches!(str_of(i, "state"), "ready" | "applied")
                 && i["tests"]["pass"] == json!(true)
                 && i["pullTried"] != json!(true)
+                // (a repair goes onto its own pull request: pullfix.rs)
+                && i["pull"].is_null()
                 && !used.contains(str_of(i, "id"))
                 && board.iter().any(|t| t["id"] == i["task"] && !i["task"].is_null() && t["status"] == json!("done") && t["signoff"].is_object())
         })
         .map(|i| str_of(i, "id").to_string())
 }
-fn is_open(p: &Value) -> bool {
+/// passed the queue, and neither in a pull request nor meant for one: it waits for the owner here
+pub fn waits_here(rec: &Value, it: &Value) -> bool {
+    str_of(it, "state") == "ready" && it["pull"].is_null() && !rec["pulls"].as_array().into_iter().flatten().any(|p| str_of(p, "state") != "closed" && p["items"].as_array().is_some_and(|a| a.contains(&it["id"])))
+}
+pub(crate) fn is_open(p: &Value) -> bool {
     matches!(str_of(p, "state"), "open" | "pushed")
 }
-fn no_answer(e: String) -> String {
+pub(crate) fn no_answer(e: String) -> String {
     format!("The repository's host did not answer: {}", e)
 }
-fn tail_of(s: &str, n: usize) -> String {
+pub(crate) fn tail_of(s: &str, n: usize) -> String {
     let c = s.chars().count();
     s.chars().skip(c.saturating_sub(n)).collect()
 }
 
-struct Busy(String);
+pub(crate) struct Busy(String);
 impl Drop for Busy {
     fn drop(&mut self) {
         if let Some(s) = BUSY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -179,8 +185,8 @@ impl Drop for Busy {
         }
     }
 }
-const BUSY_TEXT: &str = "Another pull request of this project is being made; try again in a moment.";
-fn busy(pid: &str) -> Result<Busy, String> {
+pub(crate) const BUSY_TEXT: &str = "Another pull request of this project is being made; try again in a moment.";
+pub(crate) fn busy(pid: &str) -> Result<Busy, String> {
     let mut b = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     if !b.get_or_insert_with(HashSet::new).insert(pid.to_string()) {
         return Err(BUSY_TEXT.into());
@@ -203,10 +209,12 @@ struct Work<'a> {
     qid: String,
     force: bool,
     auto: bool,
+    /// the task of a repair, or null
+    fix: Value,
 }
 
 impl Shared {
-    fn pull_rec(&self, pid: &str) -> Result<(Value, PathBuf), String> {
+    pub(crate) fn pull_rec(&self, pid: &str) -> Result<(Value, PathBuf), String> {
         let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
         let dir = PathBuf::from(str_of(&rec, "folder"));
         Ok((rec, dir))
@@ -216,7 +224,7 @@ impl Shared {
         let u = git(&self.cfg, &["config", "--get", "remote.origin.url"], dir).ok()?;
         remote_of(&String::from_utf8_lossy(&u))
     }
-    fn gh(&self, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn gh(&self, args: &[&str]) -> Result<String, String> {
         let (exe, pre) = self.cfg.gh.split_first().ok_or("GitHub's command line (gh) is not installed.")?;
         let mut cmd = Command::new(exe);
         cmd.args(pre).args(args).current_dir(&self.cfg.state_dir).stdin(Stdio::null());
@@ -239,40 +247,13 @@ impl Shared {
         json!({"host": r.host, "slug": r.slug, "kind": r.kind, "name": kind_name(r.kind), "gh": self.gh_ready(&r), "locked": self.forced_local(&dir), "localOnly": rec["boundary"]["mode"] == json!("local-only")})
     }
 
-    /// the owner's switches: automatic or not, and automatic ones as drafts. Logged beside the policies
+    /// the owner's switches: automatic or not, and automatic ones as drafts (the four steps: pullfix.rs)
     pub fn pull_conf_set(self: &Arc<Self>, pid: &str, auto: bool, draft: bool) -> Result<Value, String> {
-        let (rec, dir) = self.pull_rec(pid)?;
-        if auto {
-            if self.forced_local(&dir) || rec["boundary"]["mode"] == json!("local-only") {
-                return Err("This project's material stays on this PC: nothing of it is pushed by itself.".into());
-            }
-            if self.pull_remote(&dir).is_none() {
-                return Err("This folder has no origin on a repository host yet.".into());
-            }
-            if crate::testrun::test_conf(&rec).is_none() {
-                return Err("Automatic pull requests need the project's test command: only tested work goes out by itself.".into());
-            }
-        }
-        let to = json!({"auto": auto, "draft": draft});
-        self.with_proj(pid, |r| {
-            let from = r["pullConf"].clone();
-            if from == to {
-                return Ok(());
-            }
-            r["pullConf"] = to.clone();
-            if !r["policyLog"].is_array() {
-                r["policyLog"] = json!([]);
-            }
-            r["policyLog"].as_array_mut().unwrap().push(json!({"at": now_ms(), "by": "owner", "key": "pullRequests", "from": from, "to": to, "scope": "project"}));
-            Ok(())
-        })?;
-        if auto {
-            self.pulls_auto(pid);
-        }
-        self.project_get(pid)
+        let now = crate::pullfix::level(&self.pull_rec(pid)?.0);
+        self.pulls_level_set(pid, if !auto { "press" } else if now == "press" { "open" } else { now }, draft)
     }
 
-    fn pull_base(&self, dir: &Path) -> Result<String, String> {
+    pub(crate) fn pull_base(&self, dir: &Path) -> Result<String, String> {
         let known = git(&self.cfg, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], dir).ok();
         if let Some(b) = known.and_then(|o| String::from_utf8_lossy(&o).trim().strip_prefix("origin/").map(String::from)).filter(|s| !s.is_empty()) {
             return Ok(b);
@@ -289,13 +270,18 @@ impl Shared {
     pub fn pull_open(self: &Arc<Self>, pid: &str, qid: &str, into: Option<&str>, force: bool, auto: bool) -> Result<Value, String> {
         let _b = busy(pid)?;
         let (rec, folder) = self.pull_rec(pid)?;
+        let it = rec["queue"]["items"].as_array().and_then(|a| a.iter().find(|i| i["id"] == json!(qid)).cloned()).ok_or("No such queue item.")?;
+        // (a repair of one goes onto that one and nowhere else, whoever asked for it)
+        let fix = it["pull"].is_string();
+        if fix && it["pull"].as_str() != into {
+            return Err("This work repairs a pull request that is open already: it goes onto that one.".into());
+        }
         if self.forced_local(&folder) {
             return Err(format!("This project is locked to this PC ({}): nothing of it is pushed.", crate::policies::LOCK_REASON));
         }
-        if auto && (rec["pullConf"]["auto"] != json!(true) || rec["boundary"]["mode"] == json!("local-only")) {
+        if auto && (rec["pullConf"]["auto"] != json!(true) && !fix || rec["boundary"]["mode"] == json!("local-only")) {
             return Err("Automatic pull requests are off for this project.".into());
         }
-        let it = rec["queue"]["items"].as_array().and_then(|a| a.iter().find(|i| i["id"] == json!(qid)).cloned()).ok_or("No such queue item.")?;
         if !matches!(str_of(&it, "state"), "ready" | "applied") {
             return Err(format!("{} is {}: only work that passed the merge queue goes into a pull request.", qid, str_of(&it, "state")));
         }
@@ -329,7 +315,7 @@ impl Shared {
         if !summary.is_empty() {
             body.push_str(&format!("{}\n\n", summary));
         }
-        body.push_str(&format!("Written by a {} ({}) in Vabrik{}.", str_of(&it, "role"), str_of(&it, "modelLabel"), if auto { ", opened automatically" } else { "" }));
+        body.push_str(&format!("Written by a {} ({}) in Vabrik{}.", str_of(&it, "role"), str_of(&it, "modelLabel"), if auto && !fix { ", opened automatically" } else { "" }));
         if it["tests"]["pass"] == json!(true) && !force {
             body.push_str(" The project's tests pass on this branch.");
         }
@@ -367,12 +353,15 @@ impl Shared {
         let path = self.cfg.state_dir.join("worktrees").join(pid).join(format!("pr-{}-{}", qid, rand_hex(2)));
         let _ = std::fs::create_dir_all(path.parent().unwrap());
         let ps = path.to_string_lossy().into_owned();
-        git(&self.cfg, &["-c", &hooks, "worktree", "add", "--detach", "-q", &ps, &format!("refs/remotes/origin/{}", start)], &folder).map_err(|e| format!("git worktree add failed: {}", e))?;
-        let w = Work { rec: &rec, path, patch, title, body, hooks, remote, old, qid: qid.into(), force, auto };
+        // (a repair that brings the other branch in is put together where its copy began: pullfix.rs)
+        let from = task["queueBase"].as_str().filter(|_| fix && task["pullStart"]["onto"].is_string()).map(String::from).unwrap_or(format!("refs/remotes/origin/{}", start));
+        // (its lines end as they do in the repository, as in the merge queue: a file that Windows' git had turned would not take the change)
+        git(&self.cfg, &["-c", "core.autocrlf=false", "-c", &hooks, "worktree", "add", "--detach", "-q", &ps, &from], &folder).map_err(|e| format!("git worktree add failed: {}", e))?;
+        let w = Work { rec: &rec, path, patch, title, body, hooks, remote, old, qid: qid.into(), force, auto, fix: if fix { task.clone() } else { Value::Null } };
         let r = self.pull_push(&w);
         let _ = git(&self.cfg, &["worktree", "remove", "--force", &ps], &folder);
         let _ = std::fs::remove_dir_all(&w.path);
-        let (branch, commit) = match r? {
+        let (branch, commit, tested) = match r? {
             Ok(x) => x,
             Err(ask) => return Ok(json!({"ask": ask})),
         };
@@ -388,9 +377,15 @@ impl Shared {
         p["items"].as_array_mut().unwrap().push(json!(qid));
         p["commits"].as_array_mut().unwrap().push(json!(commit));
         p["updated"] = json!(now_ms());
-        p["checks"] = Value::Null;
+        // (what the host said was about the commit before)
+        (p["checks"], p["mergeable"], p["note"]) = (Value::Null, Value::Null, Value::Null);
+        p["head"] = json!(commit);
+        p["tested"] = if tested { json!(commit) } else { Value::Null };
+        if force {
+            p["forced"] = json!(true);
+        }
         if p["number"].is_null() && self.gh_ready(&w.remote) {
-            match self.pull_create(&w, &base, &branch, auto && rec["pullConf"]["draft"] != json!(false)) {
+            match self.pull_create(&w.remote, &w.title, &w.body, &base, &branch, auto && rec["pullConf"]["draft"] != json!(false) && crate::pullfix::level(&rec) != "all") {
                 Ok((url, n, draft)) => {
                     p["state"] = json!("open");
                     p["url"] = json!(url);
@@ -429,19 +424,26 @@ impl Shared {
         Ok(json!({"ok": true, "pull": p}))
     }
 
-    /// commit, test and push in the copy: (branch, commit). Ok(Err(text)) = the owner decides first
-    fn pull_push(&self, w: &Work) -> Result<Result<(String, String), String>, String> {
+    /// commit, test and push in the copy: (branch, commit, did the project's tests pass on it?). Ok(Err(text)) = the owner decides first
+    fn pull_push(&self, w: &Work) -> Result<Result<(String, String, bool), String>, String> {
         let host = kind_name(w.remote.kind);
         let pf = w.path.with_extension("patch");
         std::fs::write(&pf, &w.patch).map_err(|e| e.to_string())?;
         let r = git(&self.cfg, &["-c", "core.autocrlf=false", "apply", "--3way", "--index", "--whitespace=nowarn", &pf.to_string_lossy()], &w.path);
         let _ = std::fs::remove_file(&pf);
         r.map_err(|e| format!("This work does not fit on what {} has now: it builds on changes that are not there yet, or somebody changed the same lines. ({})", host, one_line(&e, 200)))?;
-        git(&self.cfg, &["-c", &w.hooks, "commit", "-q", "--no-verify", "-m", &w.title, "-m", &w.body], &w.path).map_err(|e| format!("git commit failed: {}", e))?;
-        let commit = String::from_utf8_lossy(&git(&self.cfg, &["rev-parse", "HEAD"], &w.path)?).trim().to_string();
+        let commit = match self.fix_commit(&w.fix, &w.path, &w.hooks)? {
+            Some(c) => c,
+            None => {
+                git(&self.cfg, &["-c", &w.hooks, "commit", "-q", "--no-verify", "-m", &w.title, "-m", &w.body], &w.path).map_err(|e| format!("git commit failed: {}", e))?;
+                String::from_utf8_lossy(&git(&self.cfg, &["rev-parse", "HEAD"], &w.path)?).trim().to_string()
+            }
+        };
+        let mut tested = false;
         match crate::testrun::test_conf(w.rec) {
             Some((cmd, secs)) => {
                 let t = crate::testrun::exec(&self.cfg, &cmd, &w.path, secs * 1000);
+                tested = t["pass"] == json!(true);
                 if t["pass"] != json!(true) && !w.force {
                     let e = format!("Nothing was pushed: the project's tests fail on this branch (exit {}): {}", t["exit"], one_line(&tail_of(str_of(&t, "output"), 300), 300));
                     return if w.auto { Err(e) } else { Ok(Err(e)) };
@@ -459,14 +461,14 @@ impl Shared {
             }
         }
         self.git_net(&w.path, &["-c", &w.hooks, "push", "-q", "--no-verify", "origin", &format!("{}:refs/heads/{}", commit, branch)]).map_err(|e| format!("{} did not take the branch: {}", host, e))?;
-        Ok(Ok((branch, commit)))
+        Ok(Ok((branch, commit, tested)))
     }
-    fn pull_create(&self, w: &Work, base: &str, branch: &str, draft: bool) -> Result<(String, u64, bool), String> {
+    pub(crate) fn pull_create(&self, r: &Remote, title: &str, body: &str, base: &str, branch: &str, draft: bool) -> Result<(String, u64, bool), String> {
         let bf = self.cfg.state_dir.join(format!("pr-body-{}.md", rand_hex(4)));
-        std::fs::write(&bf, &w.body).map_err(|e| e.to_string())?;
-        let (repo, bfs) = (format!("{}/{}", w.remote.host, w.remote.slug), bf.to_string_lossy().into_owned());
+        std::fs::write(&bf, body).map_err(|e| e.to_string())?;
+        let (repo, bfs) = (format!("{}/{}", r.host, r.slug), bf.to_string_lossy().into_owned());
         let run = |draft: bool| {
-            let mut a = vec!["pr", "create", "--repo", &repo, "--base", base, "--head", branch, "--title", &w.title, "--body-file", &bfs];
+            let mut a = vec!["pr", "create", "--repo", &repo, "--base", base, "--head", branch, "--title", title, "--body-file", &bfs];
             if draft {
                 a.push("--draft");
             }
@@ -479,7 +481,7 @@ impl Shared {
         };
         let _ = std::fs::remove_file(&bf);
         let (out, draft) = res?;
-        let url = out.split_whitespace().rev().find(|u| u.starts_with(&format!("https://{}/", w.remote.host))).ok_or("gh gave no address back")?.to_string();
+        let url = out.split_whitespace().rev().find(|u| u.starts_with(&format!("https://{}/", r.host))).ok_or("gh gave no address back")?.to_string();
         let n = url.rsplit('/').next().and_then(|x| x.parse().ok()).ok_or("gh gave no number back")?;
         Ok((url, n, draft))
     }
@@ -488,6 +490,10 @@ impl Shared {
     pub(crate) fn pulls_auto(self: &Arc<Self>, pid: &str) {
         let Ok((rec, dir)) = self.pull_rec(pid) else { return };
         if rec["pullConf"]["auto"] != json!(true) || self.forced_local(&dir) || rec["boundary"]["mode"] == json!("local-only") {
+            return;
+        }
+        // (without a host the last step means the folder itself: finish_here. Both at once stood in each other's way, and the work was left lying)
+        if crate::pullfix::level(&rec) == "all" && self.pull_remote(&dir).is_none() {
             return;
         }
         let (me, pid) = (self.clone(), pid.to_string());
@@ -567,7 +573,7 @@ impl Shared {
             self.with_proj(pid, |rec| {
                 if let Some(x) = rec["pulls"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == q["id"])) {
                     // (one that got another commit meanwhile keeps it)
-                    for k in ["state", "number", "url", "draft", "checks", "review", "comments", "mergeable", "looked", "note", "closedAt"] {
+                    for k in ["state", "number", "url", "draft", "checks", "review", "comments", "mergeable", "looked", "note", "closedAt", "head", "asked", "spoke"] {
                         x[k] = q[k].clone();
                     }
                 }
@@ -580,11 +586,12 @@ impl Shared {
         self.emit_projects();
         // room again for one that had to wait
         self.pulls_auto(pid);
+        self.pulls_go_on(pid, now_ms());
         self.project_get(pid)
     }
-    fn pull_look(&self, r: &Remote, p: &mut Value) -> Result<(), String> {
+    pub(crate) fn pull_look(&self, r: &Remote, p: &mut Value) -> Result<(), String> {
         let repo = format!("{}/{}", r.host, r.slug);
-        const F: &str = "number,url,state,isDraft,reviewDecision,mergeable,statusCheckRollup,comments,reviews";
+        const F: &str = "number,url,state,isDraft,reviewDecision,mergeable,statusCheckRollup,comments,reviews,headRefOid,author";
         let read = |o: String| serde_json::from_str::<Value>(&o).map_err(|e| format!("gh answered something else than expected: {}", e));
         let v = match p["number"].as_u64() {
             Some(n) => read(self.gh(&["pr", "view", &n.to_string(), "--repo", &repo, "--json", F])?)?,
@@ -612,10 +619,15 @@ impl Shared {
         p["checks"] = checks_of(&v["statusCheckRollup"]);
         let said = |k: &str| v[k].as_array().into_iter().flatten().filter(|c| !str_of(c, "body").trim().is_empty()).count();
         p["comments"] = json!(said("comments") + said("reviews"));
+        if !str_of(&v, "headRefOid").is_empty() {
+            p["head"] = v["headRefOid"].clone();
+        }
+        let (asked, spoke) = crate::pullfix::heard(&v);
+        (p["asked"], p["spoke"]) = (json!(asked), json!(spoke));
         p["note"] = Value::Null;
         Ok(())
     }
-    fn pull_guess(&self, dir: &Path, p: &mut Value) -> Result<(), String> {
+    pub(crate) fn pull_guess(&self, dir: &Path, p: &mut Value) -> Result<(), String> {
         let (base, branch) = (str_of(p, "base").to_string(), str_of(p, "branch").to_string());
         self.git_net(dir, &["fetch", "-q", "--no-tags", "origin", &format!("+refs/heads/{}:refs/remotes/origin/{}", base, base)]).map_err(no_answer)?;
         let last = p["commits"].as_array().and_then(|a| a.last()).and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -698,15 +710,15 @@ impl Shared {
         if !self.git_top(&dir) {
             return Err("This project's folder is not a git repository.".into());
         }
-        self.git_net(&dir, &["pull", "-q", "--ff-only"]).map_err(|e| {
-            if e.contains("would be overwritten") {
-                "Files you have not committed would be overwritten: commit them first.".to_string()
-            } else if e.contains("fast-forward") {
-                "Your branch and the one on the host both have new commits: merge them yourself in a terminal.".to_string()
-            } else {
-                e
-            }
-        })?;
+        self.pull_home(pid, &dir, None)?;
+        Ok(json!({"ok": true}))
+    }
+    /// Pull, and what was merged there is in the folder from now on. `on`: that branch of the host, also where the folder's own follows none
+    pub(crate) fn pull_home(self: &Arc<Self>, pid: &str, dir: &Path, on: Option<&str>) -> Result<(), String> {
+        match on {
+            Some(b) => self.git_net(dir, &["pull", "-q", "--ff-only", "origin", b]).map(|_| ())?,
+            None => self.git_pull(dir)?,
+        }
         let _ = self.with_proj(pid, |r| {
             for p in r["pulls"].as_array_mut().into_iter().flatten().filter(|p| p["state"] == json!("merged")) {
                 p["pulled"] = json!(true);
@@ -714,8 +726,20 @@ impl Shared {
             Ok(())
         });
         self.emit_projects();
+        self.mq_home(pid);
         self.emit(json!({"t": "git_changed", "pid": pid}));
-        Ok(json!({"ok": true}))
+        Ok(())
+    }
+    pub(crate) fn git_pull(&self, dir: &Path) -> Result<(), String> {
+        self.git_net(dir, &["pull", "-q", "--ff-only"]).map(|_| ()).map_err(|e| {
+            if e.contains("would be overwritten") {
+                "Files you have not committed would be overwritten: commit them first.".to_string()
+            } else if e.contains("fast-forward") {
+                "Your branch and the one on the host both have new commits: merge them yourself in a terminal.".to_string()
+            } else {
+                e
+            }
+        })
     }
 
     /// now and then, only while a pull request is open and gh can read it
@@ -728,6 +752,7 @@ impl Shared {
         for p in pids {
             let _ = self.pull_refresh(&p);
         }
+        self.chat_pulls_tick();
     }
 }
 

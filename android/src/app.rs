@@ -204,6 +204,8 @@ pub struct PhoneApp {
     at: Option<String>,
     mode: Mode,
     esc_text: HashMap<String, String>,
+    /// what is ticked on a question where several may be chosen
+    ticked: HashMap<String, HashSet<u64>>,
     addr_edit: String,
     /// the field of a sheet (a new name, a note)
     field: String,
@@ -236,6 +238,8 @@ pub struct PhoneApp {
     /// the / commands of a place, as the PC told them, and the one on its way (ask.rs)
     cmds: Option<(String, Vec<Value>)>,
     cmd_text: String,
+    /// what fits behind an @ or a $ in the box: what was asked for, and the answer (ask.rs)
+    named: (String, Vec<Value>),
     answered: HashSet<String>,
     /// cards whose long command is shown to its end
     whole: HashSet<String>,
@@ -303,6 +307,10 @@ fn notice(e: &Value) -> Option<(String, String)> {
                 "bash" | "run" | "shell" => "wants to run".to_string(),
                 "write" | "edit" | "multiedit" => "wants to change".to_string(),
                 "read" => "wants to read".to_string(),
+                "ask_owner" => "asks:".to_string(),
+                "schedule" => "wants to plan for later:".to_string(),
+                "apps" => "wants to do this:".to_string(),
+                "skill" => "wants to save a skill:".to_string(),
                 t => format!("asks to use {}:", t),
             };
             Some((who.into(), format!("{} {}", does, what)))
@@ -421,6 +429,7 @@ impl PhoneApp {
             at: None,
             mode: Mode::Say,
             esc_text: HashMap::new(),
+            ticked: HashMap::new(),
             addr_edit,
             field: String::new(),
             query: String::new(),
@@ -440,6 +449,7 @@ impl PhoneApp {
             app_fit: AppFit::default(),
             cmds: None,
             cmd_text: String::new(),
+            named: Default::default(),
             answered: HashSet::new(),
             whole: HashSet::new(),
             busy: HashSet::new(),
@@ -677,7 +687,7 @@ impl PhoneApp {
             Err(e) => {
                 if kind == "act" || kind == "set" {
                     self.busy.remove(&key);
-                    if let Some(p) = key.strip_prefix("command@") {
+                    if let Some(p) = key.strip_prefix("command@").or(key.strip_prefix("run@")) {
                         self.command_back(p);
                     }
                     let gone = unanswer(&mut self.answered, &key, &e);
@@ -731,6 +741,12 @@ impl PhoneApp {
                     c.1 = v["list"].as_array().cloned().unwrap_or_default();
                 }
             }
+            "suggest" => {
+                if let Some(t) = self.tx.as_mut().filter(|t| t.sid == key) {
+                    t.suggested(&v);
+                }
+            }
+            "names" if self.named.0 == key => self.named.1 = v["list"].as_array().cloned().unwrap_or_default(),
             "act" => self.on_done(&key, &v),
             _ => {}
         }
@@ -739,6 +755,7 @@ impl PhoneApp {
     fn on_done(&mut self, key: &str, v: &Value) {
         self.busy.remove(key);
         self.esc_text.remove(key);
+        self.ticked.remove(key);
         // the page as it is now, also while a yes is waited for
         if let Some(at) = key.strip_prefix("setdo@") {
             self.set_done(at, v);
@@ -854,6 +871,10 @@ impl PhoneApp {
                 let x = &e["e"];
                 if let Some(t) = self.tx.as_mut() {
                     t.on(x);
+                    // the chat went back (here, at the PC or on another device): it is read anew
+                    if s(x, "t") == "rewound" && self.screen == Screen::Session(t.sid.clone()) {
+                        self.load();
+                    }
                 }
                 // (numbered events that overtook the picture they belong to)
                 if x["seq"].is_u64() && self.early.len() < 4000 {
@@ -888,7 +909,7 @@ impl PhoneApp {
             Screen::Needs => "Needs you".into(),
             Screen::Board(_) => "Board".into(),
             Screen::Timeline(_) => "Timeline".into(),
-            Screen::Pages(_) => "Pages".into(),
+            Screen::Pages(_) => "Weaves".into(),
             Screen::Read(k) => self.read.get(k).map(|(_, c)| c.title.clone()).unwrap_or_default(),
             Screen::Changes(_) => "Changes".into(),
             Screen::Change(pid, id) => self.works.get(pid).and_then(|w| w["list"].as_array()?.iter().find(|x| s(x, "id") == id).map(|x| s(x, "title").to_string())).unwrap_or_else(|| "Change".into()),
@@ -954,6 +975,7 @@ impl PhoneApp {
         self.app_fit = AppFit::default();
         self.cmds = None;
         self.cmd_text.clear();
+        self.named = Default::default();
         self.early.clear();
         self.read.clear();
         self.pics.clear();
@@ -965,6 +987,7 @@ impl PhoneApp {
         self.sheet = None;
         self.drawer = false;
         self.esc_text.clear();
+        self.ticked.clear();
         self.drafts.clear();
         self.picks.clear();
         self.at = None;

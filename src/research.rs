@@ -67,7 +67,7 @@ pub(crate) fn reader_exe(cfg: &Config) -> Option<PathBuf> {
     let mut v: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&cfg.llm_root)
         .ok()?
         .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_prefix("kiwix-tools-")).map(|n| (num(n), e.path().join("kiwix-serve.exe"))))
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_prefix("kiwix-tools-")).map(|n| (num(n), e.path().join(format!("kiwix-serve{}", crate::os::EXE)))))
         .filter(|(_, p)| p.is_file())
         .collect();
     v.sort();

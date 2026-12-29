@@ -397,7 +397,7 @@ impl Shared {
         let join = |k: &str| {
             let w = work.to_string_lossy().into_owned();
             match std::env::var(k).ok().filter(|v| !v.trim().is_empty()) {
-                Some(v) => format!("{};{}", w, v),
+                Some(v) => format!("{}{}{}", w, crate::os::PATH_SEP, v),
                 None => w,
             }
         };

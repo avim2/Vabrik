@@ -111,7 +111,7 @@ pub fn for_app(v: &Value) -> Value {
 /// ... of a project whose folder must stay on this PC: no file names, no pages
 pub fn for_app_locked(v: &mut Value) {
     if let Some(m) = v.as_object_mut() {
-        for k in ["files", "page", "made"] {
+        for k in ["files", "page", "made", "pics"] {
             m.remove(k);
         }
     }
@@ -310,6 +310,15 @@ impl Shared {
                 }
                 self.made_find(sid, str_of(req, "made"))?
             }
+            // one that a model looked at (seen.rs)
+            None if req["seen"].is_string() => {
+                if self.phone_sid_locked(sid) {
+                    return Err("The folder of this chat stays on the PC, so its pictures can only be seen there.".into());
+                }
+                let id = str_of(req, "seen");
+                let p = crate::seen::path(&self.cfg.state_dir, sid, id).ok_or("The PC does not have this picture any more.")?;
+                json!({"kind": "picture", "id": id, "bytes": 0, "path": p.to_string_lossy()})
+            }
             None => {
                 let id = str_of(req, "file");
                 if self.phone_sid_locked(sid) {
@@ -332,7 +341,7 @@ impl Shared {
         let src = PathBuf::from(src.ok_or("The PC has no picture of this file.")?);
         let max = if req["max"].as_u64().unwrap_or(320) > 320 { 1600 } else { 320 };
         // (a made file can be written again under its name: its size is part of the copy's name)
-        let f = match req["made"].is_string() && req["up"].is_null() {
+        let f = match (req["made"].is_string() || req["seen"].is_string()) && req["up"].is_null() {
             true => self.cfg.state_dir.join("made-pics").join(format!("{}-{}-{}.png", str_of(&a, "id"), a["bytes"], max)),
             false => attach::dir(&self.cfg).join(str_of(&a, "id")).join(format!("for-device-{}.png", max)),
         };

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn card(id: &str, label: &str, py: &Path, script: &Path, port: u16) -> Value {
-    let (cmd, mut args): (String, Vec<String>) = if py.is_file() { (py.to_string_lossy().into(), vec!["-X".into(), "utf8".into()]) } else { ("py".into(), vec!["-3".into()]) };
+    let (cmd, mut args): (String, Vec<String>) = if py.is_file() { (py.to_string_lossy().into(), vec!["-X".into(), "utf8".into()]) } else { (crate::os::PYTHON.0.into(), crate::os::PYTHON.1.iter().map(|a| a.to_string()).collect()) };
     args.push(script.to_string_lossy().into());
     json!({"id": id, "label": label, "description": "fake model (test)", "kind": "llama-server",
         "server": {"command": cmd, "args": args, "env": {"FAKE_PORT": port.to_string()}, "port": port},
@@ -75,9 +75,9 @@ pub fn projects_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
             return;
         }
     }
-    let py = llm.join(r"runtime\python\python.exe");
+    let py = crate::os::python_in(&llm);
     for d in [&fa, &fb] {
-        let _ = std::fs::copy(llm.join(r"app\test\fake.py"), d.join("fake.py"));
+        let _ = std::fs::copy(llm.join(crate::os::rel(r"app\test\fake.py")), d.join("fake.py"));
     }
     let _ = write_json(&cards.join("model-a.json"), &card("model-a", "Model A (test)", &py, &fa.join("fake.py"), super::port(8125)));
     let _ = write_json(&cards.join("model-b.json"), &card("model-b", "Model B (test)", &py, &fb.join("fake.py"), super::port(8126)));
@@ -95,20 +95,21 @@ pub fn projects_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     over.insert("QD_WORKSPACE", pb.join("default-ws").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", pb.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     // the owner's own list (state\boundary.json) is checked by value below; the run itself uses a temp stand-in root
     let mut over0 = over.clone();
     over0.insert("QD_STATE", pb.join("state0").to_string_lossy().into());
     let cfg0 = Config::load(&|k| over0.get(k).cloned());
     let _ = std::fs::create_dir_all(&cfg0.state_dir);
-    let _ = std::fs::write(cfg0.state_dir.join("boundary.json"), r#"{"localOnlyRoots": ["C:\\confidential\\"]}"#);
+    let kept = crate::os::says("C:\\confidential\\", "/srv/confidential/");
+    let _ = std::fs::write(cfg0.state_dir.join("boundary.json"), json!({"localOnlyRoots": [kept]}).to_string());
     let cfg1 = Config::load(&|k| over0.get(k).cloned());
-    t.check("local-only roots: none without the owner's file, and the ones it lists with it", cfg0.local_only_roots.is_empty() && cfg1.local_only_roots == vec![PathBuf::from(r"C:\confidential\")], format!("{:?} {:?}", cfg0.local_only_roots, cfg1.local_only_roots));
+    t.check("local-only roots: none without the owner's file, and the ones it lists with it", cfg0.local_only_roots.is_empty() && cfg1.local_only_roots == vec![PathBuf::from(kept)], format!("{:?} {:?}", cfg0.local_only_roots, cfg1.local_only_roots));
     over.insert("QD_LOCAL_ONLY_ROOTS", forced_root.to_string_lossy().into());
     over.insert("QD_SUB_TIMEOUT_MS", "120000".into());
     over.insert("QD_SCHED_TIMEOUT_MS", "90000".into());
     let cfg = Config::load(&|k| over.get(k).cloned());
-    t.check("bundled git found", cfg.git.to_string_lossy().contains("runtime"), cfg.git.display().to_string());
+    t.check("bundled git found", cfg.git.to_string_lossy().contains("runtime") || (cfg!(unix) && cfg.git == std::path::Path::new("git")), cfg.git.display().to_string());
 
     // a git repo with one commit, and a bare "remote" made from nothing but local files
     std::fs::write(repo.join("inside.txt"), "inside\n").ok();
@@ -409,10 +410,13 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
 
     // Open / Show in Explorer: command lines only, no windows
     let abs = PathBuf::from(str_of(&f, "abs"));
+    #[cfg(windows)]
     t.check("Show in Explorer command line", reveal_cmdline(&abs) == ("explorer.exe".to_string(), format!("/select,\"{}\"", abs.display())), format!("{:?}", reveal_cmdline(&abs)));
+    #[cfg(unix)]
+    t.check("Show in the folder: the file manager is asked for the folder it is in", reveal_cmdline(&abs).1.iter().any(|a| a.contains(&*abs.to_string_lossy())), format!("{:?}", reveal_cmdline(&abs)));
     t.check("Open uses the default app (ShellExecute open on the path)", open_call(&abs) == ("open".to_string(), abs.display().to_string()), "");
     t.check("Open refused for a file not in the list", be.project_file_open(&pid, &repo.join("inside.txt").to_string_lossy()).is_err(), "");
-    t.check("Open refused for files that would run", runnable(Path::new("x.cmd")) && runnable(Path::new("y.ps1")) && !runnable(&abs), "");
+    t.check("Open refused for files that would run", runnable(Path::new("x.cmd")) && runnable(Path::new("y.ps1")) && (cfg!(windows) || runnable(Path::new("z.sh")) && runnable(Path::new("w.desktop")) && runnable(Path::new("/bin/ls"))) && !runnable(&abs), "");
 
     // refusal: shown as a stop, and the same task is never re-sent to any role or model
     let m = ev.mark();

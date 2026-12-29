@@ -9,21 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// what this program has taken of the PC's memory, in MB
 fn own_mb() -> usize {
-    #[repr(C)]
-    #[derive(Default)]
-    struct Counters {
-        cb: u32,
-        faults: u32,
-        /// (peak, now, four quotas, committed, its peak)
-        v: [usize; 8],
-    }
-    unsafe extern "system" {
-        fn K32GetProcessMemoryInfo(h: *mut std::ffi::c_void, c: *mut Counters, n: u32) -> i32;
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-    }
-    let mut m = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, m.cb) };
-    m.v[6] / 1_048_576
+    crate::os::own_mb()
 }
 
 fn wait_ev(e: &Engine, ms: u64, log: &mut Vec<Event>, f: impl Fn(&Event) -> bool) -> Option<Event> {
@@ -54,9 +40,9 @@ pub(super) fn voice_e2e(t: &mut T, llm: &Path, base: &Path) {
         ("config.json", 2351),
         ("us_gold.json", 3000469),
         ("us_silver.json", 3099517),
-        (r"voices\am_michael.bin", 522240),
-        (r"voices\am_fenrir.bin", 522240),
-        (r"voices\bm_george.bin", 522240),
+        ("voices/am_michael.bin", 522240),
+        ("voices/am_fenrir.bin", 522240),
+        ("voices/bm_george.bin", 522240),
     ];
     let bad: Vec<String> = want.iter().filter(|(f, n)| std::fs::metadata(models.join(f)).map(|m| m.len()).unwrap_or(0) != *n).map(|(f, _)| f.to_string()).collect();
     t.check("voice: the approved model files are present with their recorded sizes", bad.is_empty() && paths.dll.is_file(), format!("{:?} dll {}", bad, paths.dll.display()));
@@ -245,7 +231,7 @@ pub(super) fn voice_e2e(t: &mut T, llm: &Path, base: &Path) {
     set.mode = Mode::PushToTalk;
     e.cmd(Cmd::Configure(set.clone()));
     std::thread::sleep(Duration::from_millis(300));
-    e.cmd(Cmd::PttDown);
+    e.cmd(Cmd::PttDown(1));
     let p = speech("Open the board for the parser project.");
     feed.play(&p);
     std::thread::sleep(Duration::from_millis((p.len() as u64 * 1000 / 16000) + 250));
@@ -254,6 +240,30 @@ pub(super) fn voice_e2e(t: &mut T, llm: &Path, base: &Path) {
     let h3 = wait_ev(&e, 15000, &mut log, |v| matches!(v, Event::Heard { .. }));
     let up_ms = up.elapsed().as_millis();
     t.check(&format!("voice engine: push-to-talk turn, key up to text {} ms", up_ms), matches!(&h3, Some(Event::Heard { text, .. }) if text::wer("Open the board for the parser project.", text) <= 0.15), format!("{:?}", h3));
+    // a long one with a pause for thought: the words come while it is spoken, the first phrase is settled before the second is over
+    e.cmd(Cmd::PttDown(2));
+    let q = speech("Then give the coder the first task.");
+    feed.play(&p);
+    feed.play(&silence(1.6));
+    feed.play(&q);
+    let m = log.len();
+    let whole = wait_ev(&e, 20000, &mut log, |v| matches!(v, Event::Part { turn: 2, n: 0, whole: true, .. }));
+    std::thread::sleep(Duration::from_millis(((p.len() + q.len()) as u64 * 1000 / 16000) + 1600));
+    e.cmd(Cmd::PttUp);
+    let h4 = wait_ev(&e, 30000, &mut log, |v| matches!(v, Event::Heard { .. }));
+    let parts: Vec<&Event> = log[m.min(log.len())..].iter().filter(|v| matches!(v, Event::Part { .. })).collect();
+    let fine = |x: &Option<Event>, w: &str| matches!(x, Some(Event::Heard { text, .. } | Event::Part { text, .. }) if text::wer(w, text) <= 0.2);
+    t.check(
+        "voice engine: what is said comes as words while it is spoken, phrase by phrase, and all of it at the end",
+        fine(&whole, "Open the board for the parser project.") && fine(&h4, "Open the board for the parser project. Then give the coder the first task.") && matches!(h4, Some(Event::Heard { turn: 2, .. })),
+        format!("{:?} | {:?} | {:?}", whole.as_ref().map(|_| "whole"), h4.as_ref().map(|h| if let Event::Heard { text, .. } = h { text.clone() } else { String::new() }), parts),
+    );
+    // let go and not wanted any more: no words come of it
+    e.cmd(Cmd::PttDown(3));
+    feed.play(&q);
+    std::thread::sleep(Duration::from_millis(1500));
+    e.cmd(Cmd::PttDrop);
+    t.check("voice engine: a turn that is dropped ends without words", wait_ev(&e, 5000, &mut log, |v| matches!(v, Event::Heard { .. })).is_none() && !e.live.in_turn.load(Relaxed), String::new());
     // the best voice of this PC: the natural one speaks, through the same speaker
     set.voice.clear();
     e.cmd(Cmd::Configure(set.clone()));
@@ -286,8 +296,10 @@ pub(super) fn voice_e2e(t: &mut T, llm: &Path, base: &Path) {
     let (ear, small) = (|| e.live.ear_in.load(Relaxed), || e.live.small_in.load(Relaxed));
     let (none, before) = (!ear() && !small(), own_mb());
     let feed = e.feed.clone().unwrap();
+    let turns = std::cell::Cell::new(0);
     let turn = |log: &mut Vec<Event>| {
-        e.cmd(Cmd::PttDown);
+        turns.set(turns.get() + 1);
+        e.cmd(Cmd::PttDown(turns.get()));
         feed.play(&p);
         std::thread::sleep(Duration::from_millis((p.len() as u64 * 1000 / 16000) + 250));
         e.cmd(Cmd::PttUp);

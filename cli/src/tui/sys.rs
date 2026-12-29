@@ -1,6 +1,7 @@
-// The terminal itself: raw input, its size, and everything put back at the end. By hand on Windows' own console calls, so that no
-// other library is needed. A key comes as a record with its Shift, Ctrl and Alt, also in the older console window; the mouse comes in
-// the letters terminals send for it, and as records in the older one.
+// What a terminal says: keys, the mouse, pasted text. How it is asked, its size, and everything put back at the end is each system's own
+// (../os), by hand, so that no other library is needed. On Windows a key comes as a record with its Shift, Ctrl and Alt, also in the older
+// console window; the mouse comes in the letters terminals send for it, and as records in the older one. On Linux all of it comes as letters.
+pub use crate::os::{Raw, copy, listen, size, title};
 use std::io::Write;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -40,177 +41,19 @@ pub enum Event {
     Release(usize, usize),
     /// the terminal has another size
     Size,
+    /// there is no terminal any more
+    Gone,
 }
 
 /// what a terminal is told at the start and at the end: a screen of its own, the mouse, pasted text marked as such
-const IN: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?25l";
-const OUT: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[0m\x1b[?1049l";
+pub const IN: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?25l";
+pub const OUT: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[0m\x1b[?1049l";
 
-type Handle = *mut core::ffi::c_void;
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Rec {
-    kind: u16,
-    _pad: u16,
-    /// KEY_EVENT_RECORD or MOUSE_EVENT_RECORD, both 16 bytes
-    d: [u8; 16],
-}
-#[repr(C)]
-#[derive(Default)]
-struct ScreenInfo {
-    size: [i16; 2],
-    cursor: [i16; 2],
-    attr: u16,
-    window: [i16; 4],
-    most: [i16; 2],
-}
-unsafe extern "system" {
-    fn GetStdHandle(which: u32) -> Handle;
-    fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
-    fn SetConsoleMode(h: Handle, mode: u32) -> i32;
-    fn GetConsoleOutputCP() -> u32;
-    fn SetConsoleOutputCP(cp: u32) -> i32;
-    fn GetConsoleScreenBufferInfo(h: Handle, i: *mut ScreenInfo) -> i32;
-    fn ReadConsoleInputW(h: Handle, r: *mut Rec, n: u32, got: *mut u32) -> i32;
-    fn GetNumberOfConsoleInputEvents(h: Handle, n: *mut u32) -> i32;
-    fn SetConsoleTitleW(t: *const u16) -> i32;
-}
-fn ends() -> (Handle, Handle) {
-    // SAFETY: this program's own two ends
-    unsafe { (GetStdHandle(-10i32 as u32), GetStdHandle(-11i32 as u32)) }
-}
-
-/// while it lives the terminal is ours; dropped, it is as it was
-pub struct Raw {
-    was: (u32, u32, u32),
-}
-impl Raw {
-    /// None: this is no terminal, or one that cannot draw
-    pub fn on() -> Option<Raw> {
-        let (i, o) = ends();
-        let (mut mi, mut mo) = (0, 0);
-        // SAFETY: plain console calls on our own handles with places for the answers
-        unsafe {
-            if GetConsoleMode(i, &mut mi) == 0 || GetConsoleMode(o, &mut mo) == 0 {
-                return None;
-            }
-            let cp = GetConsoleOutputCP();
-            // out: the letters that move and colour (4), no line end added by itself (8), as written (1). In: size (8), mouse (16), and not the quick edit that eats it (128 with 64 off)
-            if SetConsoleMode(o, 1 | 4 | 8) == 0 || SetConsoleMode(i, 8 | 16 | 128) == 0 {
-                SetConsoleMode(o, mo);
-                return None;
-            }
-            SetConsoleOutputCP(65001);
-            write(IN);
-            Some(Raw { was: (mi, mo, cp) })
-        }
-    }
-}
-impl Drop for Raw {
-    fn drop(&mut self) {
-        write(OUT);
-        let (i, o) = ends();
-        // SAFETY: as above
-        unsafe {
-            SetConsoleMode(i, self.was.0);
-            SetConsoleMode(o, self.was.1);
-            SetConsoleOutputCP(self.was.2);
-        }
-    }
-}
 pub fn write(t: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(t.as_bytes());
     let _ = o.flush();
 }
-pub fn title(t: &str) {
-    let w: Vec<u16> = crate::safe(t).chars().filter(|c| !c.is_control()).take(120).collect::<String>().encode_utf16().chain([0]).collect();
-    // SAFETY: the text ends with a zero
-    unsafe { SetConsoleTitleW(w.as_ptr()) };
-}
-/// columns and rows
-pub fn size() -> (usize, usize) {
-    let mut i = ScreenInfo::default();
-    // SAFETY: a place for the answer
-    if unsafe { GetConsoleScreenBufferInfo(ends().1, &mut i) } == 0 {
-        return (80, 24);
-    }
-    ((i.window[2] - i.window[0] + 1).max(1) as usize, (i.window[3] - i.window[1] + 1).max(1) as usize)
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn OpenClipboard(w: Handle) -> i32;
-    fn EmptyClipboard() -> i32;
-    fn SetClipboardData(kind: u32, m: Handle) -> Handle;
-    fn CloseClipboard() -> i32;
-}
-unsafe extern "system" {
-    fn GlobalAlloc(how: u32, n: usize) -> Handle;
-    fn GlobalLock(m: Handle) -> *mut core::ffi::c_void;
-    fn GlobalUnlock(m: Handle) -> i32;
-    fn GlobalFree(m: Handle) -> Handle;
-}
-/// put a text on the clipboard
-pub fn copy(t: &str) -> bool {
-    let w: Vec<u16> = t.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect();
-    // SAFETY: the memory is as large as the text, filled before it is handed over, and freed if the clipboard does not take it
-    unsafe {
-        // (another program may hold it for a moment)
-        if !(0..10).any(|i| OpenClipboard(std::ptr::null_mut()) != 0 || { std::thread::sleep(std::time::Duration::from_millis(5 * i)); false }) {
-            return false;
-        }
-        EmptyClipboard();
-        let m = GlobalAlloc(2, w.len() * 2);
-        let p = GlobalLock(m) as *mut u16;
-        let mut ok = false;
-        if !p.is_null() {
-            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-            GlobalUnlock(m);
-            ok = !SetClipboardData(13, m).is_null();
-        }
-        if !ok && !m.is_null() {
-            GlobalFree(m);
-        }
-        CloseClipboard();
-        ok
-    }
-}
-
-/// waits for keys and hands them on, for as long as somebody listens
-pub fn listen(mut to: impl FnMut(Event) -> bool + Send + 'static) {
-    std::thread::spawn(move || {
-        let i = ends().0;
-        let mut p = Parser::default();
-        loop {
-            let mut r = [Rec { kind: 0, _pad: 0, d: [0; 16] }; 512];
-            let (mut n, mut more) = (0u32, 0u32);
-            // SAFETY: room for 512 records, and the number that came
-            if unsafe { ReadConsoleInputW(i, r.as_mut_ptr(), 512, &mut n) } == 0 {
-                return;
-            }
-            r[..n as usize].iter().for_each(|x| p.record(x.kind, &x.d));
-            unsafe { GetNumberOfConsoleInputEvents(i, &mut more) };
-            if more > 0 {
-                continue; // (one paste can come in several parts)
-            }
-            // an Esc key, or the beginning of something the terminal says? What belongs together comes within a moment
-            if p.open() {
-                std::thread::sleep(std::time::Duration::from_millis(12));
-                unsafe { GetNumberOfConsoleInputEvents(i, &mut more) };
-                if more > 0 {
-                    continue;
-                }
-            }
-            for e in p.take() {
-                if !to(e) {
-                    return;
-                }
-            }
-        }
-    });
-}
-
 /// makes events out of what came: records of keys, and letters in which a terminal speaks of the mouse and of pasted text
 #[derive(Default)]
 pub struct Parser {
@@ -219,8 +62,138 @@ pub struct Parser {
     /// the first half of a sign that comes in two
     half: Option<u16>,
     pasting: bool,
+    /// letters that are the beginning of something
+    #[cfg_attr(windows, allow(dead_code))]
+    raw: Vec<u8>,
 }
 impl Parser {
+    /// what a terminal on Linux sent: letters, and a key without a letter as an Esc with a few behind it
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn letters(&mut self, b: &[u8]) {
+        self.raw.extend(b);
+        let raw = std::mem::take(&mut self.raw);
+        let mut at = 0;
+        while at < raw.len() {
+            let Some(n) = self.one(&raw[at..]) else { break };
+            at += n;
+        }
+        self.raw = raw[at..].to_vec();
+    }
+    /// one key from the beginning of `b`, and how many letters it took. None: it is not whole yet
+    fn one(&mut self, b: &[u8]) -> Option<usize> {
+        let no = Mods::default();
+        let ctrl = |c: u8| match c {
+            b'\r' => (Key::Enter, no),
+            // (Ctrl+J: a new line in what is being written. In a paste a line end is a line end)
+            b'\n' => (Key::Enter, Mods { shift: !self.pasting && !self.pasted(), ..no }),
+            b'\t' => (Key::Tab, no),
+            0x7f => (Key::Back, no),
+            0x08 => (Key::Back, Mods { ctrl: true, ..no }),
+            c => (Key::Char((c + 96) as char), Mods { ctrl: true, ..no }),
+        };
+        match b[0] {
+            0x1b => {
+                let Some(&next) = b.get(1) else { return None };
+                match next {
+                    b'[' | b'O' => {
+                        let end = 2 + b[2..].iter().position(|c| (0x40..=0x7e).contains(c))?;
+                        let t = std::str::from_utf8(&b[2..end]).unwrap_or("");
+                        self.named(next, t, b[end]);
+                        Some(end + 1)
+                    }
+                    0x1b => {
+                        self.got.push((Key::Esc, no));
+                        Some(1)
+                    }
+                    // with Alt held
+                    _ => {
+                        let n = self.one(&b[1..])?;
+                        if let Some(k) = self.got.last_mut() {
+                            // (Alt+Enter is a new line, for terminals that do not tell Shift+Enter from Enter)
+                            if k.0 == Key::Enter { k.1.shift = true } else { k.1.alt = true }
+                        }
+                        Some(n + 1)
+                    }
+                }
+            }
+            0 => Some(1),
+            c if c < 0x20 || c == 0x7f => {
+                let k = ctrl(c);
+                self.got.push(k);
+                Some(1)
+            }
+            c => {
+                let n = match c { 0..=0x7f => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => return Some(1) };
+                if b.len() < n {
+                    return None;
+                }
+                let Some(c) = std::str::from_utf8(&b[..n]).ok().and_then(|t| t.chars().next()) else { return Some(1) };
+                if !c.is_control() {
+                    self.got.push((Key::Char(c), no));
+                }
+                Some(n)
+            }
+        }
+    }
+    /// a paste has begun in what came last?
+    fn pasted(&self) -> bool {
+        let find = |w: &str| {
+            let w: Vec<Key> = w.chars().map(|c| if c == '\x1b' { Key::Esc } else { Key::Char(c) }).collect();
+            self.got.windows(w.len()).rposition(|x| x.iter().map(|k| &k.0).eq(w.iter()))
+        };
+        find("\x1b[200~").is_some_and(|a| find("\x1b[201~").is_none_or(|b| b < a))
+    }
+    /// a key that has a name: its numbers and its last letter
+    fn named(&mut self, kind: u8, t: &str, end: u8) {
+        // (the mouse and the ends of a paste are read further on, as the letters they are)
+        if kind == b'[' && (t.starts_with('<') || end == b'~' && matches!(t, "200" | "201")) {
+            self.got.push((Key::Esc, Mods::default()));
+            self.got.extend(format!("[{}{}", t, end as char).chars().map(|c| (Key::Char(c), Mods::default())));
+            return;
+        }
+        // (`code:shifted;held:how;text`: only the code, what is held, and whether it was let go)
+        let part = |i: usize, j: usize| t.split(';').nth(i).and_then(|p| p.split(':').nth(j)).and_then(|n| n.parse::<u32>().ok());
+        if part(1, 1) == Some(3) {
+            return;
+        }
+        let held = |i: usize| { let m = part(i, 0).unwrap_or(1).max(1) - 1; Mods { shift: m & 1 != 0, alt: m & 2 != 0, ctrl: m & 4 != 0 } };
+        let by_code = |c: u32| match c {
+            13 | 57414 => Some(Key::Enter),
+            9 => Some(Key::Tab),
+            27 => Some(Key::Esc),
+            127 | 8 => Some(Key::Back),
+            c => char::from_u32(c).filter(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(c)).map(Key::Char),
+        };
+        let (k, m) = match (end, part(0, 0).unwrap_or(0)) {
+            (b'A', _) => (Some(Key::Up), held(1)),
+            (b'B', _) => (Some(Key::Down), held(1)),
+            (b'C', _) => (Some(Key::Right), held(1)),
+            (b'D', _) => (Some(Key::Left), held(1)),
+            (b'H', _) => (Some(Key::Home), held(1)),
+            (b'F', _) => (Some(Key::End), held(1)),
+            (b'P'..=b'S', _) => (Some(Key::F(end - b'P' + 1)), held(1)),
+            (b'M', _) if kind == b'O' => (Some(Key::Enter), held(1)),
+            (b'Z', _) => (Some(Key::Tab), Mods { shift: true, ..Mods::default() }),
+            (b'u', c) => (by_code(c), held(1)),
+            (b'~', 27) => (part(2, 0).and_then(by_code), held(1)),
+            (b'~', 1 | 7) => (Some(Key::Home), held(1)),
+            (b'~', 4 | 8) => (Some(Key::End), held(1)),
+            (b'~', 3) => (Some(Key::Del), held(1)),
+            (b'~', 5) => (Some(Key::PageUp), held(1)),
+            (b'~', 6) => (Some(Key::PageDown), held(1)),
+            (b'~', n @ 11..=15) => (Some(Key::F(n as u8 - 10)), held(1)),
+            (b'~', n @ 17..=21) => (Some(Key::F(n as u8 - 11)), held(1)),
+            (b'~', n @ 23..=24) => (Some(Key::F(n as u8 - 12)), held(1)),
+            _ => (None, Mods::default()),
+        };
+        // (a letter with Shift alone is that letter as it is written)
+        let (k, m) = match (k, m) {
+            (Some(Key::Char(c)), m) if m.shift && !m.ctrl && !m.alt => (Some(Key::Char(c.to_uppercase().next().unwrap_or(c))), Mods::default()),
+            x => x,
+        };
+        self.got.extend(k.map(|k| (k, m)));
+    }
+    #[cfg_attr(unix, allow(dead_code))]
     pub fn record(&mut self, kind: u16, d: &[u8; 16]) {
         let u16_at = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]);
         let u32_at = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
@@ -293,9 +266,17 @@ impl Parser {
     }
     /// the last thing that came is an Esc, or something that began with one and is not whole
     pub fn open(&self) -> bool {
-        self.pasting || self.got.iter().rposition(|k| k.0 == Key::Esc).is_some_and(|i| said(&self.got[i..]).is_none())
+        self.pasting || !self.raw.is_empty() || self.got.iter().rposition(|k| k.0 == Key::Esc).is_some_and(|i| said(&self.got[i..]).is_none())
     }
     pub fn take(&mut self) -> Vec<Event> {
+        // (nothing more came: it was the Esc key, or that key and others)
+        match std::mem::take(&mut self.raw)[..] {
+            [] => {}
+            [0x1b] => self.got.push((Key::Esc, Mods::default())),
+            [0x1b, c] if c > 0x20 => self.got.push((Key::Char(c as char), Mods { alt: true, ..Mods::default() })),
+            // (the middle of a longer one is not kept, or its rest would be typed)
+            _ => {}
+        }
         self.settle();
         std::mem::take(&mut self.done)
     }
@@ -436,6 +417,36 @@ mod tests {
         // quick typing with Enter at the end is typing
         typed(&mut p, "y\r");
         assert_eq!(p.take(), [Event::Key(Key::Char('y'), Mods::default()), Event::Key(Key::Enter, Mods::default())]);
+    }
+
+    /// what terminals on Linux send, in the pieces in which it may come
+    #[test]
+    fn letters_from_linux() {
+        let n = Mods::default();
+        let read = |b: &[u8], piece: usize| {
+            let mut p = Parser::default();
+            b.chunks(piece).for_each(|c| p.letters(c));
+            p.take()
+        };
+        let key = |k: Key, m: Mods| Event::Key(k, m);
+        let (shift, ctrl, alt) = (Mods { shift: true, ..n }, Mods { ctrl: true, ..n }, Mods { alt: true, ..n });
+        for piece in [1, 3, 100] {
+            assert_eq!(read("aß\u{1f600}\r".as_bytes(), piece), [key(Key::Char('a'), n), key(Key::Char('ß'), n), key(Key::Char('\u{1f600}'), n), key(Key::Enter, n)]);
+            assert_eq!(read(b"\x1b[A\x1bOB\x1b[1;5C\x1b[3~\x1b[Z\x1b[15~\x1bOP", piece), [key(Key::Up, n), key(Key::Down, n), key(Key::Right, ctrl), key(Key::Del, n), key(Key::Tab, shift), key(Key::F(5), n), key(Key::F(1), n)]);
+            // a new line: Shift+Enter where the terminal tells it, Alt+Enter and Ctrl+J everywhere
+            assert_eq!(read(b"\x1b[13;2u\x1b[27;2;13~\x1b\r\n", piece), vec![key(Key::Enter, shift); 4]);
+            assert_eq!(read(b"\x03\x1b[99;5u\x1b[27u\x1bb\x7f\x1b[97;2u\x1b[97;1:3u", piece), [key(Key::Char('c'), ctrl), key(Key::Char('c'), ctrl), key(Key::Esc, n), key(Key::Char('b'), alt), key(Key::Back, n), key(Key::Char('A'), n)]);
+            assert_eq!(read(b"\x1b[<0;5;3M\x1b[<0;5;3m\x1b[<65;1;1M", piece), [Event::Press(4, 2), Event::Release(4, 2), Event::Wheel(3, 0, 0)]);
+            // a paste is a paste, whatever stands in it, and sends nothing
+            assert_eq!(read(b"\x1b[200~one\ntwo\rthree\x1b[201~", piece), [Event::Paste("one\ntwo\nthree".into())]);
+        }
+        // the Esc key alone, and the beginning of something that never came
+        assert_eq!((read(b"\x1b", 1), read(b"\x1b[<0;5", 1)), (vec![key(Key::Esc, n)], vec![]));
+        let mut p = Parser::default();
+        p.letters(b"\x1b[<0;5");
+        assert!(p.open());
+        p.letters(b";3M");
+        assert!(!p.open() && p.take() == [Event::Press(4, 2)]);
     }
 
     #[test]

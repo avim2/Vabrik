@@ -16,6 +16,7 @@ use crate::core::{LiveKind, Shared};
 use crate::projects::{one_line, one_line_said, Projects};
 use crate::util::*;
 use serde_json::{json, Value};
+use crate::chats::PLAIN;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -108,6 +109,11 @@ pub(crate) fn within(child: &Path, root: &Path) -> bool {
     inside(&c, &r) || same_path(&c, &r)
 }
 
+/// the same for a folder that is kept from somebody: capitals do not count (util.rs, `under`)
+pub(crate) fn kept(child: &Path, root: &Path) -> bool {
+    under(&real_near(child), &real_near(root)) || within(child, root)
+}
+
 /// the file a card is about (Pi / Claude: path or file_path; Gemini: path, TargetFile), resolved against the card's folder
 pub fn card_path(p: &Value) -> Option<PathBuf> {
     let i = &p["input"];
@@ -139,7 +145,72 @@ pub(crate) fn prog(w: &str) -> &str {
     }
     b
 }
+/// `awk '/total/ {...}'` and `sed '/a/,/b/d'` begin with words to look for, not with a place: the command without those
+#[cfg(unix)]
+fn no_patterns(cmd: &str) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    while let Some(i) = cmd[from..].find("'/").map(|i| from + i) {
+        out.push_str(&cmd[from..=i]);
+        from = i + 1;
+        let before = cmd[..i].rsplit([';', '&', '|', '\n', '(', '`']).next().unwrap_or("");
+        let mut w = before.split_whitespace();
+        let who = w.next().map(prog).unwrap_or("");
+        // (before it only options that are known to take no word of their own: behind -f stands a file)
+        let plain = |o: &str| o.strip_prefix('-').is_some_and(|o| match who {
+            "sed" => !o.is_empty() && o.chars().all(|c| "nEruszi".contains(c)),
+            _ => o.len() > 1 && o.starts_with('F') && !o.contains(['\'', '"', '\\', '/']),
+        });
+        if !["awk", "gawk", "mawk", "sed"].contains(&who) || !w.all(plain) || !before.ends_with(' ') {
+            continue;
+        }
+        while cmd[from..].starts_with('/') {
+            let Some(n) = cmd[from + 1..].find(['/', '\'', '"', '`', '$', '\n']).filter(|n| cmd[from + 1 + n..].starts_with('/')) else { break };
+            from += n + 2;
+            if cmd[from..].starts_with(",/") {
+                from += 1;
+            }
+        }
+    }
+    out.push_str(&cmd[from..]);
+    out
+}
+/// the places a command names by their whole path: /..., ~/... and $HOME/..., also behind another word (--out=/x, -I/x, a:/x)
+#[cfg(unix)]
+pub(crate) fn abs_paths(cmd: &str) -> Vec<String> {
+    let cmd = &no_patterns(cmd);
+    let home = crate::os::home().unwrap_or_else(|| PathBuf::from("/")).to_string_lossy().trim_end_matches('/').to_string();
+    let mut out = vec![];
+    for w in cmd.split(|c: char| c.is_whitespace() || ";&|()\"'`<>,{}".contains(c)) {
+        // (a shell takes the sign away: \/etc is /etc)
+        let w = w.replace('\\', "");
+        let mut from = 0;
+        for (i, c) in w.char_indices() {
+            if i < from {
+                continue; // (inside the place before it)
+            }
+            let (before, rest) = (&w[from..i], &w[i..]);
+            let fresh = before.is_empty() || before.ends_with(['=', ':', '@', '[', '^', '+']) || (before.starts_with('-') && before[1..].chars().all(|c| c.is_ascii_alphabetic() || c == '-'));
+            let own = rest.starts_with('~') || rest.starts_with("$HOME");
+            if !fresh || !(c == '/' || own) || (rest.starts_with("//") && before.ends_with(':')) {
+                continue;
+            }
+            let place = &rest[..rest.find(':').unwrap_or(rest.len())];
+            let behind = place.strip_prefix("$HOME").or(place.strip_prefix('~')).unwrap_or(place);
+            // (what holds nothing and keeps nothing)
+            if ["/dev/null", "/dev/zero", "/dev/stdin", "/dev/stdout", "/dev/stderr"].contains(&place) {
+                from = i + place.len();
+                continue;
+            }
+            // (~name is the folder of somebody else)
+            out.push(if !own { place.to_string() } else if behind.is_empty() || behind.starts_with('/') { format!("{}{}", home, behind) } else { format!("/home/{}", behind) });
+            from = i + place.len();
+        }
+    }
+    out
+}
 /// absolute paths a command names (C:\..., C:/..., \\server\...)
+#[cfg(windows)]
 pub(crate) fn abs_paths(cmd: &str) -> Vec<String> {
     let mut out = vec![];
     for w in cmd.split(|c: char| c.is_whitespace() || ";&|()\"'`<>,".contains(c)) {
@@ -247,7 +318,7 @@ fn role_ok(rule: &Value, role: &str) -> bool {
 
 /// does the rule cover this card? (never-automatic cards are never covered)
 pub fn rule_matches(rule: &Value, ctx: &ApprovalCtx, p: &Value) -> bool {
-    if !role_ok(rule, &ctx.role) || never_reason(ctx, p).is_some() {
+    if !role_ok(rule, &ctx.role) || (ctx.pid == PLAIN || rule["folder"].is_string()) && !of_folder(rule, &ctx.folder) || never_reason(ctx, p).is_some() {
         return false;
     }
     let tool = str_of(p, "tool");
@@ -273,8 +344,13 @@ pub fn rule_label(kind: &str, role: &str, path: &str, cmd: &str, test: Option<&s
 
 /// the rule an "Always allow for this project" on this card would make (scoped to the role and the precise request)
 pub fn derive(ctx: &ApprovalCtx, p: &Value) -> Result<Value, String> {
+    let chat = ctx.pid == PLAIN;
+    if p["own"].is_object() {
+        return Err("Never automatic: it changes Vabrik itself.".into());
+    }
     if let Some(r) = never_reason(ctx, p) {
-        return Err(format!("Never automatic: {}.", r));
+        // (a chat without a team has no roles)
+        return Err(format!("Never automatic: {}.", if chat { chat_words(&r) } else { r }));
     }
     let (kind, path, cmd) = match str_of(p, "tool") {
         "write" | "edit" => {
@@ -293,8 +369,19 @@ pub fn derive(ctx: &ApprovalCtx, p: &Value) -> Result<Value, String> {
             }
         }
     };
-    let label = rule_label(kind, &ctx.role, &path, &cmd, ctx.test_cmd.as_deref());
-    Ok(json!({"role": ctx.role, "kind": kind, "path": if path.is_empty() { Value::Null } else { json!(path) }, "command": if cmd.is_empty() { Value::Null } else { json!(cmd) }, "label": label}))
+    let label = match kind {
+        "edit-file" if chat => format!("Changes to {}", Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        "command" if chat => format!("Exactly `{}`", one_line_said(&cmd, 200)),
+        _ => rule_label(kind, &ctx.role, &path, &cmd, ctx.test_cmd.as_deref()),
+    };
+    let mut r = json!({"role": ctx.role, "kind": kind, "path": if path.is_empty() { Value::Null } else { json!(path) }, "command": if cmd.is_empty() { Value::Null } else { json!(cmd) }, "label": label});
+    if chat {
+        r["folder"] = json!(ctx.folder.to_string_lossy());
+    }
+    Ok(r)
+}
+pub(crate) fn chat_words(w: &str) -> String {
+    w.replace(" outside the role's own worktree", "").replace("the role's folder", "its folder")
 }
 
 /// who raised a card: the sub-agent's role (its worktree), the architect or the dispatcher, on which project
@@ -325,11 +412,25 @@ pub fn approval_ctx(projects: &Projects, kind: &LiveKind, labels: Option<&std::c
     }
 }
 
+/// a chat without a project, or one of its subagents: it has no team, so its folder is what a rule speaks of. The rules of
+/// all such chats stand in the record they share, each with its folder
+pub(crate) fn chat_ctx(kind: &LiveKind, cwd: &str) -> Option<ApprovalCtx> {
+    (kind.record() == Some(PLAIN) && !cwd.is_empty()).then(|| ApprovalCtx {
+        pid: PLAIN.into(), role: "chat".into(), model: Value::Null, label: String::new(), sub: None, folder: PathBuf::from(cwd), worktree: None, test_cmd: None,
+    })
+}
+/// a folder with a rule of its own is this one
+fn of_folder(rule: &Value, folder: &Path) -> bool {
+    rule["folder"].as_str().is_some_and(|f| same_path(&real_near(Path::new(f)), &real_near(folder)))
+}
+
 /// what happens to a card that just arrived: Some(rule) = allowed by that rule; None = the owner decides. The card's
-/// payload gets the "always" preview (the rule an Always would make) or the "never" reason.
-pub fn on_card(projects: &Projects, kind: &LiveKind, p: &mut Value) -> Option<(ApprovalCtx, Value)> {
-    let ctx = approval_ctx(projects, kind, None)?;
-    let rec = projects.recs.get(&ctx.pid)?;
+/// payload gets the "always" preview (the rule an Always would make) or the "never" reason. `cwd`: the folder of a chat
+/// without a project, on this PC
+pub fn on_card(projects: &Projects, kind: &LiveKind, cwd: Option<&str>, p: &mut Value) -> Option<(ApprovalCtx, Value)> {
+    let ctx = approval_ctx(projects, kind, None).or_else(|| chat_ctx(kind, cwd?))?;
+    let none = json!({});
+    let rec = projects.recs.get(&ctx.pid).unwrap_or(&none);
     for r in rec["rules"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         if rule_matches(r, &ctx, p) {
             return Some((ctx, r.clone()));
@@ -337,6 +438,8 @@ pub fn on_card(projects: &Projects, kind: &LiveKind, p: &mut Value) -> Option<(A
     }
     match derive(&ctx, p) {
         Ok(r) => p["always"] = r,
+        // (a chat's card stays short: it has no such button, that is all)
+        Err(_) if ctx.pid == PLAIN => {}
         Err(e) => p["never"] = json!(e),
     }
     None
@@ -346,7 +449,8 @@ pub fn on_card(projects: &Projects, kind: &LiveKind, p: &mut Value) -> Option<(A
 pub fn card_what(p: &Value) -> String {
     match str_of(p, "tool") {
         "write" | "edit" => card_path(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
-        "research" if p["input"]["question"].is_string() => one_line(str_of(&p["input"], "question"), 700),
+        "research" | crate::question::NAME | crate::timed::NAME | crate::connect::NAME | crate::skills::NAME if p["input"]["question"].is_string() => one_line(str_of(&p["input"], "question"), 700),
+        "secrets" if str_of(&p["input"], "kind") == crate::egress::FOLDER => crate::egress::folder_words(p["input"]["hits"].as_array().map_or(&[], |h| h), str_of(&p["input"], "provider")),
         "secrets" => {
             let n = p["input"]["hits"].as_array().map_or(0, |h| h.len());
             format!("{} that look{} secret would go to {}", if n == 1 { "1 thing".into() } else { format!("{} things", n) }, if n == 1 { "s" } else { "" }, str_of(&p["input"], "provider"))
@@ -361,6 +465,8 @@ pub fn card_all(p: &Value) -> String {
             let (c, n) = (c.trim(), c.trim().chars().count());
             if n > CARD_ALL { format!("{}... ({} more letters: read them on the PC)", c.chars().take(CARD_ALL).collect::<String>(), n - CARD_ALL) } else { c.to_string() }
         }
+        // (a task for later as it stands: a yes is a yes to all of it)
+        None if [crate::timed::NAME, crate::connect::NAME, crate::skills::NAME].contains(&str_of(p, "tool")) && p["input"]["question"].is_string() => str_of(&p["input"], "question").chars().take(CARD_ALL).collect(),
         None if matches!(str_of(p, "tool"), "write" | "edit" | "secrets") || p["input"]["question"].is_string() => card_what(p),
         None => one_line_said(&p["input"].to_string(), CARD_ALL),
     }
@@ -385,6 +491,10 @@ impl Shared {
             }
             Ok(())
         });
+        // (in a chat without a project the line of work itself says what was done)
+        if ctx.pid == PLAIN {
+            return;
+        }
         self.emit(json!({"t": "notice", "sid": sid, "level": "info", "text": format!("Allowed automatically by project rule {} ({}): {} {}", str_of(rule, "id"), str_of(rule, "label"), str_of(p, "tool"), card_what(p))}));
     }
 
@@ -399,11 +509,11 @@ impl Shared {
             crate::rules::ensure_defaults(r);
             let a = r["rules"].as_array_mut().unwrap();
             // the same rule twice is one rule
-            if let Some(x) = a.iter().find(|x| x["kind"] == r2["kind"] && str_of(x, "role").eq_ignore_ascii_case(str_of(&r2, "role")) && x["path"] == r2["path"] && x["command"] == r2["command"]) {
+            if let Some(x) = a.iter().find(|x| x["kind"] == r2["kind"] && x["folder"] == r2["folder"] && str_of(x, "role").eq_ignore_ascii_case(str_of(&r2, "role")) && x["path"] == r2["path"] && x["command"] == r2["command"]) {
                 return Ok(x.clone());
             }
             if a.len() >= MAX_RULES {
-                return Err("This project has the most rules Vabrik keeps (200); remove some first.".into());
+                return Err("That is the most rules Vabrik keeps (200). Remove some first.".into());
             }
             a.push(r2.clone());
             Ok(r2.clone())
@@ -417,6 +527,11 @@ impl Shared {
     }
     /// the same, recording who pressed it ("owner", or "owner (phone <fingerprint>)")
     pub fn session_approval_always_by(self: &Arc<Self>, sid: &str, req_id: &str, by: &str) -> Result<Value, String> {
+        // (what a connected service may do without asking is kept with it: connect.rs. Its card has this button only where that can be)
+        if req_id.starts_with(crate::connect::REQ) {
+            let can = self.lock().lives.values().any(|l| l.id.as_deref() == Some(sid) && l.pending.iter().any(|(r, p)| r == req_id && p["always"].is_object()));
+            return if can { self.sec_answer(sid, req_id, "always", None) } else { Err("This is asked each time: allow it once, or deny it.".into()) };
+        }
         // a file one of Vabrik's own tools writes: asked each time (toolbox/way.rs)
         if req_id.starts_with("own-") {
             return Err("This is asked each time: allow it once, or deny it.".into());
@@ -430,9 +545,13 @@ impl Shared {
         let made = (|| {
             let labels = self.labels();
             let ctx = {
-                let c = self.lock();
-                approval_ctx(&c.projects, &kind, Some(&labels)).ok_or("Rules exist for project roles only.")?
+                let mut c = self.lock();
+                let cwd = c.live_by_sid(sid).filter(|l| l.remote.is_none()).map(|l| l.cwd.clone()).unwrap_or_default();
+                approval_ctx(&c.projects, &kind, Some(&labels)).or_else(|| chat_ctx(&kind, &cwd)).ok_or("There is no \"always\" for this one.")?
             };
+            if ctx.pid == PLAIN {
+                self.plain_record();
+            }
             let rule = derive(&ctx, &p)?;
             Ok::<_, String>((self.add_rule(&ctx.pid, rule, by)?, ctx))
         })();
@@ -456,17 +575,13 @@ impl Shared {
             let c = self.lock();
             let mut v = vec![];
             for l in c.lives.values() {
-                let mine = match &l.kind {
-                    LiveKind::Sub { pid: p, .. } | LiveKind::Orch { pid: p } | LiveKind::Disp { pid: p, .. } => p == pid,
-                    _ => false,
-                };
-                if !mine {
+                if l.kind.record() != Some(pid) || (pid == PLAIN && l.remote.is_some()) {
                     continue;
                 }
-                let Some(ctx) = approval_ctx(&c.projects, &l.kind, None) else { continue };
+                let Some(ctx) = approval_ctx(&c.projects, &l.kind, None).or_else(|| chat_ctx(&l.kind, &l.cwd)) else { continue };
                 let rules = c.projects.recs.get(pid).and_then(|r| r["rules"].as_array().cloned()).unwrap_or_default();
                 for (req, p) in &l.pending {
-                    if crate::egress::waits_here(req) {
+                    if crate::egress::waits_here(req) || p["own"].is_object() {
                         continue;
                     }
                     if let Some(rule) = rules.iter().find(|r| rule_matches(r, &ctx, p)) {
@@ -483,6 +598,38 @@ impl Shared {
             }
         }
         n
+    }
+
+    /// what the owner allowed for good in the folder of this chat
+    pub fn chat_rules(&self, cwd: &str) -> Vec<Value> {
+        let c = self.lock();
+        let l = c.projects.recs.get(PLAIN).and_then(|r| r["rules"].as_array());
+        l.into_iter().flatten().filter(|r| !cwd.is_empty() && of_folder(r, Path::new(cwd))).map(|r| json!({"id": r["id"], "label": r["label"]})).collect()
+    }
+    /// what was allowed for good in one folder counts in the copy a chat gets of it, and what was allowed in the copy counts in the folder
+    /// when the copy is gone. Only commands: a file is named by its place, which is another one there. `keep`: the first folder keeps its own
+    pub(crate) fn rules_follow(self: &Arc<Self>, from: &Path, to: &Path, keep: bool) {
+        if self.chat_rules(&from.to_string_lossy()).is_empty() {
+            return;
+        }
+        let _ = self.with_proj(PLAIN, |r| {
+            let Some(l) = r["rules"].as_array_mut() else { return Ok(()) };
+            let mine: Vec<Value> = l.iter().filter(|x| of_folder(x, from) && matches!(str_of(x, "kind"), "command" | "test-command")).cloned().collect();
+            if !keep {
+                l.retain(|x| !of_folder(x, from));
+            }
+            for mut x in mine {
+                if !l.iter().any(|y| of_folder(y, to) && y["kind"] == x["kind"] && y["command"] == x["command"]) {
+                    x["folder"] = json!(to.to_string_lossy());
+                    x["id"] = json!(format!("r-{}", rand_hex(6)));
+                    l.push(x);
+                }
+            }
+            Ok(())
+        });
+    }
+    pub fn chat_rule_remove(self: &Arc<Self>, rid: &str) -> Result<(), String> {
+        self.project_rule_remove(PLAIN, rid).map(|_| ())
     }
 
     pub fn project_rule_remove(self: &Arc<Self>, pid: &str, rid: &str) -> Result<Value, String> {
@@ -647,10 +794,10 @@ mod tests {
         let _ = std::fs::create_dir_all(&d);
         let (p, cwd) = (Projects::default(), d.to_string_lossy().into_owned());
         let free = |k: &LiveKind, tool: &str, path: &str| goes(&Config::default(), &p, k, &cwd, &card(tool, json!({"path": path, "command": path}), &d), Freedom::Edits).is_ok();
-        for ok in ["a.txt", "src\\b.rs", "x\\..\\c.txt"] {
+        for ok in ["a.txt", "src\\b.rs", "x\\..\\c.txt"].map(crate::os::rel).iter().map(|p| p.to_str().unwrap()) {
             assert!(free(&LiveKind::Plain, "write", ok) && free(&LiveKind::Plain, "edit", ok), "{}", ok);
         }
-        for no in ["..\\a.txt", ".git\\config", "sub\\.GIT\\hooks\\x", ".agents\\hooks.json", "C:\\Windows\\a.txt", "\\\\pc\\share\\a.txt", ""] {
+        for no in ["..\\a.txt", ".git\\config", "sub\\.GIT\\hooks\\x", ".agents\\hooks.json", &crate::os::placed("C:\\Windows\\a.txt"), "\\\\pc\\share\\a.txt", ""].map(crate::os::rel).iter().map(|p| p.to_str().unwrap()) {
             assert!(!free(&LiveKind::Plain, "write", no), "{}", no);
         }
         assert!(!free(&LiveKind::Plain, "bash", "dir") && !free(&LiveKind::Research, "write", "a.txt"));
@@ -660,6 +807,7 @@ mod tests {
         assert!(goes(&Config::default(), &p, &LiveKind::Plain, &cwd, &warned, Freedom::Edits).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn another_computer_is_never_called() {
         let w = crate::util::tests::Witness::new();
@@ -688,8 +836,8 @@ mod tests {
         let e = card("edit", json!({"path": "a.py"}), &wt);
         assert_eq!(str_of(&derive(&c, &e).unwrap(), "kind"), "edit-own-worktree");
         // outside, git push, network, delete outside, warnings, unknown tools: never
-        for (t, i) in [("write", json!({"path": r"C:\Windows\x.txt"})), ("bash", json!({"command": "git push origin main"})), ("bash", json!({"command": "curl http://x"})),
-            ("bash", json!({"command": "del ..\\proj\\x"})), ("bash", json!({"command": "python C:\\other\\x.py"})), ("weird", json!({}))] {
+        for (t, i) in [("write", json!({"path": crate::os::placed(r"C:\Windows\x.txt")})), ("bash", json!({"command": "git push origin main"})), ("bash", json!({"command": "curl http://x"})),
+            ("bash", json!({"command": if cfg!(windows) { "del ..\\proj\\x" } else { "rm ../proj/x" }})), ("bash", json!({"command": format!("python {}", crate::os::placed("C:\\other\\x.py"))})), ("weird", json!({}))] {
             let p = card(t, i.clone(), &wt);
             assert!(derive(&c, &p).is_err(), "{} {}", t, i);
         }

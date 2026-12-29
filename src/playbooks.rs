@@ -175,7 +175,8 @@ pub fn normalize(v: &Value) -> Result<(Value, Vec<String>), String> {
                 out["command"] = json!(c);
             }
             "edit-file" => {
-                let p = str_of(r, "path").trim().to_string();
+                // (a playbook may come from the other system)
+                let p = crate::os::native(&str_of(r, "path").trim().replace('\\', "/"));
                 if !rel_path_ok(&p) {
                     notes.push(format!("edit-file rule \"{}\": the path must be relative to the project folder (left out)", one_line(&p, 80)));
                     continue;

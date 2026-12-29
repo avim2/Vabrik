@@ -7,7 +7,7 @@ A model can answer alone, or several can work as a team on a folder of yours: on
 
 ![The start page](.github/pictures/home.png)
 
-For Windows 10 and 11, with an app for Android. Free, under the Apache License 2.0.
+For Windows 10 and 11, with an app for Android. A version for Linux can be built from the source. Free, under the Apache License 2.0.
 
 ## Start
 
@@ -15,6 +15,9 @@ For Windows 10 and 11, with an app for Android. Free, under the Apache License 2
    **More info**, then **Run anyway**.
 2. Pick a drive with room, or a folder.
 3. Say yes when it offers to show you around. That takes about 15 minutes, on the real pages, and costs nothing.
+
+**On Linux** it has to be built from the source for now, see [Build it](#build-it). It runs with its window, or without a screen as a service that your phone steers.
+Voice, making pictures and the offline library are not in the Linux version yet.
 
 A small model comes along and runs on the processor, so there is an answer before anything else is downloaded.
 
@@ -42,6 +45,11 @@ far it is with `/btw`.
 
 **With files and voice.** PDFs, Office files, pictures, sound and film. It can look things up on the web, or offline in a copy of Wikipedia. It can listen and speak, all on your PC.
 
+**By itself, where you say so.** Plan a task for later or for every weekday at nine. Let a pull request repair itself, and merge it yourself or let that happen
+too. Have your own commands run after an answer, before a commit, or when something waits for you.
+
+**With what you already use.** Connect Notion, Jira, GitHub and others once, for every model. Add skills, and plugins made for Claude Code. Put two chats side by side, or a chat and its project's board.
+
 **In a terminal.** `vabrik` shows your chats there, with the team, the board and everything that waits for you one Tab away. `vabrik ask "what does this folder do?"` gives one answer, also in scripts.
 
 **On your phone.** The same chats, projects and questions, encrypted from the phone to your PC, with no company between them.
@@ -50,12 +58,12 @@ far it is with `/btw`.
 
 ## Privacy
 
-Vabrik has no account, no server of its own, and sends nobody how you use it. It asks GitHub once a day for a newer version, with nothing about you or your PC. What you write goes to the model you chose and nowhere else. What it guards and
+Vabrik has no account, no server of its own, and sends nobody how you use it. It asks GitHub once a day for a newer version, with nothing about you or your PC. What you write goes to the model you chose, to a service only if you connected one, and nowhere else. What it guards and
 what it does not is written down in [docs/SECURITY.md](docs/SECURITY.md), with its gaps.
 
 ## Build it
 
-On Windows, with Rust (stable, MSVC), the Visual Studio 2022 Build Tools for C++, CMake, LLVM (for libclang) and the Vulkan SDK.
+On Linux: Rust (stable), a C compiler, and `cargo build --release --no-default-features`. On Windows, with Rust (stable, MSVC), the Visual Studio 2022 Build Tools for C++, CMake, LLVM (for libclang) and the Vulkan SDK.
 
 ```
 cargo build --release

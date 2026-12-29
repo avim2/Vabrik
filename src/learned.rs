@@ -407,7 +407,7 @@ pub fn learn(cfg: &Config, who: &Who, p: &Value, s: &Stretch, stop: &dyn Fn() ->
     let r = reason(p, who, &name, Some(s.spoken))?;
     // (what speaks for it says how sure it is; how sure a model feels says less)
     let sure = if r.by == "measured" { "not sure" } else { "fairly sure" };
-    let kind = crate::media::sound_kind(s.path).map_err(|e| format!("There is no sound in {} that Windows can read ({}).", s.name, e))?.ok_or_else(|| format!("There is no sound in {}.", s.name))?;
+    let kind = crate::media::sound_kind(s.path).map_err(|e| format!("There is no sound in {} that this PC can read ({}).", s.name, e))?.ok_or_else(|| format!("There is no sound in {}.", s.name))?;
     let from = s.from.unwrap_or(0.0);
     let to = s.to.unwrap_or(f64::MAX).min(if kind.secs > 0.0 { kind.secs } else { f64::MAX });
     if to - from < 0.05 {
@@ -1057,7 +1057,7 @@ mod tests {
     fn no_voice_is_learned() {
         let k = desk();
         let w = who("a", None);
-        let l: Vec<PathBuf> = ["UK_George-long.wav", "US_Emma-long.wav", "US_James-long.wav"].iter().map(|f| k.cfg.llm_root.join(r"voice\samples\card").join(f)).filter(|f| f.is_file()).collect();
+        let l: Vec<PathBuf> = ["UK_George-long.wav", "US_Emma-long.wav", "US_James-long.wav"].iter().map(|f| k.cfg.llm_root.join(crate::os::rel(r"voice\samples\card")).join(f)).filter(|f| f.is_file()).collect();
         for bare in [false, true] {
             #[cfg(feature = "voice")]
             crate::voice::sounds::switch(&k.cfg, !bare).unwrap();

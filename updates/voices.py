@@ -2,6 +2,7 @@
 a new voice from a description; and beside them the small model that gives sounds their names (src\\voice\\sounds.rs). Called by updates.py
 (`voices`, `voices-get`, `voices-stop`, `voices-drop`), which owns the state and the downloads. The list names every file with its SHA-256;
 nothing is fetched but what the owner asked for."""
+import sysdep
 import json, os, re, shutil, zipfile
 
 KOKORO = {
@@ -54,7 +55,7 @@ PACKS = [
 def packs(U):
     """(tests put small made-up files in the place of the real ones)"""
     t = os.environ.get("UPD_VOICE_PACKS") if U.TEST else None
-    if not t: return PACKS
+    if not t: return PACKS if sysdep.NT else []          # (Vabrik for Linux has no voice yet: its programs there were not tried)
     return [(i, n, w, g, [dict(p, need=tuple(p["need"])) for p in ps], [tuple(f) for f in fs]) for i, n, w, g, ps, fs in json.loads(t)]
 def at(U, rel): return os.path.join(U.LLM, *rel.split("/"))
 def has(p, size):

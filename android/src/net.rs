@@ -35,7 +35,7 @@ pub enum Cmd {
     Call { tag: String, op: String, args: Value },
     Upload(Upload),
     /// what the owner said: the answer is its words
-    Hear { tag: String, n: u64, data: Arc<Vec<u8>>, sid: Option<String> },
+    Hear { tag: String, n: u64, data: Arc<Vec<u8>>, at: usize, look: bool, sid: Option<String> },
     Reconnect,
 }
 pub enum Msg {
@@ -166,14 +166,20 @@ fn upload(s: &PhoneSession, u: &Upload, say: &dyn Fn(Step)) -> Result<(), String
     r
 }
 
-/// a recording, piece by piece; what comes back for the last one is what was said
-fn hear(s: &PhoneSession, n: u64, data: &[u8], sid: Option<&str>) -> Result<Value, String> {
+/// a recording from byte `from` on, piece by piece; what comes back for the last one is what was said. `look`: it goes on, and
+/// only the words so far are asked for
+fn hear(s: &PhoneSession, n: u64, (data, from): (&[u8], usize), look: bool, sid: Option<&str>) -> Result<Value, String> {
     const PIECE: usize = 128_000;
-    let (mut at, mut r) = (0, Err("nothing was recorded".to_string()));
-    for b in data.chunks(PIECE) {
-        let last = at + b.len() == data.len();
+    let (mut at, mut r) = (from, Err("nothing was recorded".to_string()));
+    let mut l: Vec<&[u8]> = data.chunks(PIECE).collect();
+    if l.is_empty() && from > 0 {
+        // (the PC has all of it already)
+        l.push(&[]);
+    }
+    for b in l {
+        let last = at + b.len() == from + data.len();
         // (the PC may have to load what it listens with first)
-        let v = s.call_with("hear", json!({"n": n, "at": at, "last": last, "sid": sid}), b, if last { 120_000 } else { 45_000 })?;
+        let v = s.call_with("hear", json!({"n": n, "at": at, "last": last && !look, "look": last && look, "sid": sid}), b, if last { 120_000 } else { 45_000 })?;
         at += b.len();
         r = Ok(v);
     }
@@ -265,10 +271,10 @@ fn worker(keys: Keys, mut pc: Option<PcPin>, crx: Receiver<Cmd>, mtx: Sender<Msg
                 next_try = Instant::now();
                 pause = 2;
             }
-            Ok(Cmd::Hear { tag, n, data, sid }) => {
+            Ok(Cmd::Hear { tag, n, data, at, look, sid }) => {
                 let (s, m2, w2) = (sess.clone(), mtx.clone(), wake.clone());
                 std::thread::spawn(move || {
-                    let r = s.map_or(Err("not connected".into()), |s| hear(&s, n, &data, sid.as_deref()));
+                    let r = s.map_or(Err("not connected".into()), |s| hear(&s, n, (&data, at), look, sid.as_deref()));
                     let _ = m2.send(Msg::Reply { tag, r, of: turn });
                     w2();
                 });

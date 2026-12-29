@@ -45,14 +45,23 @@ fn asked(git: &Path) -> Option<PathBuf> {
 /// Vabrik's own bash, on a PC that has none of its own (None: it has). The file may be missing in a folder that was put
 /// together by hand; Pi then says so, which is better than a command that runs somewhere else
 pub fn lent(cfg: &Config, env: &Env) -> Option<PathBuf> {
-    if own(env).is_some() { None } else { Some(cfg.llm_root.join(r"runtime\git\bin\bash.exe")) }
+    // (on Linux both are the system's, and everybody finds them)
+    if cfg!(unix) || own(env).is_some() { None } else { Some(cfg.llm_root.join(crate::os::rel(r"runtime\git\bin\bash.exe"))) }
+}
+
+/// the bash that runs the owner's own commands (shorts.rs): the PC's, or ours
+pub fn any(cfg: &Config, env: &Env) -> PathBuf {
+    if cfg!(unix) { None } else { own(env) }.unwrap_or_else(|| crate::os::bash_in(&cfg.llm_root))
 }
 
 /// what a child's environment needs so that it finds Git: ours at the very end of PATH if there is none, and our bash for
 /// Claude Code (it reads CLAUDE_CODE_GIT_BASH_PATH; a path that is not there would stop it)
 pub fn add(cfg: &Config, env: &mut Vec<(String, String)>) {
+    if cfg!(unix) {
+        return;
+    }
     let bash = lent(cfg, env).filter(|b| b.is_file());
-    let dir = cfg.llm_root.join(r"runtime\git\cmd");
+    let dir = cfg.llm_root.join(crate::os::rel(r"runtime\git\cmd"));
     if git_on_path(env).is_none() && dir.join("git.exe").is_file() {
         match env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
             Some((_, v)) => *v = format!("{};{}", v.trim_end_matches(';'), dir.display()),
@@ -64,7 +73,7 @@ pub fn add(cfg: &Config, env: &mut Vec<(String, String)>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::core::SpawnOpts;
@@ -92,8 +101,8 @@ mod tests {
         let t = std::env::temp_dir().join(format!("od-git-{}", rand_hex(4)));
         let mut c = config(&t);
         c.llm_root = t.join("od");
-        let ours = put(c.llm_root.join(r"runtime\git\bin\bash.exe"));
-        put(c.llm_root.join(r"runtime\git\cmd\git.exe"));
+        let ours = put(c.llm_root.join(crate::os::rel(r"runtime\git\bin\bash.exe")));
+        put(c.llm_root.join(crate::os::rel(r"runtime\git\cmd\git.exe")));
         let none = t.join("none");
         let after = |e: &[(&str, &Path)]| {
             let mut v = env(e);
@@ -101,14 +110,14 @@ mod tests {
             (var(&v, "PATH").unwrap_or("").to_string(), var(&v, "CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from))
         };
         // Git where its setup puts it, for everybody or for one account
-        put(t.join(r"pf\Git\bin\bash.exe"));
-        put(t.join(r"la\Programs\Git\bin\bash.exe"));
+        put(t.join(crate::os::rel(r"pf\Git\bin\bash.exe")));
+        put(t.join(crate::os::rel(r"la\Programs\Git\bin\bash.exe")));
         for e in [[("ProgramFiles", t.join("pf")), ("Path", none.clone())], [("LOCALAPPDATA", t.join("la")), ("Path", none.clone())]] {
             let e: Vec<(&str, &Path)> = e.iter().map(|(k, v)| (*k, v.as_path())).collect();
             assert_eq!((lent(&c, &env(&e)), after(&e).1), (None, None));
         }
         // Git somewhere else, on PATH: PATH stays as it is
-        put(t.join(r"else\bin\bash.exe"));
+        put(t.join(crate::os::rel(r"else\bin\bash.exe")));
         for d in [r"else\cmd", r"else\mingw64\bin"] {
             put(t.join(d).join("git.exe"));
             assert_eq!(after(&[("PATH", &t.join(d))]), (t.join(d).to_string_lossy().into_owned(), None));
@@ -117,10 +126,10 @@ mod tests {
         let sys = t.join("System32");
         put(sys.join("bash.exe"));
         let (path, bash) = after(&[("ProgramFiles", &none), ("Path", &sys)]);
-        assert_eq!((path, bash), (format!("{};{}", sys.display(), c.llm_root.join(r"runtime\git\cmd").display()), Some(ours.clone())));
+        assert_eq!((path, bash), (format!("{};{}", sys.display(), c.llm_root.join(crate::os::rel(r"runtime\git\cmd")).display()), Some(ours.clone())));
         // a git.exe that brings no bash: git stays theirs, bash is ours
-        put(t.join(r"mini\cmd\git.exe"));
-        assert_eq!(after(&[("PATH", &t.join(r"mini\cmd"))]), (t.join(r"mini\cmd").to_string_lossy().into_owned(), Some(ours)));
+        put(t.join(crate::os::rel(r"mini\cmd\git.exe")));
+        assert_eq!(after(&[("PATH", &t.join(crate::os::rel(r"mini\cmd")))]), (t.join(crate::os::rel(r"mini\cmd")).to_string_lossy().into_owned(), Some(ours)));
         let _ = std::fs::remove_dir_all(&t);
     }
 
@@ -135,16 +144,16 @@ mod tests {
         for d in [&path, &work] {
             std::fs::create_dir_all(d).unwrap();
         }
-        std::fs::copy(win.join(r"System32\where.exe"), path.join("where.exe")).unwrap();
+        std::fs::copy(win.join(crate::os::rel(r"System32\where.exe")), path.join("where.exe")).unwrap();
         for f in ["bash.exe", "git.exe"].iter().take(1 + lame as usize) {
-            std::fs::copy(win.join(r"System32\hostname.exe"), path.join(f)).unwrap();
+            std::fs::copy(win.join(crate::os::rel(r"System32\hostname.exe")), path.join(f)).unwrap();
         }
         if let Some(s) = own_shell {
             crate::util::write_json(&c.agent_dir.join("settings.json"), &json!({"shellPath": s})).unwrap();
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        std::fs::copy(c.llm_root.join(r"app\test\fake.py"), t.join("fake.py")).unwrap();
-        let mut fake = hidden(Command::new(c.llm_root.join(r"runtime\python\python.exe")).args(["-X", "utf8", "fake.py"]).current_dir(&t).env("FAKE_PORT", port.to_string())).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        std::fs::copy(c.llm_root.join(crate::os::rel(r"app\test\fake.py")), t.join("fake.py")).unwrap();
+        let mut fake = hidden(Command::new(crate::os::python_in(&c.llm_root)).args(["-X", "utf8", "fake.py"]).current_dir(&t).env("FAKE_PORT", port.to_string())).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         for _ in 0..100 {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 break;

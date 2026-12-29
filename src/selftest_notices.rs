@@ -296,7 +296,7 @@ fn by_hand(t: &mut T, nb: &Path) {
     let from = tried(&two, Some("test"), Some(&s), g.port);
     let none = tried(&nb.join("try").join("two-projects"), None, Some(&nb.join("try").join("other-app")), g.port);
     t.check(
-        "try by hand: another state folder gets the locked-up files from the program, not by hand; without a phone in it no test notice goes out",
+        "try by hand: another state folder gets the locked-up files from the program, not by hand; without a phone in it no test notification goes out",
         !from.0 && from.1.contains("Files: yes") && from.1.contains("Sending: allowed") && from.1.contains("No paired phone") && two.join("push").join("sender.dat").is_file() && snap(&s) == was && !none.0 && none.1.contains("no locked-up files"),
         format!("{:?} {:?}", from, none),
     );
@@ -330,7 +330,7 @@ pub fn notices_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         body(t, &a, &cfg, &nb, &roots)
     }));
     if res.is_err() {
-        t.check("notices ran without a panic", false, "panic");
+        t.check("notifications ran without a panic", false, "panic");
     }
     pids.extend(a.spawned_pids());
     a.nodes_shutdown();
@@ -595,7 +595,7 @@ fn body(t: &mut T, a: &Backend, cfg: &Config, nb: &Path, roots: &Path) {
         "gone ask:esc-n2".into(),
     ];
     t.check(
-        "both sides: what was handed to Google goes as it is into the phone's own receiver: it asks for the fields that are there and for no other, and shows the words of the link's notice, once; what is taken back goes",
+        "both sides: what was handed to Google goes as it is into the phone's own receiver: it asks for the fields that are there and for no other, and shows the words of the link's notification, once; what is taken back goes",
         once.len() == want.len() && once.iter().zip(&want).all(|(a, b)| a.starts_with(b.as_str())) && twice.iter().all(|x| x == "nothing"),
         format!("{:?} {:?}", once, twice),
     );
@@ -692,7 +692,7 @@ fn body(t: &mut T, a: &Backend, cfg: &Config, nb: &Path, roots: &Path) {
         card_.0 && answer.0 && made.len() == 3 && made[0] == "Vabrik: asks: this is a test" && made[1].starts_with("gone card:try-") && made[2] == "Your answer is ready: This is a test",
         format!("{:?} {:?} {:?}", made, card_, answer),
     );
-    t.check("both sides: the test notice, from the page and from the try by hand, shows on the phone", tests == ["Notices work: This is a test from your PC."; 2], format!("{:?}", tests));
+    t.check("both sides: the test notification, from the page and from the try by hand, shows on the phone", tests == ["Notifications work: This is a test from your PC."; 2], format!("{:?}", tests));
     let alone = nb.join("alone");
     let _ = std::fs::create_dir_all(alone.join("push"));
     for (p, b) in snap(&push) {
@@ -701,7 +701,7 @@ fn body(t: &mut T, a: &Backend, cfg: &Config, nb: &Path, roots: &Path) {
     let n2 = g.sent().len();
     let unpaired = tried(&alone, Some("test"), None, g.port);
     t.check(
-        "try by hand: with \"phone\" a real test notice goes to the paired phone, beside a Vabrik that runs; a phone that is not paired gets none",
+        "try by hand: with \"phone\" a real test notification goes to the paired phone, beside a Vabrik that runs; a phone that is not paired gets none",
         by.0 && by.1.contains("phone 1 of 1: Google took it") && two && real && o["k"] == json!("test") && !unpaired.0 && unpaired.1.contains("No paired phone") && g.sent().len() == n2 + 1 && !by.1.contains("Pocket"),
         format!("{:?} {} {:?}", by, o, unpaired),
     );

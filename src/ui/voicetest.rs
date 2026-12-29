@@ -135,7 +135,7 @@ impl App {
                 wait!(self.vc.settings.enabled && self.vc.engine.is_some(), 5.0, "UI: Voice chat on starts the voice engine");
                 wait!(self.vc.ready || self.vc.error.is_some(), 20.0, "UI: the voice is ready at once");
                 let own = self.vc.load_ms;
-                self.ut_check("UI: Voice ready, with neither Whisper nor the small voice in memory; settings saved", self.vc.ready && own == (None, None) && self.be.cfg.state_dir.join(r"voice\settings.json").is_file(), format!("{:?}", self.vc.error));
+                self.ut_check("UI: Voice ready, with neither Whisper nor the small voice in memory; settings saved", self.vc.ready && own == (None, None) && self.be.cfg.state_dir.join(crate::os::rel(r"voice\settings.json")).is_file(), format!("{:?}", self.vc.error));
                 self.ut_check(
                     "UI: the settings window has the mic, speaker and voice pickers and the test line; the robot's own controls only for the robot",
                     probe_rect("voice:effects").is_none() && ["voice:micpick", "voice:spkpick", "voice:which", "voice:test"].iter().all(|k| probe_rect(k).is_some()) && self.vc.settings.mode == Mode::PushToTalk,
@@ -150,8 +150,13 @@ impl App {
                 match self.vt("pick").as_str() {
                     "" => {
                         wait!(probe_rect("voice:natural").is_some() && self.vc.engine.as_ref().is_some_and(|e| matches!(e.natural(), crate::voice::natural::Now::Ready(_))), 20.0, "UI: Automatic gets the natural voice ready, and the window says so");
+                        wait!(ut_still("voice:more"), 10.0, "UI: what can be downloaded can be scrolled to");
                         let l: Vec<&str> = self.vc.list.iter().map(|v| v.2).collect();
                         self.ut_check("UI: the voices are listed by kind, and what can still be downloaded is offered", l.first() == Some(&"Natural") && l.contains(&"Small") && l.last() == Some(&"Effects") && probe_rect("voice:more").is_some(), format!("{:?}", l));
+                        self.set_vt("pick", "down");
+                        return Some(stage);
+                    }
+                    "down" => {
                         wait!(ut_still("voice:sounds"), 10.0, "UI: Names for sounds can be scrolled to");
                         self.ut_click("voice:sounds", PointerButton::Primary);
                         self.set_vt("pick", "sounds");
@@ -344,7 +349,7 @@ impl App {
             }
             5 => {
                 settle!(10);
-                wait!(probe_rect("voice:mic").is_some(), 5.0, "UI: the hold-to-talk button");
+                wait!(probe_rect("voice:mic").is_some(), 5.0, "UI: the microphone button");
                 // press and hold the mic button (no release yet)
                 let r = probe_rect("voice:mic").unwrap();
                 let k = Some("voice:mic".to_string());
@@ -403,7 +408,67 @@ impl App {
                 Some(stage + 1)
             }
             11 => {
-                wait!(!self.vt_speaking(), 30.0, "UI: (voice) the short reply finishes");
+                wait!(!self.vt_speaking(), 60.0, "UI: (voice) the short reply finishes");
+                // a click begins, the next one ends; the words come while one speaks, and what is written in between stays
+                match self.vt("take").as_str() {
+                    "" => {
+                        settle!(10);
+                        self.set_vt("n1", &self.vt_user_texts(&s1).len().to_string());
+                        self.ut_click("msgbox", PointerButton::Primary);
+                        self.ut_text("Note:");
+                        self.ut_click("voice:mic", PointerButton::Primary);
+                        self.set_vt("take", "on");
+                        return Some(stage);
+                    }
+                    "on" => {
+                        wait!(self.vc.ptt_held() && self.vc.pressed.is_none() && self.msg == "Note:", 10.0, "UI: a click on the microphone leaves it on");
+                        settle!(10);
+                        self.vt_speak("Please give me a short summary of the open tasks.", 0.3);
+                        self.set_vt("take", "words");
+                        return Some(stage);
+                    }
+                    "words" => {
+                        wait!(self.msg.starts_with("Note: ") && self.msg.to_lowercase().contains("summary") && self.vc.ptt_held(), 30.0, "UI: the words stand in the box while the microphone is on");
+                        self.ut_shoot("voice-words.png");
+                        self.ut_text(" (soon)");
+                        self.set_vt("take", "off");
+                        return Some(stage);
+                    }
+                    "off" => {
+                        wait!(self.msg.contains("(soon)") && self.vt_spoken(), 20.0, "UI: it can be written in meanwhile");
+                        settle!(60);
+                        self.ut_click("voice:mic", PointerButton::Primary);
+                        self.set_vt("take", "again");
+                        return Some(stage);
+                    }
+                    "again" => {
+                        wait!(self.vc.take.is_none(), 30.0, "UI: the second click ends it");
+                        let sent = self.vt_user_texts(&s1).len().to_string() != self.vt("n1");
+                        self.ut_check("UI: a click ends the talking, and the words stay in the box with what was there and what was written", !sent && self.msg.starts_with("Note: Please give me") && self.msg.contains("(soon)"), self.msg.clone());
+                        self.set_vt("box", &self.msg.clone());
+                        self.ut_click("voice:mic", PointerButton::Primary);
+                        self.vt_speak("Wait, stop there.", 0.6);
+                        self.set_vt("take", "enter");
+                        return Some(stage);
+                    }
+                    "enter" => {
+                        wait!(self.msg.len() > self.vt("box").len() && self.vt_spoken(), 30.0, "UI: a second take adds its words");
+                        self.ut_check("UI: a second take goes behind the first, and nothing is wiped", self.msg.starts_with(self.vt("box").trim_end()), format!("{:?} {:?}", self.vt("box"), self.msg));
+                        self.ut_key(Key::Enter, Modifiers::NONE);
+                        self.set_vt("take", "sent");
+                        return Some(stage);
+                    }
+                    "sent" => {
+                        let l = self.vt_user_texts(&s1);
+                        wait!(l.len().to_string() != self.vt("n1") && self.msg.is_empty() && !self.vc.ptt_held(), 30.0, "UI: Enter in the middle of talking sends it all");
+                        self.ut_check("UI: Enter sends both takes and the microphone is off", l.last().is_some_and(|t| t.starts_with(self.vt("box").trim_end()) && t.to_lowercase().contains("stop")), format!("{:?}", l.last()));
+                        self.set_vt("take", "done");
+                        return Some(stage);
+                    }
+                    _ => {
+                        wait!(!self.vt_speaking() && !self.busy_here() && el > 3.0, 60.0, "UI: (voice) the answer to it finishes");
+                    }
+                }
                 // hands-free from here; a long reply to interrupt
                 wait!(self.ut_click("voice:mode", PointerButton::Primary), 5.0, "UI: the PTT / Hands-free switch");
                 Some(stage + 1)
@@ -420,6 +485,7 @@ impl App {
                 wait!(self.vt_speaking(), 30.0, "UI: (voice) the long reply starts being read");
                 settle!(25);
                 self.set_vt("i0", &self.vc.interrupted.len().to_string());
+                self.set_vt("h0", &self.vc.heard.len().to_string());
                 self.vt_speak("Wait, stop there.", 1.4);
                 Some(stage + 1)
             }
@@ -432,7 +498,9 @@ impl App {
             }
             15 => {
                 // the interrupting words become the next message
-                wait!(self.vc.heard.iter().any(|h| crate::voice::text::wer("Wait, stop there.", h) <= 0.34), 15.0, "UI: the interrupting words are heard");
+                // (the same words were said before: only what came since counts)
+                let h0: usize = self.vt("h0").parse().unwrap_or(0);
+                wait!(self.vc.heard.iter().skip(h0).any(|h| crate::voice::text::wer("Wait, stop there.", h) <= 0.34), 15.0, "UI: the interrupting words are heard");
                 settle!(20);
                 self.ut_shoot("voice-bargein.png");
                 Some(stage + 1)

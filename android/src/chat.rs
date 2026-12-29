@@ -5,7 +5,7 @@ use crate::flow::settled;
 use crate::rich::{self, markdown, Text};
 use crate::steps::{self, Did};
 use crate::theme::*;
-use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 /// how strongly something that lives is drawn now: it breathes
 pub fn breath(ui: &Ui) -> f32 {
@@ -48,24 +48,50 @@ fn host(u: &str) -> &str {
     u.split(['/', '?', '#']).next().unwrap_or(u).trim_start_matches("www.")
 }
 
+/// a question that is answered
+fn asked(ui: &mut Ui, q: &str, a: &str) {
+    let r = Frame::new().inner_margin(Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = HAIR;
+        muted(ui, q, 15.0);
+        ui.add(egui::Label::new(RichText::new(a).font(strong(16.0)).color(TEXT())).wrap());
+    }).response.rect;
+    ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT(), 0.6));
+}
 /// asked and answered beside the work: behind a line of its own, so that it is no part of it
 fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str) {
+    let run = matches!(then, "run" | "hook");
     let r = Frame::new().inner_margin(Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = TIGHT;
-        muted(ui, "You, on the side", 13.0);
+        // (a command of the owner's own, and what it said)
+        if run {
+            muted(ui, if then == "hook" { "Your hook failed" } else { "You ran" }, 13.0);
+            code_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = GAP;
+                ui.add(egui::Label::new(crate::rich::coloured("bash", q, 13.0)).wrap());
+                if a.is_empty() {
+                    alive(ui, "Running");
+                } else {
+                    Text::new(a, mono(12.5), MUTED()).show(ui, a);
+                }
+            });
+            return;
+        }
+        muted(ui, "You, side question", 13.0);
         Text::new(q, sans(16.0), TEXT()).show(ui, q);
         if a.is_empty() {
-            alive(ui, "Answering beside the work");
+            alive(ui, "Answering while the work goes on");
         } else if bad {
             Text::new(a, sans(15.0), MUTED()).show(ui, a);
         } else {
             markdown(ui, a, TEXT());
         }
         let t = match then {
-            "in" => "It got your message at its next step.",
-            "later" => "Your message goes to it when this is done.",
-            "stop" => "This changes the work. Your message waits: press \"Stop and send\" if it should not finish first.",
+            "in" => "The model got your message at its next step.",
+            "later" => "Your message is sent when the model is done.",
+            "stop" => "This changes the task, so your message waits until the model is done. Press \"Stop and send\" to send it now.",
             _ => "",
         };
         if !t.is_empty() {
@@ -105,7 +131,7 @@ impl PhoneApp {
         ui.spacing_mut().item_spacing.y = STEP;
         let now = self.now();
         if t.total as usize > t.items.len() && t.total > 120 {
-            ui.vertical_centered(|ui| muted(ui, "What was said before is on the PC", 13.5));
+            ui.vertical_centered(|ui| muted(ui, "Older messages are on the PC", 13.5));
         }
         let n = t.items.len();
         let mut i = 0;
@@ -114,6 +140,7 @@ impl PhoneApp {
         let mut busy_line = false;
         // the answer whose copy button is still to come: it stands under the cards that belong to the answer
         let mut whole: Option<String> = None;
+        let mut open = None;
         while i < n && !flowing {
             if matches!(t.items[i], Item::Step { .. }) {
                 let mut j = i;
@@ -128,7 +155,7 @@ impl PhoneApp {
                 continue;
             }
             // is this the last thing the model said before it was done?
-            let last = !t.working && t.items[i + 1..].iter().all(|x| matches!(x, Item::Notice { .. } | Item::Stopped | Item::Source { .. } | Item::Page { .. } | Item::Made(_)));
+            let last = !t.working && t.items[i + 1..].iter().all(|x| matches!(x, Item::Notice { .. } | Item::Stopped | Item::Source { .. } | Item::Page { .. } | Item::Made(_) | Item::Changed { .. }));
             let card_next = matches!(t.items.get(i + 1), Some(Item::Made(_) | Item::Page { .. }));
             match &mut t.items[i] {
                 Item::User { text, files } => {
@@ -137,7 +164,7 @@ impl PhoneApp {
                     }
                     if by_guard(text) {
                         // (not the owner's words, though they went to the model as such)
-                        muted(ui, "The loop guard stopped the reply and put the model back on its way.", 14.0);
+                        muted(ui, "The model repeated itself. The loop guard stopped it and told it to answer.", 14.0);
                     } else {
                         self.bubble(ui, sid, text, files, 1.0);
                     }
@@ -181,9 +208,28 @@ impl PhoneApp {
                 Item::Notice { text, .. } => {
                     Text::new(text, sans(13.5), MUTED()).show(ui, text);
                 }
+                Item::Asked { q, a } => asked(ui, q, a),
                 Item::Aside { q, a, bad, then, .. } => {
                     let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
                     aside(ui, &q, &a, bad, &then);
+                }
+                Item::Changed { at, files, plus, minus } => {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let p = ui.painter().clone();
+                    icon(&p, Ic::Next, pos2(r.right() - 8.0, r.center().y), 16.0, MUTED());
+                    let t = if *files == 1 { "1 file changed".to_string() } else { format!("{} files changed", files) };
+                    let g = galley(&p, &t, sans(15.0), TEXT(), r.width());
+                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g.clone(), TEXT());
+                    let mut x = r.left() + g.size().x + GAP;
+                    for (t, c) in [(format!("+{}", plus), OK()), (format!("\u{2212}{}", minus), BAD())] {
+                        let g = galley(&p, &t, strong(13.5), over(c, TEXT(), 0.6), 90.0);
+                        p.galley(pos2(x, r.center().y - g.size().y / 2.0), g.clone(), c);
+                        x += g.size().x + TIGHT;
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t.clone()));
+                    if resp.clicked() {
+                        open = Some(format!("changes:{}:{}", sid, at));
+                    }
                 }
                 Item::Stopped => {
                     Text::new("You stopped this", sans(13.5), MUTED()).show(ui, "You stopped this");
@@ -203,6 +249,9 @@ impl PhoneApp {
         }
         if flowing {
             ui.ctx().request_repaint();
+        }
+        if let Some(p) = open {
+            self.go(Screen::Set(p, String::new()));
         }
         // on their way to the PC, or to a model that is not ready yet
         if let Some((text, files)) = &t.sent {
@@ -360,6 +409,7 @@ impl PhoneApp {
             if on { self.open.remove(key) } else { self.open.insert(key.to_string()) };
         }
         if turn == 0.0 {
+            self.looked_at(ui, key, l);
             return;
         }
         ui.scope(|ui| {
@@ -378,6 +428,34 @@ impl PhoneApp {
             });
         });
     }
+    /// closed, the line still shows the last pictures the model looked at, small; a tap shows one large
+    fn looked_at(&mut self, ui: &mut Ui, key: &str, l: &[(Did, String)]) {
+        let of = format!("seen:{}", key.split('/').next().unwrap_or(""));
+        let pics: Vec<(String, String)> = l.iter().flat_map(|(d, _)| d.pics.iter().map(|p| (steps::pic_name(d), p.0.clone()))).collect();
+        if pics.is_empty() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.add_space(22.0 - GAP);
+            for (name, id) in &pics[pics.len().saturating_sub(3)..] {
+                let tex = if let Some(pics::Pic::Here(t)) = self.pic(&of, id, pics::SMALL) { Some((t.id(), t.resolution_vec2())) } else { None };
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Picture {}", name)));
+                match tex {
+                    Some(t) => files::cover(ui, r, t, SMALL),
+                    None => {
+                        ui.painter().rect_filled(r, SMALL, BG3());
+                        icon(ui.painter(), Ic::Photo, r.center(), 22.0, MUTED());
+                    }
+                }
+                if resp.clicked() {
+                    self.open_sheet(Sheet::Photo(of.clone(), id.clone()));
+                }
+            }
+        });
+        ui.add_space(TIGHT);
+    }
     fn step(&mut self, ui: &mut Ui, key: &str, d: &Did, out: &str) {
         if d.tool.is_empty() {
             rich::thought(ui, out);
@@ -389,12 +467,22 @@ impl PhoneApp {
         let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 10.0), Sense::click());
         g.paint(ui.painter(), r.min + vec2(0.0, 5.0));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, steps::one(d)));
-        if resp.clicked() && !out.trim().is_empty() {
+        if resp.clicked() && (!out.trim().is_empty() || !d.pics.is_empty()) {
             if self.open.contains(key) { self.open.remove(key) } else { self.open.insert(key.to_string()) };
         }
         if self.open.contains(key) {
-            let l: Vec<&str> = out.lines().take(80).collect();
+            for (id, w, h) in &d.pics {
+                let sid = key.split('/').next().unwrap_or("").to_string();
+                let name = steps::pic_name(d);
+                self.wide_pic(ui, format!("seen:{}", sid), &Att { id: id.clone(), name, kind: "picture".into(), pic: true, size: (*w, *h), ..Default::default() });
+                ui.add_space(TIGHT);
+            }
+            // (where the picture stands, the word for it does not)
+            let l: Vec<&str> = out.lines().filter(|x| d.pics.is_empty() || x.trim() != "[image]").take(80).collect();
             let l = l.join("\n");
+            if l.trim().is_empty() {
+                return;
+            }
             let file = if d.failed || d.tool != "read" { "" } else { crate::ink::of_file(&d.on) };
             let of = if d.failed { "" } else if file.is_empty() { crate::ink::of_result(&l) } else { file };
             rich::code_as(ui, "What came back", of, &l);
@@ -439,7 +527,7 @@ impl PhoneApp {
         let w = o.left() - b.right() - 24.0;
         let l = rich::line(&p, title, strong(16.0), TEXT(), w);
         l.paint(&p, pos2(b.right() + 12.0, r.center().y - 2.0 - l.size().y));
-        let l = rich::line(&p, "Page", sans(13.5), MUTED(), w);
+        let l = rich::line(&p, "Weave", sans(13.5), MUTED(), w);
         l.paint(&p, pos2(b.right() + 12.0, r.center().y + 2.0));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open the page {}", title)));
         self.spots.borrow_mut().insert("open page".into(), o);
@@ -491,7 +579,7 @@ impl PhoneApp {
         if !c.html {
             c.text = s(&v, "text").into();
             if v["more"] == json!(true) {
-                c.text.push_str("\n\n(The rest of this page is on the PC.)");
+                c.text.push_str("\n\n(The rest of this weave is on the PC.)");
             }
             *whole = true;
             return self.show_page(key);
@@ -499,7 +587,7 @@ impl PhoneApp {
         let (at, of) = (v["at"].as_u64().unwrap_or(0) as usize, v["of"].as_u64().unwrap_or(0) as usize);
         let piece = s(&v, "text");
         if at != c.text.len() || piece.is_empty() || c.text.len() + piece.len() > of || of > 64_000_000 {
-            return fail(self, "The page did not get here whole. Open it once more.".into());
+            return fail(self, "The weave did not arrive completely. Open it again.".into());
         }
         c.text.push_str(piece);
         if c.text.len() < of {
@@ -507,7 +595,7 @@ impl PhoneApp {
             return self.page_ask(key, n);
         }
         if sum(&c.text) != s(&v, "sum") {
-            return fail(self, "The page did not get here whole. Open it once more.".into());
+            return fail(self, "The weave did not arrive completely. Open it again.".into());
         }
         *whole = true;
         self.show_page(key);

@@ -50,7 +50,7 @@ const LEVEL = (p) => (p === "architect" || p === "write" ? "write" : p === "run"
 /// `before` is what was said in this chat with other models (chats.rs): it goes in front of the message, through the same check
 export const job = (r) => {
   const l = (k) => (Array.isArray(r[k]) ? r[k] : []);
-  return { text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
+  return { suggest: r.suggest === true, text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
 };
 
 export const GIT_NO = "Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.";
@@ -64,7 +64,8 @@ export function makeRules(conf, cwd, state) {
   // "models may git commit on their own branch": exactly one plain git commit, only in a worktree (mainFolder set)
   const commitOk = (c) => !!(policy()?.gitCommit && conf.mainFolder) && /^\s*git(\.exe)?\s+commit(\s|$)/i.test(String(c ?? "")) && !/[;&|`]|\$\(/.test(String(c ?? "")) && !VERBS.test(String(c ?? "").replace(/^\s*git(\.exe)?\s+commit/i, ""));
   // Vabrik's holdout checks are never readable by a model
-  const holdoutHit = (t) => !!conf.holdoutDir && (String(t ?? "").replace(/\//g, "\\").toLowerCase().includes(path.resolve(conf.holdoutDir).toLowerCase()) || /holdouts[\\/]/i.test(String(t ?? "")));
+  const flat = (s) => String(s ?? "").replace(/\\/g, "/").toLowerCase();
+  const holdoutHit = (t) => !!conf.holdoutDir && (flat(t).includes(flat(path.resolve(conf.holdoutDir))) || /holdouts[\\/]/i.test(String(t ?? "")));
   function real(p) {
     let cur = path.resolve(p); const rest = [];
     if (offPc(cur) && !under(cwd, cur)) return cur;
@@ -76,6 +77,8 @@ export function makeRules(conf, cwd, state) {
     return path.resolve(p);
   }
   const inside = (dir, abs) => { const r = path.relative(real(dir), abs); return r === "" || (!r.startsWith("..") && !path.isAbsolute(r)); };
+  // (what is KEPT from somebody counts in every spelling, also where the PC tells Keys and keys apart)
+  const near = (dir, abs) => inside(dir, abs) || under(real(dir).toLowerCase(), abs.toLowerCase());
   const mode = () => { try { return JSON.parse(readFileSync(path.join(state, "approval.json"), "utf8")).mode === "auto-edits" ? "auto-edits" : "ask"; } catch { return "ask"; } };
   /// one tool call, judged: { deny: reason }, { allow: true } or { ask: true, warn } (Vabrik's card decides). `name` is
   /// Vabrik's name of the tool, `raw` the path as the model wrote it, `denyReads` the files the secrets scan flagged
@@ -90,8 +93,8 @@ export function makeRules(conf, cwd, state) {
     if (name === "bash" && !gitOk && !conf.ownerChat && gitBlocked(command) && !commitOk(command)) return { ...deny(GIT_NO), git: true };
     if (isFile && dotGit(abs)) return deny("Blocked by Vabrik: the .git folder is off limits to models.");
     if (isFile && isSecret(abs)) return deny("Blocked: that path is a credentials location and is off limits. Do not try another way to read or change it.");
-    if (isFile && denyReads.some((r) => real(path.resolve(cwd, r)).toLowerCase() === abs.toLowerCase())) return deny("Blocked by Vabrik: its secrets scan flagged that file, so it is not sent to the cloud. Do not try another way to read it; tell the owner if you need it.");
-    if (conf.mainFolder && isFile && inside(conf.mainFolder, abs)) {
+    if (isFile && denyReads.some((r) => real(path.resolve(cwd, r)).toLowerCase() === abs.toLowerCase())) return deny("Vabrik keeps this file from you, because it may hold a secret. Do not try another way to read it; tell the owner if you need it." + (conf.ownerChat ? "" : " (The owner can let it be read: in the project under Records, Sent to the cloud.)"));
+    if (conf.mainFolder && isFile && near(conf.mainFolder, abs)) {
       return deny("Blocked by Vabrik: " + conf.mainFolder + " is the owner's folder. You work in your own copy of the project at " + cwd + ".");
     }
     if (EDITS.has(name) && !conf.ownerChat && !inside(cwd, abs)) return deny("Blocked by Vabrik: writes stay inside the working folder " + cwd + ".");

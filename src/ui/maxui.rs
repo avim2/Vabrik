@@ -134,7 +134,7 @@ impl App {
         let Some(v) = self.max.view.clone() else {
             ui.horizontal(|ui| {
                 dot(ui, "working");
-                muted(ui, "Looking what starts with this PC", 13.5);
+                muted(ui, "Checking what starts with this PC", 13.5);
             });
             return;
         };
@@ -193,7 +193,7 @@ impl App {
             }
             ui.add_space(GAP);
         } else if up {
-            muted(ui, "Windows is still settling. What it brought is shown here in a minute.", 13.0);
+            muted(ui, "Windows is still starting up. The result is shown here in a minute.", 13.0);
             ui.ctx().request_repaint_after(Duration::from_secs(5));
             ui.add_space(GAP);
         }

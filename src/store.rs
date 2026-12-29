@@ -45,7 +45,7 @@ type Locks = Mutex<HashMap<PathBuf, Arc<Mutex<FileSt>>>>;
 static LOCKS: OnceLock<Locks> = OnceLock::new();
 
 fn file_lock(p: &Path) -> Arc<Mutex<FileSt>> {
-    let key = PathBuf::from(p.to_string_lossy().to_lowercase().replace('/', "\\"));
+    let key = if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase().replace('/', "\\")) } else { p.to_path_buf() };
     LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone()
 }
 
@@ -178,11 +178,10 @@ pub struct Lock {
     _f: std::fs::File,
 }
 pub fn lock_state(dir: &Path, wait_ms: u64) -> Option<Lock> {
-    use std::os::windows::fs::OpenOptionsExt;
     let _ = std::fs::create_dir_all(dir);
     let t0 = now_ms();
     loop {
-        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(dir.join("open-desk.lock")) {
+        match crate::os::open_alone(&dir.join("open-desk.lock")) {
             Ok(mut f) => {
                 let _ = write!(f, "{}", std::process::id());
                 return Some(Lock { _f: f });
@@ -214,59 +213,7 @@ pub fn install_crash_log(logs: PathBuf, state: PathBuf) {
     }));
 }
 
-// ---------------------------------------------------------------- children end with the app
-static JOB: OnceLock<usize> = OnceLock::new();
-/// Puts a process this app started into a job that Windows closes with the app, so a crash (or End task) never leaves a
-/// model server behind holding the video memory. The process's own children join it.
-pub fn tie_to_app(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::*;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
-    let job = *JOB.get_or_init(|| unsafe {
-        let j = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if j.is_null() {
-            return 0;
-        }
-        let mut i: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let ok = SetInformationJobObject(j, JobObjectExtendedLimitInformation, &i as *const _ as *const _, std::mem::size_of_val(&i) as u32);
-        if ok == 0 { 0 } else { j as usize }
-    });
-    if job == 0 || pid == 0 {
-        return false;
-    }
-    unsafe {
-        let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-        if h.is_null() {
-            return false;
-        }
-        let ok = AssignProcessToJobObject(job as *mut _, h);
-        CloseHandle(h);
-        ok != 0
-    }
-}
-
-/// is that process one of those this app started for a model (tie_to_app), or below one?
-pub fn in_app(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    let job = JOB.get().copied().unwrap_or(0);
-    if job == 0 {
-        return false;
-    }
-    // SAFETY: the job lives as long as the app; the handle is closed once
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        let mut is = 0;
-        // (one that cannot be looked at is none of ours to serve)
-        let ok = !h.is_null() && IsProcessInJob(h, job as *mut _, &mut is) != 0;
-        if !h.is_null() {
-            CloseHandle(h);
-        }
-        !ok || is != 0
-    }
-}
+pub use crate::os::{in_app, tie_to_app};
 
 #[cfg(test)]
 mod tests {

@@ -175,6 +175,10 @@ impl App {
         if k == Key::Esc {
             return;
         }
+        // (Shift+Tab goes on from the question about Auto+)
+        if k == Key::Tab && m.shift && matches!(&p.what, What::Ask { tag, .. } if tag == "mode") {
+            return self.put_mode("manual");
+        }
         let page = p.high.max(2) as isize - 1;
         match &mut p.what {
             What::List { kind, of, rows, find } => match k {
@@ -196,7 +200,7 @@ impl App {
                         let title = rows[p.sel].t.clone();
                         let pinned = self.row(&id).is_some_and(|r| r["pinned"] == json!(true));
                         match c {
-                            'r' => self.pop.push(Pop::words("What this chat is called", "", &title, "do", "chat_rename", json!({"sid": id}), "title")),
+                            'r' => self.pop.push(Pop::words("The chat's name", "", &title, "do", "chat_rename", json!({"sid": id}), "title")),
                             't' => self.ask("do", "chat_pin", json!({"sid": id, "on": !pinned})),
                             _ => self.pop.push(Pop::ask(&format!("Delete \"{}\"? It cannot be brought back.", title), "Delete it", &format!("deleted:{}", id), "chat_delete", json!({"sid": id}))),
                         }
@@ -366,7 +370,7 @@ impl App {
         };
         let rows = MODES.iter().map(|m| Row::new(m.1, String::new(), no(m.0).unwrap_or_else(|| m.2.into()), json!(m.0))).collect();
         let now = self.free();
-        self.pop.push(Pop::list("What it may do without asking", Kind::Mode, rows).at(&json!(now)));
+        self.pop.push(Pop::list("Permission mode", Kind::Mode, rows).at(&json!(now)));
     }
 
     // ---------------------------------------------------------------- drawing
@@ -462,7 +466,7 @@ impl App {
                 if shown.is_empty() {
                     g.put(x + 4, yy, "Nothing like that", Style::fg(l.muted));
                 }
-                foot(g, y + high + 3, if *kind == Kind::Chat { "Enter opens  Ctrl+R names  Ctrl+T pins  Ctrl+X deletes  Esc back" } else { "Enter chooses  Esc back" });
+                foot(g, y + high + 3, if *kind == Kind::Chat { "Enter opens  Ctrl+R renames  Ctrl+T pins  Ctrl+X deletes  Esc back" } else { "Enter chooses  Esc back" });
                 p.high = high;
                 p.from = from;
             }
@@ -491,10 +495,10 @@ impl App {
                 }
                 let yy = y + t.len() + 1;
                 if *careful {
-                    let e = g.put(x + 2, yy, "Write yes and press Enter: ", Style::fg(l.warn));
+                    let e = g.put(x + 2, yy, "Type yes and press Enter: ", Style::fg(l.warn));
                     g.put(e, yy, &"yes"[..p.sel.min(3)], Style::fg(l.text).bold());
                     g.cursor = Some((e + p.sel.min(3), yy));
-                    foot(g, yy + 1, &format!("{}   Esc leaves it as it is", yes));
+                    foot(g, yy + 1, &format!("{}   Esc cancels", yes));
                 } else {
                     let a = g.put(x + 2, yy, "y", Style::fg(l.accent).bold());
                     let a = g.put(a + 1, yy, yes, Style::fg(l.text));

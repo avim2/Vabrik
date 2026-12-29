@@ -169,7 +169,16 @@ fn chunk(delta: Value, end: Option<&str>) -> Value {
 fn pieces(t: &str) -> Vec<String> {
     t.chars().collect::<Vec<_>>().chunks(5).map(|c| c.iter().collect()).collect()
 }
-fn serve(mut s: TcpStream, roles: &dyn Fn() -> Vec<String>) -> std::io::Result<()> {
+/// one question and its answer. The end is told first, and the other side closes: an end without that can take the last words along
+fn serve(s: TcpStream, roles: &dyn Fn() -> Vec<String>) -> std::io::Result<()> {
+    let end = s.try_clone()?;
+    let r = reply(s, roles);
+    let _ = end.shutdown(std::net::Shutdown::Write);
+    let _ = end.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = std::io::copy(&mut end.take(64 << 10), &mut std::io::sink());
+    r
+}
+fn reply(mut s: TcpStream, roles: &dyn Fn() -> Vec<String>) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(20)))?;
     let mut r = BufReader::new(s.try_clone()?);
     let (mut head, mut len) = (String::new(), 0usize);

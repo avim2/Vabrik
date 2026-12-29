@@ -5,6 +5,7 @@
 // One is offered in the middle of a message too: a model that has just written a page could otherwise look at it only at the next one.
 // And Pi's own bash gets a place for a few words about the command, which stand in the chat while it runs ("Installing the packages",
 // android\src\doing.rs). They are a caption: a card shows the command itself, and no rule reads them.
+import { readFileSync } from "node:fs";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 function askWhat() {
   try {
@@ -33,7 +34,13 @@ export default function (pi: any) {
     const want = [...cur.filter((t) => !ours.has(t)), ...all.map((t) => t.name).filter((t) => had.includes(t))];
     if (want.length !== cur.length || want.some((t) => !cur.includes(t))) pi.setActiveTools(want);
   }
-  pi.on("before_agent_start", async (_event: any, ctx: any) => { await offer(ctx); return undefined; });
+  // what every chat knows of its owner (src\\toolbox\\mind.rs): Vabrik writes the file before each message
+  const mind = () => { try { return readFileSync(process.env.OD_MIND_FILE ?? "", "utf8").trim(); } catch { return ""; } };
+  pi.on("before_agent_start", async (event: any, ctx: any) => {
+    await offer(ctx);
+    const m = mind();
+    return m ? { systemPrompt: (event.systemPrompt ?? "") + "\n\n" + m } : undefined;
+  });
   pi.on("tool_result", async (event: any, ctx: any) => {
     const page = "check_page";
     if (event.isError || !["write", "edit"].includes(event.toolName) || !/\.html?$/i.test(String(event.input?.path ?? "")) || had.includes(page) || !ours.has(page)) return undefined;

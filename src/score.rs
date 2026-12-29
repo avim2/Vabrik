@@ -8,7 +8,7 @@
 // measurements a model is shown from the owner's note on it (when the note speaks to the kind) or from a built-in prior,
 // labelled "prior, not measured". Nothing is ever picked automatically.
 //
-// Test packs: a folder of known-answer tasks (one folder per task: TASK.md + check.cmd; see testpacks\README.md). "Try
+// Test packs: a folder of known-answer tasks (one folder per task: TASK.md + check.cmd, on Linux check.sh; see testpacks\README.md). "Try
 // this roster on a test pack" runs the roster on each task in a scratch git repository and records the check's result
 // (source "test-pack").
 use crate::core::Shared;
@@ -208,8 +208,9 @@ pub fn read_pack(dir: &Path) -> Result<Vec<PackTask>, String> {
         if !p.is_dir() || !p.join("TASK.md").is_file() {
             continue;
         }
-        if !p.join("check.cmd").is_file() {
-            return Err(format!("{} has TASK.md but no check.cmd (each task needs both).", p.display()));
+        let check = &crate::os::CHECK[2..];
+        if !p.join(check).is_file() {
+            return Err(format!("{} has TASK.md but no {} (each task needs both).", p.display(), check));
         }
         let text = std::fs::read_to_string(p.join("TASK.md")).unwrap_or_default();
         let mut kind = "code".to_string();
@@ -232,7 +233,7 @@ pub fn read_pack(dir: &Path) -> Result<Vec<PackTask>, String> {
     }
     v.sort_by(|a, b| a.name.cmp(&b.name));
     if v.is_empty() {
-        return Err(format!("{} holds no task folders (each needs TASK.md and check.cmd).", dir.display()));
+        return Err(format!("{} holds no task folders (each needs TASK.md and {}).", dir.display(), &crate::os::CHECK[2..]));
     }
     Ok(v)
 }
@@ -370,8 +371,8 @@ impl Shared {
                 let rname = str_of(&role, "name").to_string();
                 self.emit(json!({"t": "testpack", "pid": pid, "run": run, "done": false, "text": format!("Task {}/{} {} -> {}", i + 1, tasks.len(), t.name, rname)}));
                 let brief = format!(
-                    "Test pack task \"{}\". Your task's folder is {}\\ (relative to your working folder); work only there. Its TASK.md says:\n\n{}\n\nWhen you are done, say what you changed.",
-                    t.name, t.name, t.text.trim()
+                    "Test pack task \"{}\". Your task's folder is {}{} (relative to your working folder); work only there. Its TASK.md says:\n\n{}\n\nWhen you are done, say what you changed.",
+                    t.name, t.name, std::path::MAIN_SEPARATOR, t.text.trim()
                 );
                 let started = now_ms();
                 let ctx = crate::arch::ToolCtx::lead(self, &tpid, &format!("testpack-{}", run));
@@ -379,7 +380,7 @@ impl Shared {
                 let sub_id = res["subs"].as_array().and_then(|a| a.first()).map(|s| str_of(s, "id").to_string()).unwrap_or_default();
                 let sub = self.lock().projects.recs.get(&tpid).and_then(|r| r["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == json!(sub_id)).cloned())).unwrap_or(json!({}));
                 let work = if sub["worktree"].is_object() { PathBuf::from(str_of(&sub["worktree"], "path")) } else { dir.clone() };
-                let check = crate::testrun::exec(&self.cfg, ".\\check.cmd", &work.join(&t.name), t.timeout_s * 1000);
+                let check = crate::testrun::exec(&self.cfg, crate::os::CHECK, &work.join(&t.name), t.timeout_s * 1000);
                 let pass = check["pass"] == json!(true) && sub["status"] == json!("done");
                 let ms = now_ms().saturating_sub(started);
                 let r = json!({"pid": pid, "project": str_of(&rec, "name"), "task": format!("{}:{}", pname, t.name), "title": t.name, "kind": t.kind, "role": rname,

@@ -102,7 +102,7 @@ pub fn server(cfg: &Config, card: &Value, port: u64, abs: &dyn Fn(&str) -> Strin
     if let Some(cmd) = sv["command"].as_str() {
         return Ok((cmd.into(), listed.into_iter().chain(own).collect()));
     }
-    let exe = cfg.llm_root.join(str_of(sv, "build")).join("sd-server.exe");
+    let exe = cfg.llm_root.join(str_of(sv, "build")).join(format!("sd-server{}", crate::os::EXE));
     if !exe.is_file() {
         return Err(format!("missing {}", exe.display()));
     }
@@ -214,7 +214,7 @@ mod tests {
         cfg.state_dir = root.join("state");
         let abs = |p: &str| format!("ABS/{}", p);
         assert!(server(&cfg, &card(), 8112, &abs).unwrap_err().starts_with("missing"));
-        std::fs::write(root.join("sd.cpp-vulkan-b1").join("sd-server.exe"), "").unwrap();
+        std::fs::write(root.join("sd.cpp-vulkan-b1").join(format!("sd-server{}", crate::os::EXE)), "").unwrap();
         let (_, a) = server(&cfg, &card(), 8112, &abs).unwrap();
         let at = |k: &str| a.iter().position(|x| x == k).map(|i| a[i + 1].clone()).unwrap_or_default();
         assert_eq!((at("--listen-ip"), at("--listen-port"), at("--autodl")), ("127.0.0.1".into(), "8112".into(), "off".into()));

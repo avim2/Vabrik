@@ -24,6 +24,17 @@ pub const OD_TOOLS: [&str; 21] = [
 pub const PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 pub const CLOUD_PROVIDERS: [&str; 5] = ["claude", "gemini", "codex", "devin", "service"];
 pub const PERMS: [&str; 3] = ["read", "write", "run"];
+/// what a role that the owner adds may do at first: work, so commands too; one that judges only reads. (Without a word from the
+/// owner, in a file or from another PC, a role only reads: `validate_role`)
+pub fn starts_as(name: &str) -> &'static str {
+    const JUDGES: [&str; 10] = ["reader", "judge", "review", "critic", "audit", "check", "verif", "inspect", "referee", "jury"];
+    let n = name.to_lowercase();
+    if JUDGES.iter().any(|j| n.contains(j)) { "read" } else { "run" }
+}
+/// there are roles, and none of them can change a file
+pub fn only_readers(roster: &Value) -> bool {
+    roster.as_array().is_some_and(|l| !l.is_empty() && l.iter().all(|r| !matches!(str_of(r, "permission"), "write" | "run")))
+}
 const MAX_SUBS: usize = 300;
 const MAX_FILES: usize = 5000;
 
@@ -57,6 +68,7 @@ pub fn provider_name(p: &str) -> &'static str {
         "devin" => "Devin",
         crate::service::PROVIDER => "A paid service",
         "host" => "the repository's host",
+        crate::connect::NAME => "a connected service",
         "node" => "another PC",
         _ => "local",
     }
@@ -97,7 +109,7 @@ fn proj_dir(cfg: &Config) -> PathBuf {
 fn proj_file(cfg: &Config, id: &str) -> PathBuf {
     proj_dir(cfg).join(format!("{}.json", id))
 }
-fn roster_file(cfg: &Config, id: &str) -> PathBuf {
+pub(crate) fn roster_file(cfg: &Config, id: &str) -> PathBuf {
     proj_dir(cfg).join(format!("{}.roster.md", id))
 }
 fn templates_file(cfg: &Config) -> PathBuf {
@@ -374,18 +386,11 @@ pub fn runnable(path: &Path) -> bool {
         "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msp", "scr", "lnk", "url", "reg", "jar", "cpl", "py", "pyw", "application", "appref-ms", "scf", "chm", "inf", "pif",
     ];
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    RUN.contains(&ext.as_str())
+    // (Linux: a file that may be started counts whatever it is called, and a menu entry starts what stands in it)
+    RUN.contains(&ext.as_str()) || cfg!(unix) && (["sh", "bash", "desktop", "run", "appimage", "deb", "rpm", "flatpakref", "snap"].contains(&ext.as_str()) || crate::os::may_be_started(path))
 }
 
-/// Show in Explorer: explorer.exe with the raw argument /select,"<path>"
-pub fn reveal_cmdline(p: &Path) -> (String, String) {
-    ("explorer.exe".into(), format!("/select,\"{}\"", p.display()))
-}
-pub fn reveal(p: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let (exe, arg) = reveal_cmdline(p);
-    std::process::Command::new(exe).raw_arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
+pub use crate::os::{reveal, reveal_cmdline};
 /// Open: ShellExecuteW(verb "open", file = the path), the file's default app, no shell parsing of the path
 pub fn open_call(p: &Path) -> (String, String) {
     ("open".into(), p.display().to_string())
@@ -607,6 +612,9 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     if roster.is_empty() {
         s.push_str("(The roster is empty: there is nobody to delegate to yet. Do the work yourself or tell the owner to add roles.)\n");
     }
+    if only_readers(&rec["roster"]) {
+        s.push_str("(Every role here may only read, so none of them can change files or run anything. Do that part yourself, and tell the owner once, in one sentence, that a role set to \"run\" on the Team tab could do it.)\n");
+    }
     for r in &roster {
         let (p, id) = mref_of(&r["model"]);
         let label = labels.get(&format!("{}/{}", p, id)).cloned().unwrap_or(id.clone());
@@ -643,7 +651,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     }
     s.push_str("Tests: run_tests runs the owner's test command (set on the project page; nobody else can change it) in the project folder, or in a sub-agent's copy (sub) or a board task's (task), and records the result on the board task. When the project has a test command, sign_off is refused for a task whose latest run_tests (after its latest report) failed or never ran, unless you give untested_reason, which the owner sees. Never sign off on tests you only read or traced by hand.\n");
     if me != "dispatcher" {
-        s.push_str("Pages: when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
+        s.push_str("Weaves (the owner's name for the pages you publish): when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
     }
     s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch: to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
     s
@@ -871,7 +879,7 @@ impl Shared {
 
     /// folders under a local-only root are local-only whatever the owner picks
     pub fn forced_local(&self, folder: &Path) -> bool {
-        let under = |p: &Path| self.cfg.local_only_roots.iter().any(|r| same_path(p, r) || inside(p, r));
+        let under = |p: &Path| self.cfg.local_only_roots.iter().any(|r| crate::util::under(p, r));
         // the folder as typed and as it really is (a junction or link into a local-only root counts too)
         under(&normalize(folder)) || realpath(folder).map(|p| under(&p)).unwrap_or(false)
     }
@@ -975,9 +983,11 @@ impl Shared {
         let labels = self.labels();
         let rec = self.lock().projects.recs.get(pid).cloned();
         if let Some(r) = &rec {
-            let _ = std::fs::write(roster_file(&self.cfg, pid), roster_text(r, &labels));
+            let hand = self.policy_effective(pid)["handOver"].clone();
+            let lead = if r["dispatcher"].is_object() { "architect" } else { "orchestrator" };
+            let _ = std::fs::write(roster_file(&self.cfg, pid), format!("{}{}", roster_text(r, &labels), crate::handover::told(&hand, lead)));
             if r["dispatcher"].is_object() {
-                let _ = std::fs::write(crate::arch::disp_roster_file(&self.cfg, pid), roster_text_for(r, &labels, "dispatcher"));
+                let _ = std::fs::write(crate::arch::disp_roster_file(&self.cfg, pid), format!("{}{}", roster_text_for(r, &labels, "dispatcher"), crate::handover::told(&hand, "dispatcher")));
             }
         }
         self.write_notes_file(pid, &labels);
@@ -1443,7 +1453,7 @@ impl Shared {
         let _ = self.with_proj(pid, |r| {
             let files = r["files"].as_array_mut().unwrap();
             for (rel, change) in changes {
-                let abs = base.join(rel.replace('/', "\\"));
+                let abs = base.join(crate::os::native(rel));
                 let size = stat(&abs).map(|s| s.0);
                 let entry = json!({"path": rel, "abs": abs.to_string_lossy(), "kind": kind_of(rel), "role": role, "model": model, "modelLabel": label,
                     "at": now_ms(), "size": size, "change": change, "where": where_, "sub": sub});
@@ -1849,7 +1859,7 @@ impl Shared {
     pub fn git_top(&self, dir: &Path) -> bool {
         match git(&self.cfg, &["rev-parse", "--show-toplevel"], dir) {
             Ok(o) => {
-                let top = String::from_utf8_lossy(&o).trim().replace('/', "\\");
+                let top = crate::os::native(String::from_utf8_lossy(&o).trim());
                 let a = realpath(Path::new(&top)).unwrap_or(PathBuf::from(&top));
                 let b = realpath(dir).unwrap_or(dir.to_path_buf());
                 same_path(&a, &b)
@@ -2192,7 +2202,11 @@ impl Shared {
         let told = Some(self.told(&kind, card, &if node { self.lock().projects.recs.get(&sp.pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default() } else { cwd.to_path_buf() })).filter(|t| !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
         let kit = if perm == "run" && !node { format!("\n\n{}", crate::kit::told()) } else { String::new() };
         let first = if sp.kind == crate::subagents::NAME { crate::subagents::rules(perm) } else { sub_rules(&role_name, str_of(&sp.role, "job")) };
-        let rules = format!("{}{}{}{}{}", first, tests_line, memory, kit, told);
+        // (the rules the owner said in passing: toolbox/ruled.rs)
+        let ruled = Some(crate::toolbox::ruled::told(&self.cfg, &sp.pid, node || is_cloud_provider(str_of(card, "provider")))).filter(|t| !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
+        // (the skills its instructions name, whole: skills.rs)
+        let skilled = Some(crate::skills::of_role(&self.cfg, cwd, str_of(&sp.role, "job"))).filter(|t| !node && !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
+        let rules = format!("{}{}{}{}{}{}{}", first, tests_line, memory, ruled, kit, told, skilled);
         let opts = if node {
             // a role on another PC: nothing starts here (node_open_live below)
             SpawnOpts { kind, ..Default::default() }
@@ -2522,7 +2536,7 @@ impl Shared {
             }
             if let Some(files) = rec["files"].as_array_mut() {
                 for f in files.iter_mut().filter(|f| f["sub"] == json!(sub) && f["where"] == json!("worktree")) {
-                    let abs = folder.join(str_of(f, "path").replace('/', "\\"));
+                    let abs = folder.join(crate::os::native(str_of(f, "path")));
                     f["where"] = json!("folder");
                     f["size"] = json!(stat(&abs).map(|x| x.0));
                     f["abs"] = json!(abs.to_string_lossy());
@@ -2554,7 +2568,15 @@ impl Shared {
     // ---- git (owner buttons; no model tool reaches these)
     pub fn project_git(&self, pid: &str) -> Result<Value, String> {
         let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
-        let dir = PathBuf::from(&folder);
+        let mut v = self.git_of(Path::new(&folder), pid)?;
+        if v["isRepo"] == json!(true) {
+            v["place"] = self.pull_place(pid);
+        }
+        Ok(v)
+    }
+    /// how git stands in a folder; `key`: whose push may wait for an answer (pushlook.rs)
+    pub(crate) fn git_of(&self, dir: &Path, key: &str) -> Result<Value, String> {
+        let dir = dir.to_path_buf();
         if !self.git_top(&dir) {
             return Ok(json!({"isRepo": false}));
         }
@@ -2577,24 +2599,29 @@ impl Shared {
             .unwrap_or_default();
         let upstream = git(&self.cfg, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], &dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).ok();
         let files: Vec<Value> = changed.iter().take(200).map(|(st, p)| json!({"status": st, "path": p})).collect();
-        Ok(json!({"isRepo": true, "branch": branch, "changed": changed.len(), "changedFiles": files, "commits": commits, "upstream": upstream, "place": self.pull_place(pid), "pushAsk": self.push_asked(pid, &dir)}))
+        Ok(json!({"isRepo": true, "branch": branch, "changed": changed.len(), "changedFiles": files, "commits": commits, "upstream": upstream, "remote": git(&self.cfg, &["config", "--get", "remote.origin.url"], &dir).is_ok(), "host": self.pull_remote(&dir).map(|r| crate::pulls::kind_name(r.kind)), "pushAsk": self.push_asked(key, &dir)}))
     }
 
     /// owner's Commit button: every change in the folder, with the owner's git identity
     pub fn project_commit(&self, pid: &str, message: &str) -> Result<Value, String> {
+        let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
+        let v = self.git_commit(Path::new(&folder), message)?;
+        self.emit(json!({"t": "git_changed", "pid": pid}));
+        Ok(v)
+    }
+    pub(crate) fn git_commit(&self, dir: &Path, message: &str) -> Result<Value, String> {
         let msg = message.trim();
         if msg.is_empty() {
             return Err("Type a commit message.".into());
         }
-        let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
-        let dir = PathBuf::from(&folder);
+        let dir = dir.to_path_buf();
         if !self.git_top(&dir) {
-            return Err("This project's folder is not a git repository.".into());
+            return Err("This folder is not a git repository.".into());
         }
+        self.hooks_commit(&dir, msg)?;
         git(&self.cfg, &["add", "-A"], &dir)?;
         git(&self.cfg, &["commit", "-q", "-m", msg], &dir)?;
         let head = git(&self.cfg, &["log", "-n", "1", "--format=%h %s"], &dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
-        self.emit(json!({"t": "git_changed", "pid": pid}));
         Ok(json!({"ok": true, "head": head}))
     }
 
@@ -2655,7 +2682,7 @@ impl Shared {
         let abs = self.file_target(pid, path)?;
         if runnable(&abs) {
             if self.policy_effective(pid)["openRunnable"] != json!(true) {
-                return Err("Open is off for files that would run (programs, scripts, shortcuts). Use Show in Explorer.".into());
+                return Err(format!("Open is off for files that would run (programs, scripts, shortcuts). Use \"{}\".", crate::os::SHOW));
             }
             if !confirmed {
                 return Err(format!("{}{} would run as a program. Open it?", crate::policies::CONFIRM_PREFIX, abs.display()));
@@ -2670,10 +2697,7 @@ impl Shared {
         Ok(json!({"ok": true}))
     }
     pub fn project_file_reveal(&self, pid: &str, path: &str) -> Result<Value, String> {
-        use std::os::windows::process::CommandExt;
-        let abs = self.file_target(pid, path)?;
-        let (exe, arg) = reveal_cmdline(&abs);
-        Command::new(exe).raw_arg(arg).spawn().map_err(|e| e.to_string())?;
+        reveal(&self.file_target(pid, path)?)?;
         Ok(json!({"ok": true}))
     }
 }
@@ -2682,24 +2706,23 @@ pub(crate) fn shell_open(verb: &str, file: &str) -> Result<(), String> {
     shell(verb, file, "")
 }
 /// start a program of Vabrik's own choice in a window of its own (signin.rs)
-pub(crate) fn shell_run(file: &str, words: &str) -> Result<(), String> {
-    shell("open", file, words)
-}
-fn shell(verb: &str, file: &str, words: &str) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (v, f, a) = (w(verb), w(file), w(words));
-    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), v.as_ptr(), f.as_ptr(), if words.is_empty() { std::ptr::null() } else { a.as_ptr() }, std::ptr::null(), 1) };
-    if (r as isize) <= 32 {
-        return Err(format!("Windows could not open the file (code {}).", r as isize));
-    }
-    Ok(())
-}
+pub(crate) use crate::os::in_window as shell_run;
+use crate::os::shell;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// a new role works, a judge only looks; and a team of lookers is told apart
+    #[test]
+    fn what_a_new_role_may_do() {
+        for (n, may) in [("", "run"), ("coder", "run"), ("joke maker", "run"), ("Judge 2", "read"), ("security reviewer", "read"), ("Fact checker", "read"), ("reader", "read")] {
+            assert_eq!(starts_as(n), may, "{n}");
+        }
+        let r = |l: &[&str]| json!(l.iter().map(|p| json!({"name": "x", "permission": p})).collect::<Vec<_>>());
+        assert!(only_readers(&r(&["read", "read"])) && only_readers(&json!([{"name": "x"}])));
+        assert!(!only_readers(&r(&["read", "run"])) && !only_readers(&r(&["write"])) && !only_readers(&json!([])) && !only_readers(&Value::Null));
+    }
     #[test]
     fn a_project_under_a_listed_folder_stays_on_local_models() {
         let d = std::env::temp_dir().join(format!("od-locked-{}", std::process::id()));
@@ -2714,18 +2737,18 @@ mod tests {
             _ => None,
         };
         // as the owner's PC has it: the folder is named in state\boundary.json only
-        std::fs::write(d.join("state").join("boundary.json"), json!({"localOnlyRoots": [format!("{}\\", secret.display())]}).to_string()).unwrap();
+        std::fs::write(d.join("state").join("boundary.json"), json!({"localOnlyRoots": [format!("{}{}", secret.display(), std::path::MAIN_SEPARATOR)]}).to_string()).unwrap();
         let (be, _rx) = Shared::new(Config::load(&get));
         let ok = json!({"mode": "cloud-ok", "providers": ["claude"]});
         let claude = json!({"provider": "claude", "id": crate::claude::MODELS[0].0});
-        let ask = |f: &str| be.check_model(&ok, &d.join(f), &claude, "a role");
-        assert!(ask(r"secret\prog").unwrap_err().contains("local-only root") && be.forced_local(&d.join(r"SECRET\prog\deeper")) && be.forced_local(&secret));
-        assert!(ask(r"open\prog").is_ok() && !be.forced_local(&d.join(r"open\prog")), "{:?}", ask(r"open\prog"));
+        let ask = |f: &str| be.check_model(&ok, &d.join(crate::os::rel(f)), &claude, "a role");
+        assert!(ask(r"secret\prog").unwrap_err().contains("local-only root") && be.forced_local(&d.join(crate::os::rel(r"SECRET\prog\deeper"))) && be.forced_local(&secret));
+        assert!(ask(r"open\prog").is_ok() && !be.forced_local(&d.join(crate::os::rel(r"open\prog"))), "{:?}", ask(r"open\prog"));
         drop(be);
         // a PC without the file has no such folder
         std::fs::remove_file(d.join("state").join("boundary.json")).unwrap();
         let (be, _rx) = Shared::new(Config::load(&get));
-        assert!(!be.forced_local(&d.join(r"secret\prog")));
+        assert!(!be.forced_local(&d.join(crate::os::rel(r"secret\prog"))));
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
@@ -2747,9 +2770,12 @@ mod tests {
         assert_eq!(kind_of("x/y.PNG"), "image");
         assert_eq!(kind_of("d.csv"), "data");
         assert_eq!(kind_of("blob.bin"), "other");
-        let p = Path::new(r"C:\a b\c.txt");
+        let p = Path::new(if cfg!(windows) { r"C:\a b\c.txt" } else { "/a b/c,d.txt" });
+        #[cfg(windows)]
         assert_eq!(reveal_cmdline(p), ("explorer.exe".to_string(), "/select,\"C:\\a b\\c.txt\"".to_string()));
-        assert_eq!(open_call(p), ("open".to_string(), r"C:\a b\c.txt".to_string()));
+        #[cfg(not(windows))]
+        assert_eq!(reveal_cmdline(p).1.iter().rev().nth(1).map(String::as_str), Some("array:string:file:///a%20b/c%2Cd.txt"));
+        assert_eq!(open_call(p), ("open".to_string(), p.display().to_string()));
         assert!(runnable(Path::new("x.BAT")) && runnable(Path::new("y.js")) && !runnable(Path::new("z.txt")));
     }
 

@@ -245,7 +245,7 @@ impl App {
         for p in &away {
             let id = str_of(p, "id");
             let on = t.iter().any(|x| x == id);
-            let note = if p["fits"] == json!(true) { String::new() } else { format!("It wants a graphics card with {} GB, which this PC does not have.", p["card"]) };
+            let note = if p["fits"] == json!(true) { String::new() } else { format!("It needs a graphics card with {} GB, which this PC does not have.", p["card"]) };
             if pick(ui, &format!("voice:{}", id), on, false, idle, str_of(p, "name"), &gb(p["left"].as_f64().unwrap_or(0.0)), &[str_of(p, "what").to_string(), note]) {
                 if on {
                     t.retain(|x| x != id);
@@ -480,7 +480,7 @@ impl App {
                 self.updates_go(&["setup", &order], true, "Setting up this PC".into());
             }
             let t = if ticked.is_empty() {
-                "Tick at least one model.".to_string()
+                "Tick at least one model first.".to_string()
             } else if !fits {
                 format!("{} to download, and 15 GB of the drive must stay free: there is not enough room.", gb(size + esize))
             } else {
@@ -504,7 +504,7 @@ impl App {
     /// who takes over what a model declines (passon.rs): the app-wide setting, as under a project's Policies
     fn setup_declined(&mut self, ui: &mut egui::Ui) {
         ui.add_space(WIDE);
-        section(ui, "When a model declines", "For every chat and every project that has no choice of its own under Policies. Never where work stays on this PC.");
+        section(ui, "When a model declines a task", "For every chat and every project that has no choice of its own under Policies. Never where work stays on this PC.");
         ui.add_space(TIGHT);
         match self.pj.policies.get("").cloned() {
             Some(Some(Ok(v))) => {

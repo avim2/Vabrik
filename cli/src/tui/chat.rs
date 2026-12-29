@@ -157,6 +157,11 @@ impl App {
                 }
                 if let Some((p, c)) = change(args) {
                     out.extend(change_lines(&p, &c, w.saturating_sub(4), l).into_iter().take(400).map(|x| indent(x, 4)));
+                } else if !d.pics.is_empty() {
+                    // (a terminal draws no pictures: it says what there is, and where it can be seen)
+                    let n = d.pics.len();
+                    let size = if n == 1 { format!(" ({} × {})", d.pics[0].1, d.pics[0].2) } else { String::new() };
+                    out.push(vec![span(format!("    {}{}. Vabrik's window and the phone show {}", if n == 1 { "1 picture".into() } else { format!("{} pictures", n) }, size, if n == 1 { "it" } else { "them" }), Style::fg(l.muted))]);
                 } else if !answer.trim().is_empty() {
                     let st = if d.tool.is_empty() { Style::fg(l.muted).italic() } else { Style::fg(l.muted) };
                     let all: Vec<&str> = answer.trim_end().lines().collect();
@@ -198,7 +203,7 @@ impl App {
         // (words that still come out hold back what follows them, so that nothing jumps)
         let mut flows = false;
         if t.total as usize > n && t.total > 120 {
-            out.push(vec![span("What was said before is in Vabrik's window", Style::fg(l.line))]);
+            out.push(vec![span("Older messages are in Vabrik's window", Style::fg(l.line))]);
             out.push(blank());
         }
         while i < n && !flows {
@@ -261,7 +266,7 @@ impl App {
                     };
                     out.extend(lines);
                 }
-                Item::Page { title, .. } => out.push(vec![span("▤ ", Style::fg(l.accent)), span(cut(&one(title), w - 20), Style::fg(l.text)), span("  a page, in Vabrik's window", Style::fg(l.muted))]),
+                Item::Page { title, .. } => out.push(vec![span("▤ ", Style::fg(l.accent)), span(cut(&one(title), w - 20), Style::fg(l.text)), span("  a weave, in Vabrik's window", Style::fg(l.muted))]),
                 Item::Made(files) => {
                     for f in files.iter() {
                         out.push(vec![span("↓ ", Style::fg(l.accent)), span(cut(&f.name, w.saturating_sub(4)), Style::fg(l.text))]);
@@ -270,6 +275,39 @@ impl App {
                 Item::By(m) => out.push(vec![span(format!("{} goes on from here", m), Style::fg(l.muted))]),
                 Item::Source { title, url, .. } => out.push(vec![span(cut(&one(title), w / 2), Style::fg(l.text)), span(format!("  {}", cut(url, w / 2 - 4)), Style::fg(l.muted))]),
                 Item::Notice { text, bad } => out.extend(wrap(&[span(one(text), Style::fg(if *bad { l.red } else { l.muted }))], w, &[])),
+                Item::Asked { q, a } => {
+                    let bar = [span("┆ ", Style::fg(l.accent))];
+                    for (t, st) in [(one(q), Style::fg(l.muted)), (one(a), Style::fg(l.text).bold())] {
+                        let mut x = bar.to_vec();
+                        x.push(span(t, st));
+                        out.extend(wrap(&x, w, &bar));
+                    }
+                }
+                Item::Aside { q, a, then, .. } if matches!(then.as_str(), "run" | "hook") => {
+                    let bar = [span("┆ ", Style::fg(l.accent2))];
+                    let mut put = |t: Line| {
+                        let mut x = bar.to_vec();
+                        x.extend(t);
+                        out.extend(wrap(&x, w, &bar));
+                    };
+                    if then == "hook" {
+                        put(vec![span("Your hook failed", Style::fg(l.muted))]);
+                    }
+                    for x in q.lines() {
+                        put(vec![span("! ", Style::fg(l.accent2).bold()), span(crate::safe(x), Style::fg(l.text).bold())]);
+                    }
+                    if a.is_empty() {
+                        put(vec![span(format!("{} Running", turning(self.began)), Style::fg(l.blue))]);
+                    }
+                    let (n, all) = (a.lines().count(), self.all_open);
+                    let from = if all { 0 } else { n.saturating_sub(14) };
+                    if from > 0 {
+                        put(vec![span(format!("{} lines above, Ctrl+O shows them", from), Style::fg(l.muted))]);
+                    }
+                    for x in a.lines().skip(from) {
+                        put(vec![span(crate::safe(x).replace('\t', "    "), Style::fg(l.muted))]);
+                    }
+                }
                 Item::Aside { q, a, bad, then, .. } => {
                     let bar = [span("┆ ", Style::fg(l.accent2))];
                     let mut put = |t: Line| {
@@ -277,21 +315,27 @@ impl App {
                         x.extend(t);
                         out.extend(wrap(&x, w, &bar));
                     };
-                    put(vec![span(format!("You, on the side: {}", one(q)), Style::fg(l.muted))]);
+                    put(vec![span(format!("You, side question: {}", one(q)), Style::fg(l.muted))]);
                     if a.is_empty() {
-                        put(vec![span(format!("{} Answering beside the work", turning(self.began)), Style::fg(l.blue))]);
+                        put(vec![span(format!("{} Answering while the work goes on", turning(self.began)), Style::fg(l.blue))]);
                     } else {
                         for x in md::lay(a, w.saturating_sub(2), &l) {
                             put(if *bad { vec![span(x.iter().map(|s| s.t.as_str()).collect::<String>(), Style::fg(l.red))] } else { x });
                         }
                     }
                     match then.as_str() {
-                        "in" => put(vec![span("It got your message at its next step.", Style::fg(l.muted))]),
-                        "later" => put(vec![span("Your message goes to it when this is done.", Style::fg(l.muted))]),
-                        "stop" => put(vec![span("This changes the work. Your message waits: Esc stops it, then the message goes.", Style::fg(l.muted))]),
+                        "in" => put(vec![span("The model got your message at its next step.", Style::fg(l.muted))]),
+                        "later" => put(vec![span("Your message is sent when the model is done.", Style::fg(l.muted))]),
+                        "stop" => put(vec![span("This changes the task, so your message waits until the model is done. Esc stops the model and sends it now.", Style::fg(l.muted))]),
                         _ => {}
                     }
                 }
+                Item::Changed { files, plus, minus, .. } => out.push(vec![
+                    span(if *files == 1 { "1 file changed ".to_string() } else { format!("{} files changed ", files) }, Style::fg(l.muted)),
+                    span(format!(" +{}", plus), Style::fg(l.green)),
+                    span(format!(" \u{2212}{}", minus), Style::fg(l.red)),
+                    span("  /diff shows them", Style::fg(l.line)),
+                ]),
                 Item::Stopped => out.push(vec![span("Stopped", Style::fg(l.muted))]),
                 Item::Step { .. } => {}
             }
@@ -352,6 +396,9 @@ impl App {
     fn card_lines(&self, c: &Value, w: usize) -> (Vec<Line>, Vec<(usize, usize, char)>) {
         let l = &self.look;
         let bar = span("┃ ", Style::fg(l.wait));
+        if s(c, "tool") == "ask_owner" {
+            return self.question_lines(c, w);
+        }
         let own = &c["own"];
         let who = match s(c, "role") {
             "" | "session" | "architect" | "research" => "It".to_string(),
@@ -361,8 +408,16 @@ impl App {
         let says = crate::doing::says(&c["input"]);
         let title = if own.is_object() {
             s(own, "title").to_string()
+        } else if secret && s(&c["input"], "kind") == "folder" {
+            "Some files may hold a secret".into()
         } else if secret {
             "Something in what would be sent looks secret".into()
+        } else if s(c, "tool") == "schedule" {
+            format!("{} asks: plan this for later?", who)
+        } else if s(c, "tool") == "skill" {
+            format!("{} asks: save this as a skill?", who)
+        } else if s(c, "tool") == "apps" {
+            format!("{} asks: do this in {}?", who, c["input"]["app"].as_str().unwrap_or("a connected service"))
         } else if !says.is_empty() {
             format!("{} asks: {}?", who, says.trim_end_matches('.'))
         } else {
@@ -429,6 +484,54 @@ impl App {
         (out, spots)
     }
 
+    /// a question of the model: its choices have numbers
+    fn question_lines(&self, c: &Value, w: usize) -> (Vec<Line>, Vec<(usize, usize, char)>) {
+        let l = &self.look;
+        let bar = span("┃ ", Style::fg(l.wait));
+        let i = &c["input"];
+        let several = i["several"] == json!(true);
+        let mut out: Vec<Line> = vec![];
+        for x in wrap(&[span(one(s(i, "question")), Style::fg(l.text).bold())], w.saturating_sub(2), &[]) {
+            out.push([vec![bar.clone()], x].concat());
+        }
+        for (n, x) in list(i, "choices").iter().enumerate() {
+            let on = self.ticked.contains(&(n as u64));
+            let mut t = vec![span(format!("{} ", n + 1), if self.writes { Style::fg(l.muted) } else { Style::fg(l.accent).bold() })];
+            if several {
+                t.push(span(if on { "[x] " } else { "[ ] " }, Style::fg(if on { l.accent } else { l.muted })));
+            }
+            t.push(span(one(s(x, "label")), Style::fg(l.text)));
+            if !s(x, "note").is_empty() {
+                t.push(span(format!("  {}", one(s(x, "note"))), Style::fg(l.muted)));
+            }
+            for x in wrap(&t, w.saturating_sub(2), &[span("  ", Style::fg(l.muted))]) {
+                out.push([vec![bar.clone()], x].concat());
+            }
+        }
+        // (what is written goes to it as the answer: the PC sees to that)
+        let mut line = vec![bar];
+        let mut spots = vec![];
+        if self.writes {
+            line.push(span("What you type is sent as your answer. Esc: choose by number", Style::fg(l.muted)));
+        } else {
+            let mut x = 2;
+            let many = if several { "ticks, Enter sends" } else { "takes it" };
+            line.push(span(format!("a number {}   ", many), Style::fg(l.muted)));
+            x += width(&format!("a number {}   ", many));
+            spots.push((x, 2 + width("you decide"), 'd'));
+            line.push(span("d", Style::fg(l.accent).bold()));
+            line.push(span(" you decide   ", Style::fg(l.muted)));
+            line.push(span("Tab", Style::fg(l.accent).bold()));
+            line.push(span(" your own words", Style::fg(l.muted)));
+        }
+        out.push(line);
+        (out, spots)
+    }
+
+    pub(super) fn suggested(&self) -> Option<&str> {
+        let t = self.talk.as_ref().filter(|t| !t.working && self.sid.as_deref() == Some(&t.sid))?;
+        t.suggest.as_deref().filter(|_| self.edit.text.is_empty())
+    }
     pub(super) fn draw_chat(&mut self, g: &mut Grid) {
         let l = self.look.clone();
         let x0 = 2;
@@ -446,8 +549,12 @@ impl App {
         for (i, r) in rows.iter().enumerate() {
             g.put_to(x0 + 2, y + i, g.w - 1, r, Style::fg(l.text));
         }
-        if self.edit.text.is_empty() {
-            let t = if !writing { "Tab to write first" } else if self.busy() { "Write on: it gets it as soon as it can" } else if self.sid.is_some() { "Write a message" } else { "What are we working on?" };
+        // (a likely next message stands there in grey, and Tab takes it)
+        if let Some(t) = self.suggested().filter(|_| writing).map(String::from) {
+            let e = g.put(x0 + 2, y, &cut(&t, bw.saturating_sub(5)), Style::fg(l.muted));
+            g.put(e + 2, y, "Tab", Style::fg(l.line));
+        } else if self.edit.text.is_empty() {
+            let t = if !writing { "Tab to write first" } else if self.busy() { "Write a message. The model gets it at its next step" } else if self.sid.is_some() { "Write a message" } else { "What are we working on?" };
             g.put(x0 + 2, y, &cut(t, bw), Style::fg(l.line));
         }
         if writing && self.pop.is_empty() {
@@ -489,7 +596,7 @@ impl App {
         }
         if let Some(t) = &self.talk {
             for q in t.queue.iter().take(3) {
-                above.push((vec![span("❯ ", Style::fg(l.line)), span(cut(&one(&q.text), w.saturating_sub(24)), Style::fg(l.muted)), span("  goes when it is done", Style::fg(l.line))], vec![]));
+                above.push((vec![span("❯ ", Style::fg(l.line)), span(cut(&one(&q.text), w.saturating_sub(24)), Style::fg(l.muted)), span("  sent when the model is done", Style::fg(l.line))], vec![]));
             }
         }
         if !above.is_empty() {

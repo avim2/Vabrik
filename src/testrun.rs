@@ -12,7 +12,7 @@ use crate::core::Shared;
 use crate::util::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 pub const DEFAULT_TIMEOUT_S: u64 = 300;
@@ -48,11 +48,9 @@ pub fn exec(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64) -> Value {
 
 /// `exec` with extra environment variables (the hidden checks: the working copy on PYTHONPATH)
 pub fn exec_env(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &[(String, String)]) -> Value {
-    use std::os::windows::process::CommandExt;
     let started = now_ms();
-    let mut c = Command::new("cmd");
-    // /S: cmd strips the outer quotes and runs the rest exactly as the owner typed it
-    c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{}\"", cmd)).current_dir(cwd);
+    let mut c = crate::os::typed(cmd);
+    c.current_dir(cwd);
     apply_clean_env(&mut c, cfg);
     for (k, v) in extra {
         c.env(k, v);

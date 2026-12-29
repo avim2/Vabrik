@@ -337,6 +337,11 @@ impl App {
                 self.svc_choose("deepseek");
             }
             Go::Bring => self.bring_open(),
+            Go::Notes => self.notes_open(0),
+            Go::Timed => self.timed_open(),
+            Go::Hooks => self.hooks_open(),
+            Go::Connect => self.connect_open(),
+            Go::Plug => self.plug_open(),
             Go::Pcs => self.nodes_open(),
             Go::Look => {
                 self.start_page();
@@ -689,8 +694,8 @@ mod tests {
     fn every_page_is_in_a_chapter() {
         let all: Vec<Go> = CHAPTERS.iter().flat_map(|c| c.steps).map(|s| s.go).collect();
         let tabs = [Tab::Home, Tab::Board, Tab::Queue, Tab::Timeline, Tab::Files, Tab::Pages, Tab::Git, Tab::Team, Tab::Memory, Tab::Rules, Tab::Policies, Tab::Escalations, Tab::Sessions, Tab::Egress, Tab::Score];
-        let rest = [Go::Start, Go::Chat, Go::Fly(Fly::Model), Go::Fly(Fly::Add), Go::Fly(Fly::Free), Go::Fly(Fly::Foot), Go::ForYou, Go::Research, Go::Updates, Go::Setup, Go::Service, Go::Bring, Go::Pcs, Go::Look, Go::NewProject, Go::Search, Go::Max, Go::Chain];
-        for g in tabs.map(Go::Proj).into_iter().chain(rest) {
+        let rest = [Go::Start, Go::Chat, Go::Fly(Fly::Model), Go::Fly(Fly::Add), Go::Fly(Fly::Free), Go::Fly(Fly::Foot), Go::ForYou, Go::Research, Go::Updates, Go::Setup, Go::Service, Go::Bring, Go::Notes, Go::Timed, Go::Hooks, Go::Connect, Go::Pcs, Go::Look, Go::NewProject, Go::Search, Go::Max, Go::Chain];
+        for g in tabs.map(Go::Proj).into_iter().chain(rest).filter(|g| *g != Go::Max || crate::maxmode::HERE) {
             assert!(all.contains(&g), "no step shows {:?}", g);
         }
     }

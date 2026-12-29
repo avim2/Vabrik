@@ -1,6 +1,6 @@
 // Vabrik renews itself from its releases on GitHub.
 //
-//   - Once a day, and when asked, one small file is read from the release page: release.json, the list of what the newest release holds. It is
+//   - Once a day, and when asked, one small file is read from the release page: release.json (Linux: release-linux.json), the list of what the newest release holds. It is
 //     signed. The key that signs stays with the maker of Vabrik; it is not on GitHub and in no setup file. The program knows its public half (KEYS).
 //     Somebody who got into the GitHub account could put files there, but none that this program takes.
 //   - The small update file of a newer version is fetched and compared with the signed list (size and SHA-256). It goes in at the next start of
@@ -18,11 +18,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows_sys::Win32::Security::Cryptography::*;
 
 /// (OD_VERSION: only for a try with a program that takes itself for an older one)
 pub const VERSION: &str = match option_env!("OD_VERSION") {
@@ -32,8 +30,8 @@ pub const VERSION: &str = match option_env!("OD_VERSION") {
 const FROM: &str = "https://github.com/avim2/Vabrik/releases";
 /// who may sign a release: the everyday key, and a spare that is kept elsewhere, so that a lost key does not end the updates (installer\release.py)
 const KEYS: [&str; 2] = [include_str!("../installer/release-key-1.txt"), include_str!("../installer/release-key-2.txt")];
-pub const FILE: &str = "Vabrik-update.exe";
-const LIST: &str = "release.json";
+pub const FILE: &str = if cfg!(unix) { "Vabrik-update-linux" } else { "Vabrik-update.exe" };
+pub const LIST: &str = if cfg!(unix) { "release-linux.json" } else { "release.json" };
 const LIST_MAX: usize = 64 << 10;
 const FILE_MAX: u64 = 800_000_000;
 const DAY: u64 = 24 * 3600_000;
@@ -63,66 +61,16 @@ pub fn number(v: &str) -> Option<[u32; 3]> {
 fn newer(a: &str, b: &str) -> bool {
     matches!((number(a), number(b)), (Some(a), Some(b)) if a > b)
 }
-fn unhex(t: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(t: &str) -> Option<Vec<u8>> {
     let t = t.trim();
     (t.is_ascii() && t.len() % 2 == 0).then(|| (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()).flatten()
 }
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-struct Ec {
-    alg: BCRYPT_ALG_HANDLE,
-    key: BCRYPT_KEY_HANDLE,
-}
-impl Drop for Ec {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.key.is_null() {
-                BCryptDestroyKey(self.key);
-            }
-            if !self.alg.is_null() {
-                BCryptCloseAlgorithmProvider(self.alg, 0);
-            }
-        }
-    }
-}
-impl Ec {
-    fn new() -> Option<Ec> {
-        let mut k = Ec { alg: null_mut(), key: null_mut() };
-        (unsafe { BCryptOpenAlgorithmProvider(&mut k.alg, BCRYPT_ECDSA_P256_ALGORITHM, null(), 0) } == 0).then_some(k)
-    }
-}
-/// is `sig` the signature of these bytes, made with the private half of `key`? (ECDSA on P-256 with SHA-256, Windows' own)
-fn signed(b: &[u8], sig: &[u8], key: &str) -> bool {
-    let Some(xy) = unhex(key).filter(|k| k.len() == 64 && sig.len() == 64) else { return false };
-    let Some(mut k) = Ec::new() else { return false };
-    let blob = [&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes()[..], &32u32.to_le_bytes(), &xy].concat();
-    let h = Sha256::digest(b);
-    unsafe {
-        BCryptImportKeyPair(k.alg, null_mut(), BCRYPT_ECCPUBLIC_BLOB, &mut k.key, blob.as_ptr(), blob.len() as u32, 0) == 0
-            && BCryptVerifySignature(k.key, null(), h.as_ptr(), 32, sig.as_ptr(), 64, 0) == 0
-    }
-}
-/// a key of its own for the self-test: none lies in the source
-pub struct TestKey(Ec, pub String);
-impl TestKey {
-    pub fn made() -> Option<TestKey> {
-        let mut k = Ec::new()?;
-        let (mut blob, mut n) = ([0u8; 72], 0u32);
-        let ok = unsafe {
-            BCryptGenerateKeyPair(k.alg, &mut k.key, 256, 0) == 0 && BCryptFinalizeKeyPair(k.key, 0) == 0 && BCryptExportKey(k.key, null_mut(), BCRYPT_ECCPUBLIC_BLOB, blob.as_mut_ptr(), 72, &mut n, 0) == 0
-        };
-        (ok && n == 72).then(|| TestKey(k, hex(&blob[8..])))
-    }
-    /// a release's list as installer\release.py writes it
-    pub fn list(&self, list: &Value) -> Vec<u8> {
-        let t = list.to_string();
-        let (h, mut sig, mut n) = (Sha256::digest(t.as_bytes()), [0u8; 64], 0u32);
-        unsafe { BCryptSignHash(self.0.key, null(), h.as_ptr(), 32, sig.as_mut_ptr(), 64, &mut n, 0) };
-        json!({"list": t, "signature": hex(&sig)}).to_string().into_bytes()
-    }
-}
+use crate::os::signed;
+pub use crate::os::TestKey;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct List {
@@ -187,11 +135,7 @@ fn get(at: &str, test: Option<&str>, on: &mut dyn FnMut(&[u8]) -> bool) -> Resul
     }
     Err("The release page sent us in circles.".into())
 }
-/// does Windows call this connection metered? (No connection: no, and then nothing can be fetched anyway)
-fn metered() -> bool {
-    use windows::Networking::Connectivity::*;
-    (|| -> windows::core::Result<bool> { Ok(NetworkInformation::GetInternetConnectionProfile()?.GetConnectionCost()?.NetworkCostType()? != NetworkCostType::Unrestricted) })().unwrap_or(false)
-}
+use crate::os::metered;
 
 // ---------------------------------------------------------------- on this PC
 fn home(state: &Path) -> PathBuf {
@@ -220,9 +164,8 @@ fn sum(f: &mut std::fs::File) -> Option<(u64, String)> {
 }
 /// the fetched file, if it is the one of the signed list that lies beside it. It stays open, so that nobody changes it before it runs
 fn fetched(state: &Path, keys: &[String]) -> Option<(List, std::fs::File)> {
-    use std::os::windows::fs::OpenOptionsExt;
     let l = read_list(&std::fs::read(home(state).join(LIST)).ok()?, keys).ok()?;
-    let mut f = std::fs::OpenOptions::new().read(true).share_mode(1).open(home(state).join(FILE)).ok()?;
+    let mut f = crate::os::open_firm(&home(state).join(FILE)).ok()?;
     (sum(&mut f)? == (l.bytes, l.sha.clone())).then_some((l, f))
 }
 fn put(state: &Path, f: impl FnOnce(&mut Value)) -> Result<(), String> {
@@ -239,8 +182,9 @@ fn drop_key(v: &mut Value, keys: &[&str]) {
     }
 }
 /// the update file takes over: it waits so many seconds until this program is closed. `mend`: it finishes what was cut off, and then has to be the very
-/// version that was going in; otherwise only a newer one than this program goes in
-fn hand_over(root: &Path, state: &Path, keys: &[String], mend: bool, wait: u64) -> Result<(), String> {
+/// version that was going in; otherwise only a newer one than this program goes in. `boxed`: a PC without a screen (boxpc.rs). There the update takes this
+/// program's place, so that the service goes on, and shows no window
+fn hand_over(root: &Path, state: &Path, keys: &[String], mend: bool, wait: u64, boxed: bool) -> Result<(), String> {
     let forget = || put(state, |v| drop_key(v, &["ready", "tried"]));
     let Some((l, _open)) = fetched(state, keys) else {
         let _ = forget();
@@ -251,16 +195,21 @@ fn hand_over(root: &Path, state: &Path, keys: &[String], mend: bool, wait: u64) 
         return Err(format!("Vabrik {} is not newer than what is here.", l.version));
     }
     put(state, |v| v["tried"] = json!(l.version))?;
+    crate::os::may_run(&home(state).join(FILE)).map_err(|e| format!("The update did not start: {}", e))?;
     let mut c = std::process::Command::new(home(state).join(FILE));
     c.current_dir(root).args(["--renew", "--wait", &wait.to_string(), "--dir"]).arg(root);
-    c.spawn().map(|_| ()).map_err(|e| format!("The update did not start: {}", e))
+    let bad = |e: std::io::Error| format!("The update did not start: {}", e);
+    if boxed {
+        return Err(bad(crate::os::becomes(c.arg("--box"))));
+    }
+    c.spawn().map(|_| ()).map_err(bad)
 }
 /// the update file runs right now
 fn at_it(state: &Path) -> bool {
-    std::fs::OpenOptions::new().write(true).open(home(state).join(FILE)).is_err_and(|e| matches!(e.raw_os_error(), Some(5 | 32)))
+    crate::os::held(&home(state).join(FILE))
 }
 /// before the window opens: a version that is ready goes in now. true: this program ends, and the update starts it again
-pub fn at_start(cfg: &Config) -> bool {
+pub fn at_start(cfg: &Config, boxed: bool) -> bool {
     let (root, state) = (&cfg.llm_root, &cfg.state_dir);
     if cfg.test_mode || !home(state).join(FILE).is_file() {
         return false;
@@ -280,7 +229,7 @@ pub fn at_start(cfg: &Config) -> bool {
     if crate::store::lock_state(state, 0).is_none() {
         return at_it(state);
     }
-    hand_over(root, state, &official(), mend, 10).is_ok()
+    hand_over(root, state, &official(), mend, 10, boxed).is_ok()
 }
 /// the window is there. The update that started it waits for this word (install.rs)
 pub fn is_up(cfg: &Config) {
@@ -445,7 +394,13 @@ impl Shared {
         if let Some(w) = self.runs_busy() {
             return Err(w);
         }
-        hand_over(&self.cfg.llm_root, &self.cfg.state_dir, &self.renew_where().2, false, 90)
+        hand_over(&self.cfg.llm_root, &self.cfg.state_dir, &self.renew_where().2, false, 90, false)
+    }
+    /// a newer version lies ready and may go in by itself
+    pub fn renew_ready(&self) -> bool {
+        let (r, s) = (record(&self.cfg.state_dir), self.updates_settings());
+        let v = str_of(&r["new"], "version");
+        r["ready"] == json!(true) && newer(v, VERSION) && r["tried"] != json!(v) && str_of(&r["bad"], "version") != v && s["check"] != json!(false) && s["autoOwn"] != json!(false)
     }
     /// after a start: what the last update left, and why it was taken back
     pub fn renew_begin(&self) {
@@ -554,11 +509,7 @@ mod tests {
     fn both_keys_are_there_and_differ() {
         let k = official();
         assert!(k.iter().all(|k| unhex(k).is_some_and(|b| b.len() == 64)) && k[0] != k[1]);
-        // (a public key that Windows does not take would refuse every release)
-        for k in &k {
-            let b = [&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes()[..], &32u32.to_le_bytes(), &unhex(k).unwrap()].concat();
-            let mut e = Ec::new().unwrap();
-            assert_eq!(unsafe { BCryptImportKeyPair(e.alg, null_mut(), BCRYPT_ECCPUBLIC_BLOB, &mut e.key, b.as_ptr(), b.len() as u32, 0) }, 0);
-        }
+        // (a public key that the system does not take would refuse every release)
+        assert!(k.iter().all(|k| crate::os::takes_key(k)));
     }
 }

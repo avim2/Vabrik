@@ -108,6 +108,7 @@ impl App {
     pub(super) fn board_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
         let tasks = p["board"].as_array().cloned().unwrap_or_default();
+        self.timed_here(ui, &pid);
         if tasks.is_empty() {
             intro(ui, "Everything the architect planned or handed out.", BOARD_ABOUT);
             muted(ui, "No tasks yet. They appear as soon as the architect plans work or hands it out.", 13.0);
@@ -533,6 +534,7 @@ impl App {
             }
         });
         ui.add_space(GAP);
+        self.project_rules(ui, &pid);
         self.known_facts(ui, &pid);
         // the architect's proposals: open ones first, each a card with Accept / Reject
         let props = p["briefProposals"].as_array().cloned().unwrap_or_default();

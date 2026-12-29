@@ -353,7 +353,8 @@ mod tests {
             assert!(make(h, json!({"name": "b.docx", "text": "one"})).is_ok());
             let one = std::fs::read(ws.join("b.docx")).unwrap();
             assert!(make(h, json!({"name": "b.docx", "text": "two, and longer than before"})).is_ok() && std::fs::read(ws.join("b.docx")).unwrap() != one);
-            {
+            // (Linux lets a file be replaced that another program has open)
+            if cfg!(windows) {
                 let _open = std::fs::File::open(ws.join("b.docx")).unwrap();
                 let e = make(h, json!({"name": "b.docx", "text": "three"})).unwrap_err();
                 assert!(e.contains("open in another program"), "{e}");

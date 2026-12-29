@@ -13,6 +13,7 @@
 //                 by themselves (default off: Claude gets CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and --setting-sources user; the
 //                 Antigravity CLI has no switch, so Vabrik detects, logs and scans those files: egress.rs)
 //   localLibrary  local models may look things up in the offline library (lookup.rs; nothing leaves this PC): on
+//   handOver      how much of the work the architect gives to its team, and the owner's own rule for it (handover.rs): {much, own}
 //   onDecline     what a model declines goes to the next model of a list, or stops there (passon.rs): {on, next}
 //   localWeb      local models may ask the web one question at a time (lookup.rs): "off", "ask" (a card for each) or "on"
 //   tools         Vabrik's own tools, each on ("automatic": offered where it fits) or off (toolbox/way.rs): {name: true/false}.
@@ -26,7 +27,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const KEYS: [&str; 10] = ["webCloud", "localWeb", "localLibrary", "tools", "onDecline", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"];
+pub const KEYS: [&str; 11] = ["handOver", "webCloud", "localWeb", "localLibrary", "tools", "onDecline", "localNetwork", "gitCommit", "openRunnable", "subOwnNote", "cliInstructions"];
 pub const LEVELS: [&str; 3] = ["read", "write", "run"];
 pub const LOCK_REASON: &str = "this folder is set to stay on this PC";
 /// the keys a forced local-only project keeps off (cloud roles are refused there by the data boundary as well)
@@ -39,7 +40,7 @@ pub const CONFIRM_PREFIX: &str = "CONFIRM: ";
 
 /// today's behaviour
 pub fn defaults() -> Value {
-    json!({"webCloud": {"read": false, "write": false, "run": false}, "localWeb": "off", "localLibrary": true, "tools": tools(&Value::Null), "onDecline": {"on": false, "next": []}, "localNetwork": false, "gitCommit": false, "openRunnable": false, "subOwnNote": false, "cliInstructions": false})
+    json!({"handOver": {"much": "most", "own": ""}, "webCloud": {"read": false, "write": false, "run": false}, "localWeb": "off", "localLibrary": true, "tools": tools(&Value::Null), "onDecline": {"on": false, "next": []}, "localNetwork": false, "gitCommit": false, "openRunnable": false, "subOwnNote": false, "cliInstructions": false})
 }
 
 /// every tool of the toolbox with its switch, as far as nobody touched it
@@ -58,6 +59,7 @@ fn over(key: &str, base: &Value, set: Value) -> Value {
 pub fn effect(key: &str, v: &Value) -> String {
     let on = v.as_bool().unwrap_or(false);
     match key {
+        "handOver" => crate::handover::effect(v),
         "webCloud" => {
             let lv: Vec<&str> = LEVELS.iter().copied().filter(|l| v[*l] == json!(true)).collect();
             if lv.is_empty() {
@@ -91,6 +93,7 @@ pub fn effect(key: &str, v: &Value) -> String {
 }
 pub fn title(key: &str) -> &'static str {
     match key {
+        "handOver" => "How much the architect hands to its team",
         "webCloud" => "Web access for cloud roles",
         "localWeb" => "Local models may ask the web",
         "localLibrary" => "Local models may use the offline library",
@@ -121,6 +124,7 @@ pub fn norm_value(key: &str, v: &Value) -> Result<Value, String> {
             }
             Ok(json!(crate::toolbox::way::names().into_iter().filter_map(|n| Some((n, v[n].as_bool()?))).collect::<std::collections::BTreeMap<_, _>>()))
         }
+        "handOver" => crate::handover::norm(v),
         "onDecline" => crate::passon::norm(v),
         "localWeb" => v.as_str().filter(|x| WEB.iter().any(|w| w.0 == *x)).map(|x| json!(x)).ok_or_else(|| "localWeb is off, ask or on.".to_string()),
         k if KEYS.contains(&k) => v.as_bool().map(|b| json!(b)).ok_or_else(|| format!("{} is true or false.", k)),

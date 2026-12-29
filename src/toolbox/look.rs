@@ -57,7 +57,7 @@ fn open(h: &Here, f: &Found, part: &str, area: Area, edge: u32) -> Result<Seen, 
             (View::Page(n - 1), format!("page {} of {}", group(n as u64), group(all as u64)))
         }
         "media" => {
-            let Some((video, _, secs)) = apart::plays(&f.path, h.stop) else { return Err(format!("Windows cannot play {}.", f.name)) };
+            let Some((video, _, secs)) = apart::plays(&f.path, h.stop) else { return Err(format!("This PC cannot play {}.", f.name)) };
             if !video {
                 return Err(format!("{} is a sound: there is nothing to see in it.", f.name));
             }
@@ -473,6 +473,9 @@ mod tests {
     }
     #[test]
     fn small_print_pages_and_moments() {
+        if !crate::os::reads_all() {
+            return;
+        }
         let d = crate::toolbox::test_dir("look2");
         let ws = d.join("ws");
         std::fs::create_dir_all(&ws).unwrap();

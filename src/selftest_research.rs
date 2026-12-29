@@ -21,13 +21,13 @@ pub fn research_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     }
     // ---- the page reader's own checks (webread.mjs)
     let node = Config::load(&|_| None).node;
-    let out = Command::new(&node).arg(desk_dir(llm).join(r"test\research-test.mjs")).output();
+    let out = Command::new(&node).arg(desk_dir(llm).join(crate::os::rel(r"test\research-test.mjs"))).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let (good, bad) = (text.lines().filter(|l| l.starts_with("ok ")).count(), text.lines().filter(|l| l.starts_with("FAIL")).collect::<Vec<_>>());
     t.check(&format!("the page reader's {} checks pass (private addresses, redirects, endless and broken pages, quotes)", good), good >= 30 && bad.is_empty() && text.trim_end().ends_with("ALL PASS"), bad.join("; "));
 
     let Some(port) = std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()) else { return };
-    let web = Command::new(&node).arg(desk_dir(llm).join(r"test\fake-web.mjs")).arg(port.to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let web = Command::new(&node).arg(desk_dir(llm).join(crate::os::rel(r"test\fake-web.mjs"))).arg(port.to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut web) = web else {
         t.check("the stand-in web starts", false, "node did not start");
         return;
@@ -50,7 +50,7 @@ pub fn research_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     }
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
     over.insert("QD_CLAUDE_AUTOCHECK", "0".into());
-    over.insert("QD_AGENT_DIR", llm.join(r"app\test\agent-dir").to_string_lossy().into());
+    over.insert("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")).to_string_lossy().into());
     over.insert("QD_LOCAL_ONLY_ROOTS", ab.join("private").to_string_lossy().into());
     let cfg = Config::load(&|k| over.get(k).cloned());
     let (be, rx) = Shared::new(cfg);

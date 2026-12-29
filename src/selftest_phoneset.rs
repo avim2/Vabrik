@@ -203,6 +203,15 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
         format!("{} {:?} {:?} {:?} {:?}", last, p1, top, p2, away),
     );
 
+    // ---------------------------------------------------------------- how much the architect hands over
+    let set = [put("p:policies", pid, "handOver:much", json!("fair")), put("p:policies", pid, "handOver:own", json!("Tests go to the tester"))];
+    let had = a.policy_effective(pid)["handOver"].clone();
+    let back = put("p:policies", pid, "default:handOver", json!(""));
+    t.check(
+        "phone settings: how much the architect hands over is chosen, with a rule in the owner's words, and set back",
+        set.iter().all(|r| r.is_ok()) && had == json!({"much": "fair", "own": "Tests go to the tester"}) && back.is_ok() && a.policy_effective(pid)["handOver"]["much"] == json!("most"),
+        format!("{:?} {} {:?}", set, had, back),
+    );
     // ---------------------------------------------------------------- who takes over what a model declines
     let me = json!({"provider": "local", "id": "fake-endpoint"});
     let set = [put("p:policies", pid, "onDecline:on", json!(true)), put("p:policies", pid, "onDecline:0", json!("local/fake-endpoint"))];
@@ -239,7 +248,7 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
         put("p:policies", pid, "openRunnable", json!(true)),
         put("p:policies", pid, "default:openRunnable", Value::Null),
         put("defaults", "", "openRunnable", json!(true)),
-        put("p:", pid, "folder", json!("C:\\")),
+        put("p:", pid, "folder", json!(crate::os::says("C:\\", "/"))),
         put("p:", pid, "boundary", json!("cloud-ok")),
         put("p:", pid, "phoneShow", json!(true)),
         put("research", "", "key:brave", json!("abc")),
@@ -269,6 +278,9 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
     );
 
     // ---------------------------------------------------------------- model mode
+    // (a script of this PC's own, for Windows)
+    #[cfg(windows)]
+    {
     let fb = a.cfg.state_dir.parent().unwrap_or(fb);
     let _ = std::fs::write(fb.join("mode.ps1"), SWITCH);
     let had = std::fs::remove_file(fb.join("qwen-mode.on")).is_ok();
@@ -320,13 +332,16 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
         let _ = std::fs::write(fb.join("qwen-mode.on"), "test");
     }
     t.check("model mode from a phone: a PC without the switch shows none", none, "");
+    }
+    #[cfg(unix)]
+    t.check("model mode from a phone: Linux has none, and says no", item(&page("models", "").unwrap_or_default(), "mode").is_null() && s.call("set_do", json!({"page": "models", "key": "mode", "value": true, "seen": null}), 25000).is_err(), "");
 
     // ---------------------------------------------------------------- all of it is written down
     let log = a.phone_log_read(200);
     let logged = |op: &str, ok: bool, has: &str| log.iter().any(|x| x["op"] == json!(op) && x["ok"] == json!(ok) && x.to_string().contains(has) && str_of(x, "by") == format!("owner (phone {})", pfp));
     t.check(
         "phone settings: every change is logged with the device, and so is what was refused",
-        logged("look_set", true, "Fuji") && logged("set_do", true, "Phone, renamed") && logged("set_do", true, "mode") && logged("set_do", false, "openRunnable"),
+        logged("look_set", true, "Fuji") && logged("set_do", true, "Phone, renamed") && (cfg!(unix) || logged("set_do", true, "mode")) && logged("set_do", false, "openRunnable"),
         log.iter().filter(|x| str_of(x, "op").contains("set")).take(12).map(|x| x.to_string()).collect::<Vec<_>>().join("\n"),
     );
 }

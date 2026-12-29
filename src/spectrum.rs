@@ -702,7 +702,7 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
     // before the stretch, and at the start of a file its first moment backwards)
     let mut lead = (look.from.min(0.3) * sr).round() as usize;
     let mut fresh = lead == 0;
-    let mut settle = |f: &[f32], cut: &mut [Vec<Biquad>], lows: &mut [Biquad], highs: &mut [Biquad]| {
+    let settle = |f: &[f32], cut: &mut [Vec<Biquad>], lows: &mut [Biquad], highs: &mut [Biquad]| {
         let one = f.iter().enumerate().map(|(c, v)| cut[c].iter_mut().fold(*v, |v, b| b.step(v))).sum::<f32>() / ch as f32;
         lows.iter_mut().fold(one, |v, b| b.step(v));
         highs.iter_mut().fold(one, |v, b| b.step(v));

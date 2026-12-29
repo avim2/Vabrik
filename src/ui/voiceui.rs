@@ -1,4 +1,4 @@
-// Voice chat in the window: the mic button (hold to talk, or F9), the level meter and mode switch beside
+// Voice chat in the window: the mic button (a click or F9 starts and stops, or it is held; takeui.rs), the level meter and mode switch beside
 // the message box, the "listening" and "speaking" chips in the top bar, and the Voice settings window (devices, which voice,
 // speed, pitch, hands-free silence, keep-audio, the owner's word lists, more voices to download, making one from a description). Recognised speech becomes an ordinary message
 // in the open conversation; the open conversation's agent (the architect, or a plain session's agent) is the only one
@@ -33,8 +33,15 @@ pub struct VoiceUi {
     /// spoken messages per session (texts as sent), from state\voice\marks.json and this run
     pub spoken: HashMap<String, HashSet<String>>,
     /// a spoken message sent before its session had an id (a new session); marked once the id is known
-    pending_mark: Option<(String, u64)>,
-    ptt_held: bool,
+    pub pending_mark: Option<(String, u64)>,
+    /// what is being said into the box, and the next time of talking when that began before the last words were there (takeui.rs)
+    pub take: Option<super::takeui::Take>,
+    pub then: Option<super::takeui::Take>,
+    pub turn: u64,
+    /// since when the microphone button is down, and whether what stands in the box was said
+    pub pressed: Option<f64>,
+    pub drafted: bool,
+    pub parts: u32,
     ptt_key: bool,
     pub last_stt_ms: Option<u64>,
     pub last_first_audio_ms: Option<u64>,
@@ -74,7 +81,7 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     pub fn ptt_held(&self) -> bool {
-        self.ptt_held
+        self.take.as_ref().is_some_and(|t| !t.over) || self.then.as_ref().is_some_and(|t| !t.over)
     }
     pub fn dbg_status(&self) -> String {
         self.status.clone()
@@ -86,12 +93,12 @@ impl VoiceUi {
 
 fn in_memory(ear: bool, gpu: bool, small: bool) -> &'static str {
     match (ear, gpu, small) {
-        (false, _, false) => "Nothing of it is in memory until you speak or an answer is read, and again after 15 minutes without either.",
-        (true, true, false) => "In memory now: what understands you, on the graphics card.",
-        (true, false, false) => "In memory now: what understands you, on the processor.",
+        (false, _, false) => "Uses no memory until you speak or an answer is read aloud, and is unloaded after 15 minutes without use.",
+        (true, true, false) => "In memory now: speech recognition, on the graphics card.",
+        (true, false, false) => "In memory now: speech recognition, on the processor.",
         (false, _, true) => "In memory now: the small voice.",
-        (true, true, true) => "In memory now: what understands you, on the graphics card, and the small voice.",
-        (true, false, true) => "In memory now: what understands you, on the processor, and the small voice.",
+        (true, true, true) => "In memory now: speech recognition, on the graphics card, and the small voice.",
+        (true, false, true) => "In memory now: speech recognition, on the processor, and the small voice.",
     }
 }
 
@@ -262,18 +269,19 @@ impl App {
         if self.vc.engine.is_none() {
             return;
         }
-        // F9: push to talk (in the window)
+        // F9: the same as the mic button
         if self.vc.settings.mode == Mode::PushToTalk {
             let (down, up) = ctx.input(|i| (i.key_pressed(Key::F9), i.key_released(Key::F9)));
             if down && !self.vc.ptt_key {
                 self.vc.ptt_key = true;
-                self.voice_ptt(true);
+                self.voice_down();
             }
             if up && self.vc.ptt_key {
                 self.vc.ptt_key = false;
-                self.voice_ptt(false);
+                self.voice_let_go();
             }
         }
+        self.take_tick();
         let evs: Vec<Event> = match &self.vc.engine {
             Some(e) => e.ev.try_iter().collect(),
             None => vec![],
@@ -289,14 +297,6 @@ impl App {
         }
     }
 
-    pub(super) fn voice_ptt(&mut self, down: bool) {
-        if let Some(e) = &self.vc.engine {
-            e.wake();
-            e.cmd(if down { Cmd::PttDown } else { Cmd::PttUp });
-        }
-        self.vc.ptt_held = down;
-    }
-
     fn voice_event(&mut self, ev: Event) {
         match ev {
             Event::Loaded { ear: true, ms } => {
@@ -309,6 +309,7 @@ impl App {
                 self.vc.status = "ready".into();
             }
             Event::Error(e) => {
+                (self.vc.take, self.vc.then, self.vc.pressed) = (None, None, None);
                 self.vc.error = Some(e.clone());
                 self.vc.status = format!("voice error: {}", e);
             }
@@ -322,7 +323,12 @@ impl App {
                 self.vc.in_turn = false;
                 self.vc.status = if audio_ms > 0 { "recognising...".into() } else { "too short, ignored".into() };
             }
-            Event::Heard { text, stt_ms, audio } => self.voice_heard(text, stt_ms, audio),
+            Event::Part { turn, n, text, whole } => self.voice_part(turn, n, &text, whole),
+            Event::Quiet => {
+                self.voice_quiet();
+                self.toast = Some(("Nothing was said for a minute, so the microphone is off.".into(), self.now() + 6.0));
+            }
+            Event::Heard { turn, text, stt_ms, audio } => self.voice_heard(turn, text, stt_ms, audio),
             Event::Speaking { idx, first_audio_ms, .. } => {
                 if idx == 0 {
                     self.vc.last_first_audio_ms = first_audio_ms;
@@ -345,7 +351,12 @@ impl App {
         }
     }
 
-    fn voice_heard(&mut self, text: String, stt_ms: u64, audio: Vec<f32>) {
+    fn voice_heard(&mut self, turn: u64, text: String, stt_ms: u64, audio: Vec<f32>) {
+        // (what the talk key heard stands in the box already)
+        let take = if turn > 0 { self.take_ended(turn) } else { None };
+        if turn > 0 && take.is_none() {
+            return;
+        }
         let text = self.vc.settings.apply_replace(&text);
         self.vc.last_stt_ms = Some(stt_ms);
         self.vc.heard.push(text.clone());
@@ -364,9 +375,23 @@ impl App {
             self.vc.status = say.trim_end_matches('.').to_lowercase();
             self.toast = Some((say.clone(), self.now() + 6.0));
             self.voice_say(Say::Announce(say));
+            if take.is_some_and(|t| t.alone) {
+                self.msg.clear();
+            }
             return;
         }
-        match command(&text, self.vc.router.card_waiting()) {
+        let mut what = command(&text, self.vc.router.card_waiting());
+        match &take {
+            // (words for Vabrik itself do not stay in the box; beside other words they are words)
+            Some(t) if t.alone => {
+                if !matches!(what, Command::Message(_)) {
+                    self.msg.clear();
+                }
+            }
+            Some(_) if !text.trim().is_empty() => what = Command::Message(text.clone()),
+            _ => {}
+        }
+        match what {
             Command::Empty => self.vc.status = "heard nothing".into(),
             Command::Stop => {
                 self.voice_hush();
@@ -388,9 +413,16 @@ impl App {
                 self.toast = Some(("Cards are answered with a click (Allow / Deny). The Voice settings can let a spoken yes or no answer them.".into(), self.now() + 6.0));
                 self.voice_say(Say::Announce("Cards are answered with a click, not by voice.".into()));
             }
+            Command::Message(_) if take.is_some() => {
+                self.vc.drafted = true;
+                self.vc.status = "press Enter to send".into();
+                if take.is_some_and(|t| t.go) {
+                    self.send();
+                }
+            }
             Command::Message(t) => {
                 if self.vc.settings.review {
-                    self.msg = t;
+                    self.msg = [self.msg.trim_end(), t.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
                     self.focus_msg = true;
                     self.vc.status = "check the text, then press Enter".into();
                     return;
@@ -425,20 +457,30 @@ impl App {
 
     // ---------------------------------------------------------------- composer row
 
-    /// the microphone beside the round button: hold it to talk; hands-free, it shows that it listens. Voice chat that is off
+    /// the microphone beside the round button: a click begins and ends talking, or it is held (takeui.rs); hands-free, it shows that it
+    /// listens. Voice chat that is off
     /// opens its window
     pub(super) fn voice_mic(&mut self, ui: &mut egui::Ui) {
         let on = self.vc.settings.enabled;
         let ptt = self.vc.settings.mode == Mode::PushToTalk;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), if on && ptt { Sense::click_and_drag() } else { Sense::click() });
         super::uitest::probe("voice:mic", &resp);
-        if on {
-            let held = ptt && resp.is_pointer_button_down_on();
-            if ptt && held != self.vc.ptt_held && !self.vc.ptt_key {
-                self.voice_ptt(held);
+        if on && ptt && !self.vc.ptt_key {
+            let down = resp.is_pointer_button_down_on();
+            let id = resp.id.with("down");
+            let was = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            ui.data_mut(|d| d.insert_temp(id, down));
+            if down && !was {
+                self.voice_down();
+            } else if was && !down {
+                self.voice_let_go();
+            } else if resp.clicked() && !was {
+                // (with the keyboard)
+                self.voice_down();
+                self.voice_let_go();
             }
         }
-        let live = on && (self.vc.in_turn || self.vc.ptt_held);
+        let live = on && (self.vc.in_turn || self.vc.ptt_held());
         let lv = if on && self.vc.listening { (self.vc.level * 3.0).clamp(0.0, 1.0) } else { 0.0 };
         let hot = ui.ctx().animate_bool(resp.id.with("hot"), resp.hovered() || resp.has_focus());
         let k = ease(ui.ctx(), resp.id.with("live"), live);
@@ -454,15 +496,17 @@ impl App {
             "Talk instead of typing"
         } else if !self.vc.ready {
             "The voice is starting"
+        } else if live && ptt {
+            "Stop talking"
         } else if live {
             "Hearing you"
         } else if ptt {
-            "Hold to talk"
+            "Talk"
         } else {
             "Listening: just speak"
         };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, live, name));
-        let tip = if !on { "Talk instead of typing, and hear the answers" } else if !self.vc.ready { name } else if ptt { "Hold this button (or F9) while you speak; release to send. Speaking stops the voice." } else { "Hands-free: speech opens a turn, a pause ends it. Speaking stops the voice." };
+        let tip = if !on { "Talk instead of typing, and hear the answers" } else if !self.vc.ready { name } else if ptt { { if live { "Click to stop. The words stay in the box, and Enter sends them" } else { "Click to talk, click again to stop (or F9). Hold it to send when you let go" } } } else { "Hands-free: speech opens a turn, a pause ends it. Speaking stops the voice." };
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
         if !on && resp.clicked() {
             self.voice_window_toggle();
@@ -478,7 +522,7 @@ impl App {
     pub(super) fn voice_rows(&mut self, ui: &mut egui::Ui, done: &mut bool) {
         use super::pickui::{Row, row};
         let on = self.vc.settings.enabled;
-        let r = row(ui, Row { icon: Some(ic::SPEAKER), name: "Voice", under: if on { "Which voice, how fast, microphone" } else { "Talk, and hear the answers" }, note: if on { "on" } else { "" }, note_col: OK(), ..Default::default() }, 0.0);
+        let r = row(ui, Row { icon: Some(ic::SPEAKER), name: "Voice", under: if on { "Voice settings: voice, speed, microphone" } else { "Talk, and hear the answers" }, note: if on { "on" } else { "" }, note_col: OK(), ..Default::default() }, 0.0);
         super::uitest::probe("voice:settings", &r);
         if r.clicked() {
             *done = true;
@@ -486,7 +530,7 @@ impl App {
         }
         if on {
             let ptt = self.vc.settings.mode == Mode::PushToTalk;
-            let r = row(ui, Row { icon: Some(ic::MIC), name: if ptt { "Listen all the time" } else { "Only while I hold the button" }, under: if ptt { "Hands-free: just speak" } else { "Hold the microphone, or F9" }, ..Default::default() }, 0.0);
+            let r = row(ui, Row { icon: Some(ic::MIC), name: if ptt { "Listen all the time" } else { "Talk with the microphone button or F9" }, under: if ptt { "Hands-free: just speak" } else { "Click to start and stop, or hold it" }, ..Default::default() }, 0.0);
             super::uitest::probe("voice:mode", &r);
             if r.clicked() {
                 *done = true;
@@ -586,7 +630,7 @@ impl App {
                 let note = if !why.is_empty() {
                     format!("{} It did not work last time: {}.", str_of(p, "what"), why.trim_end_matches('.'))
                 } else if p["fits"] != json!(true) {
-                    format!("{} It wants a graphics card with {} GB, which this PC does not have, so it would be slower than speech here.", str_of(p, "what"), p["card"])
+                    format!("{} It needs a graphics card with {} GB, which this PC does not have, so it would be slower than speech here.", str_of(p, "what"), p["card"])
                 } else {
                     str_of(p, "what").to_string()
                 };
@@ -794,7 +838,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Mode").font(sans(12.5)).color(MUTED()));
                 seg(ui, |ui| {
-                    if seg_btn(ui, s.mode == Mode::PushToTalk, "Push to talk", None).on_hover_text("Hold the mic button or F9 while you speak").clicked() {
+                    if seg_btn(ui, s.mode == Mode::PushToTalk, "Press to talk", None).on_hover_text("Click the microphone button (or F9) to start and stop, or hold it while you speak").clicked() {
                         s.mode = Mode::PushToTalk;
                     }
                     if seg_btn(ui, s.mode == Mode::HandsFree, "Hands-free", None).on_hover_text("Speech opens a turn, a pause ends it").clicked() {
@@ -813,9 +857,9 @@ impl App {
             let (ins, outs) = self.vc.devices.clone().unwrap_or_default();
             egui::Grid::new("voice-devs").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label(RichText::new("Microphone").font(sans(12.5)).color(MUTED()));
-                let cur = if s.mic.is_empty() { "Windows default".to_string() } else { s.mic.clone() };
+                let cur = if s.mic.is_empty() { crate::os::says("Windows default", "The default one").to_string() } else { s.mic.clone() };
                 let cb = combo("voice-mic").selected_text(cur).width(300.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.mic, String::new(), "Windows default");
+                    ui.selectable_value(&mut s.mic, String::new(), crate::os::says("Windows default", "The default one"));
                     for d in &ins {
                         ui.selectable_value(&mut s.mic, d.clone(), d);
                     }
@@ -823,9 +867,9 @@ impl App {
                 super::uitest::probe("voice:micpick", &cb.response);
                 ui.end_row();
                 ui.label(RichText::new("Speaker").font(sans(12.5)).color(MUTED()));
-                let cur = if s.speaker.is_empty() { "Windows default".to_string() } else { s.speaker.clone() };
+                let cur = if s.speaker.is_empty() { crate::os::says("Windows default", "The default one").to_string() } else { s.speaker.clone() };
                 let cb = combo("voice-spk").selected_text(cur).width(300.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.speaker, String::new(), "Windows default");
+                    ui.selectable_value(&mut s.speaker, String::new(), crate::os::says("Windows default", "The default one"));
                     for d in &outs {
                         ui.selectable_value(&mut s.speaker, d.clone(), d);
                     }
@@ -900,19 +944,19 @@ impl App {
                     super::uitest::probe("voice:effects", &fx);
                 }
                 tick(ui, true, &mut s.speak, "Read replies aloud");
-                tick(ui, true, &mut s.review, "Review text before sending");
-                let c = tick(ui, true, &mut s.cards, "Answer cards by voice").on_hover_text("A spoken yes or no answers a card that waits. A word that is heard wrongly can allow something you did not mean.");
+                let c = tick(ui, true, &mut s.cards, "Answer cards by voice").on_hover_text("Say yes or no to allow or deny a waiting card. If a word is misheard, something you did not mean can be allowed.");
                 super::uitest::probe("voice:cards", &c);
+                tick(ui, true, &mut s.review, "Let me check the words before sending").on_hover_text("On: what you say stays in the message box until you press Enter. Off: it is sent when you let go of the button, or stop speaking in hands-free");
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Keep each turn's audio for").font(sans(12.5)).color(MUTED()));
                 ui.add(egui::DragValue::new(&mut s.keep_audio_days).range(0..=30).suffix(" days"));
             });
-            muted(ui, "0 = never (the default). Never for a project in a private folder: its voice turns keep text only.", 11.0);
+            muted(ui, "0 days: audio is never kept (the default). For a project in a private folder only the text is kept.", 11.0);
             egui::CollapsingHeader::new(RichText::new("Words").font(sans(12.5))).id_salt("voice-words").show(ui, |ui| {
-                muted(ui, "Say it like (word = respelling), for names the voice says wrongly:", 11.0);
+                muted(ui, "Pronunciation: how the voice says a word, one per line (word = spelling as it sounds):", 11.0);
                 ui.add(egui::TextEdit::multiline(&mut s.respell).desired_rows(2).desired_width(440.0).hint_text("Mythos = mith oss"));
-                muted(ui, "Heard as (heard = meant), applied to what Whisper writes:", 11.0);
+                muted(ui, "Corrections: words your microphone text gets wrong, one per line (heard = meant):", 11.0);
                 ui.add(egui::TextEdit::multiline(&mut s.replace).desired_rows(2).desired_width(440.0));
             });
             ui.add_space(TIGHT);

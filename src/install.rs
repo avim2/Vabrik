@@ -22,7 +22,7 @@ const TAIL: u64 = 32 + 8 + 8 + 8;
 /// written into the folder first; says it is ours to update
 pub const INSTALLED: &str = "installed.json";
 /// the program, seen from its main folder
-pub const DESK_EXE: &str = "desk/vabrik.exe";
+pub const DESK_EXE: &str = if cfg!(windows) { "desk/vabrik.exe" } else { "desk/vabrik" };
 /// what it was called until December 2026, when Vabrik was "Open Desk". A folder that has it gets the new one, and the old one goes
 pub const OLD_EXE: &str = "desk/open-desk.exe";
 /// `program` in INSTALLED, now and then
@@ -59,12 +59,8 @@ fn for_amd(name: &str) -> bool {
         before == "rx" && digits(x) || x.strip_prefix("rx").is_some_and(digits) || ["radeon", "pro"].contains(&before) && is(x, "w7", "56789", "00") || before == "radeon" && is(x, "7", "468", "0m")
     })
 }
-/// what Windows calls the graphics cards of this PC
-fn cards() -> Vec<String> {
-    use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    let at = |i: u32| format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{:04}", i);
-    (0..32).filter_map(|i| crate::util::reg_text(HKEY_LOCAL_MACHINE, &at(i), "DriverDesc")).collect()
-}
+use crate::os::{PLACES, cards, follow, start_menu};
+pub use crate::os::{drives, free};
 
 pub fn payload(file: &Path) -> Result<Payload, String> {
     let bad = || "This setup file is not complete. Copy or download it again.".to_string();
@@ -84,34 +80,37 @@ pub fn payload(file: &Path) -> Result<Payload, String> {
     Ok(Payload { file: file.into(), at: all - TAIL - len, len, sha: t[..32].try_into().unwrap(), unpacked: n(40), update, amd: cards().iter().any(|c| for_amd(c)) })
 }
 
-/// fixed drives and their free bytes, the roomiest first
-pub fn drives() -> Vec<(String, u64)> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
-    let mask = unsafe { GetLogicalDrives() };
-    let mut v: Vec<(String, u64)> = (0..26u8)
-        .filter(|i| mask & (1 << i) != 0)
-        .map(|i| format!("{}:\\", (b'A' + i) as char))
-        .filter(|d| {
-            let w: Vec<u16> = d.encode_utf16().chain([0]).collect();
-            unsafe { GetDriveTypeW(w.as_ptr()) == 3 }
-        })
-        .filter_map(|d| free(Path::new(&d)).map(|f| (d, f)))
-        .collect();
-    v.sort_by_key(|d| std::cmp::Reverse(d.1));
-    v
-}
-
 /// a drive with this much room takes the program and a few models
 const ROOM: u64 = 100_000_000_000;
 fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute())
+    crate::os::home()
+}
+/// the places the setup's window offers with a press: (its name, the folder above, the room there). On Windows each drive; on Linux the person's own folder, and each
+/// further disk that they may write to
+pub fn places() -> Vec<(String, PathBuf, u64)> {
+    #[cfg(windows)]
+    return drives().into_iter().map(|(d, f)| (d.chars().take(2).collect(), PathBuf::from(d), f)).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+        let home = home().filter(|h| h.is_dir());
+        let mut l: Vec<(String, PathBuf, u64)> = home.iter().map(|h| ("Home folder".into(), h.clone(), free(h).unwrap_or(0))).collect();
+        for (d, f) in drives() {
+            let p = PathBuf::from(d.trim_end_matches('/'));
+            if let Some(n) = p.file_name().filter(|_| crate::os::may_put(&p) && home.as_deref().and_then(dev) != dev(&p)) {
+                l.push((n.to_string_lossy().into_owned(), p.clone(), f));
+            }
+        }
+        l
+    }
 }
 /// the folder the setup proposes: where Vabrik is already (Windows' list of apps knows, or it is in a usual place), else one inside the user's own folder, where no other account of this PC can change
 /// anything; on another drive only if that one is roomier and the user's own has no room for models
 pub fn suggest() -> String {
     let home = home();
     // (at the top of a drive another account could have put a folder with such a mark, to get a program of its own started here)
-    suggest_from(home.as_deref(), &crate::remove::listed(crate::remove::REAL), &drives(), &|p| p.join(INSTALLED).is_file() && crate::rights::there(p, home.as_deref()).is_none())
+    suggest_from(home.as_deref(), &crate::remove::listed(crate::remove::REAL), &if cfg!(unix) { vec![] } else { drives() }, &|p| p.join(INSTALLED).is_file() && crate::rights::there(p, home.as_deref()).is_none())
 }
 fn suggest_from(home: Option<&Path>, listed: &[PathBuf], drives: &[(String, u64)], there: &dyn Fn(&Path) -> bool) -> String {
     let own = home.map(|h| h.join("Vabrik")).filter(|p| p.to_string_lossy().chars().count() <= DIR_MAX);
@@ -120,16 +119,7 @@ fn suggest_from(home: Option<&Path>, listed: &[PathBuf], drives: &[(String, u64)
     let before: Vec<PathBuf> = home.map(|h| h.join("OpenDesk")).into_iter().chain(drives.iter().map(|d| PathBuf::from(format!("{}OpenDesk", d.0)))).collect();
     let at = |p: &Path| drives.iter().position(|d| p.to_string_lossy().to_lowercase().starts_with(&d.0.to_lowercase()));
     let p = listed.iter().chain(&own).chain(&tops).chain(&before).find(|p| there(p)).or(own.as_ref().filter(|p| at(p).is_some_and(|i| i == 0 || drives[i].1 >= ROOM))).or(tops.first()).or(own.as_ref());
-    p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(r"C:\Vabrik".into())
-}
-
-pub fn free(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    let at = dir.ancestors().find(|p| p.is_dir())?;
-    let w: Vec<u16> = at.as_os_str().encode_wide().chain([0]).collect();
-    let mut n = 0u64;
-    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut n, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(n)
+    p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(crate::os::SOMEWHERE.into())
 }
 
 /// the folder for the one that was picked in Windows' own window: a Vabrik that is there, or right under it, else the picked one if
@@ -158,7 +148,7 @@ fn was_done(dir: &Path) -> bool {
 pub fn check(dir: &Path, need: u64) -> Result<bool, String> {
     let s = dir.to_string_lossy();
     if !dir.is_absolute() || s.starts_with(r"\\") {
-        return Err("Give a folder on this PC, such as D:\\Vabrik.".into());
+        return Err(format!("Give a folder on this PC, such as {}.", crate::os::SOMEWHERE));
     }
     if s.chars().count() > DIR_MAX {
         return Err(format!("That path is too long: {} characters at most.", DIR_MAX));
@@ -228,9 +218,13 @@ pub fn closed(dir: &Path) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     for (exe, name) in [DESK_EXE, OLD_EXE].iter().zip(NAMES).map(|(e, n)| (dir.join(e), n)).filter(|(e, _)| e.is_file()) {
+        // (Linux lets a program that runs be written to; which one runs is asked there)
+        if cfg!(unix) && crate::os::held(&exe) {
+            return Err(format!("{} is open in that folder. Close it first.", name));
+        }
         match std::fs::OpenOptions::new().write(true).open(&exe) {
             Ok(_) => {}
-            Err(e) if e.raw_os_error() == Some(32) => return Err(format!("{} is open in that folder. Close it first.", name)),
+            Err(e) if e.raw_os_error() == Some(crate::os::BUSY) => return Err(format!("{} is open in that folder. Close it first.", name)),
             Err(e) => return Err(format!("The program in that folder cannot be replaced: {}", e)),
         }
     }
@@ -272,7 +266,7 @@ pub fn mv(from: &Path, to: &Path) -> Result<(), String> {
                 n += 1;
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => return Err(format!("{} is in use by another program, or Windows does not let it be changed", from.display())),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => return Err(format!("{} is in use by another program, or this PC does not let it be changed", from.display())),
             Err(e) => return Err(format!("{} could not be moved: {}", from.display(), e)),
         }
     }
@@ -369,24 +363,23 @@ pub fn mark(dir: &Path, done: bool, updating: bool) -> Result<(), String> {
 fn unpack(p: &Payload, dir: &Path, complete: bool, pr: &Mutex<Progress>) -> Result<(), String> {
     let to = dir.join(NEW);
     std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-    let tar = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe");
-    let mut cmd = std::process::Command::new(tar);
+    let mut cmd = std::process::Command::new(crate::os::tar());
     cmd.args(["-xzf", "-"]).current_dir(&to).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     for keep in ["runtime/python", "runtime/node", "runtime/git"] {
         if complete && dir.join(keep).is_dir() {
-            cmd.args(["--exclude", &format!("^{}", keep)]); // ^: only at the top, not a folder of that name further down
+            crate::os::leave(&mut cmd, keep); // (only at the top, not a folder of that name further down)
         }
     }
     if complete && had_small(dir) {
         for f in SMALL {
-            cmd.args(["--exclude", &format!("^{}", f)]);
+            crate::os::leave(&mut cmd, f);
         }
     }
     if !p.amd {
-        cmd.args(["--exclude", "^rocm-*"]);
+        crate::os::leave(&mut cmd, "rocm-*");
     }
     crate::util::hidden(&mut cmd);
-    let mut ch = cmd.spawn().map_err(|x| format!("Windows' own unpacker (tar.exe) did not start: {}", x))?;
+    let mut ch = cmd.spawn().map_err(|x| format!("The system's own unpacker (tar) did not start: {}", x))?;
     let mut to = ch.stdin.take().unwrap();
     let mut err = ch.stderr.take().unwrap();
     let said = std::thread::spawn(move || {
@@ -402,7 +395,7 @@ fn unpack(p: &Payload, dir: &Path, complete: bool, pr: &Mutex<Progress>) -> Resu
     let ok = ch.wait().map_err(|e| e.to_string())?.success();
     let said = said.join().unwrap_or_default();
     if !fed? || !ok {
-        return Err(format!("Unpacking failed: {}", said.lines().last().unwrap_or("tar.exe gave no reason")));
+        return Err(format!("Unpacking failed: {}", said.lines().last().unwrap_or("tar gave no reason")));
     }
     names_again(&dir.join(NEW).join("runtime/git"))
 }
@@ -478,7 +471,7 @@ fn fits(dir: &Path, amd: bool) -> Result<(), String> {
         None => Ok(()),
         Some(f) => {
             let n = if no.len() == 1 { "1 part here is".to_string() } else { format!("{} parts here are", no.len()) };
-            let first = f.replace('/', "\\");
+            let first = crate::os::native(f);
             Err(format!("{TOO_OLD}: {} missing or older than it needs ({}). Nothing was changed. Use the whole setup file this once; chats, models and settings stay.", n, first))
         }
     }
@@ -490,17 +483,18 @@ pub fn install(p: &Payload, dir: &Path, shortcut: bool, pr: &Mutex<Progress>) ->
     let list = |d: &Path| crate::remove::list(crate::remove::REAL, d, p.unpacked);
     let list: &dyn Fn(&Path) -> Result<(), String> = &list;
     let lead: &dyn Fn(&Path) -> Result<(), String> = &|d| follow(d, PLACES);
+    // (a service that made room for this setup goes on)
+    let on: &dyn Fn(&Path) -> Result<(), String> = &|d| crate::os::goes_on(&d.join(DESK_EXE));
     let relist: &dyn Fn(&Path) -> Result<(), String> = &|d| crate::remove::relist(crate::remove::REAL, d, crate::renew::VERSION);
     let after: Vec<_> = if p.update {
         // (its entries are as the whole setup made them, or as the owner wanted them; those with the old name get the new one)
-        [real.then_some(lead), real.then_some(relist)].into_iter().flatten().collect()
+        [real.then_some(lead), real.then_some(relist), real.then_some(on)].into_iter().flatten().collect()
     } else {
-        [shortcut.then_some(menu), real.then_some(list), real.then_some(lead)].into_iter().flatten().collect()
+        [shortcut.then_some(menu), real.then_some(list), real.then_some(lead), real.then_some(on)].into_iter().flatten().collect()
     };
     install_with(p, dir, home().as_deref(), &after, pr)
 }
 fn install_with(p: &Payload, dir: &Path, home: Option<&Path>, after: &[&dyn Fn(&Path) -> Result<(), String>], pr: &Mutex<Progress>) -> Result<Option<String>, String> {
-    use std::os::windows::fs::OpenOptionsExt;
     let say = |what: &'static str, swap: bool| {
         let mut p = pr.lock().unwrap();
         (p.what, p.swap) = (what, swap);
@@ -513,8 +507,7 @@ fn install_with(p: &Payload, dir: &Path, home: Option<&Path>, after: &[&dyn Fn(&
     let open = if first { crate::rights::make(dir, home)? } else { crate::rights::there(dir, home) };
     let r = {
         // one setup at a time in one folder; the file goes when this one ends, however it ends
-        let one = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(0x0400_0000).open(dir.join("~od-lock"));
-        let _one = one.map_err(|e| if e.raw_os_error() == Some(32) { "Another setup is working in that folder.".to_string() } else { format!("Nothing can be written in that folder: {}", e) })?;
+        let _one = crate::os::alone(&dir.join("~od-lock")).map_err(|e| if e.raw_os_error() == Some(crate::os::BUSY) { "Another setup is working in that folder.".to_string() } else { format!("Nothing can be written in that folder: {}", e) })?;
         renew(p, dir, pr, &say)
     };
     // nothing of a first install is there: neither is its mark. (With anything left the mark stays, or the next setup would take it for someone else's folder)
@@ -663,7 +656,7 @@ pub fn by_itself(p: &Payload, dir: &Path, wait: u64, start: &dyn Fn(&Path) -> Re
                 }
                 if let Ok(Some(s)) = child.try_wait() {
                     // (it may have written the word and ended right then)
-                    break (!up()).then(|| format!("It ended before its window opened ({}).", s));
+                    break (!up()).then(|| format!("It ended before {} ({}).", if crate::os::no_screen() { "it was up" } else { "its window opened" }, s));
                 }
                 if t0.elapsed().as_secs() > UP {
                     break None;
@@ -691,43 +684,8 @@ pub fn by_itself(p: &Payload, dir: &Path, wait: u64, start: &dyn Fn(&Path) -> Re
     start(dir).map(|_| ())
 }
 
-/// Start menu: Vabrik
-fn start_menu(dir: &Path) -> Result<(), String> {
-    let exe = dir.join("desk").join("vabrik.exe");
-    let q = |p: &Path| p.to_string_lossy().replace('\'', "''");
-    let ps = format!(
-        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $l=$w.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Vabrik.lnk')); $l.TargetPath='{}'; $l.WorkingDirectory='{}'; $l.Save()",
-        q(&exe),
-        q(exe.parent().unwrap())
-    );
-    let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
-    let o = crate::util::hidden(&mut c).output().map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(()) } else { Err("The Start menu entry could not be made. Vabrik is desk\\vabrik.exe in that folder.".into()) }
-}
-
-/// where entries lie that somebody starts it with: the Start menu, the desktop, the taskbar
-const PLACES: &str = r"[Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('Desktop'),(Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')";
-/// the entries there that lead to this folder's program by its old name lead to the present one, and bear its name (one that is pinned to the taskbar keeps
-/// its file name, by which Windows knows it)
-fn follow(dir: &Path, places: &str) -> Result<(), String> {
-    let q = |e: &str| dir.join(e).to_string_lossy().replace('/', "\\").replace('\'', "''");
-    let ps = format!(
-        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $new='{new}'; foreach ($d in @({places})) {{ if (-not (Test-Path -LiteralPath $d)) {{ continue }}; \
-         foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter *.lnk -File)) {{ $l=$w.CreateShortcut($f.FullName); if ($l.TargetPath -ne '{old}') {{ continue }}; $l.TargetPath=$new; \
-         if ($l.IconLocation -like '*open-desk.exe*') {{ $l.IconLocation=\"$new,0\" }}; $l.Save(); if ($f.Name -like 'Open Desk*' -and (Split-Path $d -Leaf) -ne 'TaskBar') {{ \
-         $n=Join-Path $d ($f.Name -replace '^Open Desk','Vabrik'); if (Test-Path -LiteralPath $n) {{ Remove-Item -LiteralPath $f.FullName }} else {{ Move-Item -LiteralPath $f.FullName -Destination $n }} }} }} }}",
-        new = q(DESK_EXE),
-        old = q(OLD_EXE)
-    );
-    let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
-    let o = crate::util::hidden(&mut c).output().map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(()) } else { Err("An entry that starts the program by its old name, Open Desk, could not be changed. The program is desk\\vabrik.exe in that folder.".into()) }
-}
-
 pub fn begin(dir: &Path) -> Result<std::process::Child, String> {
-    let exe = dir.join("desk").join("vabrik.exe");
+    let exe = dir.join(DESK_EXE);
     // (--as-is: it does not look for an update to put in first)
     std::process::Command::new(&exe).arg("--as-is").current_dir(exe.parent().unwrap()).spawn().map_err(|e| format!("Vabrik did not start: {}", e))
 }
@@ -741,6 +699,9 @@ pub fn main(args: &[String]) -> i32 {
     LISTED.store(!bare, std::sync::atomic::Ordering::Relaxed);
     // Vabrik fetched this file and closes now: no question is asked, and it opens again by itself
     if args.iter().any(|a| a == "--renew") {
+        if args.iter().any(|a| a == "--box") {
+            return by_box(p, Path::new(&get("--dir").unwrap_or_default()));
+        }
         return crate::ui::installui::renew(p, get("--dir").unwrap_or_default(), get("--wait").and_then(|w| w.parse().ok()).unwrap_or(90));
     }
     if args.iter().any(|a| a == "--quiet") {
@@ -760,9 +721,28 @@ pub fn main(args: &[String]) -> i32 {
             }
         };
     }
+    if get("--shots").is_none() && crate::os::no_screen() {
+        return crate::wordsetup::run(p, get("--dir"), !bare);
+    }
     crate::ui::installui::run(p, get("--dir").or_else(|| Some(suggest())), !bare, get("--shots").map(PathBuf::from))
 }
 
+/// the same on a PC without a screen: this program stands in the service's place. The new Vabrik is started once to see whether it does, ends again,
+/// and then the service starts what is there now (boxunit.rs, AGAIN)
+fn by_box(p: Result<Payload, String>, dir: &Path) -> i32 {
+    let begin = |dir: &Path| {
+        let exe = dir.join(DESK_EXE);
+        std::process::Command::new(&exe).args(["--serve", "--stay", "--as-is"]).current_dir(exe.parent().unwrap()).spawn().map_err(|e| format!("Vabrik did not start: {}", e))
+    };
+    if let Err(e) = p.and_then(|p| by_itself(&p, dir, 10, &begin, &Mutex::new(Progress::default()))) {
+        eprintln!("{}", e);
+    }
+    let state = dir.join("app").join("state");
+    if crate::ask::make_room(&state) {
+        let _ = crate::store::lock_state(&state, 20_000);
+    }
+    crate::boxunit::AGAIN
+}
 /// by_itself, beside the window that shows it
 pub fn start_by_itself(p: Payload, dir: PathBuf, wait: u64, pr: Arc<Mutex<Progress>>) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::spawn(move || {
@@ -780,7 +760,7 @@ pub fn start(p: Payload, dir: PathBuf, shortcut: bool, pr: Arc<Mutex<Progress>>,
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
@@ -1347,7 +1327,7 @@ mod tests {
         let o = crate::util::hidden(&mut std::process::Command::new("cmd")).args(["/c", "mklink", "/J"]).arg(&to).arg(b.0.join("real")).output().unwrap();
         assert!(o.status.success());
         let r = install_with(&p, &to, Some(&b.0.join("home")), &[], &Mutex::new(Progress::default()));
-        assert!(r.as_ref().is_ok_and(|n| n.as_ref().is_some_and(|n| n.contains("Everybody who uses this PC"))) && b.0.join(r"real\llmroot.py").is_file(), "{:?}", r);
+        assert!(r.as_ref().is_ok_and(|n| n.as_ref().is_some_and(|n| n.contains("Everybody who uses this PC"))) && b.0.join(crate::os::rel(r"real\llmroot.py")).is_file(), "{:?}", r);
         std::fs::remove_dir(&to).unwrap();
         assert_eq!(install_with(&p, &to, Some(&b.0.join("home")), &[], &Mutex::new(Progress::default())), Ok(None));
         let o = std::process::Command::new(r"C:\Windows\System32\icacls.exe").arg(&to).output().unwrap();

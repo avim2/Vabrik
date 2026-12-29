@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 /// what the app opens itself; anything else that the window would open is done at the PC
 const OPENS: [&str; 12] = ["new", "model", "effort", "permissions", "context", "find", "plan", "delete", "search", "research", "look", "help"];
-const AT_THE_PC: [&str; 2] = ["bring", "tour"];
+const AT_THE_PC: [&str; 3] = ["bring", "tour", "beside"];
 
 impl Shared {
     fn folder_stays(&self, sid: Option<&str>, pid: Option<&str>) -> bool {
@@ -69,13 +69,31 @@ impl Shared {
                     Some(id) => self.context_words(id, &rest).map(|v| json!({"toast": v["say"]})),
                     None => Err("Send a first message, then set how much this chat may hold.".into()),
                 },
+                "diff" if sid.is_some_and(|s| pid.is_none() && self.phone_sid_place(s).0.is_none()) => {
+                    let sid = sid.unwrap_or("");
+                    match self.point_marks(sid).as_array().and_then(|l| l.iter().rev().find(|c| c["files"].as_u64().is_some_and(|n| n > 0))) {
+                        Some(c) => Ok(json!({"page": format!("changes:{}:{}", sid, c["at"])})),
+                        None => Err("No answer in this chat has changed a file.".into()),
+                    }
+                }
+                "folder" if !rest.trim().is_empty() && crate::termdesk::here() => match sid {
+                    Some(id) => self.chat_move(id, &rest).map(|_| json!({"toast": "Moved to the other folder"})),
+                    None => Err("Send a first message, then move this chat.".into()),
+                },
+                "folder" | "pr" if sid.is_some_and(|s| pid.is_none() && self.phone_sid_place(s).0.is_none()) => Ok(json!({"page": format!("folder:{}", sid.unwrap_or(""))})),
+                "folder" if sid.is_none() && pid.is_none() => Err("This chat gets its folder with your first message.".into()),
+                "rewind" => Ok(json!({"page": format!("back:{}", sid.unwrap_or(""))})),
                 "max" => Ok(json!({"page": "max"})),
+                "keys" => Ok(json!({"page": "keys"})),
+                "notes" => Ok(json!({"page": "mind"})),
                 "settings" => Ok(json!({"page": ""})),
-                "voice" | "models" | "updates" | "news" => Ok(json!({"page": name})),
+                "voice" | "models" | "updates" | "news" | "jobs" | "schedule" | "hooks" | "connectors" | "plugins" => Ok(json!({"page": name})),
                 "phone" => Ok(json!({"page": "pcs"})),
                 n if OPENS.contains(&n) => Ok(json!({"show": n, "rest": rest})),
                 n => match (n, pid.map(String::from).or_else(|| sid.and_then(|s| self.phone_sid_place(s).0))) {
-                    ("project" | "board" | "team" | "timeline" | "diff" | "pr", Some(p)) => Ok(json!({"show": n, "pid": p})),
+                    ("folder", Some(p)) => Ok(json!({"show": "diff", "pid": p})),
+                    ("pr", Some(p)) => Ok(json!({"page": "p:git", "pid": p})),
+                    ("project" | "board" | "team" | "timeline" | "diff", Some(p)) => Ok(json!({"show": n, "pid": p})),
                     ("memory" | "rules", Some(p)) => Ok(json!({"page": format!("p:{}", n), "pid": p})),
                     ("project" | "board" | "team" | "timeline" | "diff" | "pr" | "memory" | "rules", None) => Err("That belongs to a project, and this chat is in none.".into()),
                     _ => Err(format!("/{} is done at the PC.", n)),
@@ -128,7 +146,17 @@ impl Shared {
         } else {
             out.push(note(format!("{} makes room by itself and takes no order about it.", crate::projects::provider_name(str_of(&v, "maker")))));
         }
+        let row = self.chat_row(sid).unwrap_or_default();
+        out.push(head("This chat"));
+        let now = str_of(&row, "style");
+        let mut o: Vec<(Value, String, String)> = crate::toolbox::mind::STYLES.iter().map(|s| (json!(if s.2.is_empty() { "" } else { s.0 }), s.0.to_string(), s.1.to_string())).collect();
+        if !now.is_empty() && !o.iter().any(|x| x.0 == json!(now)) {
+            o.push((json!(now), if now == crate::toolbox::mind::STYLES[0].0 { "Usual here".into() } else { "Your own".into() }, now.into()));
+        }
+        out.push(pick("style", "Answers", "", json!(now), o));
+        out.push(sw("off", "Don't remember this chat", "Nothing from this chat is saved to memory, and the model does not see your notes.", row["offRecord"] == json!(true)));
         out.push(sw("aside", "Answer my messages at once", "While a model works, the same one gives a short answer beside its work. For all chats.", v["aside"] == json!(true)));
+        out.push(sw("suggest", "Suggest my next message", "A likely next message appears over the empty box. Nothing is sent by itself. Claude and Codex use a little of your plan for it. For all chats.", v["suggest"] == json!(true)));
         Ok(json!({"title": "Context", "items": out}))
     }
     /// how full the owner's subscriptions are, and what one chat used
@@ -168,6 +196,12 @@ impl Shared {
             "auto" => self.context_set(on(v)?, r.at).map(|_| Value::Null),
             "at" => self.context_set(r.auto, v.as_u64().filter(|n| crate::context::LEVELS.contains(&(*n as u32))).ok_or("That is not one of the steps.")? as u32).map(|_| Value::Null),
             "aside" => self.aside_set(on(v)?).map(|_| Value::Null),
+            "suggest" => self.suggest_set(on(v)?).map(|_| Value::Null),
+            "style" => self.chat_style(sid, v.as_str().ok_or("That is not on this page any more.")?).map(|_| Value::Null),
+            "off" => {
+                self.chat_off_record(sid, on(v)?);
+                Ok(Value::Null)
+            }
             "cap" => self.context_cap(sid, v.as_u64().filter(|n| *n > 0)).map(|_| Value::Null),
             "now" => self.phone_command(who, Some(sid), None, "/compact").map(|v| json!({"say": v["toast"]})),
             _ => Err("That is not on this page any more.".into()),

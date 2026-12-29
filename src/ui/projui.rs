@@ -62,6 +62,8 @@ pub struct ProjUi {
     pub git: HashMap<String, Option<Result<Value, String>>>,
     pub commit_msg: String,
     pub pull_ask: Option<super::pullsui::Ask>,
+    /// a question that stands open on the Git page: (project, "all" for the setting, or the pull request that is to be merged)
+    pub pull_sure: Option<(String, String)>,
     pub tab: Tab,
     /// the page last open in each tab group (homeui.rs)
     pub group_last: HashMap<&'static str, Tab>,
@@ -125,6 +127,8 @@ pub struct ProjUi {
     pub res: super::researchui::ResUi,
     /// the facts on the Memory page (knownui.rs)
     pub known: super::knownui::KnownUi,
+    /// its rules there (ruledui.rs)
+    pub ruled: super::ruledui::RuledUi,
     /// "Move to another PC" on that page (moveui.rs)
     pub mv: super::moveui::MoveUi,
 }
@@ -336,6 +340,37 @@ impl App {
                 self.plans_read();
                 true
             }
+            "hooks" => {
+                self.hooks.due |= self.hooks.open;
+                true
+            }
+            "plugins" => {
+                self.plug.due |= self.plug.open;
+                true
+            }
+            "skills" => {
+                self.notes.skills.due |= self.notes.open;
+                true
+            }
+            "connect" => {
+                self.connect.due |= self.connect.open;
+                if let Some(u) = ev["open"].as_str() {
+                    self.connect.go = Some(u.into());
+                }
+                true
+            }
+            "hook_bad" => {
+                self.toast = Some((str_of(ev, "text").into(), self.now() + 8.0));
+                true
+            }
+            "timed" => {
+                self.timed.due |= self.timed.open;
+                true
+            }
+            "jobs" => {
+                self.jobs_read();
+                true
+            }
             "catalogue" => {
                 self.pj.catalogue = ev["list"].as_array().cloned().unwrap_or_default();
                 self.cat_load();
@@ -343,6 +378,7 @@ impl App {
             }
             "updates" => {
                 self.on_updates_event(ev);
+                self.jobs_read();
                 true
             }
             "renew" => {
@@ -638,6 +674,7 @@ impl App {
         }
         // (the chats below keep room for four of them)
         let max_h = (ui.available_height() * 0.34).min(ui.available_height() - 190.0).clamp(68.0, 280.0);
+        let mut beside: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("projects").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for p in &list {
@@ -677,7 +714,17 @@ impl App {
                 let g = one_line(pt, str_of(p, "name"), sans(13.5), TEXT(), right - rect.left() - WORDS - TIGHT);
                 pt.galley(egui::pos2(rect.left() + WORDS, y - g.size().y / 2.0), g, TEXT());
                 let resp = resp.on_hover_text(format!("{}{}", str_of(p, "folder"), if local { "\nLocal models only: no text from this project goes to a cloud model" } else { "" }));
-                if resp.clicked() {
+                resp.context_menu(|ui| {
+                    let b = ui.button("Open beside");
+                    probe("menu:beside", &b);
+                    if b.clicked() {
+                        beside = Some(pid.clone());
+                        ui.close();
+                    }
+                });
+                if resp.clicked() && ui.input(|i| i.modifiers.command) {
+                    beside = Some(pid.clone());
+                } else if resp.clicked() {
                     if !selected {
                         self.pj.tab = Tab::Home;
                     }
@@ -686,6 +733,9 @@ impl App {
                 }
             }
         });
+        if let Some(p) = beside {
+            self.beside_open(Some(&p), None);
+        }
     }
 
     /// sub-agent rows under a session row: role, model badge, live status. Several of one role share a row
@@ -1204,7 +1254,7 @@ impl App {
                 self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &patch));
             }
         }));
-        setting(ui, "Dispatcher", "Optional: runs the plan so the architect does not have to.", "With a dispatcher, the architect hands it the plan; it runs delegate, fan_out and ask and must escalate at plan changes, rejected reviews, a third failed try, a refusal and before anything counts as done. With none, the architect orchestrates itself.", |ui| ui.horizontal(|ui| {
+        setting(ui, "Dispatcher", "Optional: a second model that hands out the jobs, so the architect only plans and decides.", "The architect writes the plan once and gives it to the dispatcher. The dispatcher hands each job to a role and reads the reports. It comes back to the architect when the plan has to change, a review rejects the work, a job fails three times, a role refuses, or everything is done. Worth it for long plans with many jobs, or when the architect is an expensive model: the dispatcher can be a cheaper one. Without a dispatcher, the architect hands out every job itself.", |ui| ui.horizontal(|ui| {
             let has = p["dispatcher"].is_object();
             let mut k = if has { mkey(&p["dispatcher"]) } else { String::new() };
             let before = k.clone();
@@ -1269,6 +1319,10 @@ impl App {
                     let te = ui.add(fit_field_in(ui, &mut name, "security reviewer", "name", bold(14.0)));
                     probe(&format!("role:{}:name", i), &te);
                     if te.changed() {
+                        // (until the owner chooses, its name says what a new one may do)
+                        if r["new"] == json!(true) {
+                            r["permission"] = json!(crate::projects::starts_as(&name));
+                        }
                         r["name"] = json!(name);
                         changed = true;
                     }
@@ -1292,12 +1346,17 @@ impl App {
                     }
                     seg(ui, |ui| {
                         let cur = if r["permission"].is_string() { str_of(r, "permission").to_string() } else { "read".into() };
-                        for (pv, label, tip) in [("read", "read", "May read files"), ("write", "write", "May write files"), ("run", "run", "May write files and run commands")] {
+                        for (pv, label, tip) in [
+                            ("read", "read", "Read files and answer. Best for judges and reviewers"),
+                            ("write", "write", "Read and change files, but not build or test them"),
+                            ("run", "run", "Read and change files, and run commands (build, test, start). The project's permission mode decides what asks you"),
+                        ] {
                             let on = cur == pv;
                             let b = seg_btn(ui, on, label, None).on_hover_text(tip);
                             probe(&format!("role:{}:perm:{}", i, pv), &b);
                             if b.clicked() && !on {
                                 r["permission"] = json!(pv);
+                                r["new"] = json!(false);
                                 changed = true;
                             }
                         }
@@ -1308,7 +1367,7 @@ impl App {
                         changed = true;
                     }
                     let keeps = crate::keeps::remembers(r);
-                    let b = toggle(ui, keeps, "remembers").on_hover_text("On: its next task goes on where its last one ended, in the same chat. Off: it starts fresh each time, as someone who judges the work of others should.");
+                    let b = toggle(ui, keeps, "remembers").on_hover_text("On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.");
                     probe(&format!("role:{}:remembers", i), &b);
                     if b.clicked() {
                         r["remembers"] = json!(!keeps);
@@ -1321,11 +1380,17 @@ impl App {
                 let mut job = str_of(r, "job").to_string();
                 let te = ui.add(TextEdit::singleline(&mut job).desired_width(f32::INFINITY).hint_text("one line: what this role does"));
                 probe(&format!("role:{}:job", i), &te);
+                let te = te.on_hover_text("Write $ and a skill's name to give the role that skill, such as $release-notes");
                 if te.changed() {
                     r["job"] = json!(job);
                     changed = true;
                 }
             });
+            ui.add_space(TIGHT);
+        }
+        if crate::projects::only_readers(&json!(roster)) {
+            let r = ui.scope(|ui| notice(ui, "info", Some("Every role here can only read."), "So the architect has to do the work itself. Choose \"run\" for each role that should do some of it.", &[])).response;
+            probe("roles:readers", &r);
             ui.add_space(TIGHT);
         }
         ui.horizontal(|ui| {
@@ -1334,7 +1399,7 @@ impl App {
             if b.clicked() {
                 // a new role starts on the first local model (cloud ones are picked on purpose)
                 let first = cat.iter().find(|m| m["enabled"] == json!(true) && m["provider"] == json!("local")).or_else(|| cat.iter().find(|m| m["enabled"] == json!(true))).cloned().unwrap_or(json!({}));
-                roster.push(json!({"name": "", "model": {"provider": str_of(&first, "provider"), "id": first["id"]}, "maxCopies": 1, "permission": "read", "thinking": first["effortDefault"], "job": ""}));
+                roster.push(json!({"name": "", "model": {"provider": str_of(&first, "provider"), "id": first["id"]}, "maxCopies": 1, "permission": crate::projects::starts_as(""), "new": true, "thinking": first["effortDefault"], "job": ""}));
                 changed = true;
             }
             if self.pj.dirty.contains(&pid) {
@@ -1517,6 +1582,75 @@ impl App {
         ui.add_space(TIGHT);
     }
 
+    /// each model with the owner's note on it and how far its work is trusted (the Team page of a project, and the Notes page)
+    pub(super) fn notes_rows(&mut self, ui: &mut egui::Ui, cat: &[Value]) {
+        let mut save: Option<(String, String, String)> = None;
+        for m in cat {
+            let key = mkey(m);
+            let en = m["enabled"] == json!(true);
+            let saved = str_of(m, "ownerNote").to_string();
+            let trust = if m["trust"] == json!("verify") { "verify" } else { "normal" };
+            let r = card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = TIGHT;
+                    let fade = if en { 1.0 } else { 0.45 };
+                    ui.scope(|ui| {
+                        ui.set_opacity(fade);
+                        badge(ui, str_of(m, "provider"));
+                        ui.label(RichText::new(str_of(m, "label")).font(sans(12.5)).color(TEXT()));
+                        if !en {
+                            ui.label(RichText::new("not available").font(sans(10.5)).color(MUTED()));
+                        } else if crate::projects::is_cloud_provider(str_of(m, "provider")) && m["signin"] != json!("signed-in") {
+                            ui.label(RichText::new(if m["signin"] == json!("missing") { "not installed" } else { "not signed in" }).font(sans(10.5)).color(MUTED()));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        seg(ui, |ui| for (tv, label, tip) in [("verify", "always verify", "Its work is unverified and its diffs stay locked until another model reviews them"), ("normal", "normal", "Its work is trusted as usual")] {
+                            let on = trust == tv;
+                            let b = seg_btn(ui, on, label, (tv == "verify").then_some(WARN())).on_hover_text(tip);
+                            probe(&format!("trust:{}:{}", key, tv), &b);
+                            if b.clicked() && !on {
+                                save = Some((key.clone(), saved.clone(), tv.to_string()));
+                            }
+                        });
+                        ui.label(RichText::new("trust").font(din(12.5)).color(MUTED()));
+                    });
+                });
+                let mut text = self.pj.mnote.get(&key).cloned().unwrap_or_else(|| saved.clone());
+                let te = ui.add(TextEdit::multiline(&mut text).desired_rows(1).desired_width(f32::INFINITY).font(sans(12.5)).hint_text("Owner's notes: what every architect must keep in mind about this model"));
+                probe(&format!("note:{}", key), &te);
+                if self.scroll_probe.as_deref() == Some(format!("note:{}", key).as_str()) {
+                    self.scroll_probe = None;
+                    te.scroll_to_me(Some(Align::Center));
+                }
+                if te.changed() {
+                    self.pj.mnote.insert(key.clone(), text.clone());
+                }
+                let dirty = self.pj.mnote.get(&key).map(|d| d.trim() != saved.trim()).unwrap_or(false);
+                if dirty {
+                    ui.horizontal(|ui| {
+                        let b = primary(ui, true, "Save note");
+                        probe(&format!("notesave:{}", key), &b);
+                        if b.clicked() {
+                            save = Some((key.clone(), text.clone(), trust.to_string()));
+                        }
+                        if button(ui, true, "Undo").clicked() {
+                            self.pj.mnote.remove(&key);
+                        }
+                    });
+                } else if !saved.is_empty() {
+                    te.on_hover_text("Saved. The architects and dispatchers that have this model on the team see it from their next turn.");
+                }
+            });
+            probe(&format!("cat:{}", key), &r.response);
+            ui.add_space(HAIR);
+        }
+        if let Some((key, note, trust)) = save {
+            let (pv, id) = key.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+            self.op(Op::Proj(POp::ModelNote { key }), move |be| be.model_note_set(&pv, &id, &note, &trust));
+        }
+    }
     /// the model list: everything Vabrik knows, each with the owner's notes box and trust
     /// setting; the notes are global, the block below shows what this project's orchestrator is told
     fn models_list(&mut self, ui: &mut egui::Ui, p: &Value, cat: &[Value]) {
@@ -1585,72 +1719,7 @@ impl App {
             }
             ui.add_space(TIGHT);
         }
-        let mut save: Option<(String, String, String)> = None;
-        for m in cat {
-            let key = mkey(m);
-            let en = m["enabled"] == json!(true);
-            let saved = str_of(m, "ownerNote").to_string();
-            let trust = if m["trust"] == json!("verify") { "verify" } else { "normal" };
-            let r = card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TIGHT;
-                    let fade = if en { 1.0 } else { 0.45 };
-                    ui.scope(|ui| {
-                        ui.set_opacity(fade);
-                        badge(ui, str_of(m, "provider"));
-                        ui.label(RichText::new(str_of(m, "label")).font(sans(12.5)).color(TEXT()));
-                        if !en {
-                            ui.label(RichText::new("not available").font(sans(10.5)).color(MUTED()));
-                        } else if crate::projects::is_cloud_provider(str_of(m, "provider")) && m["signin"] != json!("signed-in") {
-                            ui.label(RichText::new(if m["signin"] == json!("missing") { "not installed" } else { "not signed in" }).font(sans(10.5)).color(MUTED()));
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        seg(ui, |ui| for (tv, label, tip) in [("verify", "always verify", "Its work is unverified and its diffs stay locked until another model reviews them"), ("normal", "normal", "Its work is trusted as usual")] {
-                            let on = trust == tv;
-                            let b = seg_btn(ui, on, label, (tv == "verify").then_some(WARN())).on_hover_text(tip);
-                            probe(&format!("trust:{}:{}", key, tv), &b);
-                            if b.clicked() && !on {
-                                save = Some((key.clone(), saved.clone(), tv.to_string()));
-                            }
-                        });
-                        ui.label(RichText::new("trust").font(din(12.5)).color(MUTED()));
-                    });
-                });
-                let mut text = self.pj.mnote.get(&key).cloned().unwrap_or_else(|| saved.clone());
-                let te = ui.add(TextEdit::multiline(&mut text).desired_rows(1).desired_width(f32::INFINITY).font(sans(12.5)).hint_text("Owner's notes: what every architect must keep in mind about this model"));
-                probe(&format!("note:{}", key), &te);
-                if self.scroll_probe.as_deref() == Some(format!("note:{}", key).as_str()) {
-                    self.scroll_probe = None;
-                    te.scroll_to_me(Some(Align::Center));
-                }
-                if te.changed() {
-                    self.pj.mnote.insert(key.clone(), text.clone());
-                }
-                let dirty = self.pj.mnote.get(&key).map(|d| d.trim() != saved.trim()).unwrap_or(false);
-                if dirty {
-                    ui.horizontal(|ui| {
-                        let b = primary(ui, true, "Save note");
-                        probe(&format!("notesave:{}", key), &b);
-                        if b.clicked() {
-                            save = Some((key.clone(), text.clone(), trust.to_string()));
-                        }
-                        if button(ui, true, "Undo").clicked() {
-                            self.pj.mnote.remove(&key);
-                        }
-                    });
-                } else if !saved.is_empty() {
-                    te.on_hover_text("Saved. The architects and dispatchers that have this model on the team see it from their next turn.");
-                }
-            });
-            probe(&format!("cat:{}", key), &r.response);
-            ui.add_space(HAIR);
-        }
-        if let Some((key, note, trust)) = save {
-            let (pv, id) = key.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-            self.op(Op::Proj(POp::ModelNote { key }), move |be| be.model_note_set(&pv, &id, &note, &trust));
-        }
+        self.notes_rows(ui, cat);
         let block = str_of(p, "notesBlock");
         ui.add_space(TIGHT);
         heading(ui, "What this project's architect is told about its models");
@@ -1714,7 +1783,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let live = f["change"] != json!("deleted");
-                        let b = icon_button(ui, live, ic::FOLDER, false, "Show in Explorer");
+                        let b = icon_button(ui, live, ic::FOLDER, false, crate::os::SHOW);
                         probe(&format!("file:{}:reveal", i), &b);
                         if b.clicked() {
                             act = Some((false, str_of(f, "abs").to_string()));
@@ -1804,7 +1873,7 @@ impl App {
                 }
                 let b = button(ui, !busy && g["upstream"].is_string(), "Pull");
                 probe("pull", &b);
-                if b.on_hover_text("Gets what is new on the host into this folder, only when nothing has to be merged").clicked() {
+                if b.on_hover_text("Download new commits into this folder. Works only when nothing has to be merged").clicked() {
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
                     self.op(Op::Proj(POp::GitAct { pid: pid.clone() }), move |be| be.project_pull(&p2));
@@ -1828,7 +1897,7 @@ impl App {
                 }
                 ui.add_space(GAP);
             }
-            muted(ui, "Commit, Push and Pull are yours alone: no model tool can commit here, push or run git network commands.", 11.5);
+            muted(ui, "Commit, Push and Pull act at once, in your name. Models do neither here unless you allowed it: with Auto+, or under Pull requests below.", 11.5);
             ui.add_space(TIGHT);
             heading(ui, "Last commits");
             for c in g["commits"].as_array().cloned().unwrap_or_default() {
@@ -1983,7 +2052,7 @@ impl App {
             let own = s["kind"] == json!(crate::subagents::NAME);
             muted(ui, if own { format!("One piece of a chat's work, started {}", at) } else { format!("{}, {}, started {}", pname, str_of(&s, "kind"), at) }, 12.0);
             let parent = str_of(&s, "parent").to_string();
-            let l = tlink(ui, if own { "open the chat" } else { "open the architect chat" });
+            let l = tlink(ui, if own { "open the chat" } else { "Open the architect's chat" });
             probe("sub:parent", &l);
             if l.clicked() {
                 self.select(&parent);
@@ -2124,7 +2193,8 @@ impl App {
                 let now = self.now();
                 let sid2 = sid.clone().unwrap();
                 let home = self.be.cfg.workspace.clone();
-                let mut rc = convo::Rc { sid: &sid2, home: &home, flash: None, actions: vec![], busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
+                let state = self.be.cfg.state_dir.clone();
+                let mut rc = convo::Rc { sid: &sid2, home: &home, state: &state, flash: None, actions: vec![], back: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
                 convo::render(ui, conv, &mut rc);
                 actions = rc.actions;
             }
@@ -2169,7 +2239,7 @@ fn think_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, lv
         for l in lv {
             ui.selectable_value(th, l.clone(), l);
         }
-    }).response.on_hover_text("How long it may think before it answers");
+    }).response.on_hover_text("How long this model may think before it answers");
 }
 fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
     cat.iter().find(|m| mkey(m) == key).and_then(|m| m["levels"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()

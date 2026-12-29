@@ -173,20 +173,9 @@ fn dial(addr: &str) -> Result<TcpStream, String> {
     Ok(s)
 }
 
-/// this PC's IPv4 addresses from ipconfig (read only; nothing is opened to find them)
+/// this PC's IPv4 addresses (read only; nothing is opened to find them)
 fn local_addrs() -> Vec<String> {
-    let mut v = vec!["127.0.0.1".to_string()];
-    for l in exec_out("ipconfig", &[], 10000).lines() {
-        if l.contains("IPv4") {
-            if let Some((_, a)) = l.split_once(':') {
-                let a = a.trim().trim_end_matches("(Preferred)").trim().to_string();
-                if a.parse::<std::net::Ipv4Addr>().is_ok() && !v.contains(&a) {
-                    v.push(a);
-                }
-            }
-        }
-    }
-    v
+    std::iter::once("127.0.0.1".to_string()).chain(crate::os::addrs()).collect()
 }
 
 /// the Pi lines the owning PC writes to a remote child: queued here, scanned and logged on the sender thread, then sent
@@ -309,7 +298,7 @@ impl Shared {
             })
             .unwrap_or_else(|| {
                 let kp = snow::Builder::new(NOISE_XX.parse().unwrap()).generate_keypair().expect("key pair");
-                let name = std::env::var("COMPUTERNAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "This PC".into());
+                let name = Some(crate::os::pc_name()).filter(|s| !s.is_empty()).unwrap_or_else(|| "This PC".into());
                 let i = Ident { id: node_id_of(&kp.public), name, public: kp.public.clone(), private: kp.private.clone() };
                 let _ = std::fs::create_dir_all(ndir(&self.cfg));
                 let _ = write_json(&f, &json!({"id": i.id, "name": i.name, "public": hex(&i.public), "private": hex(&i.private), "created": now_ms(),
@@ -335,7 +324,7 @@ impl Shared {
         self.names_changed();
         Ok(self.nodes_view())
     }
-    fn settings(&self) -> Value {
+    pub(crate) fn settings(&self) -> Value {
         read_json(&ndir(&self.cfg).join("settings.json")).filter(Value::is_object).unwrap_or(json!({}))
     }
     fn save_settings(&self, f: impl FnOnce(&mut Value)) {
@@ -689,6 +678,11 @@ impl Shared {
                 if now_ms() >= next {
                     if !me.node_peers().is_empty() {
                         me.nodes_refresh();
+                    }
+                    // (a PC that just started may have no address yet: a box has nobody who presses Listen again)
+                    let st = me.settings();
+                    if me.asks.stay.load(Ordering::SeqCst) && st["listen"] == json!(true) && me.nodes_st().listen.is_none() {
+                        let _ = me.node_listen(str_of(&st, "bind"), st["port"].as_u64().unwrap_or(DEFAULT_PORT as u64) as u16);
                     }
                     next = now_ms() + 30000;
                 }
@@ -1852,7 +1846,7 @@ pub struct HostProc {
 impl HostProc {
     /// a second Vabrik on this PC: its own state, sessions and cards, listening on 127.0.0.1:`port` only
     pub fn start(base: &Path, llm: &Path, cards: &Path, port: u16, name: &str) -> Result<HostProc, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = crate::util::my_exe().map_err(|e| e.to_string())?;
         for d in ["state", "sessions", "ws"] {
             let _ = std::fs::create_dir_all(base.join(d));
         }
@@ -1865,7 +1859,7 @@ impl HostProc {
             .env("QD_WORKSPACE", base.join("ws"))
             .env("QD_QWEN_FLAG", base.join("qwen-mode.on"))
             .env("QD_GUARD_IMAGE", "no-such-llama-server.exe")
-            .env("QD_AGENT_DIR", llm.join(r"app\test\agent-dir"))
+            .env("QD_AGENT_DIR", llm.join(crate::os::rel(r"app\test\agent-dir")))
             .env("QD_CLAUDE_AUTOCHECK", "0")
             .env_remove("QD_LOCAL_ONLY_ROOTS")
             .stdin(std::process::Stdio::piped())
@@ -2115,7 +2109,8 @@ pub(crate) mod tests {
         // Remove: the open link is cut and the work it has here is stopped, another PC's is not
         let l = a.be.node_connect(&pb).unwrap();
         assert!(ask(&l));
-        let ping = || hidden(std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"])).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let (prog, words): (&str, &[&str]) = if cfg!(windows) { ("ping", &["-n", "60", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+        let ping = || hidden(std::process::Command::new(prog).args(words)).stdout(std::process::Stdio::null()).spawn().unwrap();
         let (mut mine, mut other, mut told) = (ping(), ping(), ping());
         // work for B on A: A hears of the removal from B and stops it too
         a.be.nodes_st().hosted.push(json!({"sub": "s2", "peer": pb["id"], "pid": told.id()}));

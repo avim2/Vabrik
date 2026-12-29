@@ -116,6 +116,11 @@ impl App {
         self.pj.svc.open = false;
         self.pj.bring.open = false;
         self.max.open = false;
+        self.notes.open = false;
+        self.timed.open = false;
+        self.hooks.open = false;
+        self.connect.open = false;
+        self.plug.open = false;
         self.pj.res.open = false;
         self.pj.nodes.open = false;
         self.desk.inbox = false;
@@ -192,7 +197,7 @@ impl App {
 
     pub(super) fn updates_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        intro(ui, "Keeps the engine, the command lines and your models current, and tries new models for you.", "Everything is downloaded with its publisher's checksum. A new engine or model file is tried on this PC against the one you use, with the same questions, and replaces it only if it is at least as good; what it replaced is kept, so Undo brings it back. New models from Hugging Face are measured and put through the test suite; they join your list only when you add them. Uncensored and attack-tuned builds are never listed or fetched.");
+        intro(ui, "Updates the engine, the makers' programs and your models, and tests new models for you.", "Everything is downloaded with its publisher's checksum. A new engine or model file is tried on this PC against the one you use, with the same questions, and replaces it only if it is at least as good; what it replaced is kept, so Undo brings it back. New models from Hugging Face are measured and put through the test suite; they join your list only when you add them. Uncensored and attack-tuned builds are never listed or fetched.");
         self.renew_card(ui);
         ui.add_space(GAP);
         let Some(v) = self.pj.upd.view.clone() else {
@@ -237,7 +242,7 @@ impl App {
                         let (id, t) = if ready { ("renewnow", "Restart now") } else if back { ("renewget", "Try again") } else if !new.is_empty() { ("renewget", "Get it") } else { ("renewlook", "Look now") };
                         let b = if ready { primary(ui, !work, t) } else { button(ui, true, t) };
                         probe(id, &b);
-                        let b = if ready && work { b.on_disabled_hover_text("Something is at work. It goes in at the next start by itself.") } else { b };
+                        let b = if ready && work { b.on_disabled_hover_text("A model is working. The update installs itself the next time Vabrik starts.") } else { b };
                         if b.clicked() {
                             match id {
                                 "renewnow" => self.op(Op::Proj(POp::Upd(UOp::Leave)), |be| be.renew_now().map(|_| Value::Null)),
@@ -256,19 +261,19 @@ impl App {
                         let t = if busy {
                             match o["pct"].as_u64() {
                                 Some(_) => format!("fetching {}", new),
-                                None => "looking for a newer one".into(),
+                                None => "checking for a newer version".into(),
                             }
                         } else if ready {
-                            format!("{} is ready and goes in at the next start", new)
+                            format!("{} is ready and installs the next time Vabrik starts", new)
                         } else if back {
-                            format!("{} did not work here, so {} is back", new, version)
+                            format!("{} did not start on this PC, so {} was restored", new, version)
                         } else if !new.is_empty() {
                             format!("{} is out", new)
                         } else if o["installed"] != json!(true) {
-                            "a copy of your own, it does not renew itself".into()
+                            "your own build: it does not update itself".into()
                         } else {
                             match o["looked"].as_u64() {
-                                Some(a) => format!("the newest, looked {}", ago(a)),
+                                Some(a) => format!("up to date, checked {}", ago(a)),
                                 None => "looks for new versions by itself".into(),
                             }
                         };
@@ -566,20 +571,20 @@ impl App {
     }
 
     fn updates_prefs(&mut self, ui: &mut egui::Ui, s: &Value) {
-        section(ui, "By itself", "What Vabrik may do without asking. Everything here can also be started by hand above.");
+        section(ui, "By itself", "What Vabrik may update by itself. You can also start each of these yourself above.");
         ui.add_space(GAP);
         let on = s["check"] == json!(true);
         let mut set: Option<(&'static str, Value)> = None;
-        setting(ui, "Keep things current", "Looks once a day.", "Off: nothing is checked, downloaded or tested unless you press a button on this page.", |ui| {
+        setting(ui, "Keep things current", "Looks once a day.", "Off: nothing is checked, downloaded or tested unless you start it on this page.", |ui| {
             let r = toggle(ui, on, "Check, download and test by itself");
             probe("updset:check", &r);
             if r.clicked() {
                 set = Some(("check", json!(!on)));
             }
         });
-        setting(ui, "What it may update", "Never while something uses it.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", |ui| {
+        setting(ui, "What it may update", "Never while something uses it.", crate::os::says("The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that is set as metered it downloads nothing by itself, unless you switch that on."), |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also with the maker's own licence"), ("onMetered", "Also on metered internet")] {
+                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also models under the maker's own licence"), ("onMetered", "Also on metered internet")] {
                     let is = s[k] == json!(true);
                     let on = on && (k != "anyLicence" || s["autoNew"] == json!(true));
                     // (a switched-off group does not break the line by itself)

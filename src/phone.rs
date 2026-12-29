@@ -44,12 +44,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// what the phone may ask for (anything else is refused and logged)
-pub const PHONE_OPS: [&str; 51] = [
+pub const PHONE_OPS: [&str; 54] = [
     "hello", "ping", "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "send", "new_session", "stop", "board", "timeline", "log", "upload", "files",
     // queue.rs
     "queue",
     // phoneask.rs
     "commands", "command",
+    // shorts.rs
+    "names", "run",
+    // suggest.rs
+    "suggest",
     // notices.rs
     "push_token", "told",
     // phonechats.rs
@@ -65,12 +69,12 @@ pub const PHONE_OPS: [&str; 51] = [
 ];
 /// those that may take long (a large page or picture, git, a push, a search through every chat): each is answered from a thread of its own, so that the
 /// device can go on asking meanwhile; at most this many at once
-const SLOW: [&str; 16] = ["command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
+const SLOW: [&str; 17] = ["names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
 const SLOW_MAX: usize = 4;
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 15] = ["ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 17] = ["suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
-const TX_EVENTS: [&str; 17] = ["ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
+const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
 /// (an event is never left out silently)
 const QUEUE: usize = 1024;
@@ -612,7 +616,9 @@ impl Shared {
                     // a false positive would let that value out for good: a decision for the PC, where the hits are shown
                     "always" if reqid.starts_with("sec-") => Err("A secrets card can only be allowed once or denied from here. To let it pass every time, answer it on the PC.".into()),
                     "always" => self.session_approval_always_by(&sid, &reqid, &who),
-                    _ => Err("choice is deny, once or always".into()),
+                    // (a question with answers to tap: question.rs)
+                    "said" => self.question_answer(&sid, &reqid, &req["a"]),
+                    _ => Err("choice is deny, once, always or said".into()),
                 };
                 match &r {
                     Ok(v) => self.phone_log(
@@ -624,6 +630,7 @@ impl Shared {
                             match choice.as_str() {
                                 "deny" => "denied",
                                 "once" => "allowed once",
+                                "said" => "answered",
                                 _ => "allowed always for this project",
                             },
                             what,
@@ -768,6 +775,32 @@ impl Shared {
                     return Err(hidden);
                 }
                 if op == "commands" { Ok(self.phone_commands(s, p)) } else { self.phone_command(who, s, p, str_of(req, "text").trim()) }
+            }
+            // what fits behind an @ or a $ (shorts.rs): nothing of a folder that stays on this PC, and no name that says it holds secrets
+            "names" => {
+                let (s, p) = (Some(sid.as_str()).filter(|x| !x.is_empty()), Some(pid.as_str()).filter(|x| !x.is_empty()));
+                if s.is_some_and(|s| !self.phone_sid_visible(s)) || p.is_some_and(|p| !self.phone_pid_visible(p)) {
+                    return Err(hidden);
+                }
+                let sign = str_of(req, "sign").chars().next().unwrap_or('@');
+                Ok(json!({"sign": sign.to_string(), "q": req["q"], "list": self.short_names(s, p, None, sign, str_of(req, "q"), !crate::termdesk::here())}))
+            }
+            // a likely next message for the empty box (suggest.rs)
+            "suggest" => {
+                if !self.phone_sid_visible(&sid) {
+                    return Err(hidden);
+                }
+                Ok(self.suggest(&sid))
+            }
+            // the owner's own command in a chat's folder
+            "run" => {
+                if !self.phone_sid_visible(&sid) {
+                    return Err(hidden);
+                }
+                let cmd = str_of(req, "cmd").trim();
+                let r = if self.phone_sid_locked(&sid) { Err("This folder stays on the PC. Run your command there.".into()) } else { self.short_run(&sid, cmd) };
+                self.phone_log(fp, op, r.is_ok(), format!("in {}: {}{}", sid, one_line(cmd, 200), r.as_ref().err().map(|e| format!(": {}", one_line(e, 120))).unwrap_or_default()));
+                r
             }
             // what fills the context of a chat: only of one the device may see
             "set_page" | "set_do" if str_of(req, "page").strip_prefix("room:").is_some_and(|s| !self.phone_sid_visible(s)) => Err(hidden),
@@ -1038,7 +1071,7 @@ pub fn phone_app(cfg: &Config) -> Value {
     if let Some(v) = known(&cfg.llm_root.join("phone").join("vabrik-phone.apk")) {
         return v;
     }
-    let f = desk_dir(&cfg.llm_root).join(r"android\out\vabrik-phone.apk");
+    let f = desk_dir(&cfg.llm_root).join(crate::os::rel(r"android\out\vabrik-phone.apk"));
     if let Some(v) = known(&f).filter(|v| !v.is_null()) {
         return v;
     }

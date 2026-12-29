@@ -31,7 +31,7 @@ fn card_frame(ui: &mut egui::Ui, c: Color32, f: impl FnOnce(&mut egui::Ui)) -> e
 }
 fn state_color(st: &str) -> Color32 {
     match st {
-        "ready" | "applied" | "passed" => OK(),
+        "ready" | "applied" | "pushed" | "passed" => OK(),
         "queued" | "merging" | "testing" | "writing" | "ordered" => ACCENT(),
         "bounced" | "failed" | "no-checker" | "failed-to-write" => BAD(),
         _ => MUTED(),
@@ -221,7 +221,7 @@ impl App {
                                 chip(ui, &format!("checks {}/{}", it["holdout"]["passed"], it["holdout"]["total"]), Some(if ok { OK() } else { BAD() }));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if st == "ready" {
+                                if st == "ready" && it["pull"].is_null() {
                                     let b = primary(ui, !busy, "Apply");
                                     probe(&format!("queue:apply:{}", qid), &b);
                                     if b.clicked() {
@@ -287,7 +287,7 @@ impl App {
                     let ctl = match key.as_str() {
                         "webCloud" => crate::policies::LEVELS.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), din(13.0), TEXT()).size().x + 26.0).sum::<f32>() + 2.0 * TIGHT,
                         // (its switches stand below its words)
-                        "tools" => 0.0,
+                        "tools" | "handOver" => 0.0,
                         "onDecline" => 36.0,
                         // (as wide as its words, so that it ends at the row's right edge: theme.rs, seg)
                         "localWeb" => crate::policies::WEB.iter().map(|w| ui.painter().layout_no_wrap(w.1.to_string(), din(12.5), TEXT()).size().x + 20.0).sum::<f32>() + 4.0,
@@ -338,6 +338,35 @@ impl App {
                                 }
                             });
                         }
+                        if key == "handOver" {
+                            ui.add_space(TIGHT);
+                            seg(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for (id, name) in crate::handover::MUCH {
+                                        let c = seg_btn(ui, v["much"] == json!(id), name, None);
+                                        probe(&format!("policy:{}:{}:{}", place, key, id), &c);
+                                        if c.clicked() && v["much"] != json!(id) {
+                                            set = Some(json!({"much": id, "own": v["own"]}));
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(TIGHT);
+                            // (kept while it is written; it counts once the box is left)
+                            let id = egui::Id::new(("hand-own", pid));
+                            let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| str_of(&v, "own").to_string());
+                            let w = ui.available_width().min(560.0);
+                            let r = ui.add(egui::TextEdit::singleline(&mut t).desired_width(w).char_limit(crate::handover::LONGEST).font(sans(13.5)).hint_text("Your own rule, such as: signatures, tests and renames always go to Sonnet"));
+                            probe(&format!("policy:{}:{}:own", place, key), &r);
+                            if r.lost_focus() && t.trim() != str_of(&v, "own") {
+                                set = Some(json!({"much": v["much"], "own": t.trim()}));
+                            }
+                            if r.has_focus() || set.is_some() {
+                                ui.data_mut(|d| d.insert_temp(id, t));
+                            } else {
+                                ui.data_mut(|d| d.remove_temp::<String>(id));
+                            }
+                        }
                         if key == "tools" {
                             ui.add_space(TIGHT);
                             ui.horizontal_wrapped(|ui| {
@@ -368,7 +397,7 @@ impl App {
                                 }
                             }
                         });
-                    } else if key == "tools" {
+                    } else if key == "tools" || key == "handOver" {
                     } else if key == "onDecline" {
                         let on = v["on"] == json!(true);
                         let c = switch(ui, !locked, on, str_of(&it, "title"));
@@ -424,7 +453,7 @@ impl App {
         if !self.pj.policies.contains_key("") {
             self.load_policies("");
         }
-        intro(ui, "What this project may do on its own. A change holds from the next turn.", "Each policy starts from today's behaviour (the app defaults below) and you can change it here. Every change is logged; the new value holds from the next turn, no restart. Push stays your button everywhere and is never a policy; the never-automatic approval list does not change.");
+        intro(ui, "What this project may do by itself. Changes apply from the model's next turn.", "Each policy starts from today's behaviour (the app defaults below) and you can change it here. Every change is logged; the new value holds from the next turn, no restart. Push stays your button everywhere and is never a policy; the never-automatic approval list does not change.");
         match self.pj.policies.get(&pid).cloned() {
             None | Some(None) => {
                 muted(ui, "Loading...", 12.0);

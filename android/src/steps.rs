@@ -14,6 +14,8 @@ pub struct Did {
     pub failed: bool,
     /// it was not allowed, or waits for a yes: nothing has happened
     pub not: bool,
+    /// pictures it looked at: number, width, height
+    pub pics: Vec<(String, u32, u32)>,
 }
 impl Did {
     /// a call as it was made
@@ -35,6 +37,10 @@ enum Kind {
     Page,
     Board,
     Ask,
+    You,
+    Later,
+    Apps,
+    Skill,
     Hear,
     Sounds,
     Doc,
@@ -59,13 +65,17 @@ fn kind(tool: &str) -> Kind {
         "publish_page" | "show_page" => Kind::Page,
         "board_list" | "board_get" | "board_add" | "board_update" | "decision_log" | "propose_brief" | "contract_set" | "propose_rule" | "todowrite" | "todo_write" => Kind::Board,
         "delegate" | "fan_out" | "dispatch" | "ask" | "answer" | "escalate" | "sign_off" | "task" | "agent" | "order_holdout" | "holdout_accept" | "holdout_hint" => Kind::Ask,
+        "ask_owner" => Kind::You,
         "listen" => Kind::Hear,
         "known_sounds" => Kind::Sounds,
         "open_document" | "ask_table" => Kind::Doc,
         "look_closer" => Kind::Closer,
         "subtitles" => Kind::Titles,
         "paint" => Kind::Paint,
-        "remember" => Kind::Note,
+        "remember" | "project_rule" | "note_user" => Kind::Note,
+        "schedule" => Kind::Later,
+        "apps" => Kind::Apps,
+        "skill" => Kind::Skill,
         _ => Kind::Other,
     }
 }
@@ -106,13 +116,46 @@ pub fn on(tool: &str, args: &Value) -> String {
         Kind::Run => first(&["command", "CommandLine", "cmd", "description"]).map(String::from),
         Kind::Web => first(&["question", "query", "url", "q", "prompt"]).map(String::from),
         Kind::Page | Kind::Board => first(&["title", "text", "name"]).map(String::from),
+        Kind::You => first(&["question"]).map(String::from),
+        // (a connected service, and what was done there: "GitHub: create issue")
+        Kind::Apps => first(&["app"]).map(|a| match first(&["do"]) {
+            Some(t) => format!("{}: {}", a, t.replace(['_', '-'], " ")),
+            None => a.to_string(),
+        }),
+        // (with words of its own it is a new one)
+        Kind::Skill => first(&["name"]).map(|n| if first(&["text"]).is_some() { format!("+{}", n.trim_start_matches('$')) } else { n.trim_start_matches('$').to_string() }),
         Kind::Ask => first(&["role", "to", "subagent_type"]).map(|r| match first(&["task", "description", "text", "question", "prompt"]) {
             Some(t) => format!("{}: {}", r, t),
             None => r.to_string(),
         }),
         _ => path.map(|p| name(p).to_string()).or_else(|| first(&["file", "command", "query", "title", "text", "name"]).map(String::from)),
     };
-    short(&t.unwrap_or_default(), 160)
+    // (a question is read to its end)
+    short(&t.unwrap_or_default(), if kind(tool) == Kind::You { 600 } else { 160 })
+}
+
+/// is this the tool that asks the owner? (some programs put a name in front of it)
+pub fn asks(tool: &str) -> bool {
+    kind(tool) == Kind::You
+}
+/// a question of the model and the owner's answer, out of the call of its tool (src\question.rs) and what came back
+pub fn asked(tool: &str, args: &Value, back: &str) -> Option<(String, String)> {
+    if kind(tool) != Kind::You {
+        return None;
+    }
+    let q = args["question"].as_str()?.trim();
+    let a = if let Some(t) = back.strip_prefix("The owner chose none of them and wrote: ") {
+        t.to_string()
+    } else if let Some(t) = back.strip_prefix("The owner chose ") {
+        let (picks, words) = t.split_once(" and wrote: ").unwrap_or((t.trim_end_matches('.'), ""));
+        let picks = picks.trim_matches('"').replace("\" and \"", ", ");
+        if words.is_empty() { picks } else { format!("{}, {}", picks, words) }
+    } else if back.starts_with("The owner leaves it") {
+        "You decide".into()
+    } else {
+        "Not answered".into()
+    };
+    Some((q.to_string(), a))
 }
 
 /// where a step stands ("step 3 of 8"), kept behind what it is done on until it is over
@@ -151,7 +194,7 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         },
         Kind::Test => plain("Ran the tests", "Running the tests"),
         Kind::Web => plain("Looked it up on the web", "Looking it up on the web"),
-        Kind::Page => times("Made", "Making", "a page", "pages"),
+        Kind::Page => times("Made", "Making", "a weave", "weaves"),
         Kind::Board => plain("Updated the board", "Updating the board"),
         Kind::Doc => files("Looked in", "Looking in"),
         Kind::Closer => files("Looked closely at", "Looking closely at"),
@@ -167,6 +210,20 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
             }
         }
         Kind::Note => plain("Made a note", "Making a note"),
+        Kind::Later => plain("Used the schedule", "Using the schedule"),
+        Kind::Skill => match names[..] {
+            [one] => match one.strip_prefix('+') {
+                Some(n) => format!("{} the skill {}", if now { "Saving" } else { "Saved" }, short(n, 40)),
+                None => format!("{} the skill {}", if now { "Reading" } else { "Read" }, short(one, 40)),
+            },
+            [] => plain("Looked at the skills", "Looking at the skills"),
+            _ => plain("Used skills", "Using skills"),
+        },
+        Kind::Apps => match names[..] {
+            [one] => format!("{} {}", if now { "Using" } else { "Used" }, short(one, 60)),
+            _ => plain("Used your services", "Using your services"),
+        },
+        Kind::You => plain("Asked you", "Asking you"),
         Kind::Hear => plain("Listened to it", "Listening"),
         Kind::Sounds => plain("Looked at known sounds", "Looking at known sounds"),
         Kind::Ask => {
@@ -198,6 +255,7 @@ fn over(k: Kind, l: &[&Did]) -> String {
     let (a, b) = t.split_once(' ').unwrap_or((&t, ""));
     let a = match a {
         "Read" => "read",
+        "Saved" => "save",
         "Changed" => "change",
         "Wrote" => "write",
         "Looked" => "look",
@@ -242,6 +300,10 @@ fn low(t: &str) -> String {
         (Some(a), b) if b.is_none_or(|b| !b.is_uppercase()) => a.to_lowercase().collect::<String>() + c.as_str(),
         _ => t.to_string(),
     }
+}
+/// what a picture that a model looked at is called
+pub fn pic_name(d: &Did) -> String {
+    d.on.rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or("picture").to_string()
 }
 
 /// a stretch of work in one line. `live`: the model is still at it, so the line says what it is doing at this moment
@@ -343,6 +405,10 @@ mod tests {
         assert_eq!(say(&l, true), "Looking in sales.xlsx");
         assert_eq!(one(&l[0]), "Looked in sales.xlsx");
         assert_eq!(one(&did("look_closer", json!({"file": "a.png"}))), "Looked closely at a.png");
+        assert_eq!(one(&did("apps", json!({"app": "GitHub", "do": "create_issue"}))), "Used GitHub: create issue");
+        assert_eq!(one(&did("apps", json!({}))), "Used your services");
+        assert_eq!(one(&did("skill", json!({"name": "release-notes"}))), "Read the skill release-notes");
+        assert_eq!(one(&did("skill", json!({"name": "$release-notes", "about": "a", "text": "b"}))), "Saved the skill release-notes");
         assert_eq!(one(&did("subtitles", json!({"file": "talk.mp3", "save": true}))), "Made subtitles for talk.mp3");
         assert_eq!(one(&did("known_sounds", json!({"action": "search", "name": "pump"}))), "Looked at known sounds: pump");
         assert_eq!(one(&did("code_map", json!({"name": "open_door"}))), "Looked around: open_door");
@@ -375,7 +441,7 @@ mod tests {
     #[test]
     fn what_counts_comes_first_when_there_is_much() {
         let l = [did("ls", json!({})), did("read", json!({"path": "a"})), did("bash", json!({"command": "x"})), did("edit", json!({"path": "b.rs"})), did("mcp__od__publish_page", json!({"title": "Plan"}))];
-        assert_eq!(say(&l, false), "Made a page, changed b.rs, ran x and more");
+        assert_eq!(say(&l, false), "Made a weave, changed b.rs, ran x and more");
     }
     #[test]
     fn the_team_has_names() {

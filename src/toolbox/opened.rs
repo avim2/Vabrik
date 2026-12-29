@@ -6,9 +6,7 @@
 use crate::util::*;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -41,12 +39,12 @@ impl Opened {
             Odd::Endless => {
                 let long = self.f.metadata()?.len();
                 let n = (b.len() as u64).min(long - self.at % long) as usize;
-                return self.f.seek_read(&mut b[..n], self.at % long);
+                return crate::os::read_at(&self.f, &mut b[..n], self.at % long);
             }
             Odd::Broken(n) if self.at + b.len() as u64 > n => return Err(ErrorKind::Other.into()),
             _ => {}
         }
-        self.f.seek_read(b, self.at)
+        crate::os::read_at(&self.f, b, self.at)
     }
 }
 impl Read for Opened {
@@ -69,20 +67,7 @@ impl Seek for Opened {
     }
 }
 
-/// where an open file really lies, asked of the file itself
-fn place(f: &File) -> Result<PathBuf> {
-    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
-    let mut b = vec![0u16; 1024];
-    loop {
-        // SAFETY: the handle is open as long as `f` is, and the length is that of the buffer
-        let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle(), b.as_mut_ptr(), b.len() as u32, 0) } as usize;
-        match n {
-            0 => return Err(Error::last_os_error()),
-            n if n < b.len() => return Ok(short_form(PathBuf::from(String::from_utf16_lossy(&b[..n])))),
-            n => b.resize(n + 1, 0),
-        }
-    }
-}
+use crate::os::place;
 fn at(f: File, p: &Path) -> Result<File> {
     if same_path(&place(&f)?, p) { Ok(f) } else { Err(Error::new(ErrorKind::PermissionDenied, "its place leads somewhere else now")) }
 }
@@ -98,8 +83,7 @@ pub fn bytes(p: &Path) -> Result<Vec<u8>> {
 /// the same, and as long as it is open its place stays what it is: the file cannot be renamed or deleted, nor a folder on the way. So
 /// a program that is given the place (Python, the speech recognition) gets this file too
 pub fn held(p: &Path) -> Result<File> {
-    const READ_AND_WRITE: u32 = 3;
-    at(File::options().read(true).share_mode(READ_AND_WRITE).open(p)?, p)
+    at(crate::os::open_held(p)?, p)
 }
 
 static GIVEN: Mutex<Option<Opened>> = Mutex::new(None);
