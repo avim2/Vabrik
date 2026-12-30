@@ -60,7 +60,7 @@ export const gitAsk = (command, cwd) => ({ id: "git", tool: "bash", input: { com
 export function makeRules(conf, cwd, state) {
   // the project's policies (Vabrik rewrites the file when the owner changes one; read again at every turn and tool call)
   const policy = () => { try { return JSON.parse(readFileSync(conf.policyFile, "utf8")); } catch { return {}; } };
-  const webAllowed = () => !!policy()?.webCloud?.[LEVEL(conf.perm)];
+  const webAllowed = () => !!policy()?.webCloud?.[LEVEL(conf.webAs || conf.perm)];
   // "models may git commit on their own branch": exactly one plain git commit, only in a worktree (mainFolder set)
   const commitOk = (c) => !!(policy()?.gitCommit && conf.mainFolder) && /^\s*git(\.exe)?\s+commit(\s|$)/i.test(String(c ?? "")) && !/[;&|`]|\$\(/.test(String(c ?? "")) && !VERBS.test(String(c ?? "").replace(/^\s*git(\.exe)?\s+commit/i, ""));
   // Vabrik's holdout checks are never readable by a model
@@ -146,7 +146,7 @@ const DESCR = {
   answer: "Answer one of the dispatcher's escalations; returns at the next escalation or its report.",
   escalate: "Ask the architect to decide (plan-change, disagreement, other); returns its answer.",
   inspect: "Read a sub-agent's task, report, verdict and diff (or an escalation or run) by id.",
-  sign_off: "Declare work done after checking it (architect only); marks the named board tasks (default: every task in review) done. A task whose latest test run failed or never ran needs untested_reason, which the owner sees.",
+  sign_off: "Declare work done after checking it (architect only); marks the named board tasks (default: every task in review) done. A task whose latest test run failed or never ran, or whose last change no judge approved, needs untested_reason, which the owner sees.",
   board_list: "List the project's task board (status: open, all, or one status).",
   board_get: "One board task in full: brief, definition of done, full report, report check, diff, verdicts, escalations, owner's notes.",
   board_add: "Add a planned task to the board (title, kind, role, brief, done).",

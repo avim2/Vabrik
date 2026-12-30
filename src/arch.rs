@@ -575,6 +575,16 @@ impl Shared {
                 waived = bad;
             }
         }
+        // and somebody has to have judged what was done last for it (judged.rs), or the reason says why not
+        let review: Vec<String> = want.clone().unwrap_or_else(|| rec["board"].as_array().into_iter().flatten().filter(|t| t["status"] == json!("review")).map(|t| str_of(t, "id").to_string()).collect());
+        let alone: Vec<(String, String)> = review.iter().filter_map(|id| crate::judged::missing(&rec, id).map(|w| (id.clone(), w))).collect();
+        if !alone.is_empty() && reason.is_empty() {
+            return err(format!(
+                "Sign-off refused: {}. Have what was rejected fixed (delegate with its board_id), or ask the {} about it with \"review of <that id>\" in the question. Or call sign_off again with untested_reason saying why you sign it off anyway (the owner sees it on the board).",
+                alone.iter().map(|(i, w)| format!("{}: {}", i, w)).collect::<Vec<_>>().join("; "),
+                crate::judged::judge_of(&rec, &Value::Null).map(|j| str_of(j, "name").to_string()).unwrap_or("judge".into())
+            ));
+        }
         let named = want.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
         let (done_ids, not_done) = self.board_signoff(&ctx.pid, want, &summary, &ctx.role);
         // the named tasks could not be signed off (hidden checks, still running, unknown): nothing is recorded
@@ -598,6 +608,19 @@ impl Shared {
                 Ok(())
             });
             self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "warn", "text": format!("Signed off without passing tests ({}): {}", waived.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>().join(", "), one_line(&reason, 200))}));
+        }
+        let alone: Vec<(String, String)> = alone.into_iter().filter(|(i, _)| done_ids.contains(i)).collect();
+        if !alone.is_empty() {
+            let _ = self.with_proj(&ctx.pid, |r| {
+                for (id, why) in &alone {
+                    if let Some(t) = crate::board::task_mut(r, id) {
+                        t["unjudged"] = json!({"reason": reason, "why": why, "by": ctx.role, "at": now_ms()});
+                        crate::board::push_hist(t, &ctx.role, &format!("signed off although {}: {}", why, one_line(&reason, 160)));
+                    }
+                }
+                Ok(())
+            });
+            self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "warn", "text": format!("Signed off without a judge's yes ({}): {}", alone.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>().join(", "), one_line(&reason, 200))}));
         }
         let so = json!({"summary": summary, "at": now_ms(), "sid": ctx.parent, "run": run_id, "model": head, "modelLabel": label, "role": ctx.role, "tasks": done_ids});
         let _ = self.with_proj(&ctx.pid, |r| {
@@ -637,6 +660,13 @@ impl Shared {
         let mut t = format!("Signed off{}. The owner sees it on the project page; applying diffs, commits and pushes stay the owner's, or Vabrik does them where the owner has set that.", run_id.map(|r| format!(" (run {})", r)).unwrap_or_default());
         if !done_ids.is_empty() {
             t.push_str(&format!("\nBoard tasks now done: {}.", done_ids.join(", ")));
+            // (their copies have nothing any more that is not in the folder or on a branch: tidy.rs)
+            let (me, pid, l) = (self.clone(), ctx.pid.clone(), done_ids.clone());
+            std::thread::spawn(move || me.copies_clear(&pid, &l));
+        }
+        let idle = crate::judged::unused(&rec);
+        if !idle.is_empty() {
+            t.push_str(&format!("\nThese roles have done nothing in this project so far: {}. If the owner meant them to have a part in it, it is not finished yet.", idle.join(", ")));
         }
         if !not_done.is_empty() {
             t.push_str(&format!("\nNot signed off: {}.", not_done.join("; ")));
@@ -662,15 +692,14 @@ impl Shared {
                 t.push_str(&format!("Its verdict: {}\n", v));
             }
             if crate::notes::rejected(s) {
-                t.push_str(&format!("A review by {} ended with VERDICT: REJECT: Apply is locked.\n", str_of(&s["rejected"], "role")));
+                t.push_str(&format!("A review by {} ended with VERDICT: REJECT: Apply is locked (inspect(\"{}\") shows why).\n", str_of(&s["rejected"], "role"), str_of(&s["rejected"], "by")));
             } else if crate::notes::unverified(s) {
                 t.push_str("UNVERIFIED (always-verify model, not reviewed yet): Apply is locked.\n");
             }
             if !s["error"].is_null() {
                 t.push_str(&format!("Error: {}\n", str_of(s, "error")));
             }
-            let rep: String = str_of(s, "report").chars().take(6000).collect();
-            t.push_str(&format!("Report:\n{}\n", rep));
+            t.push_str(&format!("Report:\n{}\n", str_of(s, "report")));
             if s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) {
                 if let Ok(d) = self.sub_diff(&id) {
                     let cut: String = str_of(&d, "diff").chars().take(8000).collect();

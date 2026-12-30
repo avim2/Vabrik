@@ -188,7 +188,7 @@ impl Shared {
             .collect();
         let mut auto: Vec<Value> = self.policies_view(Some(pid))["list"].as_array().into_iter().flatten().map(|p| json!({"title": p["title"], "say": p["effect"]})).collect();
         let by_itself = rec["queue"]["mode"] == json!("auto");
-        auto.insert(0, json!({"title": "Finished work", "say": if by_itself { "Is put into the folder by itself when its tests pass." } else { "Waits for you to apply it." }}));
+        auto.insert(0, json!({"title": "Finished work", "say": if by_itself { if crate::judged::on(&rec) && crate::judged::judge_of(&rec, &Value::Null).is_some() { "Is put into the folder by itself when the judge approves it and its tests pass." } else { "Is put into the folder by itself when its tests pass." } } else { "Waits for you to apply it." }}));
         auto.insert(1, json!({"title": "Pull requests", "say": if rec["pullConf"]["auto"] == json!(true) { "Tested and signed-off work goes out as a pull request by itself." } else { "Only when you press the button." }}));
         let arch = crate::notes::arch_of(&rec);
         Ok(json!({"architect": head(arch, &rec["thinking"]), "dispatcher": if rec["dispatcher"].is_object() { head(&rec["dispatcher"], &rec["dispatcher"]["thinking"]) } else { Value::Null }, "roles": roles, "auto": auto}))

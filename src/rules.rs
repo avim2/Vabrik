@@ -404,6 +404,8 @@ pub fn approval_ctx(projects: &Projects, kind: &LiveKind, labels: Option<&std::c
             // (a worker's subagent works in the worker's copy: subagents.rs)
             let of = rec["subs"].as_array()?.iter().find(|x| s["kind"] == json!(crate::subagents::NAME) && x["id"] == s["via"]).unwrap_or(s);
             let wt = if of["worktree"].is_object() && of["worktree"]["discarded"] != json!(true) { Some(PathBuf::from(str_of(&of["worktree"], "path"))) } else { None };
+            // (the copy a judge works in for as long as it judges: judged.rs)
+            let wt = wt.or_else(|| of["look"]["path"].as_str().map(PathBuf::from));
             Some(ApprovalCtx { pid, role: str_of(s, "role").to_string(), model: s["model"].clone(), label: str_of(s, "modelLabel").to_string(), sub: Some(sid), folder, worktree: wt, test_cmd })
         }
         (None, Some(r)) => {

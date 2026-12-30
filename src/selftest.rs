@@ -42,6 +42,8 @@ mod term_t;
 mod mid_t;
 #[path = "selftest_subs.rs"]
 mod subs_t;
+#[path = "selftest_judged.rs"]
+mod judged_t;
 #[path = "selftest_back.rs"]
 mod back_t;
 #[path = "selftest_connect.rs"]

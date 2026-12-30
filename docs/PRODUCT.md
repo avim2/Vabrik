@@ -134,6 +134,7 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - Download progress is in sight on a running step
 - Ctrl+wheel up/down, or Ctrl with + and -, zooms the UI in and out; the wheel held down scrolls. The list of shortcuts says it in the owner's words
 - A role keeps one conversation in each of the architect's chats: its next task has its earlier ones, and what it answered, in front of it (`src/keeps.rs`). Whoever judges the work of others starts fresh: a role whose name says so, every review, the hidden checks. A switch at each role changes it, and the architect can ask for an empty head (`fresh`)
+- A judge looks at every finished piece of code before it goes in, may test it in a copy of its own, and its no holds until the work changes (`src/judged.rs`)
 - After five cards allowed by hand in a chat, a card offers to ask less there (Auto); it never does so by itself
 - Several helpers of one role stand under one row
 - Choosing a natural voice says what it takes from the models; it is suggested only for cards with room for both

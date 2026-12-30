@@ -411,6 +411,9 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
     );
     let _ = be.model_note_set("claude", "claude-sonnet-5-5", "", "normal");
 
+    // ---- every piece of code is judged before it goes in
+    super::judged_t::run(t, be, ev, cfg, repo.parent().unwrap(), log);
+
     // ---- architect + dispatcher
     let up = be.project_update(&pid, &json!({"dispatcher": {"provider": "claude", "id": "claude-haiku-5-5", "thinking": "low"}}));
     t.check("dispatcher set (Claude Haiku)", up.as_ref().map(|p| p["dispatcher"]["id"] == json!("claude-haiku-5-5") && p["dispatcher"]["thinking"] == json!("low")).unwrap_or(false), format!("{:?}", up));

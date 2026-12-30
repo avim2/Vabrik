@@ -178,6 +178,20 @@ impl App {
             })
             .response;
         probe("queue:modes", &hr);
+        // (judged.rs: only where the team has a role that judges)
+        if let Some(j) = crate::judged::judge_of(p, &Value::Null).map(|j| str_of(j, "name").to_string()) {
+            let on = crate::judged::on(p);
+            ui.horizontal(|ui| {
+                let b = toggle(ui, on, "Judge every piece of code").on_hover_text(format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", j));
+                probe("queue:judging", &b);
+                if b.clicked() && !busy {
+                    let p2 = pid.clone();
+                    self.pop(&pid, "judging", move |be| be.project_judging(&p2, !on));
+                }
+            });
+        } else {
+            muted(ui, "Nobody judges the code here. For that, add a role on the Team tab with \"judge\" or \"reviewer\" in its name.", 12.0);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Hidden checks run with").font(sans(12.5)).color(MUTED()));
             let cur = p["holdoutCmd"].as_str().unwrap_or(crate::holdout::DEFAULT_CMD).to_string();

@@ -547,7 +547,7 @@ impl Shared {
             "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"],
             "policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(),
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file,
-            "append": rc["append"], "model": model, "levels": card["api"]["thinkingLevels"], "thinking": crate::cards::fit_level(Some(card), thinking.unwrap_or("")), "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
+            "append": rc["append"], "model": model, "levels": card["api"]["thinkingLevels"], "thinking": crate::cards::fit_level(Some(card), thinking.unwrap_or("")), "label": card["label"], "perm": perm, "webAs": rc["webAs"], "stateDir": cfg.state_dir.to_string_lossy(),
             "gateConf": conf_path.to_string_lossy(), "gateLog": gdir.join("logs").join(format!("{}.jsonl", rand_hex(6))).to_string_lossy(),
             "resultsDir": gdir.join("results").to_string_lossy(), "briefsDir": gdir.join("briefs").to_string_lossy(),
             "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"], "steers": matches!(opts.kind, crate::core::LiveKind::Plain | crate::core::LiveKind::Orch { .. }), "ownerChat": opts.kind == crate::core::LiveKind::Plain,

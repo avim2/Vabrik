@@ -455,9 +455,16 @@ impl Shared {
         if let Some(rs) = t["reportStatus"].as_str() {
             s.push_str(&format!("Report: {}{}\n", rs, t["missing"].as_array().filter(|a| !a.is_empty()).map(|a| format!(" (missing {})", a.iter().map(js_string).collect::<Vec<_>>().join(", "))).unwrap_or_default()));
         }
-        let rep = str_of(&t, "report");
-        if !rep.is_empty() {
-            s.push_str(&format!("Full report:\n{}\n", rep.chars().take(12000).collect::<String>()));
+        // (the newest report whole; of the ones before it what they begin with, and where the rest is)
+        let reps = t["reports"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        if let Some((last, older)) = reps.split_last().filter(|_| !t["reportBy"].is_string()) {
+            for r in older {
+                let (all, sum) = (str_of(r, "report").trim(), summary_of(str_of(r, "report")));
+                s.push_str(&format!("Earlier report of {}{}:\n{}\n", str_of(r, "sub"), if sum.chars().count() < all.chars().count() { format!(" (its beginning; inspect(\"{}\") shows it whole)", str_of(r, "sub")) } else { String::new() }, sum));
+            }
+            s.push_str(&format!("{}\n{}\n", if older.is_empty() { "Full report:".to_string() } else { format!("Newest report, whole ({}):", str_of(last, "sub")) }, str_of(last, "report")));
+        } else if !str_of(&t, "report").is_empty() {
+            s.push_str(&format!("Full report:\n{}\n", str_of(&t, "report")));
         }
         if let Some(subs) = t["subs"].as_array().filter(|a| !a.is_empty()) {
             s.push_str(&format!("Sub-agents: {} (inspect(id) shows one with its diff)\n", subs.iter().map(js_string).collect::<Vec<_>>().join(", ")));
@@ -466,7 +473,7 @@ impl Shared {
             s.push_str(&format!("Diff: branch {} ({} files)\n", str_of(&t["diff"], "branch"), t["diff"]["files"].as_array().map(|a| a.len()).unwrap_or(0)));
         }
         for v in t["verdicts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            s.push_str(&format!("Verdict: {} by {} ({})\n", str_of(v, "verdict"), str_of(v, "role"), str_of(v, "by")));
+            s.push_str(&format!("Verdict: {} by {} (inspect(\"{}\") shows why){}\n", str_of(v, "verdict"), str_of(v, "role"), str_of(v, "by"), if v["counts"] == json!(false) { ". It does not count: nothing had changed since a REJECT" } else { "" }));
         }
         for e in t["escalations"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             s.push_str(&format!("Escalation: {}\n", js_string(e)));
@@ -545,6 +552,9 @@ impl Shared {
             for k in &edits {
                 let v: String = str_of(p, k).chars().take(if *k == "report" { MAX_REPORT } else { MAX_BRIEF }).collect();
                 t[*k] = json!(if *k == "kind" { kind.clone() } else { v });
+                if *k == "report" {
+                    t["reportBy"] = json!(by);
+                }
                 changed.push(k.to_string());
             }
             if let Some(o) = &owner {
@@ -749,7 +759,10 @@ impl Shared {
             t["reports"].as_array_mut().unwrap().push(json!({"sub": sid, "status": st, "report": rep, "contract": fin["contract"], "at": now_ms()}));
             let reps = t["reports"].as_array().cloned().unwrap_or_default();
             let joined = if reps.len() == 1 { str_of(&reps[0], "report").to_string() } else { reps.iter().map(|x| format!("[{}]\n{}", str_of(x, "sub"), str_of(x, "report"))).collect::<Vec<_>>().join("\n\n") };
-            t["report"] = json!(joined.chars().take(MAX_REPORT * 2).collect::<String>());
+            // (too long for all of them: the newest stay whole, for they say how it stands)
+            let n = joined.chars().count();
+            t["report"] = json!(if n > MAX_REPORT * 2 { format!("(earlier reports are left out here)\n{}", joined.chars().skip(n - MAX_REPORT * 2).collect::<String>()) } else { joined.clone() });
+            t["reportBy"] = Value::Null;
             t["summary"] = json!(summary_of(&joined));
             // the contract check (incomplete wins over complete; no contract = not checked)
             let checks: Vec<&Value> = reps.iter().map(|x| &x["contract"]).filter(|c| c.is_object()).collect();
@@ -860,12 +873,16 @@ impl Shared {
 
     /// a review's verdict lands on the reviewed work's task (REJECT sends it back to blocked)
     pub(crate) fn board_verdict(&self, pid: &str, reviewer: &Value, verdict: &str) {
-        let named = crate::notes::sub_ids_in(str_of(reviewer, "task"));
+        let named = crate::judged::named(reviewer);
         if named.is_empty() {
             return;
         }
-        let v = json!({"verdict": verdict, "by": reviewer["id"], "role": reviewer["role"], "modelLabel": reviewer["modelLabel"], "at": now_ms()});
+        let mut v = json!({"verdict": verdict, "by": reviewer["id"], "role": reviewer["role"], "modelLabel": reviewer["modelLabel"], "at": now_ms()});
         let _ = self.with_proj(pid, |r| {
+            let void = crate::judged::void(r["subs"].as_array().map(|a| a.as_slice()).unwrap_or(&[]), reviewer).is_some();
+            if void {
+                v["counts"] = json!(false);
+            }
             let tids: Vec<String> = r["board"].as_array().map(|a| a.iter().filter(|t| t["subs"].as_array().map(|s| s.iter().any(|x| named.iter().any(|n| x == &json!(n)))).unwrap_or(false)).map(|t| str_of(t, "id").to_string()).collect()).unwrap_or_default();
             for tid in tids {
                 if let Some(t) = task_mut(r, &tid) {
@@ -876,7 +893,7 @@ impl Shared {
                     if verdict == "REJECT" && matches!(str_of(t, "status"), "review" | "running") {
                         set_status(t, "blocked", "vabrik", &format!("VERDICT: REJECT by {} ({})", str_of(reviewer, "role"), str_of(reviewer, "id")));
                     } else {
-                        push_hist(t, "vabrik", &format!("VERDICT: {} by {} ({})", verdict, str_of(reviewer, "role"), str_of(reviewer, "id")));
+                        push_hist(t, "vabrik", &format!("VERDICT: {} by {} ({}){}", verdict, str_of(reviewer, "role"), str_of(reviewer, "id"), if void { ", does not count: nothing has changed since a REJECT" } else { "" }));
                     }
                 }
             }

@@ -1505,6 +1505,15 @@ impl App {
                         r["remembers"] = json!(!keeps);
                         changed = true;
                     }
+                    if crate::judged::can_try(r) {
+                        let on = crate::judged::tries(r);
+                        let b = toggle(ui, on, "runs tests").on_hover_text("On: builds and tests what it judges, in a copy that is thrown away afterwards. Off: only reads it.");
+                        probe(&format!("role:{}:tries", i), &b);
+                        if b.clicked() {
+                            r["tries"] = json!(!on);
+                            changed = true;
+                        }
+                    }
                     // (whom its workers may hand pieces of a task to: subagents.rs)
                     let fits = |m: &Value| crate::subagents::fits(&r["model"], m).is_ok();
                     let mut l: Vec<Value> = cat.iter().filter(|m| m["enabled"] == json!(true) && fits(m)).cloned().collect();

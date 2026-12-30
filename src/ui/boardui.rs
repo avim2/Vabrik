@@ -252,6 +252,9 @@ impl App {
                     if t["untested"].is_object() {
                         chip(ui, "signed off untested", Some(BAD()));
                     }
+                    if t["unjudged"].is_object() {
+                        chip(ui, "signed off unjudged", Some(BAD()));
+                    }
                     match t["reportStatus"].as_str() {
                         Some("incomplete") => {
                             chip(ui, "report incomplete", Some(BAD()));
@@ -409,6 +412,10 @@ impl App {
                 let u = &t["untested"];
                 let r = ui.scope(|ui| notice(ui, "error", Some("Signed off WITHOUT passing tests."), &format!("Why: {}. The {}'s reason: {}", str_of(u, "why"), str_of(u, "by"), str_of(u, "reason")), &[])).response;
                 self.probe_scroll("board:untested", &r, Align::Center);
+            }
+            if t["unjudged"].is_object() {
+                let u = &t["unjudged"];
+                ui.scope(|ui| notice(ui, "error", Some("Signed off without a judge's yes."), &format!("Why: {}. The {}'s reason: {}", str_of(u, "why"), str_of(u, "by"), str_of(u, "reason")), &[]));
             }
             if runs.is_empty() {
                 muted(ui, if has_cmd { "Not run on this task yet." } else { "This project has no test command (set it on the Team tab)." }, 12.0);

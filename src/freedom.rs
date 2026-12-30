@@ -129,11 +129,6 @@ fn its_copies(cfg: &Config, pid: &str, f: &Path) -> bool {
 pub fn git_too(cfg: &Config, projects: &Projects, kind: &LiveKind, free: Freedom) -> bool {
     approval_ctx(projects, kind, None).is_some_and(|x| holds(cfg, &x.folder, locked(projects, &x.pid), free) == Freedom::Plus)
 }
-/// programs that only look. (`find` and `sed` can change something: their words say so)
-const LOOKS: [&str; 38] = [
-    "ls", "dir", "cat", "type", "head", "tail", "less", "more", "grep", "rg", "findstr", "wc", "stat", "file", "tree", "du", "diff", "cmp", "sha256sum", "md5sum", "sort", "uniq", "cut", "nl", "echo", "cd", "pwd", "test",
-    "which", "where", "get-content", "gc", "get-childitem", "gci", "select-string", "get-item", "get-filehash", "test-path",
-];
 /// what a card would change of Vabrik itself (own.rs), whatever the mode: by the file it names, or by the places its command names
 pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value) -> Option<&'static str> {
     // (a role's own copy of the project is kept in Vabrik's folder)
@@ -148,35 +143,30 @@ pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str,
     // (Gemini's program stands in a folder that Vabrik made for it, and works in the chat's own)
     let at = PathBuf::from(if str_of(p, "cwd").is_empty() || crate::rules::cwd_is_overlay(str_of(p, "cwd")) { cwd } else { str_of(p, "cwd") });
     let plain = literal(&cmd);
-    let all = commands(&plain, 0);
-    let looks = |c: &One| {
-        let Some((prog, rest)) = called(&c.low) else { return true };
-        let only = match prog {
-            "find" => !rest.iter().any(|w| matches!(w.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
-            "sed" => !rest.iter().any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
-            _ => LOOKS.contains(&prog),
-        };
-        // (2>&1 and what goes nowhere are no files)
-        only && !c.low.iter().enumerate().any(|(i, w)| w.contains('>') && !w.contains("&1") && !w.ends_with("/dev/null") && c.low.get(i + 1).is_none_or(|n| n != "/dev/null" && n != "$null"))
-    };
-    if all.iter().all(looks) {
+    let all = crate::stands::laid(&plain, &at);
+    if all.iter().all(|l| l.looks) {
         return None;
     }
     // (a program of ours that a command only starts is not changed by it: node, python and git are in Vabrik's folder too)
-    let mut to: Vec<PathBuf> = vec![at.clone()];
-    for c in &all {
-        let behind = called(&c.low).map(|x| c.raw.len().saturating_sub(x.1.len())).unwrap_or(0);
+    let mut to: Vec<PathBuf> = vec![];
+    for l in all.iter().filter(|l| !l.idle) {
+        let c = &l.c;
+        // (`>../a` behind a bracket is no program, but a file)
+        let behind = if c.low[0].contains('>') { 0 } else { called(&c.low).map(|x| c.raw.len().saturating_sub(x.1.len())).unwrap_or(0) };
+        to.extend(l.at.iter().cloned());
         for w in c.raw.iter().skip(behind) {
             let w = w.trim_start_matches(['>', '1', '2']);
-            match place(w, &at) {
-                Ok(Some(f)) => to.push(f),
-                Ok(None) if !w.contains("://") => {
-                    to.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
-                    if w.contains(['/', '\\']) && !w.starts_with('-') {
-                        to.push(normalize(&below(&at, w)));
+            for at in &l.at {
+                match place(w, at) {
+                    Ok(Some(f)) => to.push(f),
+                    Ok(None) if !w.contains("://") => {
+                        to.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
+                        if w.contains(['/', '\\']) && !w.starts_with('-') {
+                            to.push(normalize(&below(at, w)));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
@@ -213,11 +203,16 @@ fn guarded_card(cfg: &Config, ctx: &ApprovalCtx, p: &Value) -> Option<String> {
     }
     let mut to: Vec<PathBuf> = abs_paths(&cmd).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))).collect();
     to.push(at.clone());
-    for w in readings(&literal(&cmd)) {
-        match place(&w, &at) {
-            Ok(Some(p)) => to.push(p),
-            Ok(None) if w.contains(['/', '\\']) && !w.contains("://") => to.push(normalize(&below(&at, &w))),
-            _ => {}
+    // (a place is read from where its command stands, after the `cd` before it: stands.rs)
+    let plain = literal(&cmd);
+    let all = crate::stands::laid(&plain, &at);
+    for w in readings(&plain) {
+        for at in crate::stands::of_word(&all, &w, &at) {
+            match place(&w, &at) {
+                Ok(Some(p)) => to.push(p),
+                Ok(None) if w.contains(['/', '\\']) && !w.contains("://") => to.push(normalize(&below(&at, &w))),
+                _ => {}
+            }
         }
     }
     // (what deletes or moves a folder takes along what lies in it)
@@ -486,7 +481,7 @@ fn spelled(s: &str) -> String {
     if cfg!(windows) { s.to_ascii_lowercase().replace('/', "\\") } else { s.into() }
 }
 /// a word of a command as a place below this one (a shell takes a \ away, where that is no stroke between folders)
-fn below(at: &Path, w: &str) -> PathBuf {
+pub(crate) fn below(at: &Path, w: &str) -> PathBuf {
     if cfg!(windows) { at.join(w.replace('/', "\\")) } else { at.join(w.replace('\\', "")) }
 }
 /// ... and the places for programs in the owner's own folder: a variable, and what stands behind it
@@ -731,73 +726,206 @@ fn var_outside(low: &str, own: &Path) -> bool {
 
 /// one command of a line: its words in small letters and as they are written, and the sign it stands behind (| for a pipe, ( for what
 /// is put in its place)
-struct One {
-    low: Vec<String>,
-    raw: Vec<String>,
+pub(crate) struct One {
+    pub low: Vec<String>,
+    pub raw: Vec<String>,
     by: char,
+    pub how: How,
+}
+/// how a command hangs together with the others of its line (stands.rs)
+#[derive(Clone, Debug, Default)]
+pub(crate) struct How {
+    /// what stands before it: '&' for &&, 'o' for ||, '|', 'b' for one & alone (what stood before it runs beside), 'r' for the rest of a
+    /// redirect (`2>&1`, `&> x`), 't' for the redirect behind a closing bracket, or ';' for everything else
+    pub join: char,
+    /// the brackets it stands in, from the outermost: what such a group does to its folder ends with it
+    pub group: Vec<u32>,
+    /// in { }, where nobody knows from here whether it runs
+    pub brace: bool,
+    /// what comes out of it is a word for another command: $( ), ` ` or brackets behind a command
+    pub fed: bool,
+    /// words behind the closing bracket: they belong to what stands outside
+    pub tail: bool,
+    /// the word from which on it is only a comment
+    pub note: Option<usize>,
+    /// something in it is read in another way by one of the shells (`a\;`, a backtick, `$'..'`): where a `cd` leads cannot be told then
+    pub odd: bool,
 }
 /// the commands of a line. What stands in quotes belongs to the command before it, and is read as commands of its own only where a
 /// shell gets it, or where it holds a $( ) or a backtick
-fn commands(cmd: &str, deep: u8) -> Vec<One> {
-    let mut all: Vec<(Vec<String>, char)> = vec![(vec![], ';')];
+pub(crate) fn commands(cmd: &str, deep: u8) -> Vec<One> {
+    commands_in(cmd, deep, &mut 0, false)
+}
+fn commands_in(cmd: &str, deep: u8, ids: &mut u32, fed: bool) -> Vec<One> {
+    // (a text in quotes is a line of its own: its group has no parent)
+    let root = if deep == 0 {
+        vec![]
+    } else {
+        *ids += 1;
+        vec![crate::stands::APART, *ids]
+    };
+    let mut open: Vec<(char, Vec<u32>, bool)> = vec![(' ', root.clone(), fed)];
+    let mut all: Vec<(Vec<String>, char, How)> = vec![(vec![], ';', How { join: ';', group: root, fed, ..How::default() })];
+    // (behind a closing bracket, and whether that one held commands of their own and no word for another)
+    let (mut shut, mut plain) = (false, false);
     let mut word = String::new();
-    let mut inner: Vec<String> = vec![];
+    // (the text, and whether what comes out of it is a word for another command)
+    let mut inner: Vec<(String, bool)> = vec![];
+    fn put(all: &mut Vec<(Vec<String>, char, How)>, word: &mut String, shut: &mut bool, plain: bool, out: &(char, Vec<u32>, bool), brace: bool) {
+        if word.is_empty() {
+            return;
+        }
+        // (`(cd a && b) > c`: the file is opened from outside the brackets)
+        if *shut && plain && word.contains('>') {
+            all.push((vec![std::mem::take(word)], ';', How { join: 't', group: out.1.clone(), brace, fed: out.2, ..How::default() }));
+            *shut = false;
+            return;
+        }
+        let l = all.last_mut().unwrap();
+        l.2.tail |= *shut && (!l.0.is_empty() || word.contains('>'));
+        l.0.push(std::mem::take(word));
+    }
     let mut quote: Option<char> = None;
     let mut said = String::new();
-    let mut last = ' ';
+    let (mut last, mut prior) = (' ', ' ');
+    // (the last sign that is no blank: an & behind a closing bracket, or `; & "a program"`)
+    let (mut full, mut sign) = (' ', ' ');
+    // (in a comment: its text, and what stood before it, for a line that goes on behind it)
+    let mut note: Option<(String, bool, char, char)> = None;
     for ch in cmd.chars().chain(['\n']) {
         let before = std::mem::replace(&mut last, ch);
+        let earlier = std::mem::replace(&mut prior, before);
+        if !ch.is_whitespace() {
+            sign = std::mem::replace(&mut full, ch);
+        }
+        let out = open.last().cloned().unwrap();
+        let brace = open.iter().any(|o| o.0 == '{');
+        // a comment goes to the end of its line; quotes and brackets in it are none. Its commands are read all the same, apart
+        if note.is_some() {
+            if ch != '\n' {
+                note.as_mut().unwrap().0.push(ch);
+                if ch.is_whitespace() { put(&mut all, &mut word, &mut false, false, &out, brace) } else { word.push(ch) }
+                continue;
+            }
+            put(&mut all, &mut word, &mut false, false, &out, brace);
+            let (t, first, by, join) = note.take().unwrap();
+            if let Some(i) = t.find([';', '&', '|', '(', '{', '`']) {
+                inner.push((t[i + 1..].to_string(), false));
+            }
+            let (by, join) = if first { (by, join) } else { (';', ';') };
+            all.push((vec![], by, How { join, group: out.1, brace, fed: out.2, ..How::default() }));
+            continue;
+        }
         if let Some(q) = quote {
             if ch != q {
                 said.push(ch);
                 continue;
             }
+            // (`'$PWD/a'` is that name and no other)
+            if before == '\\' || (q == '\'' && ["$PWD", "${PWD", "$(pwd"].iter().any(|h| said.starts_with(h))) {
+                all.last_mut().unwrap().2.odd = true;
+            }
             let shell = all.last().is_some_and(|c| c.0.iter().any(|w| SHELLS.contains(&prog(&w.to_lowercase()))));
             if shell {
-                inner.push(said.clone());
+                inner.push((said.clone(), false));
             } else if q == '"' && (said.contains("$(") || said.contains('`')) {
                 // (behind a command what comes out of the brackets is a word for it; as the first word it would be run)
-                inner.push(if all.last().is_some_and(|c| !c.0.is_empty()) { said.replace("$(", "(") } else { said.clone() });
+                inner.push((if all.last().is_some_and(|c| !c.0.is_empty()) { said.replace("$(", "(") } else { said.clone() }, true));
             }
             word.push_str(&said);
             said.clear();
             quote = None;
             continue;
         }
+        if ch == '#' && word.is_empty() && (before.is_whitespace() || ";&|()".contains(before)) && earlier != '\\' {
+            if shut {
+                all.push((vec![], ';', How { join: ';', group: out.1, brace, fed: out.2, ..How::default() }));
+                shut = false;
+            }
+            let l = all.last_mut().unwrap();
+            l.2.note = Some(l.0.len());
+            note = Some((String::new(), l.0.is_empty(), l.1, l.2.join));
+            word.push(ch);
+            continue;
+        }
+        if (before == '\\' && " \t;&|()<>\"'`#{}".contains(ch)) || (before == '^' && ";&|<>".contains(ch)) || (matches!(before, '$' | '@') && matches!(ch, '\'' | '"')) || matches!(ch, '`' | '\r' | '\u{2018}'..='\u{201f}') {
+            all.last_mut().unwrap().2.odd = true;
+        }
         match ch {
             '"' | '\'' => quote = Some(ch),
             ' ' | '\t' | '\r' | ')' | '}' => {
-                if !word.is_empty() {
-                    all.last_mut().unwrap().0.push(std::mem::take(&mut word));
+                put(&mut all, &mut word, &mut shut, plain, &out, brace);
+                if matches!(ch, ')' | '}') {
+                    plain = false;
+                    if open.len() > 1 && open.last().is_some_and(|o| o.0 == if ch == ')' { '(' } else { '{' }) {
+                        let was = open.pop().unwrap();
+                        plain = ch == ')' && !was.2;
+                    }
+                    shut = true;
                 }
             }
             ';' | '&' | '|' | '\n' | '(' | '{' | '`' => {
-                if !word.is_empty() {
-                    all.last_mut().unwrap().0.push(std::mem::take(&mut word));
+                let behind = !word.is_empty();
+                put(&mut all, &mut word, &mut shut, plain, &out, brace);
+                shut = false;
+                let (none, was) = all.last().map(|l| (l.0.is_empty(), l.2.join)).unwrap_or((true, ';'));
+                match ch {
+                    '`' if open.last().is_some_and(|o| o.0 == '`') => {
+                        open.pop();
+                    }
+                    '(' | '`' | '{' => {
+                        let (_, mut group, fed) = open.last().cloned().unwrap();
+                        if ch != '{' {
+                            *ids += 1;
+                            group.push(*ids);
+                        }
+                        open.push((ch, group, fed || (ch != '{' && (behind || !none || ch == '`'))));
+                    }
+                    _ => {}
                 }
+                let join = match ch {
+                    '&' if before == '&' => '&',
+                    '&' if before == '>' => 'r',
+                    // (`; & "a program"`, `|& tee`)
+                    '&' if none && !matches!(sign, ')' | '}') => was,
+                    '&' => 'b',
+                    '|' if before == '|' => 'o',
+                    '|' => '|',
+                    // (`a &&` at the end of a line, `a | (b`)
+                    '\n' | '(' | '{' if none => was,
+                    _ => ';',
+                };
+                let (_, group, fed) = open.last().cloned().unwrap();
                 all.push((vec![], match ch {
                     '|' if before != '|' => '|',
                     '(' | '`' => '(',
                     _ => ';',
-                }));
+                }, How { join, group, brace: open.iter().any(|o| o.0 == '{'), fed, ..How::default() }));
             }
-            _ => word.push(ch),
+            _ => {
+                // (`a &> log`)
+                if ch == '>' && before == '&' && word.is_empty() && let Some(l) = all.last_mut().filter(|l| l.0.is_empty() && l.2.join == 'b') {
+                    l.2.join = 'r';
+                }
+                word.push(ch)
+            }
         }
     }
     // (a quote that was never closed: read what is in it too)
     if !said.is_empty() {
-        inner.push(said);
+        all.last_mut().unwrap().2.odd = true;
+        inner.push((said, true));
     }
-    let mut out: Vec<One> = all.into_iter().filter(|c| !c.0.is_empty()).map(|(raw, by)| One { low: raw.iter().map(|w| w.to_lowercase()).collect(), raw, by }).collect();
+    let mut out: Vec<One> = all.into_iter().filter(|c| !c.0.is_empty()).map(|(raw, by, how)| One { low: raw.iter().map(|w| w.to_lowercase()).collect(), raw, by, how }).collect();
     if deep < 3 {
-        for t in inner {
-            out.extend(commands(&t, deep + 1));
+        for (t, fed) in inner {
+            out.extend(commands_in(&t, deep + 1, ids, fed));
         }
     }
     out
 }
 /// the program a command calls, and the words behind it
-fn called(c: &[String]) -> Option<(&str, &[String])> {
+pub(crate) fn called(c: &[String]) -> Option<(&str, &[String])> {
     let mut led = false;
     for (i, w) in c.iter().enumerate() {
         let p = prog(w);
@@ -820,7 +948,7 @@ fn called(c: &[String]) -> Option<(&str, &[String])> {
 }
 /// a word as the place it names, where it names one; Err: a place that cannot be told from here
 #[cfg(unix)]
-fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
+pub(crate) fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     let w = w.replace('\\', "");
     if matches!(w.as_str(), "/dev/null" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" | "/dev/zero" | "/dev/urandom" | "/dev/random") {
         return Ok(None);
@@ -848,7 +976,7 @@ fn from_root(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
 }
 /// a word as the place it names, where it names one; Err: a place that cannot be told from here
 #[cfg(windows)]
-fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
+pub(crate) fn place(w: &str, base: &Path) -> Result<Option<PathBuf>, ()> {
     let b = w.as_bytes();
     let drive = |at: usize| (b.len() > at + 1 && b[at].is_ascii_alphabetic() && b[at + 1] == b'/').then(|| PathBuf::from(format!("{}:\\{}", b[at] as char, w[at + 2..].replace('/', "\\"))));
     if w == "/dev/null" {
@@ -985,7 +1113,7 @@ fn numbered(cmd: &str) -> bool {
 
 /// Texts that a command only carries: what goes into a file (`cat > a.md <<'EOF'`) and the message of a commit. They are no commands
 /// and name no place. What a shell or a language gets to run stays: its text is given back as the second one (code, not commands)
-fn carried(cmd: &str) -> (String, String) {
+pub(crate) fn carried(cmd: &str) -> (String, String) {
     let (mut out, mut code) = (String::new(), String::new());
     let mut left = cmd;
     while let Some(i) = left.find("<<") {
@@ -1010,7 +1138,12 @@ fn carried(cmd: &str) -> (String, String) {
             n += l.len();
         }
         let Some((n, after)) = close else { break };
-        let to = line.rsplit(['\n', ';', '&', '|', '(', '`']).next().unwrap_or("").split_whitespace().next().map(|w| prog(w).to_lowercase()).unwrap_or_default();
+        // (`python - "$(pwd)" <<'E'`: the text is python's, not that of the command in the brackets)
+        let mut bare = line.to_string();
+        while let Some((a, n)) = bare.rfind("$(").and_then(|a| bare[a..].find(')').map(|n| (a, n))).filter(|(a, n)| !bare[*a..a + n].contains([';', '&', '|', '\n', '`'])) {
+            bare.replace_range(a..=a + n, "x");
+        }
+        let to = bare.rsplit(['\n', ';', '&', '|', '(', '`']).next().unwrap_or("").split_whitespace().next().map(|w| prog(w).to_lowercase()).unwrap_or_default();
         let text = &body[..n];
         let live = q.is_none() && (text.contains("$(") || text.contains('`'));
         out.push_str(line);
@@ -1647,12 +1780,29 @@ mod tests {
         }
         let kind = LiveKind::Orch { pid: "p1".into() };
         let (w, s) = (work.to_string_lossy().to_string(), g.state_dir.to_string_lossy().replace('\\', "/"));
-        let run = |c: &str, f: Freedom| goes(&g, &p, &kind, &w, &json!({"tool": "bash", "input": {"command": c.replace("S/", &format!("{}/", s))}, "cwd": w, "warn": []}), f);
+        let run = |p: &Projects, c: &str, f: Freedom| goes(&g, p, &kind, &w, &json!({"tool": "bash", "input": {"command": c.replace("S/", &format!("{}/", s))}, "cwd": w, "warn": []}), f);
         for c in ["cd S/worktrees/p1/sub-a && ls -la . && grep -c error x.log", "W=S/worktrees/p1; ls $W; git -C S/worktrees/p1/sub-a diff --stat", "cp S/worktrees/p1/sub-a/a.txt b.txt", "rm -rf S/worktrees/p1/sub-a/build"] {
-            assert_eq!(run(c, Freedom::Plus), Ok("Auto+"), "{}", c);
+            assert_eq!(run(&p, c, Freedom::Plus), Ok("Auto+"), "{}", c);
         }
         for c in ["ls S/worktrees/p2/sub-b", "cat S/worktrees/p1/sub-a/../../../approval.json", "rm -rf S/worktrees", "rm -rf S/worktrees/p2", "cat S/approval.json", "ls S/worktrees"] {
-            assert!(matches!(run(c, Freedom::Plus), Err(Some(_))), "{}", c);
+            assert!(matches!(run(&p, c, Freedom::Plus), Err(Some(_))), "{}", c);
+        }
+        // a role in its copy that goes into a folder of it first: a place is read from where the `cd` led, and only from there where that is sure
+        let sub = all.join("p1").join("sub-a");
+        std::fs::create_dir_all(sub.join("build").join("shots")).unwrap();
+        p.recs.get_mut("p1").unwrap()["subs"] = json!([{"id": "sub-a", "role": "coder", "worktree": {"path": sub.to_string_lossy()}}]);
+        let (sk, sw) = (LiveKind::Sub { pid: "p1".into(), sub: "sub-a".into(), parent: "x".into() }, sub.to_string_lossy().to_string());
+        let there = |c: &str| goes(&g, &p, &sk, &sw, &json!({"tool": "bash", "input": {"command": c}, "cwd": sw, "warn": []}), Freedom::Plus);
+        for c in [
+            "cd build/shots && python sheet.py ../../all.png 2 a.png",
+            "cd build/shots && ls | tr a b && python ../sheet.py ../../all.png && python ../sheet.py ../../more.png",
+            "python - \"$(pwd)\" <<'E'\nprint(1)\nE\n(bash run.sh > build/a.log 2>&1; echo \"exit $?\" >> build/a.log); cd build/shots && python sheet.py ../../all.png",
+            "cd build/shots; cp a.png ../../b.png; cd ../..; rm -rf build/shots",
+        ] {
+            assert_eq!(there(c), Ok("Auto+"), "{}", c);
+        }
+        for c in ["cd build && cp a ../../../../approval.json", "cd build/shots && rm -rf ../../../../p2", "cd none; cp a ../../../approval.json", "cd $D && cp a ../../../approval.json", "(cd build/shots && ls); cp a ../../../approval.json", "cd build/shots || cp a ../../../approval.json"] {
+            assert!(matches!(there(c), Err(Some(_))), "{}", c);
         }
         // below Auto+ they are outside the project's folder, like any other place. (Not in the folder for temporary files, where this test
         // lives and where Auto may delete)
@@ -1711,6 +1861,28 @@ mod tests {
             assert_eq!(r, Err(why.then(|| "it changes Vabrik itself".to_string())), "{:?}", f);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// cards that were asked once, put to the program of today: QD_CARDS_FILE = [{sub, tool, cmd}], QD_CARDS_REC = the project's record
+    /// (by hand; it only judges, nothing of it runs)
+    #[test]
+    #[ignore]
+    fn cards_of_a_run_again() {
+        let read = |k: &str| std::env::var(k).ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let (Some(cards), Some(rec)) = (read("QD_CARDS_FILE"), read("QD_CARDS_REC")) else { return };
+        let l = PathBuf::from(std::env::var("QD_CARDS_ROOT").unwrap_or_default());
+        let g = Config { llm_root: l.clone(), root: l.join("app"), state_dir: l.join("app").join("state"), sessions_dir: l.join("app").join("sessions"), agent_dir: l.join("pi").join("agent"), ..Config::default() };
+        let pid = str_of(&rec, "id").to_string();
+        let mut p = Projects::default();
+        p.recs.insert(pid.clone(), rec.clone());
+        for (i, c) in cards.as_array().unwrap().iter().enumerate() {
+            let sub = str_of(c, "sub");
+            let of = rec["subs"].as_array().unwrap().iter().find(|s| s["id"] == json!(sub));
+            let cwd = of.map(|s| str_of(&s["worktree"], "path").to_string()).filter(|w| !w.is_empty()).unwrap_or(str_of(&rec, "folder").to_string());
+            let kind = if sub.is_empty() { LiveKind::Orch { pid: pid.clone() } } else { LiveKind::Sub { pid: pid.clone(), sub: sub.into(), parent: "x".into() } };
+            let r = goes(&g, &p, &kind, &cwd, &json!({"tool": c["tool"], "input": {"command": c["cmd"]}, "cwd": cwd, "warn": []}), Freedom::Plus);
+            println!("CARD {} {:?}", i + 1, r);
+        }
     }
 
     /// what is installed may be used by its full place; what could put something there asks

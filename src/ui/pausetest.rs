@@ -16,7 +16,7 @@ impl App {
     }
     pub(super) fn ut_pause(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PAUSE_STAGE.to_string());
-        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        let end = if only { END_STAGE } else { judgetest::JUDGE_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {

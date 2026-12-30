@@ -291,7 +291,7 @@ async function runTurn({ text, scan, may: files, before }) {
   if (!hookIsOurs()) { unlockFolder(); return done("Vabrik's gate hook is missing or changed in " + path.join(CWD, ".agents", "hooks.json") + ": the turn was not run."); }
   const gate = { denyAll: false, cwd: CWD, readRoots: conf.readRoots || [CWD], readFiles: [...(briefFile ? [briefFile] : []), ...may], writeRoot: conf.writeRoot || null, perm: conf.perm || "read",
     mainFolder: conf.mainFolder || null, log: conf.gateLog, port, token: TOKEN, stateDir: STATE, resultsDir: conf.resultsDir, hookTimeoutS: conf.hookTimeoutS || 1200, owner: process.pid,
-    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true, steers: conf.steers === true };
+    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.webAs || conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true, steers: conf.steers === true };
   try { writeFileSync(conf.gateConf, JSON.stringify(gate)); } catch (e) { unlockFolder(); return done("Vabrik could not write the gate's settings: " + e); }
   const args = ["--model", (conf.levels || []).includes(thinking) ? conf.model + "-" + thinking : conf.model, "--print-timeout", (conf.printTimeoutS || 1800) + "s", "--output-format", "json", ...(conf.addDirs || []).flatMap((d) => ["--add-dir", d]), ...(conversation ? ["--resume", conversation] : []), "-p", prompt];
   const [cmd, argv] = binCommand(args);

@@ -1,0 +1,114 @@
+// UI test: judging every piece of code (judged.rs): the switch on the Merge queue tab, the one at the role that judges, what stands
+// there in a team without a judge, and a task that was signed off although nobody had judged it
+use super::*;
+use crate::ui::projui::Tab;
+use crate::util::now_ms;
+pub(super) const JUDGE_STAGE: u32 = 2000;
+static SHOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+impl App {
+    pub(super) fn ut_judge(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
+        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == JUDGE_STAGE.to_string());
+        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        macro_rules! wait {
+            ($cond:expr, $name:expr) => {{
+                if !$cond {
+                    if el > 13.0 && SHOT.swap(stage, std::sync::atomic::Ordering::SeqCst) != stage {
+                        self.ut_shoot(&format!("fail-judge-{}.png", stage));
+                    }
+                    if el > 15.0 {
+                        let more = format!("timed out at stage {}: cur {:?} alert {:?} words {:?}", stage, self.cur, self.alert, cleantest::words(ctx).iter().take(80).collect::<Vec<_>>());
+                        self.ut_check($name, false, more);
+                        return Some(JUDGE_STAGE + 24);
+                    }
+                    ctx.request_repaint();
+                    return None;
+                }
+            }};
+        }
+        let next = Some(stage + 1);
+        let pid = PID.lock().unwrap().clone();
+        let words = || cleantest::words(ctx).join("\n");
+        let model = json!({"provider": "local", "id": "fake-endpoint"});
+        let coder = json!({"name": "coder", "model": model, "maxCopies": 1, "permission": "write", "job": "writes code"});
+        match stage - JUDGE_STAGE {
+            0 => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 860.0)));
+                let dir = self.be.cfg.workspace.join("Judged");
+                let _ = std::fs::create_dir_all(&dir);
+                let p = self.be.project_create("Judged", &dir.to_string_lossy(), &model, None).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+                let r = self.be.project_set_roster(&p, &[coder, json!({"name": "judge", "model": model, "maxCopies": 1, "permission": "read", "job": "judges the code"})]);
+                self.ut_check("UI: judging: (setup) a team with a judge", r.is_ok(), format!("{:?}", r.err()));
+                *PID.lock().unwrap() = p.clone();
+                self.select(&p);
+                self.pj.tab = Tab::Queue;
+                next
+            }
+            1 => {
+                wait!(ut_still("queue:judging") && el > 0.4, "UI: judging: the Merge queue tab has the switch");
+                let (w, f) = (words(), cleantest::faults(ctx));
+                self.ut_check("UI: judging: it says what it does, it is on, and the page is whole", w.contains("Judge every piece of code") && self.proj(&pid).is_some_and(crate::judged::on) && f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("judge-queue.png");
+                self.ut_click("queue:judging", PointerButton::Primary);
+                next
+            }
+            2 => {
+                wait!(self.proj(&pid).is_some_and(|p| p["judging"] == json!("off")) && !self.pj.busy.contains(&pid) && ut_still("queue:judging"), "UI: judging: a press switches it off for this project");
+                self.ut_click("queue:judging", PointerButton::Primary);
+                next
+            }
+            3 => {
+                wait!(self.proj(&pid).is_some_and(|p| p["judging"] == json!("each")) && !self.pj.busy.contains(&pid), "UI: judging: another press switches it on again");
+                self.pj.tab = Tab::Team;
+                next
+            }
+            4 => {
+                wait!(ut_still("role:1:tries") && el > 0.4, "UI: judging: the role that judges has a switch for running tests");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: judging: only that role has it, and the page is whole", probe_rect("role:0:tries").is_none() && words().contains("runs tests") && f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("judge-role.png");
+                self.ut_click("role:1:tries", PointerButton::Primary);
+                next
+            }
+            5 => {
+                wait!(ut_still("saveroster"), "UI: judging: (setup) it can be saved");
+                self.ut_click("saveroster", PointerButton::Primary);
+                next
+            }
+            6 => {
+                wait!(self.proj(&pid).is_some_and(|p| p["roster"][1]["tries"] == json!(false)), "UI: judging: switched off, that is saved with the role");
+                // a team without a judge, and a task signed off although nobody had judged it
+                let r = self.be.project_set_roster(&pid, &[coder]);
+                if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
+                    r["board"] = json!([{"id": "t-0a0b0c", "title": "Draw the pond", "text": "Draw the pond", "status": "done", "role": "coder", "created": now_ms(), "updated": now_ms(), "subs": [], "notes": [],
+                        "unjudged": {"why": "nobody has judged its last change (sub-a0b0c0d021)", "reason": "only a colour changed", "by": "architect", "at": now_ms()}}]);
+                }
+                self.be.emit_projects();
+                self.ut_check("UI: judging: (setup) the judge leaves the team", r.is_ok(), format!("{:?}", r.err()));
+                self.pj.tab = Tab::Queue;
+                next
+            }
+            7 => {
+                wait!(words().contains("Nobody judges the code here"), "UI: judging: without a judge the page says so, and how to get one");
+                self.ut_check("UI: judging: and there is no switch then", probe_rect("queue:judging").is_none(), String::new());
+                self.pj.tab = Tab::Board;
+                next
+            }
+            8 => {
+                wait!(words().contains("signed off unjudged") && el > 0.6, "UI: judging: the board shows what was signed off without a judge");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: judging: the board is whole with it", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("judge-board.png");
+                Some(JUDGE_STAGE + 24)
+            }
+            _ => {
+                wait!(el > 0.5, "UI: judging: (setup) the end");
+                let _ = self.be.project_delete(&pid);
+                self.alert = None;
+                self.start_page();
+                Some(end)
+            }
+        }
+    }
+}

@@ -2,6 +2,26 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.4, 29 December 2026
+
+New
+- A team's judge looks at every finished piece of code before it goes into the folder
+- It builds and tests in a copy of its own, which is thrown away afterwards
+- What is rejected goes back with the whole report, and the next try goes on from there
+- "Judge every piece of code" switches it off for a project, under Merge queue
+
+Better
+- A no from the judge holds until the work has changed
+- The architect reads a judge's report to the end, not only its beginning
+- The judge is told which tests were changed, and what was wrong the time before
+- A task is not signed off while nobody has judged its last change, or you see the reason
+- The sign-off names roles that have done nothing yet
+- Copies of finished work are cleared away; each change can still be looked at
+
+Fixed
+- Auto+ asked about commands in the project's own folder after they had changed folder
+- A card said that a command changes Vabrik itself when it only looked
+
 ## 0.2.3, 29 December 2026
 
 New

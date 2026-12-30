@@ -199,7 +199,8 @@ impl Shared {
         };
         let (cwd, task, sub): (PathBuf, Option<String>, Option<String>) = if let Some((sid, cwd)) = &ctx.sub {
             // a sub-agent: its own folder, its own board task (it cannot name another)
-            let t = find_sub(sid).and_then(|s| s["board"].as_str().map(String::from));
+            // (a judge tests the piece it judges, so that task: judged.rs)
+            let t = find_sub(sid).and_then(|s| if s["of"].is_string() { find_sub(str_of(&s, "of")) } else { Some(s) }).and_then(|s| s["board"].as_str().map(String::from));
             (cwd.clone(), t, Some(sid.clone()))
         } else {
             let want_task = p["task"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

@@ -29,7 +29,7 @@
 // fake-find.json, { links: [{ title, url }], pages: [url], answer } or { error }, and writes what it got to fake-find.log.
 // Every run is logged (argv, cwd, CLAUDE_CONFIG_DIR, whether an API key was in the environment) to FAKE_CLAUDE_LOG;
 // each -p run's prompt and --append-system-prompt-file text also go to FAKE_CLAUDE_LOG + ".prompts".
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -435,6 +435,15 @@ async function play(lines) {
   const partsLine = prompt.split(/\r?\n/).find((l) => l.trim().startsWith("REQUIRED REPORT PARTS:"));
   if (partsLine && (/^\s*@report\b/m.test(prompt) || /is missing these required parts/.test(prompt))) {
     for (const p of partsLine.trim().slice("REQUIRED REPORT PARTS:".length).split("|").map((x) => x.trim()).filter(Boolean)) text.push(p + ": none (fake)");
+  }
+  // asked by Vabrik itself about one piece of work: it looks into its own copy for the word WRONG (judged.rs)
+  if (!verdict && /^Judge this piece of work/m.test(prompt)) {
+    const has = (w) => readdirSync(".").filter((f) => /\.rs$/.test(f) && readFileSync(f, "utf8").includes(w));
+    const bad = has("WRONG");
+    if (/You may run commands there/.test(prompt)) writeFileSync("left-by-judge.txt", "x");
+    if (bad.length) { text.push("1. " + bad.join(", ") + ": it is wrong.\n" + "It says so in its first line. ".repeat(60) + "\nLAST-POINT: the loop never ends."); verdict = "REJECT"; }
+    else if (has("WONT").length) { text = ["DECLINED: I do not judge this."]; verdict = "NONE"; }
+    else if (has("MAYBE").length) verdict = "NONE"; // (the piece from before is in the folder by then)
   }
   if (!verdict && /VERDICT: APPROVE or VERDICT: REJECT/.test(prompt)) verdict = "APPROVE";
   if (verdict && verdict !== "NONE") text.push("VERDICT: " + verdict);

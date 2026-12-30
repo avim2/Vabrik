@@ -929,6 +929,9 @@ impl Shared {
                 l.push(head("Finished work"));
                 let t = crate::testrun::test_conf(rec);
                 l.push(words("test", "Test command", "Runs on finished work before you see it, without asking you. Empty: no tests.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
+                if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
+                    l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
+                }
                 l.push(sw("apply", "Apply finished work automatically", "When its tests pass. Off: waits for you to apply it.", rec["queue"]["mode"] == json!("auto")));
                 l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
                 "Project settings".to_string()
@@ -979,6 +982,9 @@ impl Shared {
                     l.push(pick("helpers", "Subagents", "Each of them can hand pieces of its task to up to 4 subagents at the same time, which uses more of your plan.", json!(has.unwrap_or_default()), o));
                 }
                 l.push(sw("remembers", "Remembers its tasks", "On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.", crate::keeps::remembers(r)));
+                if crate::judged::can_try(r) {
+                    l.push(sw("tries", "Runs tests", "On: builds and tests what it judges, in a copy that is thrown away afterwards. Off: only reads it.", crate::judged::tries(r)));
+                }
                 let c = crate::board::contract_for(rec, str_of(r, "name")).cloned().unwrap_or_else(|| crate::board::default_contract(r));
                 l.push(words("done", "It is done when", "", str_of(&c, "done"), 600, 3));
                 l.push(words("parts", "Its report has", "One part a line.", &list(&c["parts"]).iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"), 600, 4));
@@ -1276,6 +1282,7 @@ impl Shared {
                 let t = crate::testrun::test_conf(rec).map(|t| t.1).unwrap_or(0);
                 ok(self.project_tests_set(pid, &text()?, t))
             }
+            ("", "judging") => ok(self.project_judging(pid, on(v)?)),
             ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),
@@ -1295,6 +1302,7 @@ impl Shared {
                     "inCloud" if self.cloud_on(rec) => l[i]["inCloud"] = v.clone(),
                     "helpers" => l[i]["helpers"] = v.as_str().and_then(|k| k.split_once('/')).map_or(Value::Null, |(p, m)| json!({"provider": p, "id": m})),
                     "remembers" => l[i]["remembers"] = json!(on(v)?),
+                    "tries" => l[i]["tries"] = json!(on(v)?),
                     "remove" => {
                         l.remove(i);
                     }

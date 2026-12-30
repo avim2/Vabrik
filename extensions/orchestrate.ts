@@ -217,7 +217,7 @@ export default function (pi: any) {
     parameters: Type.Object({
       summary: Type.String({ description: "what you accept as done" }),
       tasks: Type.Optional(Type.Array(Type.String(), { description: "board task ids to mark done (default: every task in review)" })),
-      untested_reason: Type.Optional(Type.String({ description: "only when the project has a test command and a task's latest run_tests failed or never ran: why you sign it off anyway (the owner sees it)" })),
+      untested_reason: Type.Optional(Type.String({ description: "only when a task's latest run_tests failed or never ran, or no judge approved its last change: why you sign it off anyway (the owner sees it)" })),
     }),
   });
 

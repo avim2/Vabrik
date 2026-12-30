@@ -86,7 +86,11 @@
    **Auto+ never asks** (the owner's decision, 28 Dec 2026). It takes two presses (Shift+Tab and then Enter is such a pair), on this PC or a paired phone, is never what a chat
    starts with, and no model, card or rule can switch it on. It may delete, install, send and publish anywhere on the PC. What still holds: **what would
    change Vabrik itself has a card in every mode** (`own_change`, `src/own.rs`; the copies in which a project's own team works lie in
-   Vabrik's folder, and to a chat of that project they are the project: `its_copies` in `src/freedom.rs`), which says in plain words that Vabrik may become unstable and that the next update
+   Vabrik's folder, and to a chat of that project they are the project: `its_copies` in `src/freedom.rs`). A name in a command is read from where the command stands: a `cd`
+   before it counts. Certain is only a plain `cd <folder>` to a folder that is there, which nothing before it can have kept from running or taken away: not one
+   in a loop, a pipe, a comment or in front of a single `&`, and none in a line that Git Bash and PowerShell read differently. Everywhere else the name is
+   read from every folder it could mean, so doubt makes a card and never spares one (`src/stands.rs`; its tests hold each way round it that a review
+   found). A command that only looks, and hands what it saw to nothing else, is no change; naming Vabrik's own files still asks. The card says in plain words that Vabrik may become unstable and that the next update
    undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed on the Updates page, and an
    update keeps copies of the changed files. What an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
    folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
@@ -337,7 +341,7 @@ local models, each of Vabrik's own tools, Pi's own connections for local agents,
 
 A project's architect may run commands, like the model of a chat without a project; a dispatcher and a role may only with "run" set (the owner, 26 Dec
 2026: an architect said it could not build an app, on a PC that can). A role that the owner adds in the window or on the phone starts with "run", in
-sight, and one named like a judge with "read" (`starts_as`, 28 Dec 2026); a role that comes without a word about it (a file, another PC) only reads. Each command waits for the owner's card unless a rule of theirs allows exactly it;
+sight, and one named like a judge with "read" (`starts_as`, 28 Dec 2026), which may run commands only in the copy it judges in (rule 41); a role that comes without a word about it (a file, another PC) only reads. Each command waits for the owner's card unless a rule of theirs allows exactly it;
 git commits, pushes and network commands of git, credentials and Vabrik's own state stay out of reach. A model that may run commands is told what the PC can build with and in
 which folders that is (`src/kit.rs`; `%LOCALAPPDATA%` in place of the account's name), so a cloud model learns it too. It is told to ask before a command
 downloads or installs anything.
@@ -654,6 +658,16 @@ What does not hold: any other program that runs as this Windows account can ask 
       line, so that they cannot pass for a button or for a word of Vabrik's.
     - One call of a chat at a time, here and in the programs: a second one side by side would take the Stop away from the first. Stop is heard while a page hangs.
     Test: part `BROWSE` (two small servers of its own on this PC, nothing of the internet), and the unit tests in `src/web`.
+41. **Judged before it goes in** (`src/judged.rs`; the owner, 29 Dec 2026). In a team with a judge, every finished piece with code in it goes to the judge before
+    the merge queue. It gets a copy of its own, made from the piece's branch, and may run commands there with the same cards as any role; the copy is
+    thrown away, so nothing it writes reaches the branch, the folder or the queue, and its record stays one that only reads (so the owner's switch for the web of reading roles holds for it, not the one of roles that run
+    commands). It gives no right to
+    anybody: a judge only keeps work out. A REJECT keeps Apply locked until the work has changed or the owner overrides it; an APPROVE on the same files does
+    not lift it. Without a verdict nothing goes in by itself. What the judge is sent passes the same check for secrets, and the judge is a model
+    the owner put into the team, so the project's boundary holds for it. The switches ("Judge every piece of code", and "runs tests" at the role) are the
+    owner's; no model has a tool for them. Tests: "judged: ..." in part `ARCH`.
+    **Clearing copies** (`src/tidy.rs`): only a copy whose work is in the folder and wholly on its branch goes, never one that is waiting, rejected or at
+    work, and only inside `state/worktrees`. The branch stays.
 
 ## What needs no guarding
 

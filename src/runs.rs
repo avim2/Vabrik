@@ -406,6 +406,10 @@ impl Shared {
             if let Some(f) = s["rested"].as_str().filter(|f| *f != "folder") {
                 (from, base) = (Some(f.to_string()), s["worktree"]["base"].as_str().map(String::from));
             }
+            // (the next try of a rejected piece begins with that piece's files again: judged.rs)
+            if s["after"].is_string() && from.is_none() {
+                base = None;
+            }
         } else if writer && s["inCloud"] != json!(true) && s["started"].is_number() && s["rested"].is_null() {
             return Err("it wrote straight into the project folder (no git worktree): check the folder before you start it again".into());
         }
@@ -435,7 +439,12 @@ impl Shared {
             passed: s["passedFrom"].as_array().cloned().unwrap_or_default(),
             // (what was sent goes on there: only the waiting begins again)
             cloud: (s["inCloud"] == json!(true)).then(|| str_of(s, "cloudRun").to_string()),
+            after: s["after"].as_str().map(String::from),
+            look: None,
+            of: None,
         };
+        // (a judge gets a new copy of what it was asked about: judged.rs)
+        let spec = crate::projects::SubSpec { look: if writer { None } else { self.look_for(pid, &spec.role, &spec.task) }, ..spec };
         // the old record: never resumable again, its branch can never be applied
         let at = now_ms();
         let (p2, w2) = (patch.clone(), why.to_string());
@@ -450,10 +459,10 @@ impl Shared {
         let me = self.clone();
         let (pid2, sub2) = (pid.to_string(), sub.clone());
         std::thread::spawn(move || {
-            let fin = me.run_sub(spec);
+            let fin = me.run_sub(spec.clone());
             me.sub_update(&pid2, &sub2, |x| x["resumedAs"] = fin["id"].clone());
             let _ = me.holdout_after_work("orchestrator", &pid2, &fin);
-            let _ = me.mq_enqueue(&pid2, &fin);
+            me.take_in(&spec, &fin);
             me.emit_projects();
         });
         self.runs_note(json!({"ev": "restart", "pid": pid, "sub": sub, "why": why, "patch": patch}));
@@ -487,7 +496,9 @@ impl Shared {
             for p in pids {
                 self.mq_kick(&p);
             }
+            self.judge_again();
         }
+        self.copies_at_start();
         self.runs_note(json!({"ev": "reopen", "resumeOnOpen": on, "restarted": restarted, "waiting": waiting.len()}));
         let mut s = self.runs_summary(&json!({"at": t0, "tasks": {}}), "Since Vabrik was closed");
         s["done"] = json!([]);

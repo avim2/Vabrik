@@ -22,7 +22,7 @@ const LINES: usize = 30;
 const LINE: usize = 160;
 
 /// somebody who judges the work of others has to look at it with fresh eyes
-fn judges(name: &str) -> bool {
+pub(crate) fn judges(name: &str) -> bool {
     let low = name.to_lowercase();
     low.split(|c: char| !c.is_alphanumeric()).any(|w| ["judge", "judges", "jury", "referee", "critic", "auditor", "audit", "grader", "verifier", "checker", "qa"].contains(&w) || w.starts_with("review"))
 }
@@ -126,6 +126,10 @@ pub fn with(r: &Value, mut to: Value) -> Value {
     let v = setting(r);
     if !v.is_null() {
         to["remembers"] = v;
+    }
+    // (a judge that only reads: judged.rs)
+    if r["tries"] == json!(false) && judges(str_of(r, "name")) {
+        to["tries"] = json!(false);
     }
     // (how many of it may work in the cloud: cloudwork.rs)
     if r["inCloud"].is_u64() {

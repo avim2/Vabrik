@@ -149,7 +149,7 @@ impl Shared {
         let own = json!({"name": ROLE, "model": crate::projects::mref_for(&card), "thinking": crate::cards::fit_level(Some(&card), str_of(&role, "thinking")), "permission": if change { may.as_str() } else { "read" },
             "maxCopies": if away { AT_ONCE.0 } else { AT_ONCE.1 }, "job": format!("one piece of what the {} works on", str_of(&role, "name"))});
         let spec = |t: &String| SubSpec { pid: pid.into(), parent: parent.into(), role: own.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: Some(sub.into()), step: None,
-            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: Some(cwd.to_path_buf()), fresh: true, stops, passed: vec![], cloud: None };
+            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: Some(cwd.to_path_buf()), fresh: true, stops, passed: vec![], cloud: None, ..Default::default() };
         let outs = self.side_by_side(tasks.iter().map(spec).collect());
         // (what a model wrote whose work the owner always looks at is in the worker's work now)
         if outs.iter().any(|o| o["verify"] == json!(true) && o["changed"].as_array().is_some_and(|c| !c.is_empty())) {
@@ -231,7 +231,7 @@ impl Shared {
         // (in a project it works like a role: with a copy of its own, and the owner applies what it changed)
         let folder = (pid == PLAIN).then(|| PathBuf::from(str_of(&row, "cwd")));
         let spec = |t: &String| SubSpec { pid: pid.clone(), parent: sid.into(), role: role.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: None, step: None,
-            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: folder.clone(), fresh: true, stops, passed: vec![], cloud: None };
+            board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: folder.clone(), fresh: true, stops, passed: vec![], cloud: None, ..Default::default() };
         let outs = self.side_by_side(tasks.iter().map(spec).collect());
         told(short(str_of(&card, "label")), &outs)
     }

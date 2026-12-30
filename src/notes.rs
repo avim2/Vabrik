@@ -254,13 +254,21 @@ impl Shared {
         let notes = self.model_notes();
         let (_, rverify) = note_of(&notes, &rkey);
         let verdict = verdict_of(str_of(reviewer, "report"));
-        let named = sub_ids_in(&task);
+        let named = crate::judged::named(reviewer);
         let all: Vec<Value> = {
             let c = self.lock();
             c.projects.recs.get(pid).and_then(|r| r["subs"].as_array().cloned()).unwrap_or_default()
         };
         let mut rejects = vec![];
         let mut out = vec![];
+        // a REJECT holds until the work changes (judged.rs)
+        if let Some(why) = crate::judged::void(&all, reviewer).filter(|_| read_only) {
+            self.sub_update(pid, &rid, |x| {
+                x["verdict"] = json!("APPROVE");
+                x["counts"] = json!(false);
+            });
+            return (vec![format!("(This APPROVE does not count: {}. Have it fixed: delegate with the same board_id, and it goes on from those files. If you think the REJECT is wrong, have that shown with a test or a note in the code, which is a change; or tell the owner, who can override it.)", why)], vec![]);
+        }
         // REJECT on any work the review names (a written change): the disagreement goes to the architect
         if verdict == Some("REJECT") && read_only {
             for t in all.iter().filter(|s| s["id"] != json!(rid) && named.iter().any(|n| s["id"] == json!(n)) && s["kind"] != json!("ask") && s["kind"] != json!("dispatch")) {
@@ -269,6 +277,7 @@ impl Shared {
                 let _ = self.with_proj(pid, |r| {
                     if let Some(x) = r["subs"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == json!(tid))) {
                         x["rejected"] = rj.clone();
+                        x["judged"] = json!({"verdict": "REJECT", "by": rid, "role": rj["role"], "modelLabel": rj["modelLabel"], "at": rj["at"]});
                     }
                     if let Some(x) = r["subs"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == json!(rid))) {
                         x["verdict"] = json!("REJECT");
@@ -286,8 +295,11 @@ impl Shared {
                 }
                 Ok(())
             });
+            if read_only {
+                out.extend(self.approve_pieces(pid, reviewer, &named));
+            }
         }
-        let targets: Vec<Value> = all.into_iter().filter(|s| s["id"] != json!(rid) && unverified(s) && task.contains(str_of(s, "id"))).collect();
+        let targets: Vec<Value> = all.into_iter().filter(|s| s["id"] != json!(rid) && unverified(s) && named.iter().any(|n| s["id"] == json!(n))).collect();
         for t in targets {
             let tid = str_of(&t, "id").to_string();
             let changed: Vec<String> = t["changed"].as_array().map(|a| a.iter().map(|x| str_of(x, "path").to_string()).collect()).unwrap_or_default();
@@ -335,6 +347,10 @@ impl Shared {
                 None => format!("(Vabrik recorded this as the review of {} by {} on {} (VERDICT: APPROVE). The owner can now apply {}.)", tid, str_of(reviewer, "role"), str_of(reviewer, "modelLabel"), tid),
                 Some(w) => format!("(Not counted as a review of {}: {}. Its Apply stays locked.)", tid, w),
             });
+        }
+        // (what it asked for by itself goes on where it was asked for)
+        if verdict == Some("APPROVE") && read_only && !reviewer["of"].is_string() {
+            self.approved_in(pid, &named);
         }
         if !out.is_empty() {
             self.push_sessions();

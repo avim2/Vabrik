@@ -72,6 +72,26 @@ pub fn work_along(t: &mut T, a: &Backend, s: &PhoneSession, fb: &Path, hidden: &
         format!("{:?} {:?} {:?} {:?} {:?}", no, no2, yes, arch, who),
     );
 
+    // judging every piece (judged.rs): the project's switch and the role's stand there only where somebody judges
+    let page = |pg: &str| call("set_page", json!({"page": pg, "pid": pid})).unwrap_or_default();
+    let key = |v: &Value, k: &str| v["items"].as_array().into_iter().flatten().find(|x| x["key"] == json!(k)).cloned();
+    let none = key(&page("p:"), "judging").or(key(&page("p:role:coder"), "tries"));
+    let _ = a.project_set_roster(&pid, &[role("coder", "write"), role("tester", "run"), role("judge", "read")]);
+    let (all, one) = (key(&page("p:"), "judging"), key(&page("p:role:judge"), "tries"));
+    let set = |pg: &str, k: &str| call("set_do", json!({"page": pg, "pid": pid, "key": k, "value": false}));
+    let (s1, s2) = (set("p:", "judging"), set("p:role:judge", "tries"));
+    let r = a.project_get(&pid).unwrap_or_default();
+    let made = a.playbook_save(&pid, "Judged", "");
+    let book = a.playbook_get("Judged").unwrap_or_default().to_string();
+    t.check(
+        "phone project: \"Judge every piece of code\" and a judge's \"Runs tests\" stand there where somebody judges, and can be switched off",
+        none.is_none() && all.is_some_and(|x| x["on"] == json!(true)) && one.is_some_and(|x| x["on"] == json!(true)) && s1.is_ok() && s2.is_ok() && r["judging"] == json!("off") && r["roster"][2]["tries"] == json!(false),
+        format!("{:?} {:?} {:?} {}", none, s1, s2, r["roster"]),
+    );
+    t.check("a playbook made from a project keeps both switches", book.contains("\"judging\":\"off\"") && book.contains("\"tries\":false"), format!("{:?} {}", made.err(), book));
+    let _ = a.project_judging(&pid, true);
+    let _ = a.project_set_roster(&pid, &[role("coder", "write"), role("tester", "run")]);
+
     // ---------------------------------------------------------------- the board
     let b = call("board_add", json!({"pid": pid, "title": "Paint the roof", "about": "Green, please"}));
     let id = b.as_ref().map(|v| str_of(v, "id").to_string()).unwrap_or_default();

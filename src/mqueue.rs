@@ -310,7 +310,9 @@ impl Shared {
         self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready{}.", qid, sub, if fix { " for its pull request" } else { " to apply" })}));
         let mode = self.lock().projects.recs.get(pid).map(|r| str_of(&r["queue"], "mode").to_string()).unwrap_or_default();
         if mode == "auto" && !fix {
-            match self.mq_apply_as(pid, qid, "vabrik (auto)") {
+            // (code goes in by itself only when somebody has judged it: judged.rs)
+            let waits = self.lock().projects.recs.get(pid).and_then(|r| r["subs"].as_array()?.iter().find(|s| s["id"] == json!(sub)).and_then(|s| crate::judged::waits(r, s)));
+            match waits.map_or_else(|| self.mq_apply_as(pid, qid, "vabrik (auto)"), Err) {
                 Ok(_) => {}
                 Err(e) => self.mq_set(pid, qid, |i| i["note"] = json!(format!("not applied automatically: {}", e))),
             }
@@ -494,13 +496,26 @@ impl Shared {
             Ok(())
         })?;
         // switching to auto applies what is already green
-        if mode == "auto" {
-            let ready: Vec<String> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready") && i["pull"].is_null()).map(|i| str_of(i, "id").to_string()).collect())).unwrap_or_default();
-            if let Some(q) = ready.first() {
-                let _ = self.mq_apply_as(pid, q, "vabrik (auto)");
+        self.mq_auto_next(pid);
+        self.project_get(pid)
+    }
+
+    /// what is green and needs nobody any more goes in where the owner has set that
+    pub(crate) fn mq_auto_next(self: &Arc<Self>, pid: &str) {
+        let next = {
+            let c = self.lock();
+            c.projects.recs.get(pid).filter(|r| r["queue"]["mode"] == json!("auto")).and_then(|r| {
+                let sub = |i: &Value| r["subs"].as_array()?.iter().find(|s| s["id"] == i["sub"]);
+                let i = r["queue"]["items"].as_array()?.iter().find(|i| i["state"] == json!("ready") && i["pull"].is_null() && sub(i).is_none_or(|s| crate::judged::waits(r, s).is_none()))?;
+                Some(str_of(i, "id").to_string())
+            })
+        };
+        // (the others go round once more after it: they were merged onto a state that is no longer the folder's)
+        if let Some(q) = next {
+            if let Err(e) = self.mq_apply_as(pid, &q, "vabrik (auto)") {
+                self.mq_set(pid, &q, |i| i["note"] = json!(format!("not applied automatically: {}", e)));
             }
         }
-        self.project_get(pid)
     }
 
     /// a discarded branch leaves the queue (its merged copy goes)
