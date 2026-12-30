@@ -69,7 +69,7 @@ impl App {
     }
     pub(super) fn own_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        intro(ui, "Open models that answer in words or make pictures or videos can work here. Vabrik says how one would run on this PC, picks the file that suits it, sets it up and tries it.", "Models that answer in words come as GGUF files. For pictures these kinds work: Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion; what they need beside the file is fetched with them. For videos it is LTX-2.5. Sound alone and 3D shapes do not work yet: for such a model Vabrik says so before anything is downloaded.");
+        intro(ui, "Open models that answer in words or make pictures or videos can work here. Vabrik says how one would run on this PC, picks the file that suits it, sets it up and tries it.", "Models that answer in words come as GGUF files. For pictures and videos most kinds work that come as one file, such as Z-Image, FLUX, Stable Diffusion, Qwen-Image and Krea, and LTX, Wan and MiniMax H3 for videos. What they need beside that file comes with it, and Vabrik tries each one before it is in your list. Models that change pictures, sound alone and 3D shapes do not work yet: Vabrik says so before anything is downloaded.");
         let Some(v) = self.pj.upd.view.clone() else {
             muted(ui, "Loading...", 12.0);
             return;
@@ -266,6 +266,8 @@ mod tests {
         assert_eq!(about(&json!({"params": 0})), "");
         assert_eq!(about(&json!({"maker": "unsloth", "makes": "pictures", "familyName": "Z-Image Turbo", "params": 0})), "From unsloth, makes pictures (Z-Image Turbo)");
         assert_eq!(about(&json!({"maker": "unsloth", "makes": "videos", "familyName": "LTX-2.5", "params": 0})), "From unsloth, makes videos with sound (LTX-2.5)");
+        let wan = |part: &str| about(&json!({"maker": "city96", "makes": "videos", "familyName": "Wan", "recipe": "wan", "needs": [{"part": part}], "params": 0}));
+        assert_eq!((wan("vae_path").as_str(), wan("audio_vae_path").as_str()), ("From city96, makes videos (Wan)", "From city96, makes videos with sound (Wan)"));
         let b = json!({"note": "Fits whole on the graphics card.", "grain": "good", "best": true});
         assert_eq!((own_note(&b, false), own_note(&b, true)), ("Suits this PC best. Fits whole on the graphics card. Quality: good.".into(), "Fits whole on the graphics card. Quality: good.".into()));
         assert_eq!(own_note(&json!({"note": "x", "grain": ""}), false), "x");

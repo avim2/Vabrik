@@ -3,7 +3,7 @@ Called by updates.py (`suggest`, `setup`), which owns the state, the downloads a
 
 Nothing here guesses speed: the order of the suggestions is an estimate of how good the answers will be, speed is measured after the
 download. What was measured on the makers' own PC is shown as such, with the card it was measured on."""
-import concurrent.futures, math, re, time, urllib.parse, films, pictures
+import concurrent.futures, math, re, time, urllib.parse, films, pictures, recipes
 import hw
 
 # the 40 problems of the test suite, solved with these models on an RX 7900 XTX with 64 GB of memory (12-23 Dec 2026)
@@ -134,6 +134,8 @@ def act(U, cmd, a, given=None):
                 # measured again for this engine; until that is through, the card there is stays as it is, and `was` brings the entry back if it fails
                 keep = {x: v for x, v in old.items() if x not in ("phases", "engine", "pin", "measured", "ctx", "note", "was", "more")}; more = others(old if not other or old.get("mine") else dict(old, parts=[]), l.get(i) or old)
                 if i in l and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []]: keep.pop("model", None); keep.pop("mine", None)       # another file suits this engine better
+                # (another model of the same page: the one that is on the list stays there, with its files)
+                if i in l and old.get("card") and (l[i].get("recipe"), l[i].get("family")) != (old.get("recipe"), old.get("family")): keep.pop("card", None); more = []
                 st["finds"][i] = dict(keep, **new, was=old.get("was") or old, **({"more": more} if more else {}))
             elif i in l: st["finds"][i] = dict(new, **{x: old[x] for x in ("dir", "more", "spare") if x in old})
             else: old.update(status="chosen", why="", asked=True)
@@ -188,7 +190,7 @@ def go(U):
         if r.get("done"): continue
         try:
             if f.get("makes"):
-                (films if f["makes"] == "videos" else pictures).go(U, i, at); r.update(done=True, ok=True, card=f["card"], measured=f["measured"], sample=f.get("sample"), bytes=U.os.path.getsize(f["sample"]) if f.get("sample") and U.os.path.exists(f["sample"]) else 0, still=f.get("still"), makes=f["makes"]); U.save(); continue
+                (recipes if f.get("recipe") else films if f["makes"] == "videos" else pictures).go(U, i, at); r.update(done=True, ok=True, card=f["card"], measured=f["measured"], sample=f.get("sample"), bytes=U.os.path.getsize(f["sample"]) if f.get("sample") and U.os.path.exists(f["sample"]) else 0, still=f.get("still"), makes=f["makes"]); U.save(); continue
             if f["status"] in ("chosen", "downloading", "found", "listed", "failed", "ignored", "dropped") and not (f.get("model") and U.os.path.exists(U.absp(f["model"]))): at("download"); U.get_model(i)
             if f["status"] not in ("measured", "tested", "added"): U.get_eyes(i); at("measure"); f["engine"] = build if not f.get("phases") else f.get("engine", build); U.trial_model(i, full=False)
             if f["status"] != "added": U.add_model(i)

@@ -1,5 +1,5 @@
 // Stand-in for the picture server (stable-diffusion.cpp's sd-server) in tests: the same addresses, key and job answers, and a small
-// real PNG in the size asked for. For a model that makes videos it answers the script of films.mjs with test/clip.webm. Words in the prompt steer it: SLOW (steps take 400 ms), FAILS (the job fails), EMPTY (no picture). With FAKE_PICTURES_FLAT every picture is black.
+// real PNG in the size asked for. For a model that makes videos it answers the script of films.mjs, and the recipes of recipes.mjs, with test/clip.webm. Words in the prompt steer it: SLOW (steps take 400 ms), FAILS (the job fails), EMPTY (no picture). With FAKE_PICTURES_FLAT every picture is black.
 import { readFileSync, appendFileSync } from "node:fs";
 import http from "node:http";
 import { deflateSync, crc32 } from "node:zlib";
@@ -7,6 +7,8 @@ const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : pr
 const key = readFileSync(arg("--api-key-file"), "utf8").trim(), log = process.env.FAKE_PICTURES_LOG;
 if (process.argv.includes("--broken")) { console.error("[ERROR] could not load the model"); process.exit(1); }
 const chunk = (t, d) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length, 0); b.write(t, 4, "latin1"); d.copy(b, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + d.length)), 8 + d.length); return b; };
+/// (a picture that a script made carries that script)
+const told = (b) => Buffer.concat([b.subarray(0, 33), chunk("tEXt", Buffer.from("dgl\0load_dit(\"models/a place of my own/m.gguf\")", "latin1")), b.subarray(33)]);
 export function png(w, h, seed) {
   const h0 = Buffer.alloc(13); h0.writeUInt32BE(w, 0); h0.writeUInt32BE(h, 4); h0.set([8, 2, 0, 0, 0], 8);
   const raw = Buffer.alloc((w * 3 + 1) * h);
@@ -40,15 +42,34 @@ http.createServer((q, s) => {
           files: [...b.source.matchAll(/ load_\w+\("([^"]+)"/g)].map((m) => m[1]), first: b.inputs.first ? Buffer.from(v("first"), "base64").length : 0, framed: /fn encode_frame/.test(b.source) }) + "\n");
         jobs.set(id, { b: { prompt: words }, at: Date.now(), slow: /SLOW/.test(words), film: true, still: /still = image/.test(b.source) }); return send(202, { id, status: "queued" });
       }
+      // one of the engine's own recipes (recipes.mjs): its values stand at the top. FAKE_PICTURES_ROOM: more points than that do not fit
+      if (/return \{made = made/.test(b.source)) {
+        const v = Object.fromEntries([...b.source.slice(b.source.indexOf("fn main(prompt")).matchAll(/^    (\w+) = (.+)$/gm)].reverse().map((m) => [m[1], m[2]])), film = "frames" in v, words = b.inputs.prompt.value, w = +v.width, h = +v.height;
+        const files = Object.fromEntries(Object.entries(v).filter(([k]) => /_path$/.test(k)).map(([k, x]) => [k, JSON.parse(x)]));
+        if (log) appendFileSync(log, JSON.stringify({ recipe: words, w, h, frames: +v.frames || 0, fps: +v.fps || 0, seed: +v.seed || 0, files, first: b.inputs.first ? Buffer.from(b.inputs.first.value, "base64").length : 0 }) + "\n");
+        jobs.set(id, { b: { prompt: words }, at: Date.now(), slow: /SLOW/.test(words), rounds: (b.source.match(/(?<!fn )\bsample\(/g) || [1]).length, film, by: true, w, h, still: /still = still/.test(b.source), mute: /video::encode\([^\n]*audio = \{\}/.test(b.source), full: +process.env.FAKE_PICTURES_ROOM && w * h * (+v.frames || 1) > +process.env.FAKE_PICTURES_ROOM });
+        return send(202, { id, status: "queued" });
+      }
       const pic = Buffer.from(b.inputs.picture.value, "base64");
       const f = +b.source.match(/shape\[1\] \* (\d)/)[1], w = pic.readUInt32BE(16), h = pic.readUInt32BE(20);
       if (log) appendFileSync(log, JSON.stringify({ upscale: f, w, h }) + "\n");
-      jobs.set(id, { at: Date.now(), dgl: png(w * f, h * f, 1) }); return send(202, { id, status: "queued" });
+      jobs.set(id, { at: Date.now(), dgl: told(png(w * f, h * f, 1)) }); return send(202, { id, status: "queued" });
     }
     const j = m && jobs.get(m[1]); if (!j) return send(404, "");
     if (m[2]) { j.cut = true; if (log) appendFileSync(log, JSON.stringify({ cancel: m[1] }) + "\n"); return send(200, { cancel_requested: true }); }
     if (j.cut) return send(200, { status: "cancelled", result: null, error: { code: "cancelled" } });
     if (j.dgl) return send(200, { status: "completed", result: { type: "dict", media: [{ name: "png", mime_type: "image/png", b64_json: j.dgl.toString("base64") }] } });
+    // (the real engine makes the whole clip and then refuses to write one with an empty sound)
+    if (j.mute) return send(200, { status: "failed", error: { message: "audio requires a dict with samples (tensor) and sample_rate (integer)" } });
+    if (j.by) {
+      // (FAKE_PICTURES_PACE "points,ms": how long a step takes above so many points)
+      const [much, ms] = (process.env.FAKE_PICTURES_PACE || "0,0").split(",").map(Number), k = Math.floor((Date.now() - j.at) / (j.slow ? 400 : much && j.w * j.h > much ? ms : 8)), all = j.rounds * 6;
+      if (j.full) return send(200, { status: "failed", result: null, error: { code: "generation_failed", message: "line 40, column 5: ErrorOutOfDeviceMemory: failed to allocate buffer" } });
+      if (k < all) return send(200, { status: "generating", progress: { stage: "sampling", completed: k % 6, total: 6 }, result: null });
+      if (/FAILS/.test(j.b.prompt)) return send(200, { status: "failed", result: null, error: { code: "generation_failed", message: "line 7, column 1: no such tensor" } });
+      const pic = { name: "still", mime_type: "image/png", b64_json: told(png(j.w, j.h, 1)).toString("base64") }, vid = { name: "made", mime_type: "video/webm", b64_json: clip().toString("base64") };
+      return send(200, { status: "completed", result: { type: "dict", media: j.film ? [...(j.still ? [pic] : []), vid] : [pic] } });
+    }
     if (j.film) {
       const k = Math.floor((Date.now() - j.at) / (j.slow ? 400 : 8));
       if (k < 11) return send(200, { status: "generating", progress: k < 8 ? { stage: "sampling", completed: k, total: 8 } : { stage: "sampling", completed: k - 8, total: 3 }, result: null });

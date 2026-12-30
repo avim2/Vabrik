@@ -27,7 +27,7 @@ TAKE = [
     ("app/extensions/approve.ts", "app/extensions/approve.ts", ()), ("app/extensions/loopguard.ts", "app/extensions/loopguard.ts", ()),
     ("chain/qchain.py", "chain/qchain.py", ()), ("chain/given-gate.ts", "chain/given-gate.ts", ()), ("chain/step-gate.ts", "chain/step-gate.ts", ()),
     ("desk:extensions", "desk/extensions", ()), ("desk:playbooks", "desk/playbooks", ()), ("desk:testpacks", "desk/testpacks", ()),
-    ("desk:updates/updates.py", "desk/updates/updates.py", ()), ("desk:updates/setup.py", "desk/updates/setup.py", ()), ("desk:updates/own.py", "desk/updates/own.py", ()), ("desk:updates/pictures.py", "desk/updates/pictures.py", ()), ("desk:updates/films.py", "desk/updates/films.py", ()), ("desk:updates/gamekit.py", "desk/updates/gamekit.py", ()), ("desk:updates/voices.py", "desk/updates/voices.py", ()), ("desk:updates/library.py", "desk/updates/library.py", ()), ("desk:updates/eyes.py", "desk/updates/eyes.py", ()), ("desk:updates/away.py", "desk/updates/away.py", ()), ("desk:updates/hw.py", "desk/updates/hw.py", ()), ("desk:updates/jail.py", "desk/updates/jail.py", ()), ("desk:updates/sysdep.py", "desk/updates/sysdep.py", ()), ("desk:updates/hw_win.py", "desk/updates/hw_win.py", ()), ("desk:updates/jail_win.py", "desk/updates/jail_win.py", ()),
+    ("desk:updates/updates.py", "desk/updates/updates.py", ()), ("desk:updates/setup.py", "desk/updates/setup.py", ()), ("desk:updates/own.py", "desk/updates/own.py", ()), ("desk:updates/pictures.py", "desk/updates/pictures.py", ()), ("desk:updates/films.py", "desk/updates/films.py", ()), ("desk:updates/recipes.py", "desk/updates/recipes.py", ()), ("desk:updates/gamekit.py", "desk/updates/gamekit.py", ()), ("desk:updates/voices.py", "desk/updates/voices.py", ()), ("desk:updates/library.py", "desk/updates/library.py", ()), ("desk:updates/eyes.py", "desk/updates/eyes.py", ()), ("desk:updates/away.py", "desk/updates/away.py", ()), ("desk:updates/hw.py", "desk/updates/hw.py", ()), ("desk:updates/jail.py", "desk/updates/jail.py", ()), ("desk:updates/sysdep.py", "desk/updates/sysdep.py", ()), ("desk:updates/hw_win.py", "desk/updates/hw_win.py", ()), ("desk:updates/jail_win.py", "desk/updates/jail_win.py", ()),
     ("pi/package.json", "pi/package.json", ()), ("pi/package-lock.json", "pi/package-lock.json", ()), ("pi/node_modules", "pi/node_modules", ()),
     ("pi/extensions/loopguard-core.ts", "pi/extensions/loopguard-core.ts", ()),
     ("lab/qlab.py", "lab/qlab.py", ()), ("lab/calibrate/calibrate.py", "lab/calibrate/calibrate.py", ()), ("lab/lcb/lcb.py", "lab/lcb/lcb.py", ()),
@@ -85,11 +85,16 @@ def once(git):
         for f in g[1:]: os.remove(os.path.join(git, f))
     with open(os.path.join(git, "same.json"), "w", encoding="utf-8", newline="\n") as f: json.dump(same, f)
     return same
+def source(src):
+    """where a listed file lies. OD_PACK: a folder laid out like this one, for what is no longer here: whoever packs may have deleted the small model from their own list"""
+    if src.startswith("desk:"): return os.path.join(DESK, src[5:])
+    s = os.path.join(LLM, src); more = os.environ.get("OD_PACK")
+    return os.path.join(more, src) if more and not os.path.exists(s) else s
 def take(what):
     """the listed files into the staged folder, a fresh one"""
     shutil.rmtree(STAGE, ignore_errors=True); os.makedirs(STAGE)
     for src, dst, out in what:
-        s = os.path.join(DESK, src[5:]) if src.startswith("desk:") else os.path.join(LLM, src); d = os.path.join(STAGE, dst)
+        s = source(src); d = os.path.join(STAGE, dst)
         if os.path.isfile(s): put(s, d); continue
         if not os.path.isdir(s): die("missing: " + s)
         out = {os.path.normcase(os.path.join(s, x)) for x in out}

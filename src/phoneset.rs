@@ -1006,12 +1006,22 @@ impl Shared {
                 "Project settings".to_string()
             }
             "roles" => {
+                let auto = crate::autoteam::on(rec);
+                l.push(sw("auto", "The architect sets up the team", "On: it picks the roles, their models and the test command, and changes them while it works. What you set yourself stays. Off: the team is yours alone.", auto));
+                if auto {
+                    let aim = crate::autoteam::Aim::of(rec);
+                    l.push(pick("aim", "How much it may use", aim.say(), json!(aim.word()), crate::autoteam::Aim::ALL.into_iter().map(|a| (json!(a.word()), a.title().to_string(), a.say().to_string())).collect()));
+                    if let Some(last) = Some(&rec["auto"]["last"]).filter(|x| x.is_object()) {
+                        l.push(note(format!("Its last change, {}: {}.", ago_of(&last["at"]), list(&last["lines"]).iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ").trim_end_matches('.'))));
+                        l.push(sure(&format!("team-undo:{}", str_of(last, "id")), "Undo this change"));
+                    }
+                }
                 for r in list(&rec["roster"]) {
                     let label = self.labels().get(&crate::notes::mkey(&r["model"])).cloned().unwrap_or_else(|| str_of(&r["model"], "id").into());
                     l.push(go(&format!("p:role:{}", str_of(r, "name")), &capital(str_of(r, "name")), crate::chats::short(&label).to_string()));
                 }
                 if list(&rec["roster"]).is_empty() {
-                    l.push(note("No roles yet: the architect does everything itself."));
+                    l.push(note(if auto { "No roles yet: the architect picks them when you tell it what to make." } else { "No roles yet: the architect does everything itself." }));
                 }
                 if crate::projects::only_readers(&rec["roster"]) {
                     l.push(warn("Every role here can only read, so the architect has to do the work itself. Open a role and choose \"Read, write and run commands\"."));
@@ -1037,6 +1047,9 @@ impl Shared {
             p if p.starts_with("role:") => {
                 let r = list(&rec["roster"]).iter().find(|r| str_of(r, "name") == &p[5..]).ok_or("That role is not there any more.")?;
                 l.push(note(format!("{}.", crate::track::of_role(&self.score_records(), rec, r))));
+                if crate::autoteam::on(rec) {
+                    l.push(note(if crate::autoteam::by_hand(r) { "Set by you, so the architect leaves it as it is." } else { "Set by the architect. Once you change something here, it stays as you set it." }));
+                }
                 l.push(words("job", "Its job", "", str_of(r, "job"), 300, 3));
                 l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "Reads files and answers. Best for judges and reviewers"), opt("write", "Read and write", "Changes files too, but cannot build or test them"), opt("run", "Read, write and run commands", "Can also build, test and start things. The project's permission mode decides what asks you")]));
                 l.push(pick("maxCopies", "At once", "How many of it may work at the same time.", r["maxCopies"].clone(), (1..=8u64).map(|n| (json!(n), n.to_string(), String::new())).collect()));
@@ -1369,6 +1382,9 @@ impl Shared {
             ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),
+            ("roles", "auto") => ok(self.project_auto(pid, Some(on(v)?), None)),
+            ("roles", "aim") => ok(self.project_auto(pid, None, Some(v.as_str().unwrap_or("")))),
+            ("roles", "team-undo") => ok(self.team_undo(pid, id)),
             ("roles", "no-dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": Value::Null}))),
             ("roles", "template") => ok(self.template_apply(pid, id)),
             (p, _) if p.starts_with("role:") => {

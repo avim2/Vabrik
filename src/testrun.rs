@@ -24,7 +24,8 @@ const KEEP_PROJECT_RUNS: usize = 50;
 /// the project's test command and its time limit (seconds), if the owner set one
 pub fn test_conf(rec: &Value) -> Option<(String, u64)> {
     let cmd = rec["tests"]["cmd"].as_str()?.trim();
-    if cmd.is_empty() {
+    // (one that the architect named holds only as long as the project may go out: in one that stays on this PC the owner names it)
+    if cmd.is_empty() || rec["tests"]["by"] == json!("architect") && rec["boundary"]["mode"] != json!("cloud-ok") {
         return None;
     }
     Some((cmd.to_string(), rec["tests"]["timeoutS"].as_u64().unwrap_or(DEFAULT_TIMEOUT_S).clamp(1, MAX_TIMEOUT_S)))
@@ -168,6 +169,11 @@ impl Shared {
                 r["testsHistory"] = json!([]);
             }
             r["testsHistory"].as_array_mut().unwrap().push(json!({"at": now_ms(), "by": "owner", "before": old}));
+            // (taken out by the owner: no model puts one there again, autoteam.rs)
+            if r["auto"].is_object() {
+                r["auto"]["noCmd"] = json!(c2.is_empty());
+                r["auto"]["last"] = Value::Null;
+            }
             r["tests"] = if c2.is_empty() { Value::Null } else { json!({"cmd": c2, "timeoutS": timeout_s, "setAt": now_ms(), "by": "owner"}) };
             Ok(())
         })?;
@@ -267,7 +273,7 @@ impl Shared {
             Some(t) => format!("Recorded on board task {}.", t),
             None => "Not recorded on a board task (name task or sub to test a task's work).".into(),
         };
-        let text = format!("{}\nCommand ({}): {}\nFolder: {}\n{}\n--- output ---\n{}", head, if crate::tested::found(&rec) { "found by Vabrik" } else { "the owner's" }, cmd, cwd.display(), rec_on, str_of(&run, "output"));
+        let text = format!("{}\nCommand ({}): {}\nFolder: {}\n{}\n--- output ---\n{}", head, if crate::tested::found(&rec) { "found by Vabrik" } else if rec["tests"]["by"] == json!("architect") { "named by the architect" } else { "the owner's" }, cmd, cwd.display(), rec_on, str_of(&run, "output"));
         json!({"text": text, "isError": false, "taskIds": task.map(|t| vec![t]).unwrap_or_default(), "pass": pass})
     }
 

@@ -107,6 +107,7 @@
    It is one build, named with its checksum in `updates/pictures.py`, fetched only when the owner adds a model that makes pictures, and never renewed by itself (test: "an engine whose checksum is wrong is not unpacked").
    Its server listens on this PC only (127.0.0.1), wants a key that is new for each start, fetches nothing itself, and gets words, a size and a number, and, to make a picture larger, that picture from the chat's folder "pictures" with a script of fixed text (`pictures-rpc.mjs`): such a model has no tools, no files and no project (`src/pictures.rs`,
    self-test part PICTURES). A model that makes videos holds to the same: its script (`extensions/films.mjs`) has a fixed text into which only whole numbers and the places of the model's own files are written, those files lie in the folder "models" and nowhere else,
+   (for every other kind the script is one of the engine's own, from a fixed list that is packed with Vabrik, `extensions/recipes.json`, made by `installer/recipes.py`: it refuses one that reads or writes anything but the model's files, and the engine is never asked for a script while Vabrik runs; tests: "no recipe reads or writes anything but its model's files" in `updates/recipes_test.py`, `a_card_with_a_recipe_names_its_parts_as_the_recipe_does`),
    the words and one picture that the owner sent along go in as inputs, and the clip comes back as bytes and is written into the chat's folder "videos", without the script that the engine puts into it (it names the model's files) (tests: "nothing else can be written into it" in `test/films-test.mjs`, `the_files_of_a_video_model_lie_in_models`). A still picture of a film named in an answer is made by Windows' own reader in a program of its own (`src/toolbox/apart.rs`), after the answer and beside the chat. The parts a picture or video model needs come from the pages named in `updates/pictures.py` and `updates/films.py`, with the checksums that Hugging Face lists. A new model under its maker's own licence is only listed, unless
    the owner switched that on. Builds with their safety training removed are never found, suggested or fetched by itself; somebody who adds one themself, by its link or as a file, can (`updates/own.py`): that is their choice. What a model may do in a chat does not depend on which model it is. Nothing is looked for, fetched or
    tested by itself before a setup was finished on this PC (one with models of its own counts as set up), and nothing is looked for or
@@ -680,7 +681,8 @@ What does not hold: any other program that runs as this Windows account can ask 
 42. **Tests run by themselves** (`src/tested.rs`, `src/finds.rs`; the owner, 29 Dec 2026). When a worker is done, Vabrik runs the project's tests on its files, in every
     permission mode and without a card, before a judge looks at the piece; the merge queue runs them again on the merged result unless it has seen those very files.
     This is code a model may have written, run as the owner with the network in reach: the owner decided it for every mode, and the page says it. What bounds it:
-    - Which command runs is never a model's word. It is the owner's own, or one of the fixed forms in `finds.rs`, chosen by which files lie in the folder. A model that
+    - Which command runs is the owner's own, or one of the fixed forms in `finds.rs`, chosen by which files lie in the folder. Since 0.2.8 there is one more: where the
+      owner lets the architect set up its team (rule 45), it may name the command too. A model that
       writes such a file decides what the tests do, not what is started. A folder whose name a shell could read as more than a name is left out.
     - In a folder where Auto is not there (one that must stay on this PC, Windows' own folders, Vabrik's) nothing that was found runs: only the owner's own command does.
     - Packages a website needs are fetched only where the chat that sent the piece out would not be asked about it (Auto and above, and never in a project that stays on this
@@ -711,6 +713,19 @@ What does not hold: any other program that runs as this Windows account can ask 
     - A model at work is not deleted; one that is only loaded is unloaded first. If a file is in use by something else, nothing is deleted and the model stays in the list.
     - A phone names a model by a key without meaning, never by a place, and is told no place.
     Tests: `updates/away_test.py` and the self-test's part UPD ("a model is deleted only by its own row, and never while it is at work").
+45. **The team that sets itself up** (`src/autoteam.rs`; the owner, 30 Dec 2026). Where the owner switches it on for a project (off in projects that exist), its architect
+    names the roles, their models, their numbers and the test command with one tool, `team_plan`, and changes them while the work goes on. What it cannot do, in code:
+    - Another company, a paid service, another PC, a role's place in the cloud, the permission mode, or the limits of a plan. The tool has no part for them, and a
+      model outside of the project's boundary is refused. A folder that stays on this PC keeps its local models and gets no test command.
+    - Touch a role that the owner set or changed, bring back one they took out, or replace their test command (also not after they emptied it). Whose a role is, is decided
+      where a roster is saved (`autoteam::hand`), not by what a model, a file or a playbook says of itself.
+    - Go past the table of Quick, Good and Best (roles, copies, how strong a model, how hard it thinks), or leave a team that can change files without somebody who looks at it.
+    - In Manual and Edits nothing changes before the owner's yes to a card that shows all of it. In Auto a card comes when the test command is one that Auto would ask about,
+      and from the seventh change of a day on. In "Works by itself" and Auto+ such a command is refused and the architect hears why: it would run later in every mode, so
+      the modes above Auto read it as Auto does. One with git in it, or with signs that Windows' own shell reads differently than Vabrik (' # ^ % and some \), never counts
+      as read. A yes holds for what stood on the card: if the team, the companies or the choice changed meanwhile, nothing is done.
+    - Every change stands in the chat and on the Team page, with Undo, which never takes back what a person did after it. Only the lead of a project has the tool: no worker, no dispatcher, no subagent, no other PC.
+      (Part `AUTO`, the unit tests of `autoteam.rs`.)
 
 ## What needs no guarding
 

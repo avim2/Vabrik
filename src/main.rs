@@ -5,6 +5,8 @@
 mod arch;
 mod atnames;
 mod attach;
+mod autoteam;
+mod autotook;
 mod away;
 mod termdesk;
 mod atwork;

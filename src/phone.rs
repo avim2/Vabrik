@@ -76,7 +76,7 @@ const SLOW_MAX: usize = 4;
 /// what is only there for a chat of the owner's, not for the work of a role or a subagent (its page is for reading)
 const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "suggest"];
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 21] = ["role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 22] = ["autoteam", "role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 22] = ["suggest", "made_more", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then

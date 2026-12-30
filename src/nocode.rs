@@ -167,7 +167,9 @@ impl Shared {
     /// a project out of one wish: "What do you want to make?" The folder, the team and the models are Vabrik's choice, all on the model
     /// of the last chat, so its words go to no company that the owner did not choose; and its first chat begins with the wish.
     /// Gives {pid, sid}
-    pub fn project_wish(self: &Arc<Self>, want: &str, model: Option<&Value>) -> Result<Value, String> {
+    /// `aim`: the architect sets up its team itself, at that cost (autoteam.rs); None: the small team below. `more`: other companies that
+    /// the person let in
+    pub fn project_wish(self: &Arc<Self>, want: &str, model: Option<&Value>, aim: Option<crate::autoteam::Aim>, more: &[String]) -> Result<Value, String> {
         let want = want.trim();
         if want.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
             return Err("Say in a sentence what you want to make.".into());
@@ -182,11 +184,24 @@ impl Shared {
             return Err("A model on another PC can take a role in a project's team, but not lead it.".into());
         }
         let dir = self.fresh_folder(&name)?;
-        let b = if crate::projects::is_cloud_provider(&p) { json!({"mode": "cloud-ok", "providers": [p]}) } else { json!({"mode": "local-only", "providers": []}) };
+        let b = if crate::projects::is_cloud_provider(&p) { json!({"mode": "cloud-ok", "providers": std::iter::once(&p).chain(more.iter().filter(|x| **x != p)).collect::<Vec<_>>()}) } else { json!({"mode": "local-only", "providers": []}) };
         let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b)).and_then(|v| {
             let pid = str_of(&v, "id").to_string();
             let team: Vec<Value> = ROLES.iter().map(|r| json!({"name": r.0, "permission": r.1, "job": r.2, "model": m, "maxCopies": 1, "thinking": v["thinking"]})).collect();
-            self.project_set_roster(&pid, &team)?;
+            // (with a model of this PC the small team is there from the start: one model takes all the turns anyway)
+            let cloud = crate::projects::is_cloud_provider(&p) && p != crate::service::PROVIDER;
+            if aim.is_none() || !cloud {
+                self.project_set_roster(&pid, &team)?;
+            }
+            if let Some(a) = aim.filter(|_| p != crate::service::PROVIDER) {
+                self.with_proj(&pid, |r| {
+                    for x in r["roster"].as_array_mut().into_iter().flatten() {
+                        x["by"] = json!("auto");
+                    }
+                    Ok(())
+                })?;
+                self.project_auto(&pid, Some(true), Some(a.word()))?;
+            }
             // (only in the folder itself: with a repository host it waits for the owner, as everywhere)
             self.with_proj(&pid, |r| {
                 r["pullConf"] = json!({"auto": false, "draft": true, "level": "press", "here": true});

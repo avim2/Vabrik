@@ -7,6 +7,7 @@
 // so roster edits reach the orchestrator at its next turn; the owner's notes on models (OD_NOTES_FILE) likewise.
 import { readFileSync } from "node:fs";
 import { Type } from "typebox";
+import { DESCR, ROLE } from "./shared.mjs";
 
 function roster(): string {
   try { return readFileSync(process.env.OD_ROSTER_FILE ?? "", "utf8"); } catch { return ""; }
@@ -313,6 +314,21 @@ export default function (pi: any) {
       role: Type.String(),
       done: Type.Optional(Type.String({ description: "definition of done for this role (default by kind; code roles get the build/wiring rules)" })),
       parts: Type.Optional(Type.Array(Type.String(), { description: "required report parts" })),
+    }),
+  });
+  // its own team (only where the owner switched that on: Vabrik names the tool then)
+  reg({
+    name: "team_plan",
+    label: "Set up the team",
+    description: DESCR.team_plan,
+    promptSnippet: "Set up or change your team",
+    parameters: Type.Object({
+      why: Type.String(),
+      roles: Type.Array(Type.Object(Object.fromEntries(Object.entries(ROLE).map(([n, [ty, description]]: any) => {
+        const t = ty === "number" ? Type.Number({ description }) : ty === "boolean" ? Type.Boolean({ description }) : Type.String({ description });
+        return [n, n === "name" ? t : Type.Optional(t)];
+      })))),
+      test_command: Type.Optional(Type.String()),
     }),
   });
   // approval rules and hidden checks (architect / orchestrator only; Vabrik refuses them for other roles in Rust too)

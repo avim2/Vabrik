@@ -8,6 +8,9 @@
 // Models that make videos (30 Dec 2026) run on the same engine and hold to the same rules. Their card has a block `video`. The server starts without a model; the script of extensions\films.mjs names its files, and the
 // clip comes back as bytes. One picture can go along with the words: the clip begins with it.
 //
+// Most kinds of both have no script or switches of Vabrik's own: they are set up by the engine's recipes (updates\recipes.py). Such a card names its `recipe`,
+// and its parts have that recipe's own names for them; extensions\recipes.mjs puts them together. The server of such a model starts without one, too.
+//
 // The server listens on this PC only and wants a key, a new one for every start (it also refuses requests that a web page makes).
 // Only the switches of `MAY` can stand in a card; where it listens, its key and its files are set here, and it downloads nothing.
 use crate::cards::{is_int, name_ok};
@@ -31,6 +34,11 @@ const ONLY_CHATS: &str = "It answers in chats without a project; it cannot read 
 /// the files of a model that makes videos, by the names of films.mjs
 pub const FILM_PARTS: [&str; 4] = ["text", "vae", "audio", "upscaler"];
 
+/// the engine's recipe that a card goes by
+pub fn recipe(card: &Value) -> Option<&str> {
+    let v = &card[if card["video"].is_object() { "video" } else { "pictures" }]["recipe"];
+    v.as_str().filter(|_| draws(card))
+}
 pub fn draws(card: &Value) -> bool {
     card["kind"] == json!(KIND)
 }
@@ -66,7 +74,16 @@ pub fn card_error(c: &Value) -> String {
     } else if !text(&sv["command"]) {
         return "server.command must be a string".into();
     }
-    if !sv["parts"].is_null() && !sv["parts"].as_object().is_some_and(|m| m.iter().all(|(k, v)| known.contains(&k.as_str()) && text(v))) {
+    let by = &c[if films(c) { "video" } else { "pictures" }]["recipe"];
+    if !by.is_null() {
+        let plain = |s: &str, more: &str| !s.is_empty() && s.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || more.contains(x));
+        if !by.as_str().is_some_and(|s| plain(s, "-")) {
+            return "recipe must be the name of one of the engine's recipes".into();
+        }
+        if !sv["parts"].as_object().is_some_and(|m| m.iter().all(|(k, v)| k.ends_with("_path") && plain(k, "_") && text(v))) {
+            return "server.parts must map the recipe's names (like vae_path) to files".into();
+        }
+    } else if !sv["parts"].is_null() && !sv["parts"].as_object().is_some_and(|m| m.iter().all(|(k, v)| known.contains(&k.as_str()) && text(v))) {
         return format!("server.parts must map {} to files", known.join(", "));
     }
     if !sv["args"].is_null() && sv["command"].is_null() {
@@ -82,7 +99,7 @@ pub fn card_error(c: &Value) -> String {
     }
     if films(c) {
         let v = &c["video"];
-        if sv["command"].is_null() && FILM_PARTS.iter().any(|k| !text(&sv["parts"][*k])) {
+        if by.is_null() && sv["command"].is_null() && FILM_PARTS.iter().any(|k| !text(&sv["parts"][*k])) {
             return format!("server.parts must name {}", FILM_PARTS.join(", "));
         }
         for (k, most) in [("fps", 60.0), ("seconds", 30.0), ("most", 30.0)] {
@@ -90,9 +107,12 @@ pub fn card_error(c: &Value) -> String {
                 return format!("video.{} must be a whole number from 1 to {}", k, most);
             }
         }
-        let side = |n: &Value| is_int(Some(n), 256.0, 1920.0) && n.as_u64().is_some_and(|n| n % 64 == 0);
+        let side = |n: &Value| is_int(Some(n), 256.0, 1920.0) && n.as_u64().is_some_and(|n| n % if by.is_null() { 64 } else { 32 } == 0);
         if !v["shapes"].is_null() && !v["shapes"].as_object().is_some_and(|m| m.iter().all(|(k, v)| ["square", "wide", "tall"].contains(&k.as_str()) && v.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(side)))) {
-            return "video.shapes must give square, wide and tall as [width, height], in steps of 64 from 256 to 1920".into();
+            return "video.shapes must give square, wide and tall as [width, height], in steps of 64 (with a recipe: 32) from 256 to 1920".into();
+        }
+        if ["words", "first"].iter().any(|k| !v[*k].is_null() && !v[*k].is_boolean()) {
+            return "video.words and video.first must be true or false".into();
         }
         return String::new();
     }
@@ -143,7 +163,7 @@ pub fn server(cfg: &Config, card: &Value, port: u64, abs: &dyn Fn(&str) -> Strin
     a.extend(own);
     a.extend(["--autodl", "off", "--no-media-view", "--output-dir"].map(String::from));
     a.push(dir.to_string_lossy().into_owned());
-    if films(card) {
+    if films(card) || recipe(card).is_some() {
         // (its files go in with each clip: missing ones are said now, not after a minute)
         for f in files(card) {
             if !Path::new(&abs(&f)).is_file() {
@@ -178,6 +198,9 @@ fn in_models(root: &Path, f: &str) -> Option<String> {
 pub fn no_files(card: Option<&Value>, files: &[Value]) -> Result<(), String> {
     match card.filter(|c| !files.is_empty() && draws(c)) {
         Some(c) if films(c) => {
+            if recipe(c).is_some() && c["video"]["first"] != json!(true) {
+                return Err(format!("{} makes clips from words alone. Send your words without a file.", str_of(c, "label")));
+            }
             let one = files.len() == 1 && str_of(&files[0], "kind") == "picture";
             if one { Ok(()) } else { Err(format!("{} can begin a clip with one picture, and takes no other files. Send one picture, and say what happens in the clip.", str_of(c, "label"))) }
         }
@@ -195,14 +218,17 @@ impl Shared {
             return Err(format!("missing {}", shim.display()));
         }
         let p = &card["pictures"];
+        // (a script names the files itself)
+        let at = |f: &Value| in_models(&cfg.llm_root, f.as_str().unwrap_or("")).unwrap_or_default();
+        let mut places = json!({"model": at(&card["server"]["model"])});
+        for (k, v) in card["server"]["parts"].as_object().into_iter().flatten() {
+            places[k] = json!(at(v));
+        }
         let film = films(card).then(|| {
             let v = &card["video"];
-            let at = |f: &Value| in_models(&cfg.llm_root, f.as_str().unwrap_or("")).unwrap_or_default();
-            let mut l = json!({"model": at(&card["server"]["model"])});
-            FILM_PARTS.iter().for_each(|k| l[*k] = json!(at(&card["server"]["parts"][*k])));
-            json!({"files": l, "fps": v["fps"], "seconds": v["seconds"], "most": v["most"], "shapes": v["shapes"], "takes": card["measured"]["film_s"]})
+            json!({"files": places, "recipe": v["recipe"], "words": v["words"], "first": v["first"], "fps": v["fps"], "seconds": v["seconds"], "most": v["most"], "shapes": v["shapes"], "takes": card["measured"]["film_s"]})
         });
-        let conf = json!({"film": film, "cwd": cwd, "sessionDir": cfg.sessions_dir, "sessionFile": file, "port": card["server"]["port"], "keyFile": key_file(cfg, str_of(card, "id")),
+        let conf = json!({"film": film, "recipe": p["recipe"], "files": places, "cwd": cwd, "sessionDir": cfg.sessions_dir, "sessionFile": file, "port": card["server"]["port"], "keyFile": key_file(cfg, str_of(card, "id")),
             "model": card["api"]["modelId"], "label": card["label"], "contextWindow": card["api"]["contextWindow"], "steps": p["steps"], "cfg": p["cfg"],
             "distilled": p["distilled"], "sampler": p["sampler"], "negative": p["negative"], "shapes": p["shapes"]});
         let mut cmd = Command::new(&cfg.node);
@@ -225,6 +251,30 @@ mod tests {
         let mut c = card();
         *c.pointer_mut(at).unwrap() = v;
         crate::cards::card_error(&c, "p1", false)
+    }
+    /// a model that was set up by one of the engine's recipes: its parts go by the recipe's names, and the server starts without a file
+    #[test]
+    fn a_card_with_a_recipe_names_its_parts_as_the_recipe_does() {
+        let mut c = card();
+        c["server"]["parts"] = json!({"vae_path": "models/v.safetensors", "text_path": "models/t.gguf"});
+        assert!(!crate::cards::card_error(&c, "p1", false).is_empty());
+        c["pictures"]["recipe"] = json!("krea2-turbo-txt2img");
+        assert_eq!(crate::cards::card_error(&c, "p1", false), "");
+        for (at, v) in [("/pictures/recipe", json!("../x")), ("/pictures/recipe", json!("")), ("/server/parts", json!({"vae": "models/v"})), ("/server/parts", json!({"x\"; go()_path": "models/v"}))] {
+            let mut b = c.clone();
+            *b.pointer_mut(at).unwrap() = v;
+            assert!(!crate::cards::card_error(&b, "p1", false).is_empty(), "{}", at);
+        }
+        assert_eq!(recipe(&c), Some("krea2-turbo-txt2img"));
+        let mut f = c.clone();
+        f["video"] = json!({"recipe": "wan2-2-ti2v-5b-txt2video", "fps": 16, "seconds": 2, "most": 5, "shapes": {"wide": [832, 480]}, "words": true, "first": false});
+        assert_eq!((crate::cards::card_error(&f, "p1", false).as_str(), films(&f), recipe(&f)), ("", true, Some("wan2-2-ti2v-5b-txt2video")));
+        let one = [json!({"kind": "picture"})];
+        assert!(no_files(Some(&f), &one).is_err_and(|e| e.contains("words alone")));
+        f["video"]["first"] = json!(true);
+        assert!(no_files(Some(&f), &one).is_ok());
+        f["video"]["shapes"]["wide"] = json!([840, 480]);
+        assert!(crate::cards::card_error(&f, "p1", false).contains("video.shapes"));
     }
     #[test]
     fn a_picture_card_says_what_is_wrong_with_it() {

@@ -105,6 +105,8 @@ pub struct Shared {
     /// Vabrik's own new versions (renew.rs)
     pub renew: crate::renew::RenewBox,
     pub research: crate::research::ResearchBox,
+    /// projects whose architect is changing its team right now (autoteam.rs)
+    pub(crate) team_at: Mutex<std::collections::HashSet<String>>,
     /// chats from other programs on this PC (bring.rs)
     pub(crate) bring: crate::bring::BringBox,
     /// the last number given to an event of a chat ("seq"): it starts at the clock, so it goes on growing after a restart
@@ -470,6 +472,7 @@ impl Shared {
             research: Default::default(),
             bring: Default::default(),
             txseq: AtomicU64::new(now_ms()),
+            team_at: Default::default(),
             room_at: AtomicU64::new(0),
             cap_at: Mutex::new(HashMap::new()),
             card_names: Default::default(),

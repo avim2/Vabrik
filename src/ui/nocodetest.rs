@@ -199,7 +199,7 @@ impl App {
                 let p = str_of(&row, "project").to_string();
                 *MADE.lock().unwrap() = (c.clone(), str_of(&row, "id").to_string(), p.clone());
                 let v = self.be.project_get(&p).unwrap_or_default();
-                self.ut_check("UI: no code: the project has its folder, its team and its name", v["name"] == json!("Website for my bakery") && v["roster"].as_array().is_some_and(|l| l.len() == 2) && Path::new(str_of(&v, "folder")).join(".git").exists(), v["name"].to_string());
+                self.ut_check("UI: no code: the project has its folder, its team and its name", v["name"] == json!("Website for my bakery") && crate::autoteam::on(&v) && v["auto"]["aim"] == json!("good") && v["roster"].as_array().is_some_and(|l| l.len() == if v["architect"]["provider"] == json!("local") { 2 } else { 0 }) && Path::new(str_of(&v, "folder")).join(".git").exists(), json!([v["name"], v["architect"], v["auto"], v["roster"]]).to_string());
                 next
             }
             17 => {

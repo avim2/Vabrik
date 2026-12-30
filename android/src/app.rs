@@ -235,6 +235,8 @@ pub struct PhoneApp {
     addr_edit: String,
     /// the field of a sheet (a new name, a note)
     field: String,
+    /// a new project whose architect sets up its team: how much that may cost (compose.rs AIMS); None: the person does it
+    team_aim: Option<usize>,
     query: String,
     query_at: f64,
     /// files for the next message, of every place (files.rs)
@@ -341,6 +343,7 @@ fn notice(e: &Value) -> Option<(String, String)> {
                 "screen" => "wants to use this PC:".to_string(),
                 "skill" => "wants to save a skill:".to_string(),
                 "swarm" => "wants to start a big round:".to_string(),
+                "team_plan" => "wants to work with this team:".to_string(),
                 t => format!("asks to use {}:", t),
             };
             Some((who.into(), format!("{} {}", does, what)))
@@ -476,6 +479,7 @@ impl PhoneApp {
             ticked: HashMap::new(),
             addr_edit,
             field: String::new(),
+            team_aim: None,
             query: String::new(),
             query_at: 0.0,
             files: Default::default(),

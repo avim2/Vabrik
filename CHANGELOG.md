@@ -2,6 +2,23 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.8, 30 December 2026
+
+New
+- Say what you want to make, and the architect sets up the whole team for it
+- Choose Quick, Good or Best: how many helpers, how strong, and how much of your plan
+- You see who joins and why before it starts. In Auto and above it starts at once, with Undo
+- It says how full your plans are, and what teams like this one took of them before
+- It changes the team while it works: a helper joins when work waits, and leaves when done
+- What you set yourself stays as you set it, and only companies you allowed take part
+- The switch for it is on a project's Team page, on the PC and on the phone
+- Most models that make pictures or videos can be added by their link: Wan, MiniMax H3, Krea
+- Vabrik fetches the parts such a model needs, and tries it before it is in your list
+
+Fixed
+- A picture that was made larger no longer carries the names of your model files
+- A video model whose setup failed twice can be deleted with all of its files
+
 ## 0.2.7, 30 December 2026
 
 New

@@ -18,8 +18,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// every Vabrik tool name (each role gets its own subset: arch.rs role_tools)
-pub const OD_TOOLS: [&str; 22] = [
-    "delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint",
+pub const OD_TOOLS: [&str; 23] = [
+    "delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan",
 ];
 pub const PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 pub const CLOUD_PROVIDERS: [&str; 5] = ["claude", "gemini", "codex", "devin", "service"];
@@ -651,7 +651,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
         s.push_str("The roles the dispatcher can use:\n");
     }
     let roster = rec["roster"].as_array().cloned().unwrap_or_default();
-    if roster.is_empty() {
+    if roster.is_empty() && !crate::autoteam::on(rec) {
         s.push_str("(The roster is empty: there is nobody to delegate to yet. Do the work yourself or tell the owner to add roles.)\n");
     }
     if only_readers(&rec["roster"]) {
@@ -714,7 +714,7 @@ fn review_brief(kind: &str, perm: &str, task: &str) -> bool {
 
 pub fn sub_rules(role: &str, job: &str) -> String {
     format!(
-        "You are the \"{}\" on a team run by an orchestrator in Vabrik. Your job: {}\nYou see only the brief below, not the orchestrator's conversation. Work only on that brief, in this folder. When you are done, reply with a short plain-text report of what you found or changed. If something you need is missing (a file, a right, the project's files in this folder), reply with a line that starts with BLOCKED: and what is missing. If you will not do the task, reply with a line that starts with DECLINED: and the reason, and do none of it. You cannot commit, push or run git network commands; the owner does that.",
+        "You are the \"{}\" on a team run by an orchestrator in Vabrik. Your job: {}\nYou see only the brief below, not the orchestrator's conversation. Work only on that brief, in this folder. When you are done, reply with a short plain-text report of what you found or changed. If something you need is missing (a file, a right, the project's files in this folder), reply with a line that starts with BLOCKED: and what is missing. What the brief says somebody else makes is not missing: do your part, and say in the report what is still to be tried together. If you will not do the task, reply with a line that starts with DECLINED: and the reason, and do none of it. You cannot commit, push or run git network commands; the owner does that.",
         role,
         if job.is_empty() { "as the orchestrator asks" } else { job }
     )
@@ -742,7 +742,7 @@ pub(crate) fn brief(project: &str, role: &str, task: &str, files: &[String], kin
     if !files.is_empty() {
         b.push_str(&format!("\nFiles to look at: {}\n", files.join(", ")));
     }
-    b.push_str("\nWhen done, reply with your report. If something you need is missing, start the reply with BLOCKED: and what it is. If you decline, start it with DECLINED: and the reason.");
+    b.push_str("\nWhen done, reply with your report. If something you need is missing, start the reply with BLOCKED: and what it is. What the brief says somebody else makes is not missing: do your part, and say what is still to be tried together. If you decline, start it with DECLINED: and the reason.");
     if review_brief(kind, perm, task) {
         // without this a careful reviewer calls the work right and rejects it, because it does not find it in the folder
         b.push_str("\nThe work you review is not in this folder unless the owner has applied it already: until then it waits on a branch of its own. So judge the diff in this brief, and read the files here as the state before it. That the change is missing here is normal and no reason to reject.\n");
@@ -1071,7 +1071,7 @@ impl Shared {
         if let Some(r) = &rec {
             let hand = self.policy_effective(pid)["handOver"].clone();
             let lead = if r["dispatcher"].is_object() { "architect" } else { "orchestrator" };
-            let _ = std::fs::write(roster_file(&self.cfg, pid), format!("{}{}", roster_text(r, &labels), crate::handover::told(&hand, lead)));
+            let _ = std::fs::write(roster_file(&self.cfg, pid), format!("{}{}{}", roster_text(r, &labels), self.autoteam_told(r), crate::handover::told(&hand, lead)));
             if r["dispatcher"].is_object() {
                 let _ = std::fs::write(crate::arch::disp_roster_file(&self.cfg, pid), format!("{}{}", roster_text_for(r, &labels, "dispatcher"), crate::handover::told(&hand, "dispatcher")));
             }
@@ -1215,6 +1215,10 @@ impl Shared {
         if let Some(h) = crate::subagents::of_role(r) {
             to["helpers"] = mref_for(&self.helper_card(rec, &to["model"], h).map_err(|e| format!("The subagents of \"{}\": {}", name, e))?);
         }
+        // (the architect made it, and why: autoteam.rs. Whether that still holds is decided where a roster is set)
+        if r["by"] == json!("auto") {
+            (to["by"], to["why"]) = (json!("auto"), json!(one_line(str_of(r, "why"), 160)));
+        }
         Ok(to)
     }
 
@@ -1336,7 +1340,8 @@ impl Shared {
             return Err("At most 32 roles.".into());
         }
         let v = self.with_proj(pid, |r| {
-            r["roster"] = Value::Array(out);
+            let was = std::mem::replace(&mut r["roster"], Value::Array(out));
+            crate::autoteam::hand(r, &was);
             Ok(r.clone())
         })?;
         self.write_roster_file(pid);
@@ -1401,12 +1406,17 @@ impl Shared {
     /// notes files it re-reads each turn, gitguard; a Claude card gets the same through the adapter's settings
     pub(crate) fn lead_opts(&self, card: &Value, role: &str, roster: &Path, notes: &Path, kind: LiveKind) -> Result<SpawnOpts, String> {
         let company = is_cloud_provider(str_of(card, "provider"));
-        let tools = &crate::abreast::tools(role, company)[..];
+        let mut tools = crate::abreast::tools(role, company);
         // project memory (the owner's brief) in the standing prompt; the board digest with every request / prompt
         let pid = match &kind {
             LiveKind::Orch { pid } | LiveKind::Disp { pid, .. } | LiveKind::Sub { pid, .. } => pid.clone(),
             LiveKind::Plain | LiveKind::Research => String::new(),
         };
+        // (the tool with which it sets up its team: only where the owner switched that on)
+        if !self.lock().projects.recs.get(&pid).is_some_and(crate::autoteam::on) {
+            tools.retain(|t| *t != crate::autoteam::NAME);
+        }
+        let tools = &tools[..];
         let memory = crate::board::memory_file(&self.cfg, &pid);
         let board = if role == "dispatcher" { crate::board::disp_board_file(&self.cfg, &pid) } else { crate::board::board_file(&self.cfg, &pid) };
         if !pid.is_empty() {
@@ -1670,6 +1680,11 @@ impl Shared {
         // (the project was paused meanwhile: the model hears of it when the project goes on)
         self.pause_holds(&pid, lid, req);
         let res = if p["tool"] == json!("sign_off") { self.checkin_told(&pid, &parent, res) } else { res };
+        if p["tool"] == json!("sign_off") && res["isError"] != json!(true) {
+            // (asking the makers' programs takes seconds: beside the answer)
+            let (me, pid) = (self.clone(), pid.clone());
+            std::thread::spawn(move || me.took_now(&pid));
+        }
         // a model may call several tools at once, and goes on when all of them are answered. The one that is done first must
         // not take the card back: the judge the other one asked may need it, and then each waits for the other (the owner's
         // run of 26 Dec 2026: "ask" and "run_tests" in one message, twenty minutes of standing still)
@@ -1767,6 +1782,9 @@ impl Shared {
         let want = str_of(p, "role").trim().to_lowercase();
         let Some(role) = roster.iter().find(|r| str_of(r, "name").to_lowercase() == want).cloned() else {
             let names: Vec<String> = roster.iter().map(|r| str_of(r, "name").to_string()).collect();
+            if names.is_empty() && crate::autoteam::on(&rec) {
+                return json!({"text": "There is no team yet. Set it up with team_plan first, then hand out the work.", "isError": true, "taskIds": []});
+            }
             return json!({"text": format!("There is no role \"{}\". Roles: {}.", str_of(p, "role"), if names.is_empty() { "none".to_string() } else { names.join(", ") }), "isError": true, "taskIds": []});
         };
         let tasks: Vec<String> = match tool {

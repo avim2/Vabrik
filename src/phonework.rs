@@ -170,7 +170,7 @@ impl Shared {
             v["thinking"] = t.clone();
             v
         };
-        let busy = |role: &str| rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| str_of(s, "role").eq_ignore_ascii_case(role) && matches!(str_of(s, "status"), "running" | "queued" | "waiting")));
+        let busy = |role: &str| rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| str_of(s, "role").eq_ignore_ascii_case(role) && matches!(str_of(s, "status"), "working" | "queued" | "waiting")));
         let roles: Vec<Value> = rec["roster"]
             .as_array()
             .into_iter()
@@ -564,7 +564,10 @@ impl Shared {
         }
         let b = if crate::projects::is_cloud_provider(&p) { json!({"mode": "cloud-ok", "providers": [p]}) } else { json!({"mode": "local-only", "providers": []}) };
         let dir = self.fresh_folder(&name)?;
-        let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b));
+        let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b)).and_then(|v| match req["aim"].as_str() {
+            Some(a) if p != crate::service::PROVIDER => self.project_auto(str_of(&v, "id"), Some(true), Some(a)),
+            _ => Ok(v),
+        });
         match made {
             Ok(v) => Ok((str_of(&v, "id").to_string(), if p == "local" { "a model on this PC".into() } else { provider_name(&p).to_string() })),
             Err(e) => {

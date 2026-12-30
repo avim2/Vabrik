@@ -145,8 +145,8 @@ pub fn nocode_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     );
 
     // ---- a project out of one sentence
-    let no = be.project_wish("  ?? ", Some(&claude()));
-    let r = be.project_wish("I want to make a website for my bakery\n@say What should it look like?", Some(&claude()));
+    let no = be.project_wish("  ?? ", Some(&claude()), None, &[]);
+    let r = be.project_wish("I want to make a website for my bakery\n@say What should it look like?", Some(&claude()), None, &[]);
     let (pid, sid) = r.as_ref().map(|v| (str_of(v, "pid").to_string(), str_of(v, "sid").to_string())).unwrap_or_default();
     wait_until(60000, || still(&be, &sid) && talk(&be, &sid).len() > 1);
     let p = proj(&be, &pid);
@@ -161,7 +161,7 @@ pub fn nocode_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
             && talk(&be, &sid).first().is_some_and(|l| l.contains("website for my bakery")),
         format!("{:?} {:?} | {} {} {:?} {:?} {} {} | {:?}", no, r, p["name"], p["folder"], team, log, p["boundary"], p["pullConf"], talk(&be, &sid)),
     );
-    let again = be.project_wish("A website for my bakery", Some(&claude()));
+    let again = be.project_wish("A website for my bakery", Some(&claude()), None, &[]);
     let second = again.as_ref().map(|v| str_of(v, "pid").to_string()).unwrap_or_default();
     t.check("nocode: the same wish again gets a folder of its own", str_of(&proj(&be, &second), "folder").ends_with("Website for my bakery 2"), format!("{:?} {}", again, proj(&be, &second)["folder"]));
 

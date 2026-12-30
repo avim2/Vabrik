@@ -697,7 +697,11 @@ impl Shared {
             r["architect"] = arch_ref.clone();
             r["thinking"] = json!(th);
             r["dispatcher"] = disp2.clone();
-            r["roster"] = Value::Array(roster2.clone());
+            let was = std::mem::replace(&mut r["roster"], Value::Array(roster2.clone()));
+            crate::autoteam::hand(r, &was);
+            if r["auto"].is_object() {
+                r["auto"]["last"] = Value::Null;
+            }
             r["contracts"] = Value::Object(contracts.clone());
             if let Some(t) = tests.as_object() {
                 let old = r["tests"].clone();

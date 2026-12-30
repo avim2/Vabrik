@@ -31,12 +31,12 @@ pub(crate) const MAX_ESC: usize = 500;
 /// the Vabrik tools each role gets (the extension registers these; Rust refuses any other)
 pub fn role_tools(role: &str) -> &'static [&'static str] {
     match role {
-        "architect" => &["dispatch", "answer", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
+        "architect" => &["dispatch", "answer", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
         "dispatcher" => &["delegate", "fan_out", "ask", "escalate", "inspect", "board_list", "board_get", "board_add", "board_update", "run_tests"],
         // a sub-agent (any roster role): only the owner's test command, in its own folder (testrun.rs). The tools of the
         // toolbox, which every chat has, are answered before a call comes here (core.rs, toolbox/way.rs)
         "sub" => &["run_tests"],
-        _ => &["delegate", "fan_out", "ask", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
+        _ => &["delegate", "fan_out", "ask", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
     }
 }
 
@@ -116,6 +116,7 @@ impl Shared {
             "answer" => self.arch_answer(ctx, p),
             "escalate" => self.disp_escalate(ctx, p),
             "run_tests" => self.run_tests_tool(ctx, p),
+            crate::autoteam::NAME => self.team_plan(ctx, p),
             "propose_rule" => self.rules_propose(ctx, p),
             "publish_page" => self.page_publish(ctx, p),
             "order_holdout" => self.holdout_order(ctx, p),

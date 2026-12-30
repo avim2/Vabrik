@@ -127,7 +127,9 @@ pub fn own_about(m: &Value) -> String {
         l.push(format!("makes pictures ({})", str_of(m, "familyName")));
     }
     if m["makes"] == json!("videos") {
-        l.push(format!("makes videos with sound ({})", str_of(m, "familyName")));
+        // (of the kinds that go by a recipe only those with a part for it make the sound too)
+        let sound = m["recipe"].is_null() || m["needs"].as_array().into_iter().flatten().any(|p| str_of(p, "part").contains("audio"));
+        l.push(format!("makes videos{} ({})", if sound { " with sound" } else { "" }, str_of(m, "familyName")));
     }
     if let Some(p) = m["params"].as_f64().filter(|p| *p > 0.0) {
         l.push(format!("{:.0}B parameters", (p / 1e9).max(1.0)));

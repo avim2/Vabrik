@@ -24,6 +24,7 @@ fn card_title(c: &Value) -> String {
         ("schedule", _) => "Plan this for later?".into(),
         ("skill", _) => "Save this as a skill?".into(),
         ("swarm", _) => "Start a big round?".into(),
+        ("team_plan", _) => "Work with this team?".into(),
         ("apps", _) => format!("Let it do this in {}?", c["input"]["app"].as_str().unwrap_or("a connected service")),
         ("screen", _) => match (s(&c["input"], "kind"), c["input"]["app"].as_str().unwrap_or("a program")) {
             ("steps", _) => "Let it do these steps?".into(),
@@ -351,8 +352,8 @@ impl PhoneApp {
             }
             let busy = self.busy.contains(&req);
             buttons(ui, |ui| {
-                let own = s(&c["own"], "yes");
-                if (if own.is_empty() { primary(ui, !busy, if asks { s(&c["plain"], "yes") } else if plain { "Yes, this once" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
+                let (own, team) = (s(&c["own"], "yes"), s(c, "tool") == "team_plan");
+                if (if own.is_empty() { primary(ui, !busy, if asks { s(&c["plain"], "yes") } else if plain { "Yes, this once" } else if team { "Start" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
                 let t = if plain {
@@ -367,7 +368,7 @@ impl PhoneApp {
                 if c["always"].is_object() && !asks && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
-                if fit(ui, !busy, if plain { Button::new(RichText::new(if asks { s(&c["plain"], "no") } else { "No" }).font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
+                if fit(ui, !busy, if plain { Button::new(RichText::new(if asks { s(&c["plain"], "no") } else { "No" }).font(strong(15.0))) } else if team { Button::new(RichText::new("Not like this").font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
                     self.answer(&sid, &req, "deny");
                 }
             });

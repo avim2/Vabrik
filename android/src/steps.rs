@@ -67,7 +67,7 @@ fn kind(tool: &str) -> Kind {
         "research" | "websearch" | "webfetch" | "web_search" | "web_fetch" | "google_web_search" => Kind::Web,
         "publish_page" | "show_page" => Kind::Page,
         "board_list" | "board_get" | "board_add" | "board_update" | "decision_log" | "propose_brief" | "contract_set" | "propose_rule" | "todowrite" | "todo_write" => Kind::Board,
-        "delegate" | "fan_out" | "team_wait" | "dispatch" | "ask" | "answer" | "escalate" | "sign_off" | "task" | "agent" | "order_holdout" | "holdout_accept" | "holdout_hint" => Kind::Ask,
+        "delegate" | "fan_out" | "team_plan" | "team_wait" | "dispatch" | "ask" | "answer" | "escalate" | "sign_off" | "task" | "agent" | "order_holdout" | "holdout_accept" | "holdout_hint" => Kind::Ask,
         "ask_owner" => Kind::You,
         "listen" => Kind::Hear,
         "known_sounds" => Kind::Sounds,

@@ -11,6 +11,8 @@
 // A model that makes videos (conf.film, src/pictures.rs) goes the same way: what a message asks for and the script for the engine are in
 // films.mjs, the clip is saved under videos\, and a picture sent along is what the clip begins with.
 //
+// A model that was set up by one of the engine's own recipes (conf.recipe, conf.film.recipe) goes the same way with that recipe: recipes.mjs.
+//
 // Larger than the picture model paints: the same server then runs SeedVR2 over the picture (UPSCALE, a script of fixed text; the
 // picture goes in as bytes and comes back as bytes). Its two files lie under models\picture-parts\seedvr2.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
@@ -20,12 +22,13 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { SCRIPT, bare, framesOf, inputsOf, planFilm, sizeOf } from "./films.mjs";
+import { jobOf, lengthOf, recipe } from "./recipes.mjs";
 
 export const SHAPES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MOST = 4, STEP = 16;
 const NUM = { one: 1, a: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
 const shapeOf = (w) => ({ wide: "wide", wider: "wide", landscape: "wide", tall: "tall", taller: "tall", portrait: "tall", square: "square" })[w.toLowerCase()];
-const side = (n, max) => Math.round(Math.min(max, Math.max(256, n)) / STEP) * STEP;
+const side = (n, max, step = STEP) => Math.round(Math.min(max, Math.max(256, n)) / step) * step;
 
 // "4k", "higher resolution", "hi-res": as a whole message about the picture before, or set off at the end of a new one
 const BIG = "(?:4k|uhd|(?:a )?(?:higher|high|hi)[- ]?res(?:olution)?)";
@@ -70,7 +73,7 @@ export function plan(text, last, conf = {}) {
   const large = () => { t = t.replace(BIG_END, () => { big = true; return ""; }).replace(BIG_START, (_, a) => { big = true; return a; }); };
   large();
   t = t.replace(/[ ,;(]*\bseed[ :=]*(\d{1,9})\b\)?/i, (_, s) => { seed = +s; return ""; });
-  t = t.replace(/[ ,;(]*\b(\d{3,4}) ?[x\u00d7] ?(\d{3,4})\b(?: ?(?:px|pixels?))?\)?/i, (_, w, h) => { size = [side(+w, max), side(+h, max)]; return ""; });
+  t = t.replace(/[ ,;(]*\b(\d{3,4}) ?[x\u00d7] ?(\d{3,4})\b(?: ?(?:px|pixels?))?\)?/i, (_, w, h) => { size = [side(+w, max, conf.recipe ? 32 : STEP), side(+h, max, conf.recipe ? 32 : STEP)]; return ""; });
   t = t.replace(/^(?:make |draw |paint |create |generate |show )?(?:me )?(two|three|four|five|six|[2-9]) (?:different )?(?:pictures?|images?|photos?|versions?|drawings?|variants?|tries) (?:of |with |showing )?/i, (_, k) => { n = Math.min(MOST, NUM[k.toLowerCase()] || +k); return ""; });
   t = t.replace(/^(?:please )?(?:make|draw|paint|create|generate|show)(?: me)? (?:an? |the )?(?:(wide|tall|square|landscape|portrait) )?(?:picture|image)(?: of| showing| with)? /i, (_, s) => { if (s) size ||= shapes[shapeOf(s)]; return ""; });
   t = t.replace(/[,;.] *(?:in )?(wide|landscape|tall|portrait|square)(?: format| picture| image)?[.! ]*$/i, (_, s) => { size ||= shapes[shapeOf(s)]; return ""; });
@@ -84,6 +87,18 @@ export function plan(text, last, conf = {}) {
 export function nameOf(prompt) {
   const w = prompt.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").slice(0, 7).join(" ").slice(0, 60).trim().replace(/( (a|an|the|of|on|in|at|to|by|for|from|with|and|or|its|into|onto|through|over|under|his|her|their))+$/, "");
   return !w || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(w) ? "picture" : w;
+}
+/// The engine writes its script into a picture that a script made, and with it the places of the model's files. Nobody who is sent the picture needs that:
+/// a PNG's pieces of text are left out. Anything unexpected: the picture stays as it is
+export function plainPng(b) {
+  const l = [b.subarray(0, 8)];
+  for (let at = 8; at < b.length;) {
+    const till = at + 8 < b.length ? at + 12 + b.readUInt32BE(at) : Infinity;
+    if (till > b.length) return b;
+    if (!/^(tEXt|zTXt|iTXt)$/.test(b.toString("latin1", at + 4, at + 8))) l.push(b.subarray(at, till));
+    at = till;
+  }
+  return Buffer.concat(l);
 }
 const took = (ms) => (ms < 1500 ? "1 second" : ms < 90000 ? Math.round(ms / 1000) + " seconds" : Math.round(ms / 6000) / 10 + " minutes");
 
@@ -174,6 +189,8 @@ function main() {
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
   let job = null, aborted = false;
   const PNG = 0x89504e47, WEBM = 0x1a45dfa3;
+  /// what a recipe made: its picture or its clip, whichever it hands back beside it
+  const found = (kind) => (r) => (r?.media || []).map((m) => m?.b64_json || "").find((b) => { const x = Buffer.from(b.slice(0, 8), "base64"); return x.length > 3 && x.readUInt32BE(0) === kind; });
   /// sends a job and waits for it: the PNG (or film) that `pick` finds in its result, or null when it was stopped
   async function follow(at, body, pick, told, kind = PNG) {
     const j = await call("POST", at, body);
@@ -195,11 +212,14 @@ function main() {
     } finally { job = null; }
   }
   function paint(p, seed, told) {
+    if (conf.recipe) return follow("/sdcpp/v1/dgl/jobs", jobOf(conf.recipe, { prompt: p.prompt, w: p.w, h: p.h, seed, files: conf.files }), found(PNG), told);
     const guidance = { txt_cfg: conf.cfg ?? 1, ...(conf.distilled != null ? { distilled_guidance: conf.distilled } : {}) };
     return follow("/sdcpp/v1/img_gen", { prompt: p.prompt, negative_prompt: conf.negative || "", width: p.w, height: p.h, seed, batch_count: 1, output_format: "png", embed_image_metadata: false, sample_params: { sample_steps: conf.steps || 8, guidance, ...(conf.sampler ? { sample_method: conf.sampler } : {}) } }, (r) => r?.images?.[0]?.b64_json, told);
   }
   const enlarge = (png, factor, told) => follow("/sdcpp/v1/dgl/jobs", { source: UPSCALE(factor), inputs: { picture: { type: "bytes", value: png.toString("base64") } } }, (r) => r?.media?.[0]?.b64_json, told);
-  const shoot = (p, seed, first, told) => follow("/sdcpp/v1/dgl/jobs", { source: SCRIPT({ w: p.w, h: p.h, frames: framesOf(p.secs, conf.film.fps), fps: conf.film.fps, seed, framed: !!first, files: conf.film.files }), inputs: inputsOf(p.prompt, first) },
+  /// how many pictures a clip has
+  const count = (secs) => (conf.film.recipe ? lengthOf(secs, recipe(conf.film.recipe) || { step: 1, plus: 0 }, conf.film.fps) : framesOf(secs, conf.film.fps));
+  const shoot = (p, seed, first, told) => conf.film.recipe ? follow("/sdcpp/v1/dgl/jobs", jobOf(conf.film.recipe, { prompt: p.prompt, w: p.w, h: p.h, frames: count(p.secs), fps: conf.film.fps, seed, first, files: conf.film.files }), found(WEBM), told, WEBM) : follow("/sdcpp/v1/dgl/jobs", { source: SCRIPT({ w: p.w, h: p.h, frames: framesOf(p.secs, conf.film.fps), fps: conf.film.fps, seed, framed: !!first, files: conf.film.files }), inputs: inputsOf(p.prompt, first) },
     (r) => r?.media?.[0]?.b64_json, told, WEBM);
   /// the pictures of `files` (under the chat's folder) made larger, one tool step: { made, bad }
   async function larger(files, prompt, w, h, factor) {
@@ -221,7 +241,7 @@ function main() {
         const from = path.join(conf.cwd, "pictures", path.win32.basename(files[i]));
         const b = await enlarge(readFileSync(from), factor, tell);
         if (!b) break;
-        const f = place(prompt, " " + size); writeFileSync(f.full, b, { flag: "wx" }); made.push(f.rel);
+        const f = place(prompt, " " + size); writeFileSync(f.full, plainPng(b), { flag: "wx" }); made.push(f.rel);
       } catch (e) { bad = String(e?.message || e); break; }
     }
     const r = { role: "toolResult", toolCallId: id, toolName: "paint", content: [{ type: "text", text: made.length ? made.join("\n") : aborted ? "Stopped." : bad || "No picture." }], isError: !made.length, timestamp: Date.now() };
@@ -250,8 +270,11 @@ function main() {
     out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
     const said = text.replace(/\n*<attached files="[\s\S]*$/, ""), size = image ? sizeOf(Buffer.from(image.data, "base64")) : null;
     if (image && !size) return say("A clip can begin with a PNG or JPEG picture. This one is neither.");
+    // (some kinds only go by words, and some only go on from a picture)
+    const words = conf.film.words !== false, begins = conf.film.recipe ? !!conf.film.first : true;
+    if (image && !begins) return say("This model makes clips from words alone. Send your words without the picture.");
     // (the chat made pictures before, with another model: a message about the last one makes a clip that begins with it)
-    const before = last && !last.secs ? { ...last, secs: conf.film.seconds || 5, seed: null, framed: undefined } : last, png = !image && last && !last.secs ? last.files?.at(-1) : null;
+    const before = last && !last.secs ? { ...last, secs: conf.film.seconds || 5, seed: null, framed: undefined } : last, png = begins && !image && last && !last.secs ? last.files?.at(-1) : null;
     let own = null; if (png) try { own = readFileSync(path.join(conf.cwd, "pictures", path.win32.basename(png))); } catch {}
     let p = planFilm(said, before, conf.film, size), still = false;
     if (own && sizeOf(own)) { const q = planFilm(said, { ...before, still: true }, conf.film, sizeOf(own)), fresh = planFilm(said, null, conf.film); if (!q.say && (fresh.say || fresh.prompt !== q.prompt)) { p = q; still = true; } }
@@ -261,6 +284,8 @@ function main() {
     const kept = (f) => { if (typeof f === "string") try { return readFileSync(path.join(conf.cwd, "pictures", path.win32.basename(f))).toString("base64"); } catch { return null; } return messages.find((m) => m.role === "user" && m.timestamp === f)?.content?.find?.((c) => c.type === "image")?.data; };
     const first = image?.data || (began ? kept(began) : null);
     if (began && !first) return say("The picture that this clip began with is not here any more. Send it again with your words.");
+    if (first && !begins) return say("This model makes clips from words alone, and the clip before began with a picture. Write what should happen in a new one.");
+    if (!first && !words) return say("This model begins each clip with a picture. Send one, and say what should happen in it.");
     const id = "clip_" + randomBytes(6).toString("hex"), args = { words: p.prompt, size: p.w + " x " + p.h, seconds: p.secs, ...(p.n > 1 ? { clips: p.n } : {}), ...(first ? { begins: still ? "with the last picture" : "with your picture" } : {}) };
     out({ type: "message_start", message: { role: "assistant", content: [], timestamp: Date.now() } });
     const tc = { type: "toolCall", id, name: "film", arguments: args };
@@ -268,13 +293,16 @@ function main() {
     const a = assistant([tc], "toolUse"); keep(a); out({ type: "message_end", message: a });
     out({ type: "tool_execution_start", toolCallId: id, toolName: "film", args });
     const done = [], t0 = Date.now(), seed0 = p.seed ?? randomInt(1, 2 ** 31 - 40000); let bad = "", was = "";
+    const wide = conf.film.shapes?.wide || [1280, 704];
     // (told from what a usual clip took on this PC: twice as long takes about twice as long)
-    const ms = conf.film.takes ? (conf.film.takes * 1000 * framesOf(p.secs, conf.film.fps) * p.w * p.h) / (framesOf(conf.film.seconds || 5, conf.film.fps) * 1280 * 704) : 0;
+    const ms = conf.film.takes ? (conf.film.takes * 1000 * count(p.secs) * p.w * p.h) / (count(conf.film.seconds || 5) * wide[0] * wide[1]) : 0;
     for (let i = 0; i < p.n && !aborted; i++) {
       let fine = false, far = 0;
       const tell = (g) => {
+        // (the second round of a recipe is not always one for the detail)
         if (g.stage === "sampling" && g.total) { if (far && (g.completed || 0) < far - 1) fine = true; far = g.completed || 0; }
-        const step = g.stage === "sampling" && g.total ? (fine ? "adding detail, step " : "step ") + Math.min(g.total, (g.completed || 0) + 1) + " of " + g.total : fine ? "finishing" : far ? "adding detail" : "loading";
+        const second = conf.film.recipe ? "second part, step " : "adding detail, step ";
+        const step = g.stage === "sampling" && g.total ? (fine ? second : "step ") + Math.min(g.total, (g.completed || 0) + 1) + " of " + g.total : fine ? "finishing" : far ? (conf.film.recipe ? "finishing" : "adding detail") : "loading";
         const w = (p.n > 1 ? "clip " + (i + 1) + " of " + p.n + ", " : "") + step + (ms > 20000 ? ", about " + took(ms) + (p.n > 1 ? " each" : " in all") : "");
         if (w !== was) out({ type: "tool_execution_update", toolCallId: id, toolName: "film", args, partialResult: { content: [{ type: "text", text: (was = w) }] } });
       };
@@ -291,7 +319,7 @@ function main() {
       last = { prompt: p.prompt, w: p.w, h: p.h, secs: p.secs, seed: done.at(-1).seed, files: done.map((d) => d.file), ...(first ? { framed: began } : {}) };
       const each = p.secs + (p.secs === 1 ? " second, " : " seconds, ") + p.w + " x " + p.h;
       say((done.length > 1 ? done.length + " clips" : "Your clip") + ", " + each + ", made in " + took(Date.now() - t0) + ": " + done.map((d) => "`" + d.file + "`").join(", ") +
-        (p.cut ? "\n\nThis is the most that this model makes here: " + (conf.film.most || 10) + " seconds, and about 1280 x 704 points." : "") + (bad ? "\n\nThe next one failed: " + bad : ""), "stop", { picture: last });
+        (p.cut ? "\n\nThis is the most that this model makes here: " + (conf.film.most || 10) + " seconds, and about " + wide[0] + " x " + wide[1] + " points." : "") + (bad ? "\n\nThe next one failed: " + bad : ""), "stop", { picture: last });
     } else if (!aborted) say("", "error", { errorMessage: "No clip: " + (bad || "the engine sent none") });
   }
   async function turn(text) {
@@ -325,7 +353,7 @@ function main() {
       try {
         const b = await paint(p, seed0 + i, tell);
         if (!b) break;
-        const f = place(p.prompt); writeFileSync(f.full, b, { flag: "wx" }); done.push({ file: f.rel, seed: seed0 + i });
+        const f = place(p.prompt); writeFileSync(f.full, plainPng(b), { flag: "wx" }); done.push({ file: f.rel, seed: seed0 + i });
       } catch (e) { bad = String(e?.message || e); break; }
     }
     const ms = Date.now() - t0;

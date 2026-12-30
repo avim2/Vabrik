@@ -60,16 +60,19 @@ def mark(U, look):
     among the models and only has to be set up (then `at` is its place, when it is not where a download would put it). The one that suits this PC comes first"""
     bs = look.get("builds") or []
     if not bs: return look
-    root = os.path.abspath(U.MODELS); lie = {}
+    root = os.path.abspath(U.MODELS); lie = {}; page = look.get("id") or ""
+    # (a file that Vabrik fetched from another page is another file, also with the same name and size: two packers of one model)
+    other = lambda p: "/" in page and ((U.st().get("origin") or {}).get(U.rel(p)) or {}).get("repo", page) != page
     for d, dirs, names in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith(".") and not os.path.islink(os.path.join(d, x))] if d[len(root):].count(os.sep) < 3 else []
-        for n in names: lie.setdefault((n.lower(), os.path.getsize(os.path.join(d, n))), os.path.join(d, n))
-    main = lambda c: os.path.abspath(U.absp(c["server"]["model"])); used = {(os.path.basename(p).lower(), os.path.getsize(p)) for p in map(main, every(U)) if os.path.isfile(p)}
+        for n in names:
+            if not other(os.path.join(d, n)): lie.setdefault((n.lower(), os.path.getsize(os.path.join(d, n))), os.path.join(d, n))
+    main = lambda c: os.path.abspath(U.absp(c["server"]["model"])); used = {(os.path.basename(p).lower(), os.path.getsize(p)) for p in map(main, every(U)) if os.path.isfile(p) and not other(p)}
     dest = os.path.join(root, U.slug("%s-%s" % (look.get("maker") or "", look.get("name") or ""))[:60])
     for b in bs:
         ps = [(os.path.basename(p["path"]).lower(), p["size"]) for p in sorted(b.get("parts") or [], key=lambda p: p["path"])] or [(os.path.basename(b["file"]).lower(), b["size"])]
         at = [lie.get(x) for x in ps]; b.pop("have", None); b.pop("at", None)
-        if ps[0] in used or look.get("path") and norm(look["path"]) in {norm(main(c)) for c in every(U)}: b["have"] = "list"
+        if any(x in used for x in ps) or look.get("path") and norm(look["path"]) in {norm(main(c)) for c in every(U)}: b["have"] = "list"
         elif look.get("path"): pass
         elif b.get("here") or all(at) and (len({os.path.dirname(p) for p in at}) == 1 and look.get("kind") == "text" or all(os.path.dirname(p).lower() == dest.lower() for p in at)):
             b["have"] = "here"

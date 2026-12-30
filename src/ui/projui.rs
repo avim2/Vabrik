@@ -47,6 +47,9 @@ pub struct NewProj {
     /// one question in place of all this, for somebody who does not write code (nocode.rs), and its answer
     pub simple: bool,
     pub wish: String,
+    /// the architect sets up its team itself, and how much that may cost (autoui.rs)
+    pub auto: bool,
+    pub aim: crate::autoteam::Aim,
 }
 
 #[derive(Default)]
@@ -58,6 +61,8 @@ pub struct ProjUi {
     pub templates: Vec<Value>,
     pub sched: Value,
     pub drafts: HashMap<String, Vec<Value>>,
+    /// the team that such a draft began from (autoteam.rs merge)
+    pub bases: HashMap<String, Value>,
     pub dirty: HashSet<String>,
     pub note: HashMap<String, (String, bool)>,
     /// the note on screen and since when
@@ -950,6 +955,10 @@ impl App {
     fn wish_dialog(&mut self, ctx: &egui::Context, mut d: NewProj) {
         let (mut close, mut go) = (false, false);
         let m = self.cat_row(&self.pick.cat["last"]).map(|r| str_of(r, "label").to_string()).unwrap_or_default();
+        // (its company works on it anyway; the others that the person is signed in to can be let in)
+        let own = str_of(&self.pick.cat["last"], "provider").to_string();
+        let ready = |p: &str| p != own && p != crate::service::PROVIDER && self.pj.catalogue.iter().any(|r| r["provider"] == json!(p) && r["enabled"] == json!(true) && r["signin"] == json!("signed-in"));
+        let others: Vec<String> = crate::projects::CLOUD_PROVIDERS.iter().filter(|p| ready(p)).map(|p| p.to_string()).collect();
         let r = egui::Modal::new(egui::Id::new("newwish")).backdrop_color(dim(140)).frame(super::dialog_frame()).show(ctx, |ui| {
             ui.set_width(460.0_f32.min(ctx.content_rect().width() - 80.0));
             ui.spacing_mut().item_spacing.y = GAP;
@@ -961,7 +970,27 @@ impl App {
             }
             go = r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
             let who = if m.is_empty() { "The model you used last".to_string() } else { m };
-            muted(ui, format!("{} leads the project and a small team that builds and checks it. Vabrik makes the folder, and saves finished work there without asking you. You can change all of it later on the project's page.", who), 12.5);
+            muted(ui, format!("{} leads the project and picks a team that builds and checks it. Vabrik makes the folder, and saves finished work there without asking you. You can change all of it later on the project's page.", who), 12.5);
+            if !own.is_empty() && own != "local" && own != crate::service::PROVIDER {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("How much it may use").font(sans(13.0)).color(TEXT()));
+                    super::autoui::aim_pick(ui, "np:aim", &mut d.aim);
+                });
+                muted(ui, d.aim.say(), 12.0);
+                if !others.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("May also work on it").font(sans(13.0)).color(TEXT()));
+                        for p in &others {
+                            let mut on = d.providers.contains(p);
+                            let b = tick(ui, !d.busy, &mut on, crate::projects::provider_name(p));
+                            probe(&format!("np:also:{}", p), &b);
+                            if b.on_hover_text(format!("Lets models of {} take roles in the team. They see the project's files", crate::projects::provider_name(p))).changed() {
+                                if on { _ = d.providers.insert(p.clone()) } else { _ = d.providers.remove(p) }
+                            }
+                        }
+                    });
+                }
+            }
             if let Some(m) = &d.msg {
                 notice(ui, "error", None, m, &[]);
             }
@@ -982,8 +1011,8 @@ impl App {
         close |= r.should_close();
         if go && !d.busy && !d.wish.trim().is_empty() {
             (d.busy, d.msg) = (true, None);
-            let w = d.wish.clone();
-            self.op(Op::Proj(POp::Wished), move |be| be.project_wish(&w, None));
+            let (w, aim, more) = (d.wish.clone(), d.aim, d.providers.iter().filter(|p| others.contains(p)).cloned().collect::<Vec<_>>());
+            self.op(Op::Proj(POp::Wished), move |be| be.project_wish(&w, None, Some(aim), &more));
         }
         if !close {
             self.pj.dlg = Some(d);
@@ -1057,6 +1086,16 @@ impl App {
                     }
                 });
             }
+            if !from_pb && !d.clone && d.orch.split('/').next() != Some(crate::service::PROVIDER) {
+                ui.horizontal_wrapped(|ui| {
+                    let b = tick(ui, true, &mut d.auto, "The architect sets up the team");
+                    probe("np:auto", &b);
+                    b.on_hover_text("It picks the roles, their models and the test command, and changes them while it works. Off: you add the roles yourself on the Team page");
+                    if d.auto {
+                        super::autoui::aim_pick(ui, "np:aim", &mut d.aim);
+                    }
+                });
+            }
             muted(ui, "Folders under a local-only root (state\\boundary.json) stay local-only. Claude, Gemini, Codex and Devin run through their own CLIs' sign-ins.", 11.5);
             if let Some(m) = &d.msg {
                 notice(ui, "error", None, m, &[]);
@@ -1093,7 +1132,15 @@ impl App {
                 let (pb2, f2, n2) = (pb.clone(), folder.clone(), name.clone());
                 self.op(Op::Proj(POp::Pb(super::pbui::PbOp::Created { playbook: pb, folder, name })), move |be| be.project_from_playbook(&pb2, &f2, &n2));
             } else {
-                self.op(Op::Proj(POp::Created), move |be| be.project_create(&name, &folder, &orch, Some(&boundary)));
+                // (one that is paid by use would pay for each role as well: the person picks those)
+                let auto = (d.auto && orch["provider"] != json!(crate::service::PROVIDER)).then_some(d.aim);
+                self.op(Op::Proj(POp::Created), move |be| {
+                    let v = be.project_create(&name, &folder, &orch, Some(&boundary))?;
+                    match auto {
+                        Some(a) => be.project_auto(str_of(&v, "id"), Some(true), Some(a.word())),
+                        None => Ok(v),
+                    }
+                });
             }
         }
         if !close {
@@ -1423,6 +1470,7 @@ impl App {
         let away = p["away"].is_string();
 
         self.helm_section(ui, p, &cat);
+        self.auto_section(ui, p);
         // roster
         ui.horizontal(|ui| {
             heading(ui, "Roles");
@@ -1433,7 +1481,7 @@ impl App {
         let mut changed = false;
         let mut remove = None;
         if roster.is_empty() {
-            muted(ui, "No roles yet: the architect works alone. Add one to give it a coder, a reviewer or a tester.", 13.0);
+            muted(ui, if crate::autoteam::on(p) { "No roles yet: the architect picks them when you tell it what to make. You can also add your own." } else { "No roles yet: the architect works alone. Add one to give it a coder, a reviewer or a tester." }, 13.0);
             ui.add_space(TIGHT);
         }
         for (i, r) in roster.iter_mut().enumerate() {
@@ -1559,6 +1607,7 @@ impl App {
                     r["job"] = json!(job);
                     changed = true;
                 }
+                super::autoui::whose(ui, p, i, r);
                 // (how its model does, once enough of its work was looked at)
                 if let Some(t) = crate::track::so_far(&self.pj.ext.records, p, r) {
                     let l = ui.add(egui::Label::new(RichText::new(format!("{}.", t)).font(sans(12.0)).color(MUTED())).wrap());
@@ -1586,7 +1635,10 @@ impl App {
                 let b = primary(ui, !self.pj.busy.contains(&pid), "Save roles");
                 probe("saveroster", &b);
                 if b.clicked() {
-                    let r2 = roster.clone();
+                    let r2 = match self.pj.bases.get(&pid) {
+                        Some(b) if *b != p["roster"] => crate::autoteam::merge(&roster, b, &p["roster"]),
+                        _ => roster.clone(),
+                    };
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
                     self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: Some(roster.clone()) }), move |be| be.project_set_roster(&p2, &r2));
@@ -1603,6 +1655,9 @@ impl App {
             changed = true;
         }
         if changed {
+            if !self.pj.drafts.contains_key(&pid) {
+                self.pj.bases.insert(pid.clone(), p["roster"].clone());
+            }
             self.pj.drafts.insert(pid.clone(), roster.clone());
             self.pj.dirty.insert(pid.clone());
         }
@@ -1681,7 +1736,7 @@ impl App {
         let saved_t = p["tests"]["timeoutS"].as_u64().filter(|_| !found).unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S).to_string();
         let (mut cmd, mut tmo) = self.pj.tests_draft.get(&pid).cloned().unwrap_or((saved_cmd.clone(), saved_t.clone()));
         let mut save = false;
-        setting(ui, "Tests", "Vabrik tests finished work by itself.", "On: every finished piece is tested, and what fails goes back to whoever made it before anybody else looks at it. The command is found in the project's folder, or is yours if you name one: models cannot change it. Off: tests run only when a model asks for them.\n\nTests are code the models wrote, and they run without asking in every permission mode, as you on this PC.", |ui| {
+        setting(ui, "Tests", "Vabrik tests finished work by itself.", "On: every finished piece is tested, and what fails goes back to whoever made it before anybody else looks at it. The command is found in the project's folder, or is yours if you name one: models cannot change it. An architect that sets up its team may name one too. Off: tests run only when a model asks for them.\n\nTests are code the models wrote, and they run without asking in every permission mode, as you on this PC.", |ui| {
         let b = toggle(ui, on, "Test by itself");
         probe("tests:self", &b);
         if b.clicked() {

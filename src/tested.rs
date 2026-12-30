@@ -179,6 +179,7 @@ pub fn state(rec: &Value) -> String {
     });
     match crate::testrun::test_conf(rec) {
         Some((c, _)) if found(rec) => format!("Found in the folder: {}.{}", c, last.unwrap_or_default()),
+        Some((c, _)) if rec["tests"]["by"] == json!("architect") => format!("Named by the architect: {}.{}", c, last.unwrap_or_default()),
         Some(_) => format!("Your own command is used.{}", last.unwrap_or_default()),
         None => match str_of(&rec["testsLook"], "why") {
             "" => "No tests found yet.".into(),

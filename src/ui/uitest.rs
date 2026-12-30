@@ -271,6 +271,8 @@ mod judgetest;
 mod testedtest;
 #[path = "kittest.rs"]
 mod kittest;
+#[path = "autotest.rs"]
+mod autotest;
 #[path = "checkintest.rs"]
 mod checkintest;
 #[path = "modetest.rs"]
@@ -3416,6 +3418,11 @@ impl App {
             }
             pausetest::PAUSE_STAGE..=1979 => {
                 if let Some(s) = self.ut_pause(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            autotest::TEAM_STAGE..=2109 => {
+                if let Some(s) = self.ut_team(ctx, stage, el) {
                     next!(s);
                 }
             }

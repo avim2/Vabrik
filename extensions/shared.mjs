@@ -128,6 +128,7 @@ export const SCHEMAS = {
   board_update: { id: "string", status: "string", role: "string", note: "string", title: "string", kind: "string", brief: "string", done: "string", report: "string" },
   decision_log: { decision: "string", reason: "string", task: "string" },
   propose_brief: { text: "string", reason: "string" },
+  team_plan: { why: "string", roles: "roles", test_command: "string" },
   contract_set: { role: "string", done: "string", parts: "array" },
   run_tests: { task: "string", sub: "string" },
   propose_rule: { role: "string", kind: "string", path: "string", command: "string", reason: "string" },
@@ -138,8 +139,8 @@ export const SCHEMAS = {
 };
 const REQUIRED = { delegate: ["role", "task"], fan_out: ["role", "tasks"], ask: ["role", "question"], dispatch: ["plan"], answer: ["escalation", "answer"], escalate: ["kind", "text"], inspect: ["id"], sign_off: ["summary"],
   board_get: ["id"], board_add: ["title"], board_update: ["id"], decision_log: ["decision", "reason"], propose_brief: ["text", "reason"], contract_set: ["role"],
-  propose_rule: ["kind", "reason"], publish_page: ["title"], order_holdout: ["task"], holdout_accept: ["task", "reason"], holdout_hint: ["task", "hint"] };
-const DESCR = {
+  team_plan: ["why", "roles"], propose_rule: ["kind", "reason"], publish_page: ["title"], order_holdout: ["task"], holdout_accept: ["task", "reason"], holdout_hint: ["task", "hint"] };
+export const DESCR = {
   delegate: "Hand one task to a role from the project's roster (Vabrik runs it). Returns its report, or, when the role takes longer, who is at work and who is free: go on then, and team_wait brings the report.",
   fan_out: "Run several copies of one roster role in parallel, one task each. Returns every report, or, when they take longer, who is at work and who is free: go on then, and team_wait brings the reports. at_once: more side by side than the role is set to, only when the owner asked for many at once; they see a card first.",
   ask: "Ask a roster role a short question; it reads but changes nothing.",
@@ -156,12 +157,24 @@ const DESCR = {
   decision_log: "Record a decision and its reason (every role sees the latest decisions).",
   propose_brief: "Propose a new project brief (full text); only the owner can accept it.",
   contract_set: "Write a role's contract: definition of done and required report parts (Vabrik checks reports against it).",
+  team_plan: "Set up or change your own team: the roles the work needs now. Name only roles that are new, different or no longer needed (gone). why: one plain sentence for the owner, who sees it. test_command: only if Vabrik would not find the tests by itself (it knows the usual ones, such as npm, cargo and pytest). One plain command that builds and tests in the project's folder: no git, no ' # ^ or %.",
   propose_rule: "Suggest an approval rule for this project (kind: edit-own-worktree, edit-file, test-command or command; role; path or exact command; reason). The owner accepts or rejects it; git, network, deletes and anything outside the project are never automatic.",
   publish_page: "Show the owner something made to be looked at: a report, a chart, a mock-up, a small tool. Markdown, or one self-contained HTML page (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside, and in a project that must stay on this PC its scripts, links and forms are off too). Give content, or file (a path in the project; not from .git or a place for keys or secrets). The same title again makes a new version.",
   order_holdout: "Order hidden acceptance checks for a board task: a read-only role on a different model than the coder writes them from the brief and definition of done only; Vabrik runs them on the coder's branch and Apply waits until they pass.",
   holdout_accept: "Accept a task whose hidden checks failed (checks can be wrong), with your reason; the owner sees it.",
   holdout_hint: "Release one hint about failing hidden checks to the coder (goes into its next brief for the task).",
   run_tests: "Run the project's test command (set by the owner; you cannot change it) in your working folder, or for the architect in a sub-agent's copy (sub) or a board task's (task). Returns pass/fail and the output; the result is recorded on the board task.",
+};
+/// one role of a team_plan (src\autoteam.rs)
+export const ROLE = {
+  name: ["string", "short and plain, such as coder, artist or judge"],
+  job: ["string", "one sentence: what it does"],
+  why: ["string", "one short sentence for the owner: why the team needs it"],
+  rights: ["string", "read, write, or run (writes and runs commands). A judge always reads, and gets a copy of its own to test in"],
+  model: ["string", "only for a reason: the id of a model this project may use. Without it Vabrik picks one"],
+  copies: ["number", "how many of it may work side by side"],
+  effort: ["string", "low, medium, high or xhigh"],
+  gone: ["boolean", "true: it leaves the team"],
 };
 export const isOdTool = (n) => Object.prototype.hasOwnProperty.call(SCHEMAS, n);
 /// the tools of one role, as an MCP server lists them
@@ -170,7 +183,7 @@ export function odToolList(names) {
   for (const t of names) {
     if (!isOdTool(t)) continue;
     const props = {};
-    for (const [k, ty] of Object.entries(SCHEMAS[t])) props[k] = ty === "array" ? { type: "array", items: { type: "string" } } : { type: ty };
+    for (const [k, ty] of Object.entries(SCHEMAS[t])) props[k] = ty === "roles" ? { type: "array", items: { type: "object", properties: Object.fromEntries(Object.entries(ROLE).map(([n, [type, description]]) => [n, { type, description }])), required: ["name"] } } : ty === "array" ? { type: "array", items: { type: "string" } } : { type: ty };
     list.push({ name: t, description: DESCR[t] || t, inputSchema: { type: "object", properties: props, required: REQUIRED[t] || [] } });
   }
   return list;

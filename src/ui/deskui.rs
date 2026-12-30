@@ -225,6 +225,8 @@ impl App {
                 Ok(()) => {}
                 Err(e) => self.toast = Some((e, self.now() + 6.0)),
             },
+            convo::Action::Team => self.team_act(sid, None),
+            convo::Action::Unteam { id } => self.team_act(sid, Some(id)),
             convo::Action::Unplan { id } => {
                 if let Err(e) = self.be.timed_drop(&id) {
                     self.toast = Some((e, self.now() + 6.0));

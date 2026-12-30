@@ -46,7 +46,7 @@ def staged(p):
     """the file or folder that make.py would put at `p` in the setup file"""
     for src, dst, out in make.TAKE:
         if p == dst or p.startswith(dst + "/"):
-            rest = p[len(dst):].strip("/"); s = os.path.join(make.DESK, src[5:]) if src.startswith("desk:") else os.path.join(make.LLM, src); s = os.path.join(s, rest) if rest else s
+            rest = p[len(dst):].strip("/"); s = make.source(src); s = os.path.join(s, rest) if rest else s
             if os.path.exists(s) and not any(rest == x or rest.startswith(x + "/") for x in out): return s
 page = staged("rocm-10.0/licences/README.txt"); rows = {}
 for l in open(page, encoding="utf-8").read().split("\n") if page else []:

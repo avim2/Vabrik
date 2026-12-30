@@ -54,7 +54,7 @@ pub fn told(cloud: bool, disp: bool) -> String {
     let mut s = String::from(if disp {
         "Say in the plan which steps can run side by side: the dispatcher starts those together.\n"
     } else {
-        "Side by side: whoever can be at work should be. Before you hand out one task, look for what else can start now, and start all of it in the same message, as several calls: different roles for different parts (the code, the models and the sounds of a game), or fan_out for copies of one role. One after the other only where a task needs another one's result, or where two would change the same files.\n"
+        "Side by side: whoever can be at work should be. Before you hand out one task, look for what else can start now, and start all of it in the same message, as several calls: different roles for different parts (the code, the models and the sounds of a game), or fan_out for copies of one role. One after the other only where a task needs another one's result, or where two would change the same files. Where two parts made side by side have to fit together, each brief says what the other one makes and that it is not there yet; trying them together is a task of its own afterwards.\n"
     });
     if cloud {
         s.push_str("Your team works beside you: a hand-out that takes longer comes back while the role still works, and names who is free. Hand out what can start, then call team_wait, which brings the next report. When a report is there, look again at what can start now. Do not do a role's work yourself because you are waiting, and do not end your turn to wait. What the owner writes meanwhile reaches you at once: act on it while the others work on.\n");

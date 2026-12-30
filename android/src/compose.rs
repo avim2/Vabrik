@@ -153,6 +153,13 @@ const FREE: &[(&str, &str, &str)] = &[
 /// the one mode in place of the first three while the chat's owner does not write code (the PC's alone.rs)
 const ITSELF: (&str, &str, &str) = ("itself", "Works by itself", "Does the work in its folder without asking, and leaves everything else on the PC alone. Asks before it puts something online, sends, signs in, installs for the whole PC or deletes for good.");
 
+/// how much a team that the architect sets up may cost (autoteam.rs on the PC)
+const AIMS: [(&str, &str, &str); 3] = [
+    ("quick", "Quick", "A small team on lighter models, looked at once at the end. Uses the least of your plans."),
+    ("good", "Good", "Up to six roles, each finished piece looked at by a judge."),
+    ("best", "Best", "The strongest models, up to ten roles, and a second look at the whole at the end. Uses the most of your plans."),
+];
+
 impl PhoneApp {
     // ---------------------------------------------------------------- who answers
     /// a model of the PC's list as a choice; it thinks as hard as the last one did, if it can
@@ -674,9 +681,14 @@ impl PhoneApp {
                 }
             }
             Sheet::NewProject => {
-                if self.ask_line(ui, "New project", "What is it called?", "Create", false) {
+                // (what it is made with stands before the button, so that nobody presses it without having seen the choice)
+                if self.ask_line_with(ui, "New project", "What is it called?", "Create", false, Self::project_choice) {
                     let t = std::mem::take(&mut self.field);
-                    self.act("project", "project_new", json!({"name": t}));
+                    let mut v = json!({"name": t});
+                    if let (Some(n), true) = (self.team_aim, self.can("autoteam")) {
+                        v["aim"] = json!(AIMS[n.min(2)].0);
+                    }
+                    self.act("project", "project_new", v);
                 }
                 muted(ui, format!("A new empty folder of that name is made on {}, and everything in the project stays in it.", self.pc_name()), 14.0);
             }
@@ -721,7 +733,26 @@ impl PhoneApp {
         }
     }
     /// one line (or a few) to write, and one button; true when it was pressed with something in it
+    /// who picks the roles of a new project: the architect itself, at the cost chosen here, or the person later on
+    fn project_choice(&mut self, ui: &mut Ui) {
+        if !self.can("autoteam") {
+            return;
+        }
+        if switch(ui, self.team_aim.is_some(), "The architect sets up the team") {
+            self.team_aim = if self.team_aim.is_some() { None } else { Some(1) };
+        }
+        if let Some(n) = self.team_aim {
+            if let Some(k) = segments(ui, n, &AIMS.map(|a| a.1)) {
+                self.team_aim = Some(k);
+            }
+            muted(ui, AIMS[self.team_aim.unwrap_or(1).min(2)].2, 14.0);
+        }
+        ui.add_space(GAP);
+    }
     fn ask_line(&mut self, ui: &mut Ui, title: &str, hint: &str, go: &str, long: bool) -> bool {
+        self.ask_line_with(ui, title, hint, go, long, |_, _| ())
+    }
+    fn ask_line_with(&mut self, ui: &mut Ui, title: &str, hint: &str, go: &str, long: bool, more: impl FnOnce(&mut Self, &mut Ui)) -> bool {
         ui.add_space(TIGHT);
         rich::Text::new(title, display(20.0), TEXT()).show(ui, title);
         ui.add_space(GAP);
@@ -735,6 +766,7 @@ impl PhoneApp {
         let ok = !self.field.trim().is_empty();
         let enter = !long && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(GAP);
+        more(self, ui);
         let hit = (primary(ui, ok, go).clicked() || enter) && ok;
         if hit {
             self.field = self.field.trim().to_string();

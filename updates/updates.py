@@ -1175,7 +1175,8 @@ def drop(i):
     if any(x.startswith(full.lower() + os.sep) for x in pictures.files(sys.modules[__name__])): raise Fail("a model in your list uses these files")
     for p in f["parts"] + (f.get("more") or []):
         # (a file that lay there before is not Vabrik's, also when it stands in the way of one)
-        for x in ("", ".part", ".done.json") if not f.get("makes") or f.get("mine") or p not in f["parts"] else (".part", ".done.json"):
+        full_of = rel(os.path.join(full, os.path.basename(p["path"]))); ours = f.get("mine") if p in f["parts"][:1] else full_of in (st().get("origin") or {}) if p in f["parts"] else True
+        for x in ("", ".part", ".done.json") if not f.get("makes") or ours else (".part", ".done.json"):
             q = os.path.join(full, os.path.basename(p["path"])) + x
             if os.path.exists(q): os.remove(q)
     if f.get("spare"): import films; films.whole_goes(sys.modules[__name__], f)
@@ -1184,7 +1185,8 @@ def drop(i):
     if e: [e.pop(x, None) for x in ("file", "ours", "off", "cpu", "why")]
     try: os.rmdir(full)
     except OSError: pass
-    st().get("origin", {}).pop(f.get("model"), None); f["status"] = "dropped"; note("model", "The files of %s were deleted." % f["name"])
+    for x in [f.get("model")] + [rel(os.path.join(full, os.path.basename(p["path"]))) for p in f["parts"]]: st().get("origin", {}).pop(x, None)
+    f["status"] = "dropped"; note("model", "The files of %s were deleted." % f["name"])
 def rollback(n):
     h = next((x for x in st()["history"] if x.get("n") == n), None)
     if not h or h.get("undone") or h.get("kind") not in ("card", "cli"): raise Fail("there is nothing to undo there")

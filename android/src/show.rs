@@ -143,6 +143,11 @@ const SCENES: &[Scene] = &[
     ("free", |a| a.open_sheet(Sheet::Free)),
     ("plus", |a| a.open_sheet(Sheet::Plus)),
     ("where", |a| a.open_sheet(Sheet::Where)),
+    ("new-project", |a| {
+        a.team_aim = Some(1);
+        a.open_sheet(Sheet::NewProject);
+        a.field = "Photo quiz".into();
+    }),
     ("menu", |a| {
         a.sheet = None;
         a.drawer = true;
@@ -701,7 +706,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "sharp", "role_work", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
+        let can = ["autoteam", "weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "sharp", "role_work", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));
@@ -1100,6 +1105,16 @@ mod tests {
         press(&mut b, "Set up, already here");
         press(&mut b, "Tap again to start");
         assert_eq!(sent(&asked, "set_do"), [json!({"page": "own", "pid": "", "key": "take:0", "value": null})]);
+
+        // a new project: the architect sets up the team, at the cost chosen here; or the person does it later
+        let (mut b, asked) = open("new-project");
+        press(&mut b, "Best");
+        press(&mut b, "Create");
+        assert_eq!(sent(&asked, "project_new"), [json!({"name": "Photo quiz", "aim": "best"})]);
+        let (mut b, asked) = open("new-project");
+        press(&mut b, "The architect sets up the team");
+        press(&mut b, "Create");
+        assert_eq!(sent(&asked, "project_new"), [json!({"name": "Photo quiz"})]);
 
         // a choice, and words
         let (mut b, asked) = open("pick");

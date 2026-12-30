@@ -463,7 +463,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let names: Vec<&str> = ext.match_indices("name: \"").map(|(i, _)| ext[i + 7..].split('"').next().unwrap_or("")).collect();
     t.check(
         "orchestrator extension registers only Vabrik's role tools (no commit, no push), filtered per role",
-        names == ["delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "escalate", "inspect", "sign_off", "run_tests", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"]
+        names == ["delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "escalate", "inspect", "sign_off", "run_tests", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "team_plan", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"]
             && names.iter().all(|n| OD_TOOLS.contains(n))
             && ext.contains("want.has(t.name)") && !names.iter().any(|n| n.contains("commit") || n.contains("push")),
         format!("{:?}", names),

@@ -23,6 +23,7 @@ pub enum Go {
     ForYou,
     Research,
     Updates,
+    Own,
     Setup,
     /// the page for a paid service, with one chosen and nothing typed
     Service,
@@ -248,6 +249,9 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Updates, "kit:up|page", "Games with Godot", "New: an extra for games where very much moves at once. A project that uses Godot asks you once. Nothing comes before your yes."),
 ]), ("2026-12-31 e", &[
     look(Go::Updates, "upd:space|page", "Your models", "New: see how much room each model takes and how much the drive has left. Delete the ones you no longer want."),
+]), ("2026-12-31 f", &[
+    look(Go::Proj(Tab::Team), "team:auto|page", "The team sets itself up", "New: the architect picks its helpers for what you want to make. You say how much it may use: Quick, Good or Best."),
+    look(Go::Own, "own:text|page", "Pictures and videos", "New: paste the link of most models that make pictures or videos, such as Wan or Krea. Vabrik fetches the parts and tries it."),
 ])];
 
 /// a card holds two short sentences, not more

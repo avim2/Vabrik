@@ -163,6 +163,9 @@ pub enum Action {
     Open { rel: String },
     /// take back what the model just kept: a rule of the project, or a line about the owner (ruledui.rs)
     Unkeep { tool: String, rule: bool, id: String },
+    /// the Team page of the chat's project, and the last change there taken back (autoui.rs)
+    Team,
+    Unteam { id: String },
     /// what the model planned is taken back; the page of all of it (timed.rs)
     Unplan { id: String },
     Plans,
@@ -812,6 +815,10 @@ fn asked(t: &Tool) -> Option<(String, String)> {
 fn kept(t: &Tool) -> Option<(bool, String, String)> {
     crate::toolbox::ruled::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
 }
+/// what it made of its team
+fn teamed(t: &Tool) -> Option<(String, bool, String, Vec<String>)> {
+    crate::autoteam::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
 /// a skill that it saved
 fn skilled(t: &Tool) -> Option<String> {
     crate::skills::kept(&t.name, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
@@ -873,7 +880,7 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
                                 continue;
                             }
                             step(&mut out, Step::Part(it, pi, p));
-                            if made_page(t) || kept(t).is_some() || planned(t).is_some() || skilled(t).is_some() {
+                            if made_page(t) || kept(t).is_some() || planned(t).is_some() || skilled(t).is_some() || teamed(t).is_some() {
                                 out.push(Block::Page(it, pi, t));
                             }
                         }
@@ -1047,6 +1054,7 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
             _ if skilled(t).is_some() => super::skillui::saved(ui, rc, &t.id, skilled(t).unwrap()),
             _ if planned(t).is_some() => super::timedui::planned(ui, rc, &t.id, planned(t).unwrap()),
             Some(k) => super::ruledui::kept(ui, rc, &t.id, k),
+            None if teamed(t).is_some() => super::autoui::team(ui, rc, &t.id, teamed(t).unwrap()),
             None => render_page(ui, rc, t),
         },
         Block::Asked(_, _, t) => {
@@ -1530,7 +1538,7 @@ fn tool_icon(name: &str) -> char {
         "write" | "edit" => ic::EDIT,
         "grep" | "find" | "glob" | "search" | "research" => ic::SEARCH,
         "ls" => ic::FOLDER,
-        "delegate" | "fan_out" | "team_wait" | "dispatch" => ic::PEOPLE,
+        "delegate" | "fan_out" | "team_plan" | "team_wait" | "dispatch" => ic::PEOPLE,
         "ask" | "answer" | crate::question::NAME => ic::CHAT,
         "run_tests" => ic::CHECKLIST,
         "library" => ic::PLAYBOOK,
@@ -1842,7 +1850,7 @@ fn card_body(ui: &mut Ui, a: &Approval, path: &str, max_h: f32) {
             super::uitest::probe(&format!("approvalplan:{}", a.req_id), &r);
             ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
         }
-        crate::swarm::NAME => {
+        crate::swarm::NAME | crate::autoteam::NAME => {
             let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
             super::uitest::probe(&format!("approvalswarm:{}", a.req_id), &r);
             ui.add(egui::Label::new(RichText::new(str_of(&a.input, "body")).font(sans(14.0)).color(TEXT())).wrap());
@@ -1993,6 +2001,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 "research" => "Ask the web this question?".to_string(),
                 crate::timed::NAME => "Plan this for later?".to_string(),
                 crate::swarm::NAME => "Start a big round?".to_string(),
+                crate::autoteam::NAME => "Work with this team?".to_string(),
                 crate::connect::NAME => format!("Let it do this in {}?", str_of(&a.input, "app")),
                 crate::screen::NAME => match str_of(&a.input, "kind") {
                     "steps" => "Let it do these steps?".to_string(),
@@ -2054,7 +2063,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
             ui.horizontal(|ui| {
                 let ab = match &a.own {
                     Some((_, _, yes)) => danger(ui, !busy, yes),
-                    None => primary(ui, !busy, "Allow once"),
+                    None => primary(ui, !busy, if a.tool == crate::autoteam::NAME { "Start" } else { "Allow once" }),
                 };
                 super::uitest::probe(&format!("allow:{}", a.req_id), &ab);
                 if ab.clicked() {
@@ -2068,7 +2077,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                     }
                 }
-                let db = if a.own.is_some() { button(ui, !busy, "Deny") } else { danger(ui, !busy, "Deny") };
+                let db = if a.tool == crate::autoteam::NAME { button(ui, !busy, "Not like this") } else if a.own.is_some() { button(ui, !busy, "Deny") } else { danger(ui, !busy, "Deny") };
                 super::uitest::probe(&format!("deny:{}", a.req_id), &db);
                 if db.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });

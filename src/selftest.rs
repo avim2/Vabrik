@@ -58,6 +58,8 @@ mod nocode_t;
 mod gamekit_t;
 #[path = "selftest_checkin.rs"]
 pub(crate) mod checkin_t;
+#[path = "selftest_auto.rs"]
+mod auto_t;
 #[path = "selftest_cloud.rs"]
 mod cloud_t;
 #[path = "selftest_models.rs"]
@@ -416,6 +418,12 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checkin_t::checkin_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("the check-ins end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("AUTO") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| auto_t::auto_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("the team that sets itself up: end-to-end ran without a panic", false, "panic");
         }
     }
     if want("CLOUD") {

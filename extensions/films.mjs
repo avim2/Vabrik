@@ -93,7 +93,7 @@ const ALIVE = "The scene comes to life with small, natural movements.";
 /// { prompt, w, h, secs, n, seed, cut } for a clip, or { say } when there is nothing to make. `last`: the clip before it (or, with `still`, the
 /// picture before it, which `pic` is then the size of). `pic`: the size of the picture that the clip begins with (`framed` says that it does)
 export function planFilm(text, last, conf = {}, pic = null) {
-  const shapes = { ...SHAPES, ...conf.shapes }, most = conf.most || 10, usual = conf.seconds || 5;
+  const shapes = { ...SHAPES, ...conf.shapes }, most = conf.most || 10, usual = conf.seconds || 5, area = conf.recipe ? Math.max(...Object.values(shapes).map((s) => s[0] * s[1])) : 1280 * 768;
   const t = String(text || "").replace(/\s+/g, " ").trim(), bare = t.replace(re("^" + LEAD), "").replace(/(?:[ ,]*\bplease)?[?.! ]*$/i, "");
   const none = { say: "There is no clip in this chat yet. Write what should happen in it, and what can be heard." };
   /// `of`: the clip whose length, form and seed hold where nothing else was said
@@ -102,7 +102,7 @@ export function planFilm(text, last, conf = {}, pic = null) {
     const asked = got.secs ?? (got.by ? (of?.secs || usual) + got.by : got.times ? (of?.secs || usual) * got.times : of?.secs ?? usual), secs = Math.min(most, Math.max(1, got.times ? Math.round(asked) : asked));
     if (asked > most) cut = true;
     // (as much work as the longest clip in the usual size is the most, whatever size was asked for)
-    if (size && size[0] * size[1] > 1280 * 768) { const k = Math.sqrt((1280 * 768) / (size[0] * size[1])); size = size.map((x) => Math.max(256, Math.floor((x * k) / GRID) * GRID)); cut = true; }
+    if (size && size[0] * size[1] > area) { const k = Math.sqrt(area / (size[0] * size[1])); size = size.map((x) => Math.max(256, Math.floor((x * k) / GRID) * GRID)); cut = true; }
     size ||= pic ? shapes[pic[0] > pic[1] * 1.2 ? "wide" : pic[1] > pic[0] * 1.2 ? "tall" : "square"] : of ? [of.w, of.h] : shapes.wide;
     return { prompt, w: size[0], h: size[1], secs, n: got.n || 1, seed: got.n > 1 && got.seed === of?.seed ? null : got.seed ?? null, ...(pic ? { framed: true } : of?.framed ? { framed: of.framed } : {}), ...(cut ? { cut } : {}) };
   };
@@ -155,9 +155,9 @@ export function sizeOf(b) {
   return null;
 }
 
-const whole = (n) => { if (!Number.isSafeInteger(n) || n < 0) throw new Error("not a whole number"); return n; };
+export const whole = (n) => { if (!Number.isSafeInteger(n) || n < 0) throw new Error("not a whole number"); return n; };
 /// where a file lies, as text of the script: under "models", and nothing in it that could end the text
-const at = (f) => { if (typeof f !== "string" || !/^models\/[^"\\\x00-\x1f\x7f]+$/i.test(f) || f.split("/").includes("..")) throw new Error("a file of this model has a name that the engine cannot take: " + String(f).slice(0, 80)); return '"' + f + '"'; };
+export const at = (f) => { if (typeof f !== "string" || !/^models\/[^"\\\x00-\x1f\x7f]+$/i.test(f) || f.split("/").includes("..")) throw new Error("a file of this model has a name that the engine cannot take: " + String(f).slice(0, 80)); return '"' + f + '"'; };
 /// the inputs of the script, by name: the words, and the first picture
 export const inputsOf = (prompt, first) => ({ prompt: { type: "string", value: prompt.replaceAll("\0", "") }, ...(first ? { first: { type: "bytes", value: first } } : {}) });
 export const SCRIPT = ({ w, h, frames, fps, seed, framed, still, files }) => `

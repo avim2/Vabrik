@@ -44,14 +44,14 @@ def weighs(U, fam, more):
     return sum(l), max(l)
 
 
-def lies(U, name, size, near=0):
-    """a file of this name and size in the models folder, wherever it is there"""
+def lies(U, name, size, near=0, repo=""):
+    """a file of this name and size in the models folder, wherever it is there. (With `repo`: none that Vabrik fetched from another page. Two packers give their files the same names)"""
     root = os.path.abspath(U.MODELS)
     for d, dirs, names in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith(".") and not os.path.islink(os.path.join(d, x))] if d[len(root):].count(os.sep) < 3 else []
         for n in names:
             p = os.path.join(d, n)
-            if n.lower() == name.lower() and abs(os.path.getsize(p) - size) <= near: return p
+            if n.lower() == name.lower() and abs(os.path.getsize(p) - size) <= near and not (repo and ((U.st().get("origin") or {}).get(U.rel(p)) or {}).get("repo", repo) != repo): return p
     return None
 
 
@@ -96,7 +96,9 @@ def look_page(U, r, repo, d, file=None):
     base = " ".join(t.split(":")[-1] for t in d.get("tags") or [] if t.startswith("base_model:")); fam = family(repo) or family(base); files = pictures.listing(U, repo)[1]
     there = lambda: [LTX] if repo.lower() != LTX.lower() else []
     if any(t == "lora" or t.startswith("base_model:adapter:") for t in d.get("tags") or []): return dict(r, why="This is an add-on (a LoRA) for a video model, not a model of its own. Vabrik cannot use add-ons yet.")
-    if not fam: return dict(r, others=there(), why="This model makes videos, but it is of a kind that Vabrik cannot set up yet. This one works: %s." % KNOWN)
+    if not fam:
+        import recipes
+        return recipes.look_page(U, r, repo, d, file) or dict(r, others=there(), why="This model makes videos, but it is of a kind that Vabrik cannot set up yet. These work: %s, %s." % (KNOWN, ", ".join(x["title"] for x in recipes.known(U)["list"] if x["makes"] == "videos")))
     if d.get("gated"): return dict(r, why="Its maker wants a form filled in first. Do that on its page, download the file there, and choose it here as a file.")
     names = [n for n in files if n.lower().endswith(".gguf") and quick(n) and family(n.split("/")[-1]) and not re.search(r"lora|vae|encoder|bf16|f16", n, re.I)]
     if not names: return dict(r, others=there(), why="Vabrik makes videos with the quick form of this model (\"distilled\"), as a GGUF file, and this page has none.")
@@ -118,7 +120,7 @@ def look_file(U, p, facts):
     if any(name.lower() == re.sub(r"\.gguf$", "", f["small"]["name"], flags=re.I).lower() for f in FAMILIES.values()): raise U.Fail("this is a part of a model that makes videos. Choose the model's own file; the parts are found by themselves")
     if str(facts.get("general.architecture") or "") != "ltxv": return None
     fam = family(name) or ("ltx-2.5" if '"ltx_version": "2.5' in str(facts.get("gemma_source_checkpoint") or "") else "")
-    if not fam: raise U.Fail("this model makes videos, but it is of a kind that Vabrik cannot set up yet. This one works: %s" % KNOWN)
+    if not fam: return None                              # (recipes.py may know it)
     if not quick(name): raise U.Fail("Vabrik makes videos with the quick form of this model. Its file has \"distilled\" in its name")
     more = parts_of(U, fam); all_, big = weighs(U, fam, more); size = os.path.getsize(p); how, t = fits(U, size, all_, big)
     r = shape(U, {"id": "file:" + U.slug(name)[:60], "name": name[:60], "maker": "", "url": "", "kind": "video", "known": False, "path": p, "others": [], "bases": [], "created": "", "likes": 0}, fam, more,
@@ -148,7 +150,7 @@ def get(U, i, build):
         x = f["parts"][0]; at = lies(U, os.path.basename(x["path"]), x["size"])
         if at:
             U.say("progress", text="Checking the file that is here already", pct=None)
-            f["model"] = U.rel(right(U, at, x["sha"])); f["mine"] = False
+            f["model"] = U.rel(right(U, at, x["sha"])); f["mine"] = bool(U.st().get("origin", {}).get(f["model"]))       # (what an earlier try fetched is Vabrik's own)
     pictures.get(U, i); f["beside"] = {}
     for p in f.get("needs") or []:
         name = os.path.basename(p["path"])

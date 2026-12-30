@@ -7,6 +7,7 @@ mod boardui;
 mod chainui;
 mod composer;
 pub mod again;
+mod autoui;
 mod backui;
 mod placeui;
 mod suggestui;
@@ -1948,6 +1949,7 @@ impl App {
             self.select(&s);
             return;
         }
+        self.team_last(ui.ctx(), &sid);
         // spoken messages (voice chat) carry a small mark
         #[cfg(feature = "voice")]
         let spoken: Option<HashSet<String>> = Some(self.voice_spoken(&sid));

@@ -330,6 +330,7 @@ impl App {
             Go::ForYou => self.open_inbox(),
             Go::Research => self.research_open(),
             Go::Updates => self.updates_open(),
+            Go::Own => self.own_open(),
             Go::Setup => {
                 self.setup_open();
                 self.tour.form = true;

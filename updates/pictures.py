@@ -99,7 +99,8 @@ def listing(U, repo):
     d = U.js(U.HF + "/api/models/" + repo + "?blobs=true"); files = {}
     for s in d.get("siblings") or []:
         l = s.get("lfs") or {}
-        if l.get("sha256"): files[s["rfilename"]] = {"size": l.get("size") or s.get("size") or 0, "sha": l["sha256"]}
+        # (a name that Windows reads as another place is no name of a file)
+        if l.get("sha256") and not re.search(r'[:*?"<>|\\\x00-\x1f]|(?:^|/)\.\.?(?:/|$)', s["rfilename"]): files[s["rfilename"]] = {"size": l.get("size") or s.get("size") or 0, "sha": l["sha256"]}
     return d, files
 
 
@@ -125,13 +126,17 @@ def place(U, p): return os.path.join(U.MODELS, "picture-parts", U.slug(p["repo"]
 
 def look_page(U, r, repo, d, file=None):
     """own.look_page for a model that makes pictures. `r`: what is known of the page"""
-    base = " ".join(t.split(":")[-1] for t in d.get("tags") or [] if t.startswith("base_model:")); fam = family(repo) or family(base); files = listing(U, repo)[1]
+    base = " ".join(t.split(":")[-1] for t in d.get("tags") or [] if t.startswith("base_model:")); fam = family(repo); files = listing(U, repo)[1]
     if any(t == "lora" or t.startswith("base_model:adapter:") for t in d.get("tags") or []): return dict(r, why="This is an add-on (a LoRA) for a picture model, not a model of its own. Vabrik cannot use add-ons yet.")
     if d.get("gated"): return dict(r, why="Its maker wants a form filled in first. Do that on its page, download the file there, and choose it here as a file.")
     ok = lambda n: re.search(r"\.(gguf|safetensors)$", n, re.I) and not re.search(r"lora|vae|text_encoder|clip|t5|control|adapter|embed|refiner|inpaint|nvfp4|mxfp|fp4|convrot|scaled|mixed|svdq|bnb|-\d{5}-of-|(?:^|/)(?:unet|transformer|prior)/", n, re.I) and files[n]["size"] > (0 if U.TEST else GB)
     names = [n for n in files if ok(n)]; alone = [n for n in names if n.lower().endswith(".gguf")] or names
     if not fam and alone: fam = next((f for f in map(family, alone) if f), "")
-    if not fam: return dict(r, why="This model makes pictures, but it is of a kind that Vabrik cannot set up yet. These work: %s." % KNOWN)
+    import recipes
+    # (made from another model it can still be one of its own kind, as Chroma is from FLUX.1: then the page it was made from says nothing)
+    if not fam and not any(any(recipes.match(U, n.split("/")[-1], repo)) for n in alone): fam = family(base)
+    if not fam:
+        return recipes.look_page(U, r, repo, d, file) or dict(r, why="This model makes pictures, but it is of a kind that Vabrik cannot set up yet. These work: %s, and %d others that the engine has recipes for." % (KNOWN, sum(x["makes"] == "pictures" for x in recipes.known(U)["list"])))
     if not alone: return dict(r, why="No file on this page is a whole model for the picture engine. Look for a page with one .safetensors or .gguf file.")
     more = parts_of(U, fam); extra = sum(p["size"] for p in more); bs = []
     for n in sorted(alone, key=lambda n: -files[n]["size"]):
@@ -155,7 +160,9 @@ def look_file(U, p, facts=None):
     else:
         try: fam, whole = by_parts(tensors(p), name)
         except (OSError, ValueError) as e: raise U.Fail("this file cannot be used: %s. A model that answers in words has to be a GGUF file" % (e if isinstance(e, ValueError) else "it could not be read"))
-        if not fam: _no(U)
+        import recipes
+        r = None if whole or family(name) else recipes.look_file(U, p)
+        if r or not fam: return r or _no(U)
     more = [] if whole else parts_of(U, fam); extra = sum(x["size"] for x in more); size = os.path.getsize(p); how, t, _ = fits(U, size, extra)
     r = {"id": "file:" + U.slug(name)[:60], "name": name[:60], "maker": "", "url": "", "kind": "picture", "known": False, "licence": "", "path": p, "others": [], "makes": "pictures", "family": fam, "familyName": FAMILIES[fam][0], "needs": more, "extra": extra, "also": also(U, more), "params": 0, "active": 0,
         "context": None, "arch": "", "moe": False, "bases": [], "eyes": None, "created": "", "likes": 0, "builds": [{"name": base, "file": base, "size": size, "parts": [], "bits": 0, "how": how, "note": t, "grain": "", "best": True}]}

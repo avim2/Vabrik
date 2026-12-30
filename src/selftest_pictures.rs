@@ -38,10 +38,21 @@ pub fn pictures_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = write_json(&cfg.cards.join("painter.json"), &card(&cfg, "painter", "Painter", 8135, &[]));
     let _ = write_json(&cfg.cards.join("no-painter.json"), &card(&cfg, "no-painter", "Broken painter", 8136, &["--broken"]));
     let _ = write_json(&cfg.cards.join("filmer.json"), &film_card(&cfg, "filmer", "Filmer", 8137));
+    // (two that were set up by the engine's own recipes: extensions\recipes.mjs)
+    let mut wan = film_card(&cfg, "wan", "Wan", 8138);
+    wan["server"]["parts"] = json!({"text_path": "models/clips/t.gguf", "vae_path": "models/clips/v.safetensors"});
+    wan["video"] = json!({"recipe": "wan2-2-ti2v-5b-txt2video", "fps": 16, "seconds": 2, "most": 5, "shapes": {"wide": [832, 480], "tall": [480, 832], "square": [640, 640]}, "words": true, "first": false});
+    let _ = write_json(&cfg.cards.join("wan.json"), &wan);
+    let mut krea = card(&cfg, "krea", "Krea", 8139, &[]);
+    krea["server"]["model"] = json!("models/clips/k.gguf");
+    krea["server"]["parts"] = json!({"text_path": "models/clips/t.gguf", "vae_path": "models/clips/v.safetensors"});
+    krea["pictures"]["recipe"] = json!("krea2-turbo-txt2img");
+    let _ = write_json(&cfg.cards.join("krea.json"), &krea);
     let mut ev = Ev { rx, log: vec![] };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(t, &be, &mut ev, &cfg, &ab);
         clips(t, &be, &mut ev, &cfg, &ab);
+        recipes(t, &be, &cfg, &ab);
     }));
     if res.is_err() {
         t.check("pictures end-to-end ran without a panic", false, "panic");
@@ -144,6 +155,28 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
 }
 
 /// one that makes videos: the same way, with a clip and its still picture as what comes back
+/// models that go by one of the engine's own recipes: the same chat, and the recipe's script with the model's own files
+fn recipes(t: &mut T, be: &Backend, cfg: &Config, ab: &Path) {
+    let made = |sid: &str| -> Vec<Value> { be.chat_history(sid).unwrap_or_default()["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().cloned().unwrap_or_default()).collect() };
+    let said = |sid: &str| flat(&be.chat_history(sid).unwrap_or_default()).last().cloned().unwrap_or_default();
+    let c = be.chat_new(None, None, Some(&m("wan")), None, None).unwrap_or_default();
+    let sent = be.chat_send(&c, "A kite over a field", &[]);
+    let one = wait_until(40000, || made(&c).len() == 1 && said(&c).contains("Your clip"));
+    t.check("recipes: a model set up by the engine's own recipe makes a clip in its own size and length", sent.is_ok() && one && said(&c).contains("2 seconds, 832 x 480"), format!("{:?} {} {}", sent, one, said(&c)));
+    let pic = ab.join("start.png");
+    let _ = crate::selftest::checkin_t::picture(&pic, 640, 360);
+    let id = crate::attach::take(cfg, &pic, false, &|_| {}).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+    let no = be.chat_send(&c, "Begin with this", &[id]).err().unwrap_or_default();
+    t.check("recipes: one that goes by words alone takes no picture, and says so", no.contains("words alone"), no);
+    let c = be.chat_new(None, None, Some(&m("krea")), None, None).unwrap_or_default();
+    let sent = be.chat_send(&c, "A lantern in snow, wide", &[]);
+    let one = wait_until(40000, || made(&c).len() == 1 && said(&c).contains("Your picture"));
+    let l = made(&c);
+    let file = l.first().map(|f| std::fs::read(str_of(f, "path")).unwrap_or_default()).unwrap_or_default();
+    let tells = String::from_utf8_lossy(&file).contains("models/");
+    t.check("recipes: and one that makes pictures too, with nothing of the script in the file", sent.is_ok() && one && said(&c).contains("768 x 448") && file.len() > 100 && !tells, format!("{:?} {} {} {} {}", sent, one, said(&c), file.len(), tells));
+}
+
 fn clips(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let rest = |sid: &str, n: usize| wait_until(40000, || be.chat_history(sid).is_ok_and(|h| flat(&h).len() >= n && h["streaming"] == json!(false)) && be.chat_view(sid).is_ok_and(|v| v["waiting"].is_null()));
     let made = |sid: &str| -> Vec<Value> { be.chat_history(sid).unwrap_or_default()["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().cloned().unwrap_or_default()).collect() };
