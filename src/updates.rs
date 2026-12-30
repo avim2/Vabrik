@@ -147,6 +147,18 @@ pub fn own_note(b: &Value, only: bool) -> String {
     let l = [if b["best"] == json!(true) && !only { "Suits this PC best.".to_string() } else { String::new() }, str_of(b, "note").to_string(), if g.is_empty() { String::new() } else { format!("Quality: {}.", g) }];
     l.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
+/// what the button of a file on "Add a model" says, and whether there is anything to press: in the list already, here already, or what comes down
+pub fn own_button(b: &Value, m: &Value) -> (String, bool) {
+    let n = |v: &Value| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)).unwrap_or(0);
+    let rest = n(&m["extra"]);
+    match str_of(b, "have") {
+        "list" => ("In your list already".into(), false),
+        "here" if rest == 0 => ("Set up, already here".into(), true),
+        "here" => (format!("Set up, downloads only {}", crate::away::gb(rest)), true),
+        _ if m["path"].is_string() => ("Set up".into(), true),
+        _ => (format!("Download {} and set up", crate::away::gb(n(&b["size"]) + rest + n(&m["eyes"]["size"]))), true),
+    }
+}
 /// the offline library as the updater last saw it (library.py): what is on offer, what was asked for, what went wrong
 fn library_state(cfg: &Config) -> Value {
     crate::store::read_state(&dir(cfg).join("state.json"), Value::is_object).map(|s| s["library"].clone()).unwrap_or(Value::Null)
@@ -259,12 +271,15 @@ impl Shared {
         v["settings"] = self.updates_settings();
         let mine = EXTRA.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(a) = v["newModels"].as_array_mut() {
+            // (one that Vabrik has brought along since stands in the list anyway: there is nothing left to add)
+            a.retain(|m| !built_in(str_of(m, "provider"), str_of(m, "id")));
             for m in a {
                 if mine.iter().any(|x| m["provider"] == json!(x.0) && m["id"] == json!(x.1)) {
                     m["status"] = json!("added");
                 }
             }
         }
+        self.models_dress(&mut v);
         v["job"] = self.updates_job();
         v["error"] = json!(self.upd().error);
         v["testsWait"] = json!(self.updates_card_wait(&v["settings"], true));

@@ -70,6 +70,8 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let r = press("link", json!("https://huggingface.co/Good/Comet-14B-GGUF"));
     let p = (r.is_ok() && until(20000, free)).then(page).unwrap_or_default();
     t.check("updates: a link from the phone is looked at, and each file says how it would run", p.to_string().contains("take:3") && p.to_string().contains("Suits this PC best") && !p.to_string().contains("take:0"), format!("{:?} {}", r, p));
+    let s = p.to_string();
+    t.check("updates: the button says what comes down, and one that is in the list already has none", s.contains("Download 8.6 GB and set up") && s.contains("in your list") && s.contains("Space on the drive") && s.contains("112 GB free of 931 GB") && !s.contains("take:4\"") && press("take:9", Value::Null).is_err(), &s);
     t.check("updates: what is not on the page cannot be taken", press("take:9", Value::Null).is_err() && press("see:0", Value::Null).is_err() && press("own-folder", Value::Null).is_err(), "");
     let r = press("link", json!("huggingface.co/Painter/Z-Image-Turbo-GGUF"));
     let p = (r.is_ok() && until(20000, free)).then(page).unwrap_or_default().to_string();
@@ -80,6 +82,31 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     until(20000, free);
     let (v, p) = (be.updates_view(), page());
     t.check("updates: a file of this PC and its place never show on the phone", v["own"]["look"]["path"].is_string() && v["own"]["loose"].is_array() && !p.to_string().contains("My-7B") && !p.to_string().contains("models\\") && !p.to_string().contains("models/") && press("take:0", Value::Null).is_err(), p.to_string());
+
+    // the models of this PC: what each takes, and Delete, from the phone too. Never by a place, never while one is at work
+    let page = || be.set_page("updates", "").unwrap_or_default().to_string();
+    let press = |k: &str| be.set_do(&who, "updates", "", k, &Value::Null, None).map(|_| ());
+    be.lock().index["chats"]["c-away"] = json!({"model": {"provider": "local", "id": "fake-endpoint"}});
+    let (p, v) = (page(), be.updates_view());
+    t.check("updates: a model that Vabrik brings along is not offered as a new one", v["newModels"].as_array().is_some_and(|a| a.len() == 1) && !p.contains("Claude Opus 5.6") && p.contains("Make a favorite"), &p);
+    t.check("updates: each model of this PC shows how much it takes, what goes with it and who uses it", p.contains("15.7 GB") && p.contains("With it goes: Glimmer 1.5, four sessions.") && p.contains("shares 1.7 GB with another model") && p.contains("Used by 1 chat;") && p.contains("No model in your list uses this file") && p.contains("112 GB free of 931 GB"), &p);
+    t.check("updates: and no place on this PC", !p.contains("models\\") && !p.contains("models/") && !p.contains(".gguf\",\"cards"), &p);
+    let n0 = log().len();
+    let odd: Vec<&str> = ["away:", "away:Fake model", "away:models\\three\\three.gguf", "away:0"].into_iter().filter(|k| press(k).is_ok()).collect();
+    be.sched.m.lock().unwrap().leases.insert("fake-endpoint".into(), 1);
+    let busy = press("away:bbbb000011112222");
+    be.sched.m.lock().unwrap().leases.clear();
+    t.check("updates: a model is deleted only by its own row, and never while it is at work", odd.is_empty() && busy.as_ref().is_err_and(|e| e.contains("Fake model is at work right now")) && log().len() == n0, format!("{:?} {:?}", odd, busy));
+    {
+        let mut c = be.lock();
+        (c.model.phase, c.model.kind, c.model.card_id) = ("ready".into(), Some("endpoint".into()), Some("fake-endpoint".into()));
+    }
+    let said = page().contains("Loaded right now");
+    let r = press("away:bbbb000011112222");
+    let ok = r.is_ok() && until(20000, free);
+    let (p, l) = (page(), log());
+    t.check("updates: one that is loaded is unloaded first, then it goes, and the page has the room it left", said && ok && !be.lock().running() && l.last().is_some_and(|x| x["args"] == json!(["away", "bbbb000011112222"])) && !p.contains("Fake model\"") && p.contains("117 GB free of 931 GB") && p.contains("was deleted, 5.0 GB"), format!("{:?} {:?} {}", r, l.last(), p));
+    be.lock().index["chats"].as_object_mut().map(|o| o.remove("c-away"));
 
     // what may happen by itself
     let set = |k: &str, v: Value| be.updates_set(k, &v).map(|v| v["settings"].clone()).unwrap_or(json!({}));

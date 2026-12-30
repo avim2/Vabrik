@@ -646,6 +646,10 @@ pub fn muted(ui: &mut Ui, t: impl Into<String>, size: f32) -> Response {
 pub fn danger_b(t: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(t.to_string()).font(strong(15.0)).color(BAD())).fill(over(BG2(), BAD(), 0.10)).stroke(Stroke::NONE).corner_radius(ONE_LINE)
 }
+/// the one to press, among others of its kind
+pub fn primary_b(t: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(t.to_string()).font(strong(15.0)).color(INK())).fill(PAPER()).stroke(Stroke::NONE).corner_radius(ONE_LINE)
+}
 pub fn button(ui: &mut Ui, enabled: bool, t: &str) -> Response {
     ui.add_enabled(enabled, egui::Button::new(RichText::new(t).font(strong(15.0))).min_size(egui::vec2(0.0, 46.0)))
 }

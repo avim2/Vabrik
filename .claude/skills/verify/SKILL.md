@@ -11,6 +11,7 @@ Run from the working copy (the working copy) in Git Bash. Choose by what was cha
 |---|---|---|---|
 | `updates/*.py` | `py -3 -X utf8 updates/updates_test.py` | 1 min | `ALL PASS` |
 | the game kit for Godot: `updates/gamekit.py`, `src/gamekit.rs`, `src/ui/kitui.rs` | `py -3 -X utf8 updates/gamekit_test.py`, the self-test (part GAMEKIT), the window test from stage 2050 | 1 min | `ALL PASS` |
+| deleting a model, sizes and free space: `updates/away.py`, `src/away.rs` | `py -3 -X utf8 updates/away_test.py`, the unit test `away::`, the self-test (part UPD), the window test from stage 600 | 1 min | `ALL PASS` |
 | what a team made that can be tried: `src/checkin.rs`, `src/ui/checkinui.rs`, `android/src/tries.rs` | the unit tests (`checkin::`, `pause::`), the self-test (parts CHECKIN and PAUSE), the window test from stage 2070, the phone app's tests (`what_can_be_tried`) | 1 min | `ALL PASS` |
 | what lies in the game kit: `gamekit/` | `py -3 -X utf8 installer/gamekit.py` (packs it and writes its checksum down), then `py -3 -X utf8 installer/gamekit.py check` | seconds | no complaint. A kit that is public already needs a new number |
 | the way to the web of the updater, its certificates: `web`, `fetch`, `trust` in `updates/updates.py` | `py -3 -X utf8 updates/trust_test.py` (needs Git for its `openssl`) | 2 s | `ALL PASS` |

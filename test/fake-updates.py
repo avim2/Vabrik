@@ -4,15 +4,18 @@ STATE = os.environ["UPD_STATE"]; P = os.path.join(STATE, "fake.json"); NOW = int
 GB = 10 ** 9
 def find(i, name, st, **k): return dict({"id": i, "name": name, "maker": i.split("/")[0], "status": st, "how": "card", "size": 16 * GB, "params": 35 * GB, "url": "https://huggingface.co/" + i, "why": "", "trusted": True}, **k)
 def eng(i, label, build, name): return {"id": i, "label": label, "build": build, "name": name, "here": True, "picked": False, "try": None}
-FIX = {"checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "monthGb": 44.2, "scores": {}, "ledger": [], "ignored": [],
+FIX = {"checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "diskGb": 931, "monthGb": 44.2, "scores": {}, "ledger": [], "ignored": [],
        "engine": {"current": "b100", "status": "available", "latest": {"tag": "b200", "here": True}, "why": ""},
        "clis": {"claude": {"name": "Claude Code", "current": "2.1.353", "latest": "2.1.353", "status": "current", "why": ""}, "pi": {"name": "Pi", "current": "1.10.0", "latest": "1.11.0", "status": "waiting", "why": "In use now; it is replaced when nothing uses it."},
                 "codex": {"name": "Codex", "current": "", "latest": "0.180.0", "status": "absent", "why": "Not on this PC. It is put here only when you press Install."},
                 "agy": {"name": "Antigravity (Gemini)", "current": "1.6.2", "latest": "", "status": "reported", "why": "Updates itself through its own installer."}},
        "mine": {"models\\one\\one-Q4.gguf": {"cards": ["fake-a"], "status": "current", "why": "", "eyes": {"status": "available", "path": "mmproj-one.gguf", "size": 900000000, "sha": "0" * 64, "cards": ["fake-a"]}}, "models\\two\\two-IQ3.gguf": {"cards": [], "status": "downloaded", "why": "A newer upload is on the disk."}},
+       "local": [{"key": "aaaa000011112222", "file": "models\\one\\one-Q4.gguf", "cards": ["fake-a"], "names": ["Glimmer 1.5", "Glimmer 1.5, four sessions"], "makes": "", "size": 15686273440, "shared": 1664293760, "stays": False, "there": True},
+                 {"key": "bbbb000011112222", "file": "models\\three\\three.gguf", "cards": ["fake-endpoint"], "names": ["Fake model"], "makes": "", "size": 5 * GB, "shared": 0, "stays": False, "there": True},
+                 {"key": "cccc000011112222", "file": "models\\old\\old-ngram.gguf", "cards": [], "names": ["old-ngram"], "makes": "", "size": 21760487616, "shared": 0, "stays": False, "there": True, "loose": True}],
        "engines": {"scanned": True, "none": ["Processor only"], "options": [{"build": "llama.cpp-cuda-b100", "name": "NVIDIA CUDA, b100"}, {"build": "llama.cpp-cuda-b90", "name": "NVIDIA CUDA, b90"}, {"build": "llama.cpp-vulkan-b200", "name": "Vulkan, b200"}],
                    "cards": [eng("one", "Glimmer 1.5", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100"), eng("two", "Qwen4", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100")]},
-       "newModels": [{"provider": "claude", "id": "claude-opus-9-1", "label": "Claude Opus 9.1", "status": "offered"}],
+       "newModels": [{"provider": "claude", "id": "claude-opus-9-1", "label": "Claude Opus 9.1", "status": "offered"}, {"provider": "claude", "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "status": "offered"}],
        "finds": [find("Maker/Star-30B-GGUF", "Star-30B", "found"), find("Maker/Sun-95B-GGUF", "Sun-95B", "tested", how="split", size=44 * GB, dir="models\\sun", model="models\\sun\\a.gguf", suite={"passed": 33, "n": 40, "secs": 140}, measured={"python_tps": 61.5}, verdict="About as good as your best (Glimmer, 31 right) and faster."),
                  find("Maker/Moon-8B-GGUF", "Moon-8B", "failed", why="Wrong checksum: thrown away.", size=8 * GB), find("Other/Rock-GGUF", "Rock", "listed", why="From a publisher that is not on your list."), find("Maker/Huge-GGUF", "Huge", "no-fit", why="Too big for this PC.", size=300 * GB)],
        "history": [{"n": 1, "at": NOW - 86400000, "what": "engine", "text": "Engine b90 to b100 for 2 models.", "kind": "card"}, {"n": 2, "at": NOW - 3600000, "what": "failed", "text": "Moon-8B: wrong checksum."}]}
@@ -74,11 +77,16 @@ elif a[0] == "own":
     elif "Z-Image" in x: look = dict(L, id="Painter/Z-Image-Turbo-GGUF", name="Z-Image-Turbo", maker="Painter", kind="picture", makes="pictures", family="z-image-turbo", familyName="Z-Image Turbo", extra=2.8 * GB, also="The parts it needs beside this file come with it (2.8 GB).",
         builds=[dict(b("z-image-turbo-Q8_0.gguf", 7.2, "card", card, "", True), parts=[{"path": "z", "size": 7.2 * GB, "sha": "0" * 64}]), dict(b("z-image-turbo-Q4_K_M.gguf", 4.0, "card", card, ""), parts=[{"path": "y", "size": 4 * GB, "sha": "0" * 64}])])
     elif "LTX" in x: look = dict(L, id="unsloth/LTX-2.5-GGUF", name="LTX-2.5", maker="unsloth", kind="video", makes="videos", family="ltx-2.5", familyName="LTX-2.5", licence="", extra=0, also="The parts it needs beside this file are here already. Free to use, unless your company earns 10 million dollars a year or more and uses it for its business.",
-        builds=[dict(b("ltx-2.5-22b-distilled-Q6_K.gguf", 17.8, "split", "It is on this PC already. Its parts take turns on the graphics card and wait in main memory.", "", True), here=True, parts=[{"path": "z", "size": 17.8 * GB, "sha": "0" * 64}]), dict(b("ltx-2.5-22b-distilled-Q4_K_M.gguf", 13.6, "split", "Its parts take turns on the graphics card and wait in main memory.", ""), parts=[{"path": "y", "size": 13.6 * GB, "sha": "0" * 64}])])
+        builds=[dict(b("ltx-2.5-22b-distilled-Q6_K.gguf", 17.8, "split", "It is on this PC already. Its parts take turns on the graphics card and wait in main memory.", "", True), here=True, have="here", parts=[{"path": "z", "size": 17.8 * GB, "sha": "0" * 64}]), dict(b("ltx-2.5-22b-distilled-Q4_K_M.gguf", 13.6, "split", "Its parts take turns on the graphics card and wait in main memory.", ""), parts=[{"path": "y", "size": 13.6 * GB, "sha": "0" * 64}])])
     elif "Comet" in x: look = dict(L, id="Good/Comet-14B-GGUF", name="Comet-14B", maker="Good", params=14 * GB, builds=[b("Comet-14B-BF16.gguf", 28, None, "Too big: this PC has room for a model of about 25 GB.", "full, as its makers have it"), b("Comet-14B-Q8_0.gguf", 15, "split", split, "very good"),
-        b("Comet-14B-Q5_K_M.gguf", 10.2, "card", card, "good"), b("Comet-14B-Q4_K_M.gguf", 8.6, "card", card, "good", True), b("Comet-14B-Q3_K_M.gguf", 7, "card", card, "fair"), b("Comet-14B-Q2_K.gguf", 5.4, "card", card, "fair")])
+        b("Comet-14B-Q5_K_M.gguf", 10.2, "card", card, "good"), b("Comet-14B-Q4_K_M.gguf", 8.6, "card", card, "good", True), b("Comet-14B-Q3_K_M.gguf", 7, "card", card, "fair"), b("Comet-14B-Q2_K.gguf", 5.4, "card", card, "fair")]); look["builds"][-2]["have"] = "list"
     else: look = dict(L, id="file:my-7b-q4-k-m", name="My-7B-Q4_K_M", maker="", licence="", params=7 * GB, path=x, builds=[b("My-7B-Q4_K_M.gguf", 4.4, "card", card, "good", True)])
     v.setdefault("own", {}).update(text=x, look=look); wr(v); say("state"); say("done", did=True)
+elif a[0] == "away":
+    m = next((m for m in v["local"] if m["key"] == x), None)
+    if not m: say("error", text="this model is not here any more"); sys.exit(1)
+    v["local"].remove(m); v["mine"].pop(m["file"], None); v["freeGb"] += round(m["size"] / GB)
+    v["history"].append({"n": 3, "at": NOW, "what": "model", "text": "%s was deleted, %.1f GB." % (m["names"][0], m["size"] / 1e9)}); wr(v); say("state"); say("done", did=True)
 elif a[0] == "own-folder": v.setdefault("own", {}).update(folder="D:\\models", loose=[{"path": "D:\\models\\My-7B-Q4_K_M.gguf", "name": "My-7B-Q4_K_M", "size": 4.4 * GB}]); wr(v); say("state"); say("done", did=True)
 elif a[0] == "own-take" and v["own"]["look"].get("makes"):
     # one that makes pictures: its trial picture is there to look at

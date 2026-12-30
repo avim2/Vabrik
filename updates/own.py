@@ -196,6 +196,7 @@ def look_file(U, path):
 
 def loose(U):
     """model files in the models folder that no model of the list uses: the owner may have put them there"""
+    import away
     used = {os.path.abspath(U.absp(c["server"]["model"])).lower() for c in U.cards()} | {os.path.abspath(U.absp(f["model"])).lower() for f in U.st()["finds"].values() if f.get("model")} | {os.path.abspath(U.absp(m)).lower() for m in U.st()["mine"]} | pictures.files(U)
     out = []; root = os.path.abspath(U.MODELS)
     for d, dirs, names in os.walk(root):
@@ -205,10 +206,10 @@ def loose(U):
             if n.lower().endswith(".safetensors") and p.lower() not in used and os.path.basename(os.path.dirname(os.path.dirname(p))) != "picture-parts":
                 try: whole = pictures.by_parts(pictures.tensors(p), n)[0]
                 except (OSError, ValueError): whole = ""
-                if whole: out.append({"path": p, "name": n[:-12], "size": os.path.getsize(p)})
+                if whole: out.append({"path": p, "name": n[:-12], "size": os.path.getsize(p), "key": away.key(U, p)})
                 continue
             if not n.lower().endswith(".gguf") or films.part(n) or os.path.basename(os.path.dirname(os.path.dirname(p))) == "picture-parts" or "mmproj" in n.lower() or m and m.group(1) != "00001" or p.lower() in used: continue
-            try: out.append({"path": p, "name": n[:-5], "size": sum(os.path.getsize(x) for x in pieces(p) or [p])})
+            try: out.append({"path": p, "name": n[:-5], "size": sum(os.path.getsize(x) for x in pieces(p) or [p]), "key": away.key(U, p)})
             except OSError: pass
     return out[:20]
 
@@ -231,8 +232,12 @@ def act(U, cmd, a):
         r = S.get("look") or {}; b = next((b for b in r.get("builds") or [] if b["name"] == x), None)
         if not b: raise U.Fail("this file is not on the list any more. Look at the model again")
         if not b["how"]: raise U.Fail("it does not fit this PC")
+        import away
+        b = next(y for y in away.mark(U, json.loads(json.dumps(r)))["builds"] if y["name"] == x)
+        if b.get("have") == "list": raise U.Fail("this model is in your list already")
         f = {k: v for k, v in r.items() if k not in ("builds", "others", "known", "kind", "path", "why")}
         f.update(status="chosen", why="", asked=True, own=True, trusted=r.get("known", False), how=b["how"], size=b["size"], parts=b["parts"], file=b["file"], bits=b["bits"], score=0)
-        if r.get("path"): f.update(model=U.rel(r["path"])); f.pop("parts")
+        # (one that lies among the models already is used where it lies)
+        if r.get("path") or b.get("at") and r.get("kind") == "text": f.update(model=U.rel(r.get("path") or b["at"])); f.pop("parts")
         setup.act(U, "setup", [json.dumps({"engine": U.kind(), "models": [r["id"]]})], {r["id"]: f}); return
     raise U.Fail("unknown command")

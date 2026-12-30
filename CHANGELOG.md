@@ -2,6 +2,22 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.7, 30 December 2026
+
+New
+- Delete a model you no longer want, under Updates, on the PC and on the phone
+- Each model there shows how much room it takes, and who uses it
+- How much of the drive is free stands beside them, on the phone too
+- Model files that nothing uses any more are listed at the end, so you can clear them out
+
+Better
+- "Add a model" says on the button whether a file is here already, or how much comes down
+- The file that suits your PC best stands first there, and its button stands out
+- A file that lies in your models folder already is used, not downloaded a second time
+
+Fixed
+- Models already in your list no longer stand there as new, with an "Add" that did nothing
+
 ## 0.2.6, 30 December 2026
 
 New

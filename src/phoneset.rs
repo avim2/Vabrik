@@ -59,6 +59,13 @@ pub(crate) fn go(page: &str, t: &str, end: impl Into<String>) -> Value {
 pub(crate) fn card(items: Vec<Value>) -> Value {
     json!({"k": "card", "items": items})
 }
+/// how full the drive of the models is
+fn room(v: &Value) -> Option<Value> {
+    let (t, full) = crate::away::space(v)?;
+    let mut r = line("Space on the drive", t, "");
+    r["full"] = json!(full);
+    Some(card(vec![r]))
+}
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
@@ -299,6 +306,7 @@ impl Shared {
             l.extend(rows);
         }
         l.push(note("A model loads when you send it a message. If memory is short, the one loaded before is unloaded."));
+        l.push(go("updates", "Sizes and deleting", self.models_free().map(|n| format!("{} free", crate::away::gb(n))).unwrap_or_default()));
         json!({"title": "Models on this PC", "items": l, "live": switching.is_some() || matches!(phase, "starting" | "loading")})
     }
     fn set_away(&self) -> Value {
@@ -392,22 +400,42 @@ impl Shared {
         }
         for m in list(&v["newModels"]) {
             let added = str_of(m, "status") == "added";
-            let mut r = line(str_of(m, "label"), if added { "in your list" } else { "new" }, "");
-            r["act"] = json!({"key": format!("{}:{}/{}", if added { "take" } else { "list" }, str_of(m, "provider"), str_of(m, "id")), "t": if added { "Take off" } else { "Add" }});
+            let mut r = line(str_of(m, "label"), if added { "a favorite" } else { "new" }, "");
+            r["act"] = json!({"key": format!("{}:{}/{}", if added { "take" } else { "list" }, str_of(m, "provider"), str_of(m, "id")), "t": if added { "Take off" } else { "Make a favorite" }});
             l.push(r);
         }
-        for (n, (k, m)) in v["mine"].as_object().into_iter().flatten().enumerate() {
-            let st = str_of(m, "status");
-            let name: Vec<String> = list(&m["cards"]).iter().filter_map(Value::as_str).map(|id| self.card_name(id)).collect();
-            let file = k.rsplit(['\\', '/']).next().unwrap_or(k);
-            let mut r = line(&if name.is_empty() { file.to_string() } else { name.join(", ") }, state(st), str_of(m, "why"));
-            // (by its number in the list: a place on this PC never goes out)
-            if idle && st == "available" {
-                r["act"] = json!({"key": format!("download-mine:{}", n), "t": "Download"});
-            } else if idle && matches!(st, "downloaded" | "testing") {
-                r["act"] = json!({"key": format!("trial-mine:{}", n), "t": "Test"});
+        // the models of this PC: what each one takes, and Delete. (By a key of its own: a place on this PC never goes out)
+        l.push(head("Models on this PC"));
+        l.extend(room(&v));
+        let local = list(&v["local"]);
+        let numbered: Vec<(usize, &String, &Value)> = v["mine"].as_object().into_iter().flatten().enumerate().map(|(n, (k, m))| (n, k, m)).collect();
+        // (a newer file of it can be there to fetch or to test)
+        let newer = |n: usize, st: &str| match st {
+            _ if !idle => None,
+            "available" => Some(act(&format!("download-mine:{}", n), "Download the newer file")),
+            "downloaded" | "testing" => Some(act(&format!("trial-mine:{}", n), "Test the newer file")),
+            _ => None,
+        };
+        for m in local {
+            let mine = numbered.iter().find(|x| x.1 == str_of(m, "file"));
+            let why = mine.map(|x| str_of(x.2, "why")).unwrap_or("");
+            let r = line(str_of(m, "name"), crate::away::gb(m["size"].as_u64().unwrap_or(0)), [str_of(m, "say"), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
+            let key = format!("away:{}", str_of(m, "key"));
+            let mut c = vec![r];
+            c.extend(mine.and_then(|x| newer(x.0, str_of(x.2, "status"))));
+            if idle {
+                let (word, yes) = crate::away::words(m);
+                let mut del = sure(&key, word);
+                (del["again"], del["soft"]) = (json!(yes), json!(true)); // (red only at the second tap: there is one for every model)
+                c.push(del);
             }
-            l.push(r);
+            l.push(card(c));
+        }
+        for (n, k, m) in numbered.iter().filter(|x| !local.iter().any(|m| str_of(m, "file") == x.1)) {
+            let (st, file) = (str_of(m, "status"), k.rsplit(['\\', '/']).next().unwrap_or(k));
+            let mut c = vec![line(file, state(st), str_of(m, "why"))];
+            c.extend(newer(*n, st));
+            l.push(card(c));
         }
         let n = list(&v["finds"]).iter().filter(|f| worth(f)).count();
         l.push(go("finds", "New models to try", if n > 0 { n.to_string() } else { String::new() }));
@@ -539,6 +567,7 @@ impl Shared {
         if !idle {
             l.push(card(vec![line(str_of(&v["job"], "what"), v["job"]["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), str_of(&v["job"], "text")), act("halt", "Stop")]));
         }
+        l.extend(room(&v));
         let shown: Vec<&Value> = list(&v["finds"]).iter().filter(|f| worth(f)).take(20).collect();
         if shown.is_empty() {
             l.push(note("Nothing worth a try right now."));
@@ -596,12 +625,21 @@ impl Shared {
                 l.push(r);
             }
             let free = !v["setup"]["run"].is_object() || v["setup"]["run"]["done"] == json!(true);
+            l.extend(room(&v));
             for (n, b) in list(&m["builds"]).iter().enumerate() {
                 let mut r = line(str_of(b, "file"), format!("{:.1} GB", b["size"].as_f64().unwrap_or(0.0) / 1e9), crate::updates::own_note(b, list(&m["builds"]).len() == 1));
-                if free && b["how"].is_string() && str_of(m, "why").is_empty() {
-                    r["act"] = json!({"key": format!("take:{}", n), "t": "Set up", "sure": true});
+                let (t, can) = crate::updates::own_button(b, m);
+                if !can {
+                    r["end"] = json!("in your list");
+                    l.push(card(vec![r, json!({"k": "note", "t": "Set up already. Pick it as the model of a chat.", "tone": "good"})]));
+                } else if free && b["how"].is_string() && str_of(m, "why").is_empty() {
+                    let mut go = sure(&format!("take:{}", n), &t);
+                    go["again"] = json!("Tap again to start");
+                    go["main"] = json!(b["best"] == json!(true) || b["have"] == json!("here"));
+                    l.push(card(vec![r, go]));
+                } else {
+                    l.push(r);
                 }
-                l.push(r);
             }
             if !str_of(m, "also").is_empty() {
                 l.push(note(str_of(m, "also")));
@@ -668,6 +706,7 @@ impl Shared {
                 let n = list(&now["history"]).iter().find(|x| x["n"].to_string() == id && x["kind"].is_string() && x["undone"] != json!(true)).ok_or_else(gone)?["n"].to_string();
                 run(&["rollback", &n], false, "Putting the version from before back".into())
             }
+            "away" => self.model_away(id).map(|_| Value::Null),
             "list" | "take" => {
                 let (p, m) = id.split_once('/').ok_or_else(gone)?;
                 list(&now["newModels"]).iter().find(|x| x["provider"] == json!(p) && x["id"] == json!(m)).ok_or_else(gone)?;

@@ -77,8 +77,10 @@ fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                let (t, c) = state_of(r.status);
-                chip(ui, t, c);
+                if !r.status.is_empty() {
+                    let (t, c) = state_of(r.status);
+                    chip(ui, t, c);
+                }
                 add(ui);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(r.name).font(display(15.0)).color(TEXT())).truncate());
@@ -218,6 +220,8 @@ impl App {
         self.updates_now(ui, &v);
         ui.add_space(GAP);
         self.updates_mine(ui, &v);
+        ui.add_space(GAP);
+        self.updates_local(ui, &v);
         ui.add_space(GAP);
         self.engines_section(ui, &v["engines"]);
         self.kit_part(ui);
@@ -393,7 +397,7 @@ impl App {
 
     /// the engine, the command lines, the model files in use
     fn updates_mine(&mut self, ui: &mut egui::Ui, v: &Value) {
-        section(ui, "What you use", "The llama.cpp build that runs your local models, the programs behind Claude, Codex, Gemini and Pi, and the model files your cards point at.");
+        section(ui, "What you use", "The llama.cpp build that runs your local models, and the programs behind Claude, Codex, Gemini and Pi.");
         ui.add_space(TIGHT);
         let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
         // the kind this PC uses, and any other kind the owner picked for a model (engineui.rs)
@@ -434,18 +438,64 @@ impl App {
                 }
             });
         }
-        for (k, m) in v["mine"].as_object().into_iter().flatten() {
+    }
+
+    /// the models that lie on this PC: what each one takes of the drive, what uses it, and Delete (away.rs)
+    fn updates_local(&mut self, ui: &mut egui::Ui, v: &Value) {
+        section(ui, "Models on this PC", "Every model file here and the room it takes. Delete takes the model out of your list and deletes its files, after asking once more. A part that another model needs stays.");
+        ui.add_space(TIGHT);
+        if let Some((t, full)) = crate::away::space(v) {
+            let r = ui.horizontal(|ui| {
+                let (at, _) = ui.allocate_exact_size(egui::vec2(180.0, 8.0), egui::Sense::hover());
+                ui.painter().rect_filled(at, SMALL, BG3());
+                let full = egui::Rect::from_min_size(at.min, egui::vec2(at.width() * full as f32, at.height()));
+                ui.painter().rect_filled(full, SMALL, if v["freeGb"].as_f64().unwrap_or(0.0) < 30.0 { BAD() } else { ACCENT() });
+                ui.label(RichText::new(t).font(sans(13.5)).color(TEXT()));
+            });
+            probe("upd:space", &r.response);
+            ui.add_space(TIGHT);
+        }
+        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
+        let local = list(&v["local"]);
+        // (a file the updater looks after and no model in the list uses yet comes last)
+        let rest: Vec<(&String, &Value)> = v["mine"].as_object().into_iter().flatten().filter(|(k, _)| !local.iter().any(|m| str_of(m, "file") == k.as_str())).collect();
+        let none = Value::Null;
+        let all = local.iter().map(|m| (str_of(m, "file").to_string(), m, &v["mine"][str_of(m, "file")])).chain(rest.into_iter().map(|(k, m)| (k.clone(), &none, m)));
+        for (k, here, m) in all {
+            let k = &k;
             let st = str_of(m, "status");
             let file = k.rsplit(['\\', '/']).next().unwrap_or(k);
-            let labels: Vec<&str> = list(&m["cards"]).iter().filter_map(Value::as_str).map(|id| self.cards.iter().find(|c| c["id"] == json!(id)).map(|c| str_of(c, "label")).filter(|l| !l.is_empty()).unwrap_or(id)).collect();
-            let name = if labels.is_empty() { file.to_string() } else { labels.join(", ") };
+            let name = if here.is_object() { str_of(here, "name").to_string() } else { file.to_string() };
             let e = &m["eyes"];
             let sight = match str_of(e, "status") {
                 "have" => ". It sees pictures",
                 "none" => ". It cannot see pictures: its publisher offers no picture part",
                 _ => "",
             };
-            row(ui, &Row { key: k.clone(), name: &name, note: format!("{}{}", file, sight), why: str_of(m, "why"), status: st }, |ui| {
+            let key = str_of(here, "key").to_string();
+            let note = [str_of(here, "say").to_string(), if name == file { sight.trim_start_matches(". ").to_string() } else { format!("{}{}", file, sight) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            row(ui, &Row { key: k.clone(), name: &name, note, why: str_of(m, "why"), status: st }, |ui| {
+                if here.is_object() {
+                    let sure = self.pj.upd.dropping.as_deref() == Some(key.as_str());
+                    let (t, yes) = crate::away::words(here);
+                    let b = if sure { danger(ui, idle, &yes) } else { button(ui, idle, t) };
+                    probe(&format!("updaway:{}", key), &b);
+                    if b.clicked() {
+                        self.pj.upd.dropping = if sure { None } else { Some(key.clone()) };
+                        if sure {
+                            let key = key.clone();
+                            self.updates_act(move |be| be.model_away(&key).map(|_| Value::Null));
+                        }
+                    }
+                    if sure {
+                        let b = button(ui, idle, "Keep it");
+                        probe(&format!("updkeep:{}", key), &b);
+                        if b.clicked() {
+                            self.pj.upd.dropping = None;
+                        }
+                    }
+                    ui.label(RichText::new(crate::away::gb(here["size"].as_u64().unwrap_or(0))).font(sans(13.5)).color(TEXT()));
+                }
                 if st == "available" {
                     if act(ui, idle, k, "Download") {
                         self.updates_go(&["download", k], false, format!("Downloading {}", file));

@@ -4,7 +4,7 @@ use super::setupui::{gb, list, pick, sentence};
 use super::theme::*;
 use super::uitest::probe;
 use super::{App, Op};
-use crate::updates::{own_about as about, own_note};
+use crate::updates::{own_about as about, own_button, own_note};
 use crate::util::str_of;
 use eframe::egui::{self, Align, Layout};
 use serde_json::{json, Value};
@@ -37,6 +37,16 @@ fn open_models(cfg: &crate::util::Config) -> Result<Value, String> {
 fn around(n: usize, at: usize) -> std::ops::Range<usize> {
     let from = at.saturating_sub(1).min(n.saturating_sub(4));
     from..(from + 4).min(n)
+}
+
+/// at the end of a file's line: how large it is, and where it stands
+fn right(b: &Value) -> String {
+    let g = gb(b["size"].as_f64().unwrap_or(0.0));
+    match str_of(b, "have") {
+        "list" => format!("{}, in your list", g),
+        "here" => format!("{}, on this PC", g),
+        _ => g,
+    }
 }
 
 impl App {
@@ -181,7 +191,7 @@ impl App {
         let some = if self.pj.own.all { 0..builds.len() } else { around(builds.len(), at) };
         for b in &builds[some.clone()] {
             let name = str_of(b, "name");
-            if pick(ui, &format!("build:{}", str_of(b, "file")), name == on, true, !b["how"].is_null(), str_of(b, "file"), &gb(b["size"].as_f64().unwrap_or(0.0)), &[own_note(b, builds.len() == 1)]) {
+            if pick(ui, &format!("build:{}", str_of(b, "file")), name == on, true, !b["how"].is_null(), str_of(b, "file"), &right(b), &[own_note(b, builds.len() == 1)]) {
                 self.pj.own.file = Some(name.to_string());
             }
         }
@@ -195,11 +205,16 @@ impl App {
         ui.add_space(GAP);
         let one = builds.iter().find(|b| str_of(b, "name") == on);
         // (a file that is on this PC already is not fetched again: films.py)
-        let own = one.is_some_and(|b| b["here"] == json!(true));
+        let own = one.is_some_and(|b| b["have"].is_string());
         let size = one.filter(|_| !own).and_then(|b| b["size"].as_f64()).unwrap_or(0.0) + m["extra"].as_f64().unwrap_or(0.0);
         let here = builds.iter().all(|b| list(&b["parts"]).is_empty()) || own && size == 0.0;
         if !str_of(&m, "also").is_empty() {
             muted(ui, str_of(&m, "also"), 12.5);
+            ui.add_space(TIGHT);
+        }
+        if let Some((t, _)) = crate::away::space(&v) {
+            let r = ui.label(egui::RichText::new(format!("{} on the drive.", t)).font(sans(13.0)).color(TEXT()));
+            probe("own:space", &r);
             ui.add_space(TIGHT);
         }
         // (what is made here beside what is fetched needs room too)
@@ -208,7 +223,9 @@ impl App {
         let run = &v["setup"]["run"];
         let free = !run.is_object() || run["done"] == json!(true);
         ui.horizontal(|ui| {
-            let b = primary(ui, free && room && !on.is_empty(), if here { "Set it up" } else { "Download and set up" });
+            // (the button says whether it is here already, or what comes down)
+            let (t, can) = one.map(|b| own_button(b, &m)).unwrap_or(("Set up".into(), false));
+            let b = primary(ui, free && room && can, &t);
             probe("own:go", &b);
             if b.clicked() {
                 self.updates_go(&["own-take", &on], true, format!("Setting up {}", str_of(&m, "name")));

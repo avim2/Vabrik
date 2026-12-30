@@ -135,6 +135,12 @@ impl Swatches {
     }
 }
 
+/// what a button that asks twice says before the second tap
+fn again(x: &Value) -> &str {
+    let t = s(x, "again");
+    if t.is_empty() { "Tap again" } else { t }
+}
+
 impl PhoneApp {
     pub(super) fn set_ask(&mut self, page: &str, pid: &str) {
         self.set_asked = self.now();
@@ -187,14 +193,20 @@ impl PhoneApp {
         let (a, b) = at.rsplit_once('|').unwrap_or((at, ""));
         Screen::Set(a.into(), b.into())
     }
-    /// a button that wants a second tap says so after the first
-    fn set_button(&mut self, ui: &mut Ui, key: &str, t: &str, sure: bool, small: bool) -> bool {
+    /// one button of a page. `x`: its `key` and word `t`; `sure`: it wants a second tap, whose words can be its own (`again`); `main`: the one to press
+    /// (true), or one that asks twice and is still nothing to be afraid of (false);
+    /// `soft`: red only at the second tap
+    fn set_button(&mut self, ui: &mut Ui, x: &Value, small: bool) -> bool {
+        let (key, t, sure, main) = (s(x, "key"), s(x, "t"), x["sure"] == json!(true), x["main"].as_bool());
         let now = ui.input(|i| i.time);
         let armed = sure && self.set_sure.as_ref().is_some_and(|(k, at)| k == key && now - at < 4.0);
         let b = if armed {
-            danger_b("Tap again")
-        } else if sure && !small {
-            danger_b(t)
+            let b = again(x);
+            if main.is_some() { primary_b(b) } else { danger_b(b) }
+        } else if main == Some(true) {
+            primary_b(t)
+        } else if sure && !small && main.is_none() && x["soft"] != json!(true) {
+            danger_b(t) // (`main` false: it asks twice, and is still nothing to be afraid of)
         } else {
             Button::new(RichText::new(t).font(strong(15.0)))
         };
@@ -219,7 +231,11 @@ impl PhoneApp {
                     heading(ui, t);
                 }
                 "note" => {
-                    let c = if s(x, "tone") == "warn" { WARN() } else { MUTED() };
+                    let c = match s(x, "tone") {
+                        "warn" => WARN(),
+                        "good" => OK(),
+                        _ => MUTED(),
+                    };
                     ui.add(egui::Label::new(RichText::new(t).font(sans(14.0)).color(c)).wrap());
                 }
                 "switch" => {
@@ -257,11 +273,11 @@ impl PhoneApp {
                     if a.is_object() {
                         // (as wide as its word, at the end of the line)
                         let word = s(a, "t");
-                        let bw = galley(ui.painter(), if a["sure"] == json!(true) { "Tap again" } else { word }, strong(15.0), TEXT(), 200.0).size().x.max(galley(ui.painter(), word, strong(15.0), TEXT(), 200.0).size().x) + EDGE * 2.0;
+                        let bw = galley(ui.painter(), if a["sure"] == json!(true) { again(a) } else { word }, strong(15.0), TEXT(), 200.0).size().x.max(galley(ui.painter(), word, strong(15.0), TEXT(), 200.0).size().x) + EDGE * 2.0;
                         let r = set_row(ui, t, say, End::Word(s(x, "end")), flat, bw + GAP, near).rect;
                         let at = Rect::from_min_max(pos2(r.right() - bw - if flat { 0.0 } else { GAP }, r.center().y - 21.0), pos2(r.right() - if flat { 0.0 } else { GAP }, r.center().y + 21.0));
                         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                        if self.set_button(&mut inner, s(a, "key"), word, a["sure"] == json!(true), true) {
+                        if self.set_button(&mut inner, a, true) {
                             *out = Some(Press::Do(s(a, "key").into(), Value::Null));
                         }
                     } else {
@@ -296,7 +312,7 @@ impl PhoneApp {
                     }
                     buttons(ui, |ui| {
                         for b in &items[i..i + n] {
-                            if self.set_button(ui, s(b, "key"), s(b, "t"), b["sure"] == json!(true), false) {
+                            if self.set_button(ui, b, false) {
                                 *out = Some(Press::Do(s(b, "key").into(), Value::Null));
                             }
                         }
@@ -371,7 +387,7 @@ impl PhoneApp {
     /// a line of a page can be taken away with what it is about
     fn set_drop(&mut self, ui: &mut Ui, page: &str, pid: &str, i: &Value) {
         let k = s(i, "drop").to_string();
-        if !k.is_empty() && self.set_button(ui, &k, "Delete", true, false) {
+        if !k.is_empty() && self.set_button(ui, &json!({"key": k, "t": "Delete", "sure": true}), false) {
             self.set_do(page, pid, &k, Value::Null);
             self.sheet_off = true;
         }

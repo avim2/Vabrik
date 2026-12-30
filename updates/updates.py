@@ -207,6 +207,9 @@ def free_gb(p=None):
     p = p or LLM
     while not os.path.exists(p): p = os.path.dirname(p)
     return shutil.disk_usage(p).free / GB
+def disk_gb(p):
+    while not os.path.exists(p): p = os.path.dirname(p)
+    return shutil.disk_usage(p).total / GB
 def month_gb(): return sum(x["bytes"] for x in st()["ledger"] if x["at"] > time.time() * 1000 - 30 * DAY * 1000) / GB
 def sha256(p, what=None):
     h = hashlib.sha256(); n = os.path.getsize(p); d = 0; t = 0
@@ -1256,7 +1259,7 @@ def failed(key, why):
     elif key.startswith("find:"): st()["finds"][key[5:]].update(status="failed", why=why)
     note("failed", "%s: %s" % ({"engine": "Engine", "claude": "Claude Code", "pi": "Pi"}.get(key, "Engine (%s)" % hw.KINDS[key[7:]]["short"] if key.startswith("engine:") else key.split(":", 1)[-1].split("/")[-1]), why))
 def view():
-    v = copy.deepcopy(st()); [v.pop(k, None) for k in ("files", "tries", "picks")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb()); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
+    v = copy.deepcopy(st()); [v.pop(k, None) for k in ("files", "tries", "picks")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb(MODELS)); v["diskGb"] = round(disk_gb(MODELS)); import away; away.mark(sys.modules[__name__], (v.get("own") or {}).get("look") or {}); v["local"] = away.rows(sys.modules[__name__]); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
 def act(cmd, a):
     x = a[0] if a else ""
     def kind():
@@ -1287,6 +1290,7 @@ def act(cmd, a):
     elif cmd == "engine-keep": card_of(x); st()["tries"].pop(x, None); save()
     elif cmd == "add": kind(); add_model(x)
     elif cmd == "drop": drop(x)
+    elif cmd == "away": import away; away.act(sys.modules[__name__], x)
     elif cmd == "scan": pc(True)
     elif cmd in ("suggest", "setup", "setup-stop", "setup-end"):
         import setup; setup.act(sys.modules[__name__], cmd, a)

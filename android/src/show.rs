@@ -415,6 +415,29 @@ const SCENES: &[Scene] = &[
             {"k": "head", "t": "What changed"}, {"k": "line", "t": "The engine went from b13584 to b13614", "end": "3 days ago", "say": "", "act": {"key": "undo:7", "t": "Undo", "sure": true}}]}));
     }),
     ("pick", |a| a.open_sheet(Sheet::Pick("updates".into(), "".into(), "set:when".into()))),
+    ("updates-models", |a| {
+        a.sheet = None;
+        let model = |t: &str, end: &str, say: &str, key: &str| json!({"k": "card", "items": [{"k": "line", "t": t, "end": end, "say": say}, {"k": "do", "key": format!("away:{}", key), "t": "Delete", "sure": true, "soft": true, "again": format!("Yes, delete {}", end)}]});
+        a.answer_as("setp:updates|", json!({"title": "Updates and new models", "items": [
+            {"k": "head", "t": "Models on this PC"},
+            {"k": "card", "items": [{"k": "line", "t": "Space on the drive", "end": "91 GB free of 1863 GB", "say": "", "full": 0.951}]},
+            model("Glimmer 1.5, one session, 128K", "19.2 GB", "Used by 1 role and 3 chats; without it, choose another model there.", "a1"),
+            {"k": "card", "items": [{"k": "line", "t": "Swift, one session, 128K", "end": "15.5 GB", "say": "With it goes: Swift, four sessions, shared 262K. It shares 41.9 GB with another model; that part stays. Loaded right now."},
+                {"k": "do", "key": "download-mine:3", "t": "Download the newer file"}, {"k": "do", "key": "away:b2", "t": "Delete", "sure": true, "soft": true, "again": "Yes, delete 15.5 GB"}]},
+            model("LTX-2.5", "35.7 GB", "Makes videos.", "c3"),
+            model("Qwen4-35B-A3B-ngram-Q8_0", "21.8 GB", "No model in your list uses this file.", "d4")]}));
+    }),
+    ("add-model", |a| {
+        a.go_back();
+        a.go(Screen::Set("own".into(), "".into()));
+        let file = |t: &str, end: &str, say: &str, b: Value| json!({"k": "card", "items": [{"k": "line", "t": t, "end": end, "say": say}, b]});
+        a.answer_as("setp:own|", json!({"title": "Add a model", "items": [
+            {"k": "head", "t": "LTX-2.5"}, {"k": "card", "items": [{"k": "line", "t": "Space on the drive", "end": "91 GB free of 1863 GB", "say": "", "full": 0.951}]},
+            file("ltx-2.5-22b-distilled-Q6_K.gguf", "17.8 GB", "Suits this PC best. It is on this PC already.", json!({"k": "do", "key": "take:0", "t": "Set up, already here", "sure": true, "main": true, "again": "Tap again to start"})),
+            file("ltx-2.5-22b-distilled-Q5_K_M.gguf", "15.6 GB", "Its parts take turns on the graphics card and wait in main memory.", json!({"k": "do", "key": "take:1", "t": "Download 15.6 GB and set up", "sure": true, "main": false, "again": "Tap again to start"})),
+            file("ltx-2.5-22b-distilled-Q4_K_M.gguf", "in your list", "Its parts take turns on the graphics card and wait in main memory.", json!({"k": "note", "t": "Set up already. Pick it as the model of a chat.", "tone": "good"})),
+            {"k": "line", "t": "ltx-2.5-22b-distilled-Q8_0.gguf", "end": "23.4 GB", "say": "Too big for this PC's graphics card."}]}));
+    }),
     ("project-settings", |a| {
         a.sheet = None;
         a.go_root(Screen::Project("p-1".into()));
@@ -1061,6 +1084,22 @@ mod tests {
         assert!(sent(&asked, "set_do").is_empty());
         press(&mut b, "Tap again");
         assert_eq!(sent(&asked, "set_do"), [json!({"page": "models", "pid": "", "key": "stop", "value": null})]);
+
+        // a model is deleted with two taps, and the second one says how much goes
+        let (mut b, asked) = open("updates-models");
+        let top = b.controls().into_iter().filter(|(n, _)| n == "Delete").map(|x| x.1).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        b.press(top);
+        b.rest();
+        assert!(sent(&asked, "set_do").is_empty());
+        press(&mut b, "Yes, delete 19.2 GB");
+        assert_eq!(sent(&asked, "set_do"), [json!({"page": "updates", "pid": "", "key": "away:a1", "value": null})]);
+        // the button of a file says whether it is here; one that is in the list has none
+        let (mut b, asked) = open("add-model");
+        let l: Vec<String> = b.controls().into_iter().map(|(n, _)| n).collect();
+        assert!(l.iter().any(|n| n == "Set up, already here") && l.iter().any(|n| n == "Download 15.6 GB and set up") && l.iter().filter(|n| n.contains("et up")).count() == 2, "{:?}", l);
+        press(&mut b, "Set up, already here");
+        press(&mut b, "Tap again to start");
+        assert_eq!(sent(&asked, "set_do"), [json!({"page": "own", "pid": "", "key": "take:0", "value": null})]);
 
         // a choice, and words
         let (mut b, asked) = open("pick");

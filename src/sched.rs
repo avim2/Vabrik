@@ -174,6 +174,11 @@ fn trim(log: &mut Vec<Value>) {
 const RUNNING: [&str; 3] = ["starting", "loading", "ready"];
 
 impl Shared {
+    /// is somebody working with one of these models, or waiting for it?
+    pub(crate) fn sched_holds(&self, cards: &[String]) -> bool {
+        let s = self.sched.m.lock().unwrap_or_else(|e| e.into_inner());
+        cards.iter().any(|i| s.leases.get(i).is_some_and(|n| *n > 0) || s.queue.iter().any(|q| q.1 == *i))
+    }
     pub fn sched_view(&self) -> Value {
         let s = self.sched.m.lock().unwrap_or_else(|e| e.into_inner());
         let queue: Vec<Value> = s.queue.iter().map(|(_, c, w)| json!({"card": c, "who": w})).collect();

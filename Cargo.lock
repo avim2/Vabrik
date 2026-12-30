@@ -5007,7 +5007,7 @@ dependencies = [
 
 [[package]]
 name = "vabrik"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "arboard",
  "cpal",
@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "vabrik-phone"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "eframe",
  "jni-sys 0.4.1",

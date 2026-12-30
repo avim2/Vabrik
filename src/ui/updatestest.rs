@@ -62,7 +62,7 @@ impl App {
         }
         Some(stage + 1)
     }
-    pub(super) fn ut_updates(&mut self, stage: u32, el: f64) -> Option<u32> {
+    pub(super) fn ut_updates(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
         macro_rules! wait {
             ($cond:expr, $secs:expr, $name:expr) => {{
@@ -79,6 +79,9 @@ impl App {
         }
         let star = "Maker/Star-30B-GGUF";
         let find = |s: &App, id: &str| s.pj.upd.view.as_ref().and_then(|v| v["finds"].as_array().and_then(|a| a.iter().find(|f| f["id"] == json!(id)).map(|f| str_of(f, "status").to_string()))).unwrap_or_default();
+        const AWAY: u32 = 34;
+        const AWAY1: u32 = AWAY + 1;
+        const AWAY2: u32 = AWAY + 2;
         match stage - UPD_STAGE {
             0 => {
                 let tool = std::env::current_exe().ok().and_then(|e| e.ancestors().map(|d| d.join("test").join("fake-updates.py")).find(|p| p.is_file())).unwrap_or_default();
@@ -135,8 +138,33 @@ impl App {
             6 => {
                 wait!(find(self, "Maker/Sun-95B-GGUF") == "added" && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Add to my models");
                 self.ut_check("UI: Updates: a tested model joins the list on a click", true, String::new());
-                scroll_to("updwhen:ask", egui::Align::Center);
+                Some(stage - 6 + AWAY)
+            }
+            // the models of this PC: how much each takes, how full the drive is, and Delete, which asks once more
+            AWAY => {
+                wait!(ut_still("updaway:cccc000011112222"), 10.0, "UI: Updates: the unused file has its button");
+                let said = cleantest::words(ctx);
+                let has = |t: &str| said.iter().any(|w| w.contains(t));
+                self.ut_check("UI: Updates: the models of this PC show their size, what uses them and what they share", has("112 GB free of 931 GB") && has("15.7 GB") && has("With it goes: Glimmer 1.5, four sessions.") && has("It shares 1.7 GB with another model") && has("No model in your list uses this file."), format!("{:?}", said));
+                self.ut_check("UI: Updates: a model that Vabrik brings along is not offered as a new one", self.pj.upd.view.as_ref().is_some_and(|v| v["newModels"].as_array().is_some_and(|a| a.len() == 1)), String::new());
+                self.ut_shoot("updates-away.png");
+                self.ut_click("updaway:cccc000011112222", PointerButton::Primary);
                 Some(stage + 1)
+            }
+            AWAY1 => {
+                wait!(probe_rect("updkeep:cccc000011112222").is_some() && frames > 20 && ut_still("updaway:cccc000011112222"), 10.0, "UI: Updates: Delete asks once more");
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: Updates: Delete asks once more and says how much goes", said.iter().any(|w| w.contains("Yes, delete 21.8 GB")) && self.be.updates_job().is_null(), format!("{:?}", said));
+                self.ut_shoot("updates-away-sure.png");
+                self.ut_click("updaway:cccc000011112222", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            AWAY2 => {
+                let gone = self.pj.upd.view.as_ref().is_some_and(|v| v["local"].as_array().is_some_and(|a| a.len() == 2) && v["freeGb"] == json!(134));
+                wait!(gone && self.pj.upd.job.is_null() && probe_rect("updaway:cccc000011112222").is_none(), 15.0, "UI: Updates: the second press deletes it");
+                self.ut_check("UI: Updates: the second press deletes it, and the room is there", true, String::new());
+                scroll_to("updwhen:ask", egui::Align::Center);
+                Some(stage - AWAY2 + 7)
             }
             7 => {
                 if frames < 30 {

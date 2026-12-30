@@ -246,6 +246,8 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
 ]), ("2026-12-31 d", &[
     look(Go::Proj(Tab::Team), "tests:section|page", "Something to try", "New: a card shows what your team made that you can try. The team goes on meanwhile. Here you can let it wait for your answer."),
     look(Go::Updates, "kit:up|page", "Games with Godot", "New: an extra for games where very much moves at once. A project that uses Godot asks you once. Nothing comes before your yes."),
+]), ("2026-12-31 e", &[
+    look(Go::Updates, "upd:space|page", "Your models", "New: see how much room each model takes and how much the drive has left. Delete the ones you no longer want."),
 ])];
 
 /// a card holds two short sentences, not more

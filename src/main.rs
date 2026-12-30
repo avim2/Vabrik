@@ -5,6 +5,7 @@
 mod arch;
 mod atnames;
 mod attach;
+mod away;
 mod termdesk;
 mod atwork;
 mod board;

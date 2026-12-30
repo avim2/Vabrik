@@ -3500,7 +3500,7 @@ impl App {
                 }
             }
             updatestest::UPD_STAGE..=639 => {
-                if let Some(s) = self.ut_updates(stage, el) {
+                if let Some(s) = self.ut_updates(ctx, stage, el) {
                     next!(s);
                 }
             }

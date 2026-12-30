@@ -150,7 +150,7 @@ impl App {
                 wait!(idle && str_of(&own["look"], "name") == "LTX-2.5" && ut_still("own:go"), "UI: Add a model: one that makes videos can be set up");
                 let said = cleantest::words(ctx);
                 let has = |t: &str| said.iter().any(|w| w.contains(t));
-                self.ut_check("UI: Add a model: one that makes videos says so, and that its files are here already", has("makes videos with sound (LTX-2.5)") && has("are here already") && has("Set it up") && !has("Download and set up") && has("trial clip of 5 seconds"), format!("{:?}", said));
+                self.ut_check("UI: Add a model: one that makes videos says so, and that its files are here already", has("makes videos with sound (LTX-2.5)") && has("are here already") && has("Set up, already here") && has("17.8 GB, on this PC") | has("18 GB, on this PC") && !has("Download ") && has("trial clip of 5 seconds"), format!("{:?}", said));
                 whole(self, "UI: Add a model: a video model's files are whole");
                 self.ut_shoot("own-video-files.png");
                 self.ut_click("own:go", PointerButton::Primary);

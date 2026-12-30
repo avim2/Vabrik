@@ -702,6 +702,15 @@ What does not hold: any other program that runs as this Windows account can ask 
     - Microsoft's C++ build tools are got by the person: `cpp-tools.cmd` opens in sight, names Microsoft's terms and waits for the key. Vabrik presses nothing in it.
     Tests: `updates/gamekit_test.py`, part `GAMEKIT`, and the unit tests `the_game_kit_is_read_without_a_question_and_never_changed_without_one` (`src/freedom.rs`) and
     `the_file_for_microsofts_build_tools` (`src/gamekit.rs`).
+44. **Deleting a model** (`updates/away.py`, `src/away.rs`; the owner, 30 Dec 2026). Until then Vabrik deleted only model files that it had fetched itself. Now a person can
+    delete any model of this PC, in the window or on a paired phone.
+    - Only a person's press does it, and a second one that says how much goes. No model has a tool for it, no schedule and no update does it.
+    - Only files that lie below the folder `models` go, looked up as they really lie: through a link nothing outside is touched. A model whose file is elsewhere only leaves the list.
+    - A file that another model of the list names anywhere stays, also when it is only a helper there. A file that no model names stands at the end of the list, with a button of its own.
+    - Beside the model's own files only a licence, a readme and checksums go, and a folder that is empty then. Other files in it are somebody's and stay.
+    - A model at work is not deleted; one that is only loaded is unloaded first. If a file is in use by something else, nothing is deleted and the model stays in the list.
+    - A phone names a model by a key without meaning, never by a place, and is told no place.
+    Tests: `updates/away_test.py` and the self-test's part UPD ("a model is deleted only by its own row, and never while it is at work").
 
 ## What needs no guarding
 
