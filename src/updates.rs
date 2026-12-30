@@ -126,6 +126,9 @@ pub fn own_about(m: &Value) -> String {
     if m["makes"] == json!("pictures") {
         l.push(format!("makes pictures ({})", str_of(m, "familyName")));
     }
+    if m["makes"] == json!("videos") {
+        l.push(format!("makes videos with sound ({})", str_of(m, "familyName")));
+    }
     if let Some(p) = m["params"].as_f64().filter(|p| *p > 0.0) {
         l.push(format!("{:.0}B parameters", (p / 1e9).max(1.0)));
     }
@@ -240,6 +243,9 @@ impl Shared {
         let mut c = Command::new(python(&self.cfg));
         apply_clean_env(&mut c, &self.cfg);
         c.arg(tool).env("UPD_STATE", dir(&self.cfg)).env("UPD_CARDS", &self.cfg.cards).env("OD_LLM", &self.cfg.llm_root).env("PYTHONUTF8", "1").env("PYTHONUNBUFFERED", "1").env("PYTHONDONTWRITEBYTECODE", "1");
+        if self.cfg.test_mode {
+            c.env("QD_GAMEKIT", crate::gamekit::home(&self.cfg));
+        }
         hidden(&mut c);
         c
     }
@@ -266,7 +272,11 @@ impl Shared {
     }
     /// the voices as the updater last saw them (voices.py): what there is, what this PC should have, what was asked for
     pub fn updates_voices(&self) -> Value {
-        crate::store::read_state(&dir(&self.cfg).join("state.json"), Value::is_object).map(|s| s["voices"].clone()).unwrap_or(Value::Null)
+        self.updates_part("voices")
+    }
+    /// one part of what the updater wrote down last
+    pub(crate) fn updates_part(&self, k: &str) -> Value {
+        crate::store::read_state(&dir(&self.cfg).join("state.json"), Value::is_object).map(|s| s[k].clone()).unwrap_or(Value::Null)
     }
     pub fn updates_library(&self) -> Value {
         library_state(&self.cfg)

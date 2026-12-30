@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// cards under one answer
 const MOST: usize = 6;
@@ -157,6 +157,14 @@ pub(crate) struct Going {
     changed: u64,
     used: Instant,
 }
+/// films whose still is to be made: of which chat, and their cards
+#[derive(Default)]
+pub struct Later {
+    want: Vec<(String, Value)>,
+    busy: bool,
+}
+#[derive(Default)]
+pub struct Films(Mutex<Later>);
 #[derive(Default)]
 pub struct Goings(pub(crate) Mutex<HashMap<String, Going>>);
 
@@ -203,6 +211,7 @@ impl Shared {
         }
         let what = match crate::projects::kind_of(&real.to_string_lossy()) {
             "image" => "picture",
+            _ if film(&real) => "video",
             _ => "other",
         };
         let mut v = json!({"id": number(&real), "name": real.file_name()?.to_string_lossy(), "bytes": m.len(), "kind": what, "path": real.to_string_lossy(),
@@ -212,10 +221,16 @@ impl Shared {
             v["w"] = json!(w);
             v["h"] = json!(h);
         }
+        if what == "video" {
+            // (one that is not made yet comes later: films_tick)
+            if let Kept::Here(s) = kept(&self.cfg, str_of(&v, "id"), m.len()) {
+                with_still(&mut v, &s);
+            }
+        }
         Some(v)
     }
     /// the cards for one answer. `since`: when it was asked for
-    pub(crate) fn made_in(&self, text: &str, cwd: &Path, pid: Option<&str>, since: u64) -> Vec<Value> {
+    fn made_in(&self, text: &str, cwd: &Path, pid: Option<&str>, since: u64) -> Vec<Value> {
         let mut l: Vec<Value> = vec![];
         let all = named(text, cwd);
         if all.is_empty() {
@@ -240,7 +255,7 @@ impl Shared {
         l
     }
     /// ... for every answer of a chat ("made"). A file that several answers to one message name has its card under the last of them
-    pub(crate) fn made_dress(&self, h: &mut [Value], cwd: &Path, pid: Option<&str>) {
+    pub(crate) fn made_dress(&self, sid: &str, h: &mut [Value], cwd: &Path, pid: Option<&str>) {
         let mut asked = 0;
         let since: Vec<u64> = h
             .iter()
@@ -272,6 +287,7 @@ impl Shared {
             l.retain(|c| !had.contains(&c["id"]));
             had.extend(l.iter().map(|c| c["id"].clone()));
             if !l.is_empty() {
+                self.films_later(sid, &l);
                 h[i]["made"] = json!(l);
             }
         }
@@ -286,6 +302,46 @@ impl Shared {
             let l = me.made_in(&text, Path::new(&cwd), pid.as_deref(), since);
             if !l.is_empty() {
                 me.emit(json!({"t": "made", "sid": sid, "made": l}));
+                me.films_later(&sid, &l);
+                me.films_tick();
+            }
+        });
+    }
+    /// films among these cards that have no still yet: they are looked into beside everything else, and no chat waits for it
+    fn films_later(&self, sid: &str, l: &[Value]) {
+        for c in l.iter().filter(|c| c["kind"] == json!("video") && !c["w"].is_u64()) {
+            if matches!(kept(&self.cfg, str_of(c, "id"), c["bytes"].as_u64().unwrap_or(0)), Kept::No) {
+                continue;
+            }
+            let mut g = self.films.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.want.iter().any(|(s, x)| s == sid && x["id"] == c["id"]) {
+                g.want.push((sid.into(), c.clone()));
+            }
+        }
+    }
+    /// ... one after the other. A card that has its still now is told once more ("made_more"), and changes where it stands
+    pub(crate) fn films_tick(self: &Arc<Self>) {
+        {
+            let mut g = self.films.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.busy || g.want.is_empty() {
+                return;
+            }
+            g.busy = true;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                let next = {
+                    let mut g = me.films.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let n = if g.want.is_empty() || me.quitting.load(std::sync::atomic::Ordering::SeqCst) { None } else { Some(g.want.remove(0)) };
+                    g.busy = n.is_some();
+                    n
+                };
+                let Some((sid, mut c)) = next else { return };
+                if let Some(s) = still(&me.cfg, Path::new(str_of(&c, "path")), str_of(&c, "id"), c["bytes"].as_u64().unwrap_or(0)) {
+                    with_still(&mut c, &s);
+                    me.emit(json!({"t": "made_more", "sid": sid, "made": [c]}));
+                }
             }
         });
     }
@@ -412,9 +468,72 @@ pub fn for_device(l: &Value) -> Value {
         // (a picture is shown there too: phonechats.rs, "pic")
         if f["w"].is_u64() {
             (o["w"], o["h"], o["pic"]) = (f["w"].clone(), f["h"].clone(), json!(true));
+            if f["secs"].is_number() {
+                o["secs"] = f["secs"].clone();
+            }
         }
         o
     }).collect()
+}
+
+/// a film, by its name
+pub fn film(p: &Path) -> bool {
+    p.extension().is_some_and(|e| ["mp4", "webm", "mov", "m4v", "mkv", "avi", "wmv"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+/// stills of films that are kept
+const STILLS: usize = 300;
+/// how long looking into one film may take, and how often one that did not open is tried again
+const LOOK: Duration = Duration::from_secs(20);
+const AGAIN: u64 = 3;
+fn still_at(cfg: &Config, id: &str, bytes: u64) -> PathBuf {
+    cfg.state_dir.join("film-stills").join(format!("{}-{}.json", id, bytes))
+}
+/// what is known of a film: its still, or that it is worth a (further) look after so many, or not now
+enum Kept {
+    Here(Value),
+    Try(u64),
+    No,
+}
+fn kept(cfg: &Config, id: &str, bytes: u64) -> Kept {
+    let Some(v) = std::fs::read(still_at(cfg, id, bytes)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return Kept::Try(0) };
+    if Path::new(str_of(&v, "still")).is_file() {
+        return Kept::Here(v);
+    }
+    let tried = v["tries"].as_u64().unwrap_or(0);
+    if tried >= AGAIN || now_ms() < v["at"].as_u64().unwrap_or(0) + 60_000 { Kept::No } else { Kept::Try(tried) }
+}
+fn with_still(card: &mut Value, s: &Value) {
+    for k in ["w", "h", "secs", "still"] {
+        card[k] = s[k].clone();
+    }
+}
+/// one picture of a film for its card, with the film's size and length, made in the closed program that reads every file from elsewhere
+/// (toolbox/apart.rs). It is made once and kept; a film that this PC cannot open has none, which is kept too after a few tries, and its
+/// card is that of any other file
+fn still(cfg: &Config, p: &Path, id: &str, bytes: u64) -> Option<Value> {
+    let tried = match kept(cfg, id, bytes) {
+        Kept::Here(v) => return Some(v),
+        Kept::No => return None,
+        Kept::Try(n) => n,
+    };
+    let (at, began) = (still_at(cfg, id, bytes), Instant::now());
+    let d = at.parent()?;
+    std::fs::create_dir_all(d).ok()?;
+    let mut l: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    if l.len() >= 2 * STILLS {
+        l.sort();
+        l.into_iter().take(20).for_each(|(_, p)| _ = std::fs::remove_file(p));
+    }
+    // (a little after the beginning: many begin in black)
+    let file = at.with_extension("png");
+    let late = || began.elapsed() > LOOK;
+    let got = crate::toolbox::apart::plays(p, &late).filter(|x| x.0).and_then(|(_, _, secs)| {
+        let (_, pix) = crate::toolbox::apart::moment(p, 0.6f64.min(secs / 2.0), 1280, &late).ok()?;
+        crate::media::save_png(&pix, &file).ok()?;
+        Some(json!({"still": file.to_string_lossy(), "w": pix.w, "h": pix.h, "secs": secs}))
+    });
+    let _ = write_json(&at, got.as_ref().unwrap_or(&json!({"tries": tried + 1, "at": now_ms()})));
+    got
 }
 
 #[cfg(test)]

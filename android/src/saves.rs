@@ -47,6 +47,8 @@ pub struct Saves {
     done: Arc<Mutex<Vec<Done>>>,
     /// the open PC gives files
     pub known: bool,
+    /// a film that was pressed: it plays when it is here, if its chat is still in sight
+    pub then: Option<String>,
 }
 /// "<chat>|<made or file>|<number>"
 pub fn key(sid: &str, made: bool, id: &str) -> String {
@@ -63,7 +65,7 @@ impl Saves {
         for (k, x) in v.as_object().into_iter().flatten() {
             here.insert(k.clone(), (s(x, "at").to_string(), s(x, "name").to_string(), x["when"].as_u64().unwrap_or(0)));
         }
-        Saves { dir, going: Default::default(), here, run: 0, done: Default::default(), known: false }
+        Saves { dir, going: Default::default(), here, run: 0, done: Default::default(), known: false, then: None }
     }
     fn write(&mut self) {
         while self.here.len() > BOOK {
@@ -163,6 +165,7 @@ impl PhoneApp {
         self.net.call(&format!("save:{}:{}", w.run, k), "file", json!({"sid": sid, what: id, "at": w.got}));
     }
     pub(super) fn save_stop(&mut self, k: &str) {
+        self.saves.then.take_if(|t| t == k);
         if self.saves.going.get(k).is_some_and(|w| w.file.is_some()) {
             if let Some(w) = self.saves.going.remove(k) {
                 drop(w.file);
@@ -241,11 +244,17 @@ impl PhoneApp {
             }
             match r {
                 Ok(at) => {
-                    self.saves.here.insert(k, (at, name.unwrap_or_default(), now_ms()));
+                    self.saves.here.insert(k.clone(), (at, name.unwrap_or_default(), now_ms()));
                     self.saves.write();
                     self.toast("Saved in Downloads", true);
+                    if self.saves.then.take_if(|t| *t == k).is_some() && matches!(&self.screen, Screen::Session(s) if k.starts_with(&format!("{}|", s))) {
+                        self.saved_open(&k, false);
+                    }
                 }
-                Err(e) => self.toast(e, false),
+                Err(e) => {
+                    self.saves.then.take_if(|t| *t == k);
+                    self.toast(e, false);
+                }
             }
         }
     }
@@ -348,11 +357,16 @@ impl PhoneApp {
             }
         }
         if main.clicked() {
-            match st {
-                None => self.save(sid, made, f),
-                Some(Save::Here) => self.saved_open(&k, false),
-                _ => self.save_stop(&k),
-            }
+            self.file_press(sid, made, f);
+        }
+    }
+    /// a touch on a file: it is fetched, the fetching is stopped, or what is here opens
+    pub(super) fn file_press(&mut self, sid: &str, made: bool, f: &Att) {
+        let k = key(sid, made, &f.id);
+        match self.saves.state(&k) {
+            None => self.save(sid, made, f),
+            Some(Save::Here) => self.saved_open(&k, false),
+            _ => self.save_stop(&k),
         }
     }
     /// under a picture as large as the screen: save it, or open and share the saved one

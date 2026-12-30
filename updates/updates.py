@@ -1171,9 +1171,11 @@ def drop(i):
     import pictures
     if any(x.startswith(full.lower() + os.sep) for x in pictures.files(sys.modules[__name__])): raise Fail("a model in your list uses these files")
     for p in f["parts"] + (f.get("more") or []):
-        for x in ("", ".part", ".done.json"):
+        # (a file that lay there before is not Vabrik's, also when it stands in the way of one)
+        for x in ("", ".part", ".done.json") if not f.get("makes") or f.get("mine") or p not in f["parts"] else (".part", ".done.json"):
             q = os.path.join(full, os.path.basename(p["path"])) + x
             if os.path.exists(q): os.remove(q)
+    if f.get("spare"): import films; films.whole_goes(sys.modules[__name__], f)
     e = f.get("eyes") or {}; q = absp(e["file"]) if e.get("ours") and e.get("file") else ""
     if q and os.path.exists(q) and os.path.dirname(os.path.abspath(q)).lower() == full.lower() and not eyes.used(sys.modules[__name__], q): os.remove(q)       # (another model may look through it)
     if e: [e.pop(x, None) for x in ("file", "ours", "off", "cpu", "why")]
@@ -1294,6 +1296,8 @@ def act(cmd, a):
         import library; library.act(sys.modules[__name__], cmd, a)
     elif cmd in ("voices", "voices-get", "voices-stop", "voices-drop"):
         import voices; voices.act(sys.modules[__name__], cmd, a)
+    elif cmd in ("gamekit", "gamekit-get", "gamekit-stop", "gamekit-drop"):
+        import gamekit; gamekit.act(sys.modules[__name__], cmd, a)
     elif cmd == "ignore": st()["ignored"].append(x); (st()["finds"].get(x) or {}).update(status="ignored", why="You skipped this one."); save()
     elif cmd == "rollback": rollback(int(x))
     else: raise Fail("unknown command")

@@ -189,6 +189,7 @@ impl App {
     }
     pub(super) fn on_updates_event(&mut self, ev: &Value) {
         self.pj.upd.job = self.be.updates_job();
+        self.kit_event();
         if ev["reload"] == json!(true) && self.pj.upd.open {
             self.updates_load();
         }
@@ -219,6 +220,7 @@ impl App {
         self.updates_mine(ui, &v);
         ui.add_space(GAP);
         self.engines_section(ui, &v["engines"]);
+        self.kit_part(ui);
         self.updates_finds(ui, &v);
         ui.add_space(GAP);
         self.updates_prefs(ui, &v["settings"]);

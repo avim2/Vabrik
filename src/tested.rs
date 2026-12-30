@@ -158,7 +158,7 @@ fn unusable(run: &Value) -> Option<&'static str> {
     if matches!(exit, Some(9009) | Some(127)) || has(&["is not recognized as an internal or external command", "command not found", "no module named pytest", "could not start the test command", "no such command", "was not found; run without arguments"]) || (exit.is_none() && run["timedOut"] != json!(true) && run["ms"] == json!(0)) {
         return Some("its program is not on this PC");
     }
-    if (exit == Some(5) && has(&["no tests ran", "ran 0 tests"])) || has(&["no test files found", "no tests found", "no test specified", "no rule to make target", "missing script"]) {
+    if (exit == Some(5) && has(&["no tests ran", "ran 0 tests"])) || has(&["no test files found", "no tests found", "no test specified", "no rule to make target", "missing script", "no matching tests"]) {
         return Some("it has no tests yet");
     }
     None

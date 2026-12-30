@@ -277,6 +277,11 @@ pub(crate) fn on_pc(pc: &str, model: &str) -> String {
     format!("{} \u{b7} {}", pc, model)
 }
 
+/// "0.29.1" as (0, 29)
+fn app_version(v: &str) -> (u32, u32) {
+    let mut n = v.split('.').map(|x| x.parse().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
 impl Shared {
     /// the port on which this PC listens for the owner's other devices
     pub(crate) fn node_port(&self) -> Option<u16> {
@@ -425,6 +430,10 @@ impl Shared {
                 }
             });
         }
+    }
+    /// a phone whose app is older than `v` (or never said how old it is)
+    pub(crate) fn phone_app_before(&self, id: &str, v: (u32, u32)) -> bool {
+        self.all_peers().iter().any(|x| x["id"] == json!(id) && x["kind"] == json!("phone") && app_version(str_of(x, "app")) < v)
     }
     fn peers_edit(&self, f: impl FnOnce(&mut Vec<Value>)) {
         let mut n = self.nodes_st();

@@ -890,12 +890,13 @@ impl Shared {
         let (be, id) = (self.clone(), id.to_string());
         std::thread::spawn(move || {
             let r = be.connect_job(&id, again, &stop);
-            be.links.at.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            // (how it ended is written down first: nobody may see it as over and not be told why)
             let _ = change(&be.cfg, |l| {
                 if let Some(a) = l.iter_mut().find(|a| str_of(a, "id") == id) {
                     a["why"] = r.err().map_or(Value::Null, |e| json!(e));
                 }
             });
+            be.links.at.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             be.say_connect();
         });
     }

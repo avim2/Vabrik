@@ -1,0 +1,82 @@
+namespace coin_rain
+
+const SAVE: str = "user://coin_rain.cfg"
+
+/// The main scene: drops things, counts, and remembers the best score.
+pub struct Game {
+    base: Node2D
+    /// @export_range(1, 9)
+    start_lives: i64 = 3
+    /// @property
+    score: i64 = 0
+    /// @property
+    lives: i64 = 0
+    /// @property
+    best: i64 = 0
+}
+
+pub fn Game._ready(mut this: Game) needs { Godot } {
+    Timer.at(this.base, "Spawner").connect_timeout(this.base, "spawn")
+    Basket.Ref.at(this.base, "Basket").connect_caught(this.base, "on_caught")
+    let save = ConfigFile.new()
+    if save.load(SAVE) == Error.OK { this.best = save.get_value("game", "best", Variant.Int(0)).as_i64() ?? 0 }
+    this.start()
+}
+
+pub fn Game.start(mut this: Game) needs { Godot } {
+    this.score = 0
+    this.lives = this.start_lives
+    this.base.get_tree().call_group("drops", "queue_free")
+    Timer.at(this.base, "Spawner").start(0.8)
+    this.show_score()
+}
+
+pub fn Game._unhandled_input(mut this: Game, event: InputEvent) needs { Godot } {
+    if this.lives <= 0 && event.is_action_pressed("ui_accept") { this.start() }
+}
+
+pub fn Game.spawn(this: Game) needs { Godot } {
+    let drop = Drop.Ref.new()
+    let dice = GD.randi_range(1, 10)
+    drop.set_kind(if dice <= 6 { .Coin } else { if dice <= 7 { .Gem } else { .Bomb } })
+    drop.set_speed(GD.randf_range(130.0, 200.0) + this.score.to_f64() * 2.0)
+    drop.connect_landed(this.base, "on_landed")
+    let node = drop.base()
+    node.set_position(Vector2.new(GD.randf_range(30.0, 610.0), -20.0))
+    node.add_to_group("drops")
+    this.base.add_child(node)
+}
+
+pub fn Game.on_caught(mut this: Game, kind: Kind) needs { Godot } {
+    match kind {
+        .Coin => this.score += 1
+        .Gem => this.score += 5
+        .Bomb => this.lose_life()
+    }
+    this.show_score()
+}
+
+pub fn Game.on_landed(mut this: Game, kind: Kind) needs { Godot } {
+    if kind is .Coin { this.lose_life() }
+    this.show_score()
+}
+
+fn Game.lose_life(mut this: Game) needs { Godot } {
+    if this.lives <= 0 { return }
+    this.lives -= 1
+    if this.lives > 0 { return }
+    Timer.at(this.base, "Spawner").stop()
+    if this.score > this.best {
+        this.best = this.score
+        let save = ConfigFile.new()
+        save.set_value("game", "best", this.best)
+        let _ = save.save(SAVE)
+    }
+}
+
+fn Game.show_score(this: Game) needs { Godot } {
+    Label.at(this.base, "Score").set_text("Score ${this.score}   Lives ${this.lives}   Best ${this.best}")
+    let message = Label.at(this.base, "Message")
+    message.set_visible(this.lives <= 0)
+    message.set_text("Game over: ${this.score}\nPress Enter to play again")
+}

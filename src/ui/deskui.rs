@@ -312,7 +312,7 @@ impl App {
         self.morning_card(ui);
         let n = self.waiting_count();
         let unread = self.unread_rows();
-        if n == 0 && self.pj.ext.morning.is_none() && unread.is_empty() && self.at_work().is_empty() {
+        if n == 0 && self.checkins() == 0 && self.pj.ext.morning.is_none() && unread.is_empty() && self.at_work().is_empty() {
             ui.add_space((ui.ctx().content_rect().height() * 0.28).max(WIDE));
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
@@ -354,6 +354,7 @@ impl App {
             });
             self.cards_here(ui, |a, c| a.card_project(&c.sid).is_none());
         }
+        self.checkin_list(ui);
         self.news_page(ui, &unread);
         if let Some((pid, g)) = go {
             self.select(&pid);

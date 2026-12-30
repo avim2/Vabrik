@@ -138,6 +138,7 @@ fn words(v: &Value) -> Vec<String> {
 
 /// what the box says when a model that makes pictures reads it
 const PICTURE: &str = "What should be in the picture?";
+const CLIP: &str = "What should happen in the clip?";
 /// how much a chat may do without asking (the PC's freedom.rs): its word, its name, what it means
 const PAUSE: [(&str, &str, &str); 2] = [
     ("step", "After this step", "The team finishes what it has in hand and starts nothing new."),
@@ -226,8 +227,13 @@ impl PhoneApp {
 
     /// what is written goes to a model that makes pictures
     fn draws(&self) -> bool {
-        let Some(m) = self.pick().map(|p| p.model) else { return false };
-        self.catalog.as_ref().and_then(|c| c["list"].as_array()).into_iter().flatten().any(|r| r["draws"] == json!(true) && s(r, "id") == m.id && s(r, "provider") == m.provider)
+        self.makes().is_some()
+    }
+    /// ... and what the box asks then
+    fn makes(&self) -> Option<&'static str> {
+        let m = self.pick()?.model;
+        let r = self.catalog.as_ref()?["list"].as_array()?.iter().find(|r| r["draws"] == json!(true) && s(r, "id") == m.id && s(r, "provider") == m.provider)?;
+        Some(if r["films"] == json!(true) { CLIP } else { PICTURE })
     }
 
     // ---------------------------------------------------------------- the box
@@ -235,12 +241,12 @@ impl PhoneApp {
     fn box_of(&self) -> Option<(String, String)> {
         match &self.screen {
             Screen::Home if self.mode == Mode::Web => Some(("new:chat".into(), "What do you want to know?".into())),
-            Screen::Home => self.place().map(|p| (p, if self.mode == Mode::Plan { "What should it plan?".into() } else if self.draws() { PICTURE.into() } else { "Ask or tell it anything".into() })),
+            Screen::Home => self.place().map(|p| (p, if self.mode == Mode::Plan { "What should it plan?".into() } else if let Some(t) = self.makes() { t.into() } else { "Ask or tell it anything".into() })),
             Screen::Project(pid) => Some((format!("pid:{}", pid), if self.mode == Mode::Plan { "What should it plan?".into() } else { "What should it do?".into() })),
             Screen::Session(sid) if self.is_worker(sid) => None,
             Screen::Session(sid) => {
                 let next = self.tx.as_ref().is_some_and(|t| t.sid == *sid && t.working);
-                Some((format!("sid:{}", sid), if next { "The next message".into() } else if self.draws() { PICTURE.into() } else { "Message".into() }))
+                Some((format!("sid:{}", sid), if next { "The next message".into() } else if let Some(t) = self.makes() { t.into() } else { "Message".into() }))
             }
             Screen::Board(pid) if self.can("work") => Some((format!("board:{}", pid), "Add another task".into())),
             _ => None,
@@ -543,7 +549,7 @@ impl PhoneApp {
             self.toast("Choose the project it belongs to", true);
             return Err(text);
         }
-        let atts: Vec<Att> = self.files.of(place).map(|c| Att { id: String::new(), name: c.name.clone(), kind: files::kind_of(&c.name).into(), bytes: c.bytes.unwrap_or(0), pic: false, size: (0, 0) }).collect();
+        let atts: Vec<Att> = self.files.of(place).map(|c| Att { id: String::new(), name: c.name.clone(), kind: files::kind_of(&c.name).into(), bytes: c.bytes.unwrap_or(0), pic: false, size: (0, 0), secs: None }).collect();
         let files = self.file_ids(key, place, &text);
         let mut a = json!({"text": text});
         // (a Vabrik from before files is sent nothing it does not know)
@@ -704,7 +710,8 @@ impl PhoneApp {
                     self.escalation_view(ui, e);
                     ui.add_space(GAP);
                 }
-                if cards.is_empty() && escs.is_empty() {
+                self.tries_list(ui);
+                if cards.is_empty() && escs.is_empty() && self.tries().is_empty() {
                     self.sheet_off = true;
                 }
             }

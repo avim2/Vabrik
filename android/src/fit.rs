@@ -81,7 +81,7 @@ impl PhoneApp {
                 muted(ui, format!("This is version {}. {} goes with version {}.", VERSION, self.pc_name(), f.wants), 13.5);
                 match f.bytes {
                     Some(bytes) => {
-                        let a = Att { id: format!("{}{}", APP_FILE, f.wants), name: format!("Vabrik {}.apk", f.wants), kind: "file".into(), bytes, pic: false, size: (0, 0) };
+                        let a = Att { id: format!("{}{}", APP_FILE, f.wants), name: format!("Vabrik {}.apk", f.wants), kind: "file".into(), bytes, pic: false, size: (0, 0), secs: None };
                         let w = ui.available_width();
                         self.file_card(ui, "", false, &a, w);
                         muted(ui, "Save it, press Show, and open it there. Android puts it over this one; your PCs and settings stay.", 13.5);

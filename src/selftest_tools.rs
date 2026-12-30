@@ -624,6 +624,8 @@ struct Task {
     /// a second question in the same chat, and after how many seconds the first is stopped (0: never)
     then: String,
     stop: u64,
+    /// the project uses the game kit for Godot (the one that QD_GAMEKIT names, else this PC's own)
+    kit: bool,
     /// how free the chat is ("auto", "plus"; "": as a new one is), and the programs it works in on a desktop that nobody sees
     /// ("mail", "word", "none": the tool is there and nothing is open; "": without the tool)
     free: String,
@@ -652,13 +654,13 @@ pub fn try_real(args: &[String]) -> i32 {
             println!("the file with the tasks must be a list: [{{\"folder\", \"question\", \"without\", \"project\"}}]");
             return 2;
         };
-        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0), free: str_of(v, "free").into(), screen: str_of(v, "screen").into(), team: v["team"].clone() }).collect()
+        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0), kit: v["kit"] == json!(true), free: str_of(v, "free").into(), screen: str_of(v, "screen").into(), team: v["team"].clone() }).collect()
     } else {
         let [_, folder, ask, rest @ ..] = args else {
             println!("{}", USAGE);
             return 2;
         };
-        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0, free: String::new(), screen: String::new(), team: Value::Null }]
+        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0, kit: false, free: String::new(), screen: String::new(), team: Value::Null }]
     };
     let names = crate::toolbox::way::names();
     if let Some(x) = tasks.iter().flat_map(|k| &k.without).find(|w| *w != "all" && !names.contains(&w.as_str())) {
@@ -682,13 +684,14 @@ pub fn try_real(args: &[String]) -> i32 {
     // (under the lab where there is one and a company may see it)
     let lab = real.llm_root.join("lab");
     let base = if lab.is_dir() && !attach::stays(&real, &lab) { lab } else { std::env::temp_dir() }.join(format!("vabrik-try-{}", rand_hex(4)));
-    let cfg = Config::load(&|k| match k {
+    let mut cfg = Config::load(&|k| match k {
         "QD_SESSIONS" => Some(base.join("sessions").to_string_lossy().into()),
         "QD_STATE" => Some(base.join("state").to_string_lossy().into()),
         "QD_WORKSPACE" => Some(base.join("ws").to_string_lossy().into()),
         "QD_LOCAL_ONLY_ROOTS" => Some(real.local_only_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(";")),
         _ => std::env::var(k).ok(),
     });
+    cfg.gamekit = std::env::var("QD_GAMEKIT").map(Into::into).unwrap_or_default();
     let _ = std::fs::create_dir_all(&cfg.sessions_dir);
     let _ = std::fs::create_dir_all(base.join("ws"));
     let (be, rx) = Shared::new(cfg.clone());
@@ -756,6 +759,9 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
         if let Err(e) = copy_all(&k.folder, &ws) {
             return fail(e.to_string());
         }
+    }
+    if k.kit && let Err(e) = be.kit_put(&ws, true) {
+        return fail(e);
     }
     if k.team.is_array() && old.is_none() {
         for a in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=Vabrik test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "As it was"]] {

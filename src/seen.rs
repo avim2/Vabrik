@@ -92,7 +92,7 @@ fn room(d: &Path) {
         }
     }
 }
-fn keep(state: &Path, sid: &str, call: &str, what: Look) -> Vec<Value> {
+pub(crate) fn keep(state: &Path, sid: &str, call: &str, what: Look) -> Vec<Value> {
     let l: Vec<(String, Vec<u8>)> = match what {
         Look::Data(l) => l.into_iter().filter_map(|(e, d)| Some((e, crate::prints::unbase64(&d)?))).collect(),
         Look::File(p) => {

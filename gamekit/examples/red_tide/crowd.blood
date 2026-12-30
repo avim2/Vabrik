@@ -1,0 +1,48 @@
+/// Many copies of one mesh, drawn in one go. Each has a place, three axes and a colour.
+namespace red_tide
+
+/// What the light for the ships shines on: the usual layer 1, and layer 2. The sea is only in layer 1, or it would be washed out.
+const SHIPS: i64 = 3
+
+pub struct Crowd { mesh: Option<MultiMesh> = .None, data: Vec<f32> = [], count: u64 = 0, most: u64 = 0 }
+
+pub fn Crowd.make<M: IsMesh, N: IsMaterial>(parent: Node3D, mesh: M, material: N, most: u64) -> Crowd needs { Godot } {
+    let m = MultiMesh.new()
+    m.set_transform_format(MultiMesh.TransformFormat.TRANSFORM_3D)
+    m.set_use_colors(true)
+    m.set_mesh(mesh)
+    m.set_instance_count(most.to_i64())
+    m.set_visible_instance_count(0)
+    let node = MultiMeshInstance3D.new()
+    node.set_multimesh(m)
+    node.set_material_override(material)
+    node.set_layer_mask(SHIPS)
+    node.set_custom_aabb(AABB.new(Vector3.new(-150.0, -20.0, -150.0), Vector3.new(300.0, 80.0, 300.0)))
+    parent.add_child(node)
+    Crowd { mesh: .Some(m), data: Vec.filled(most * 16, 0.0), most }
+}
+
+/// `a`, `b` and `c` are the axes, each as long as the copy is in that direction.
+pub fn Crowd.put(mut this: Crowd, at: Vector3, a: Vector3, b: Vector3, c: Vector3, color: Color) {
+    if this.count >= this.most { return }
+    let one: [f32; 16] = [a.x, b.x, c.x, at.x, a.y, b.y, c.y, at.y, a.z, b.z, c.z, at.z, color.r, color.g, color.b, color.a]
+    let o = this.count * 16
+    for i in 0..16u64 { this.data[o + i] = one[i] }
+    this.count += 1
+}
+
+/// A thin line of light: from `at` it goes `long` back along `way`, which is one long.
+pub fn Crowd.streak(mut this: Crowd, at: Vector3, way: Vector3, long: f64, thin: f64, color: Color) {
+    let flat = (way.x * way.x + way.z * way.z).sqrt().max(0.001)
+    let side = Vector3 { x: -way.z / flat, y: 0.0, z: way.x / flat }
+    let up = side.cross(way)
+    this.put(at.sub(way.mulf(long * 0.5)), side.mulf(thin), up.mulf(thin), way.mulf(long), color)
+}
+
+/// Gives all that was put in since the last time to the graphics card.
+pub fn Crowd.show(mut this: Crowd) needs { Godot } {
+    let .Some(m) = this.mesh else { return }
+    if this.count > 0 { m.set_buffer(this.data) }
+    m.set_visible_instance_count(this.count.to_i64())
+    this.count = 0
+}

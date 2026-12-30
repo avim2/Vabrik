@@ -26,7 +26,7 @@ pub const BOARD_TOOLS: [&str; 7] = ["board_list", "board_get", "board_add", "boa
 /// failed tries at one plan step before Vabrik escalates
 pub const MAX_TRIES: u64 = 3;
 const MAX_RUNS: usize = 200;
-const MAX_ESC: usize = 500;
+pub(crate) const MAX_ESC: usize = 500;
 
 /// the Vabrik tools each role gets (the extension registers these; Rust refuses any other)
 pub fn role_tools(role: &str) -> &'static [&'static str] {
@@ -675,6 +675,7 @@ impl Shared {
         if !not_done.is_empty() {
             t.push_str(&format!("\nNot signed off: {}.", not_done.join("; ")));
         }
+        t.push_str(&self.checkin_put(ctx, p));
         ok(t)
     }
 
@@ -890,6 +891,10 @@ impl Shared {
     /// wait ends; a turn-end escalation becomes its next prompt), recorded with who answered. "done" is signed off by the
     /// architect only, so it is not answered here.
     pub(crate) fn esc_answer_by_owner(self: &Arc<Self>, pid: &str, eid: &str, text: &str, by: &str) -> Result<Value, String> {
+        self.esc_answer(pid, eid, None, text, by)
+    }
+    /// `rev`: which words of a step that can be tried it is about (checkin.rs)
+    pub(crate) fn esc_answer(self: &Arc<Self>, pid: &str, eid: &str, rev: Option<u64>, text: &str, by: &str) -> Result<Value, String> {
         let ans = text.trim().to_string();
         if ans.is_empty() {
             return Err("Write an answer first.".into());
@@ -898,6 +903,9 @@ impl Shared {
         let e = rec["escalations"].as_array().and_then(|a| a.iter().find(|e| e["id"] == json!(eid))).cloned().ok_or_else(|| format!("There is no escalation \"{}\".", eid))?;
         if e["answer"].is_object() {
             return Err(format!("Escalation {} is already answered.", eid));
+        }
+        if crate::checkin::is(&e) {
+            return self.checkin_answer(pid, eid, rev, &ans, by);
         }
         if e["kind"] == json!("done") {
             return Err("Only the architect signs work off as done: answer it in the architect's chat instead.".into());

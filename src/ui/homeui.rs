@@ -273,6 +273,10 @@ impl App {
             }
             ui.add_space(GAP);
         }
+        if crate::checkin::open(p).is_some() {
+            self.checkin_card(ui, p, false);
+            ui.add_space(GAP);
+        }
         // working now: the architect's turns and the sub-agents
         let runs = self.sessions.iter().any(|r| r["project"] == json!(pid) && matches!(r["status"].as_str(), Some("working") | Some("queued"))) || p["subs"].as_array().into_iter().flatten().any(|s| matches!(str_of(s, "status"), "working" | "queued"));
         if runs {

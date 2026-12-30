@@ -84,7 +84,7 @@ fn names_command(s: &str) -> bool {
     const SUBS: [&str; 24] = ["install", "add", "run", "exec", "test", "build", "push", "pull", "commit", "clone", "fetch", "checkout", "reset", "rebase", "merge", "stash", "clean", "publish", "start", "create", "delete", "remove", "uninstall", "upgrade"];
     const RUNS: [&str; 13] = [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta", ".lnk", ".sh", ".run", ".desktop", ".appimage"];
     /// the sign-in window Vabrik's own starter playbook speaks of
-    const OURS: [&str; 4] = ["claude-signin.cmd", "codex-signin.cmd", "claude-signin.sh", "codex-signin.sh"];
+    const OURS: [&str; 5] = ["claude-signin.cmd", "codex-signin.cmd", "cpp-tools.cmd", "claude-signin.sh", "codex-signin.sh"];
     let low = s.to_lowercase();
     if ["&&", "||", "$(", ">>", "| sh", "| bash"].iter().any(|x| low.contains(x)) {
         return true;

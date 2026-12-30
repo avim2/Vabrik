@@ -34,6 +34,8 @@ pub mod convo;
 pub mod livetest;
 pub mod markdown;
 mod pbui;
+mod kitui;
+mod checkinui;
 mod pauseui;
 mod pickui;
 mod planui;
@@ -340,6 +342,10 @@ pub struct App {
     mode_look: bool,
     /// a maker's sign-in was opened: who, when, and whether the window has been out of sight since
     signing: Option<(&'static str, f64, bool)>,
+    /// the game kit for Godot (kitui.rs)
+    kit: kitui::KitUi,
+    /// what a team made that can be tried (checkinui.rs)
+    checkin: checkinui::Checkins,
     /// a maker's program that was missing and is being put here; its sign-in opens when it has come
     getting: Option<Getting>,
     /// when the window last looked which of those programs are here
@@ -680,6 +686,8 @@ impl App {
             mode_ask: None,
             mode_look: false,
             signing: None,
+            kit: Default::default(),
+            checkin: Default::default(),
             getting: None,
             ways_at: -1.0,
             start_over: 0.0,
@@ -781,6 +789,11 @@ impl App {
             self.toast = Some((format!("{}: {}", name, str_of(&ev, "text")), self.now() + 8.0));
             self.notices.push((name, str_of(&ev, "text").into(), pid));
         }
+        // a step of a team's work can be tried (checkin.rs)
+        if str_of(&ev, "t") == "checkin" {
+            self.attention = true;
+            self.notices.push((str_of(&ev, "name").into(), format!("can be tried: {}", str_of(&ev, "text")), str_of(&ev, "pid").into()));
+        }
         // the same of a chat's own (chatpull.rs)
         if str_of(&ev, "t") == "chat_note" {
             let sid = str_of(&ev, "sid").to_string();
@@ -797,6 +810,7 @@ impl App {
             return;
         }
         match str_of(&ev, "t") {
+            "gamekit" => self.kit_event(),
             "hello" => {
                 self.hello = true;
                 self.pj.projects = ev["projects"].as_array().cloned().unwrap_or_default();
@@ -1851,6 +1865,7 @@ impl App {
             centered_w(ui, w, |ui| {
                 self.project_head(ui, &pid);
                 self.pause_strip(ui, &pid);
+                self.kit_strip(ui, true);
             });
             if self.pj.tab == projui::Tab::Board && self.board_split(ui, &pid) {
                 return;

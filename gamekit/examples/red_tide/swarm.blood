@@ -1,0 +1,182 @@
+/// The enemies. Every ship looks at every other one in every frame: it flies where its neighbours fly, keeps off those that are
+/// too near, and wants something of you. That depends on its kind.
+namespace red_tide
+
+pub const MOST_SHIPS: u64 = 4000
+
+pub struct Swarm {
+    x: Vec<f32> = []
+    z: Vec<f32> = []
+    /// The way in 1/60 second.
+    vx: Vec<f32> = []
+    vz: Vec<f32> = []
+    kind: Vec<u8> = []
+    dead: Vec<bool> = []
+    // What a ship has seen: how many are near, the way to them, their speed, and the way to those that are too near.
+    near: Vec<f32> = []
+    cx: Vec<f32> = []
+    cz: Vec<f32> = []
+    wx: Vec<f32> = []
+    wz: Vec<f32> = []
+    sx: Vec<f32> = []
+    sz: Vec<f32> = []
+}
+
+pub fn Swarm.count(this: Swarm) -> u64 { this.x.len() }
+
+pub fn Swarm.add(mut this: Swarm, x: f64, z: f64, kind: u8) {
+    if this.x.len() >= MOST_SHIPS { return }
+    this.x.push(x.to_f32())
+    this.z.push(z.to_f32())
+    this.vx.push(0.0)
+    this.vz.push(0.0)
+    this.kind.push(kind)
+    this.dead.push(false)
+}
+
+pub fn Swarm.clear(mut this: Swarm) {
+    this.x.clear()
+    this.z.clear()
+    this.vx.clear()
+    this.vz.clear()
+    this.kind.clear()
+    this.dead.clear()
+}
+
+/// Takes one out; the last one gets its place.
+pub fn Swarm.remove(mut this: Swarm, i: u64) {
+    let _ = this.x.swap_remove(i) catch { _ => 0.0 }
+    let _ = this.z.swap_remove(i) catch { _ => 0.0 }
+    let _ = this.vx.swap_remove(i) catch { _ => 0.0 }
+    let _ = this.vz.swap_remove(i) catch { _ => 0.0 }
+    let _ = this.kind.swap_remove(i) catch { _ => 0 }
+    let _ = this.dead.swap_remove(i) catch { _ => false }
+}
+
+/// What the swarm knows about you: where you are, where you go in a second, and whether you are there at all.
+@derive(Copy) pub struct Prey { x: f64, z: f64, vx: f64, vz: f64, alive: bool }
+
+/// `d` is the time in seconds, `fast` how fast the ships are; 1 is the first wave.
+pub fn Swarm.step(mut this: Swarm, d: f64, time: f64, prey: Prey, fast: f64) {
+    let n = this.x.len()
+    this.near = Vec.filled(n, 0.0)
+    this.cx = Vec.filled(n, 0.0)
+    this.cz = Vec.filled(n, 0.0)
+    this.wx = Vec.filled(n, 0.0)
+    this.wz = Vec.filled(n, 0.0)
+    this.sx = Vec.filled(n, 0.0)
+    this.sz = Vec.filled(n, 0.0)
+    // In parts that fit into the first cache of the processor.
+    let at = 0u64
+    while at < n {
+        let to = std.num.min(at + 512, n)
+        for j in 0..n {
+            see(this.x[at..to], this.z[at..to], mut this.near.slice_mut(at, to), mut this.cx.slice_mut(at, to), mut this.cz.slice_mut(at, to),
+                mut this.wx.slice_mut(at, to), mut this.wz.slice_mut(at, to), mut this.sx.slice_mut(at, to), mut this.sz.slice_mut(at, to),
+                this.x[j], this.z[j], this.vx[j], this.vz[j])
+        }
+        at = to
+    }
+    let k = (d * 60.0).to_f32()
+    let circle = (9.0 + 7.0 * (time * 0.5).sin())
+    for i in 0..n {
+        let kind = this.kind[i]
+        // Red ones come straight at you, steel ones cut you off, white ones circle and close in.
+        let gx = prey.x
+        let gz = prey.z
+        if kind == 1 {
+            gx += prey.vx * 0.9
+            gz += prey.vz * 0.9
+        }
+        if kind == 2 {
+            let a = time * 0.9 + (i % 7).to_f64() * 0.9
+            gx += a.cos() * circle
+            gz += a.sin() * circle
+        }
+        if !prey.alive {
+            let a = time * 0.25 + (i % 11).to_f64() * 0.57
+            gx = a.cos() * 34.0
+            gz = a.sin() * 26.0
+        }
+        let dx = gx.to_f32() - this.x[i]
+        let dz = gz.to_f32() - this.z[i]
+        let far = (dx * dx + dz * dz).sqrt().max(0.01)
+        let near = this.near[i]
+        let vx = this.vx[i]
+        let vz = this.vz[i]
+        let pull: f32 = if kind == 2 { 0.011 } else { 0.0075 }
+        vx += (this.cx[i] / near * 0.0016 + this.sx[i] * 0.03 + (this.wx[i] / near - vx) * 0.07 + dx / far * pull) * k
+        vz += (this.cz[i] / near * 0.0016 + this.sz[i] * 0.03 + (this.wz[i] / near - vz) * 0.07 + dz / far * pull) * k
+        let most = (if kind == 0 { 0.135 } else { if kind == 1 { 0.155 } else { 0.18 } }) * fast
+        let speed = (vx * vx + vz * vz).sqrt().max(0.0001)
+        if speed.to_f64() > most {
+            vx *= most.to_f32() / speed
+            vz *= most.to_f32() / speed
+        }
+        this.vx[i] = vx
+        this.vz[i] = vz
+        this.x[i] += vx * k
+        this.z[i] += vz * k
+    }
+}
+
+/// Some ships look at one. The numbers are in plain arrays and there is no `if` with a jump, so eight are done at once.
+fn see(x: [f32], z: [f32], mut near: [f32], mut cx: [f32], mut cz: [f32], mut wx: [f32], mut wz: [f32], mut sx: [f32], mut sz: [f32],
+    at_x: f32, at_z: f32, vx: f32, vz: f32) {
+    let n = x.len()
+    if z.len() != n || near.len() != n || cx.len() != n || cz.len() != n || wx.len() != n || wz.len() != n || sx.len() != n || sz.len() != n { return }
+    for i in 0..n {
+        let dx = at_x - x[i]
+        let dz = at_z - z[i]
+        let d = dx * dx + dz * dz
+        let w: f32 = if d < 7.0 { 1.0 } else { 0.0 }
+        let s: f32 = if d < 1.1 { 1.0 } else { 0.0 }
+        near[i] += w
+        cx[i] += dx * w
+        cz[i] += dz * w
+        wx[i] += vx * w
+        wz[i] += vz * w
+        sx[i] -= dx * s
+        sz[i] -= dz * s
+    }
+}
+
+/// The first living ship within reach of a place, or the number of ships if there is none.
+pub fn Swarm.first(this: Swarm, x: f64, z: f64, reach: f64) -> u64 {
+    let px = x.to_f32()
+    let pz = z.to_f32()
+    let r = (reach * reach).to_f32()
+    let n = this.x.len()
+    for i in 0..n {
+        let dx = this.x[i] - px
+        let dz = this.z[i] - pz
+        if dx * dx + dz * dz < r && !this.dead[i] { return i }
+    }
+    n
+}
+
+pub fn kind_color(kind: u8) -> Color {
+    if kind == 0 { return Color { r: 1.0, g: 0.05, b: 0.05, a: 1.0 } }
+    if kind == 1 { return Color { r: 1.0, g: 0.34, b: 0.06, a: 1.0 } }
+    Color { r: 0.85, g: 0.75, b: 0.9, a: 1.0 }
+}
+
+pub fn Swarm.draw(this: Swarm, mut ships: Crowd, mut trails: Crowd, time: f64, height: f64) {
+    for i in 0..this.x.len() {
+        let vx = this.vx[i].to_f64()
+        let vz = this.vz[i].to_f64()
+        let speed = (vx * vx + vz * vz).sqrt().max(0.00001)
+        let dx = vx / speed
+        let dz = vz / speed
+        let n = i.to_f64()
+        let y = height + (n * 1.3 + time * 2.0).sin() * 0.22
+        let lean = (n * 1.7 + time * 2.4).sin() * 0.4
+        let s = 0.8
+        let right = Vector3.new(-dz * lean.cos() * s, lean.sin() * s, dx * lean.cos() * s)
+        let back = Vector3.new(-dx * s, 0.0, -dz * s)
+        let up = back.cross(right).divf(s)
+        let color = kind_color(this.kind[i])
+        ships.put(Vector3.new(this.x[i].to_f64(), y, this.z[i].to_f64()), right, up, back, Color { r: 0.1 + color.r * 0.9, g: 0.05 + color.g * 0.95, b: 0.05 + color.b * 0.95, a: 1.0 })
+        trails.streak(Vector3.new(this.x[i].to_f64() - dx * 0.2, y + 0.02, this.z[i].to_f64() - dz * 0.2), Vector3.new(dx, 0.0, dz), 0.6 + speed * 10.0, 0.07, color)
+    }
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# for Git Bash, which does not find bgd.cmd by the name bgd. (Python itself and not bgd.cmd: cmd.exe would read some letters in the words as its own)
+here="$(cd "$(dirname "$0")" && pwd)"; py="$here/../python/python.exe"
+[ -f "$py" ] || py=python
+exec "$py" -X utf8 "$here/tool/bgd" "$@"

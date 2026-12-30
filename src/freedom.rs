@@ -142,30 +142,44 @@ pub fn own_change(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str,
     let cmd = crate::rules::card_cmd(p)?;
     // (Gemini's program stands in a folder that Vabrik made for it, and works in the chat's own)
     let at = PathBuf::from(if str_of(p, "cwd").is_empty() || crate::rules::cwd_is_overlay(str_of(p, "cwd")) { cwd } else { str_of(p, "cwd") });
-    let plain = literal(&cmd);
+    let plain = one_arrow(&literal(&cmd));
     let all = crate::stands::laid(&plain, &at);
-    if all.iter().all(|l| l.looks) {
+    if all.iter().all(|l| l.looks && !slips(&l.c.low)) {
         return None;
     }
     // (a program of ours that a command only starts is not changed by it: node, python and git are in Vabrik's folder too)
     let mut to: Vec<PathBuf> = vec![];
-    for l in all.iter().filter(|l| !l.idle) {
+    for l in all.iter().filter(|l| !l.idle || slips(&l.c.low)) {
         let c = &l.c;
         // (`>../a` behind a bracket is no program, but a file)
         let behind = if c.low[0].contains('>') { 0 } else { called(&c.low).map(|x| c.raw.len().saturating_sub(x.1.len())).unwrap_or(0) };
         to.extend(l.at.iter().cloned());
-        for w in c.raw.iter().skip(behind) {
+        // (an example of the game kit that is copied into the project: the kit is only read. The last word is where the copy goes)
+        let copies = called(&c.low).is_some_and(|x| COPIES.contains(&x.0)) && !c.low.iter().any(|w| w.starts_with("-t") || w.starts_with("--t") || w.starts_with("-d") || w.contains('>'));
+        let last = c.raw.iter().rposition(|w| !w.starts_with('-') && !(w.starts_with('/') && w.len() < 4)).unwrap_or(0);
+        let writes = slips(&c.low);
+        // (nor by a look at it whose words go into a file elsewhere: `wc -l guide.md > lines.txt`)
+        let out = c.low.iter().position(|w| w.contains('>')).filter(|n| peeks(&c.low[..*n].iter().map(String::as_str).collect::<Vec<_>>())).unwrap_or(0);
+        for (i, w) in c.raw.iter().enumerate().skip(behind) {
             let w = w.trim_start_matches(['>', '1', '2']);
             for at in &l.at {
+                let mut now: Vec<PathBuf> = vec![];
+                // (`sed 'w D:/x'`: the place stands inside of a word)
+                if writes {
+                    now.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
+                }
                 match place(w, at) {
-                    Ok(Some(f)) => to.push(f),
+                    Ok(Some(f)) => now.push(f),
                     Ok(None) if !w.contains("://") => {
-                        to.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
+                        now.extend(abs_paths(w).iter().map(|a| PathBuf::from(a.trim_end_matches(['\\', '/']))));
                         if w.contains(['/', '\\']) && !w.starts_with('-') {
-                            to.push(normalize(&below(at, w)));
+                            now.push(normalize(&below(at, w)));
                         }
                     }
                     _ => {}
+                }
+                if !((copies && i < last || i < out) && now.iter().all(|f| crate::gamekit::open(cfg, f))) {
+                    to.extend(now);
                 }
             }
         }
@@ -232,6 +246,11 @@ const MANY: usize = 5;
 // ---------------------------------------------------------------- a card that just arrived
 /// may it go without the owner? Ok: yes, and by what. Err(Some): the chat has Auto and it asks all the same, and why
 pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &Value, free: Freedom) -> Result<&'static str, Option<String>> {
+    // (the guide and the examples of the game kit, which lie in Vabrik's folder and hold nothing of the owner's: in every mode, like a
+    // file of the project)
+    if matches!(str_of(p, "tool"), "read" | "grep" | "ls" | "find") && *kind != LiveKind::Research && crate::rules::card_path(p).is_some_and(|f| crate::gamekit::open(cfg, &f)) {
+        return Ok("the game kit");
+    }
     if free == Freedom::Manual || *kind == LiveKind::Research {
         return Err(None);
     }
@@ -264,7 +283,8 @@ pub fn goes(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str, p: &V
             // (all of its reasons are read there: `whys`)
             return Err(None);
         }
-        return command_asks(&read(&cmd, &installed()), &ctx, str_of(p, "cwd"), tool == "powershell", locked).map_or(Ok("Auto"), |w| Err(Some(w)));
+        let cmd = kit_look(cfg, &ctx, &cmd, str_of(p, "cwd")).unwrap_or(cmd);
+        return command_asks(&read(&cmd, &places(cfg)), &ctx, str_of(p, "cwd"), tool == "powershell", locked).map_or(Ok("Auto"), |w| Err(Some(w)));
     }
     // a question to the web, looked through for secrets like all that leaves (lookup.rs)
     if auto && tool == "research" && !locked && no_auto(cfg, &ctx.folder).is_none() {
@@ -314,7 +334,7 @@ pub(crate) fn whys(cfg: &Config, projects: &Projects, kind: &LiveKind, cwd: &str
     }
     let locked = locked(projects, &ctx.pid);
     let raw = crate::rules::card_cmd(p).unwrap_or_default();
-    let cmd = elsewheres(&read(&raw, &installed()));
+    let cmd = elsewheres(&read(&raw, &places(cfg)));
     let run = str_of(p, "cwd");
     let mut why: Vec<String> = crate::rules::warned(p).into_iter().chain(crate::rules::elsewhere(&ctx, p)).chain(guarded_card(cfg, &ctx, p).map(|_| OUTSIDE.to_string())).collect();
     if slashed(&raw, tool) {
@@ -471,6 +491,8 @@ const WRITES: [&str; 40] = [
     "cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "xcopy", "robocopy", "tee", "tee-object", "set-content", "add-content", "clear-content", "out-file", "new-item", "ni", "mkdir", "md", "touch",
     "ren", "rename", "rename-item", "rni", "ln", "install", "dd", "truncate", "tar", "unzip", "expand-archive", "7z", "patch", "cd", "chdir", "pushd", "set-location", "sl", "push-location",
 ];
+/// a copy: it changes the last place it names, and only reads the others
+const COPIES: [&str; 5] = ["cp", "copy", "copy-item", "cpi", "xcopy"];
 /// ... and the same inside a line of code
 const PUTS: [&str; 8] = ["::write", "::create", "::append", "::copy", "::move", "open(", "writefile", "copyfile"];
 
@@ -511,6 +533,116 @@ fn installed() -> Vec<(String, String)> {
     let own = OWN_TOOLS.iter().filter_map(|(k, rest)| Some((String::new(), format!("{}{}", std::env::var(k).ok()?.trim_end_matches('\\'), rest).to_ascii_lowercase()))).filter(|(_, v)| v.is_ascii() && Path::new(v).is_absolute());
     own.chain(TOOLS.iter().filter_map(|k| Some((k.to_ascii_lowercase(), std::env::var(k).ok()?))).map(|(k, v)| (k, v.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase()))
         .filter(|(_, v)| v.is_ascii() && Path::new(v).is_absolute() && Path::new(v).components().count() > 2 && (home.is_empty() || !within(Path::new(&home), Path::new(v))))).collect()
+}
+/// ... and the game kit, where it is (gamekit.rs)
+fn places(cfg: &Config) -> Vec<(String, String)> {
+    let mut l = installed();
+    l.extend(crate::gamekit::places(cfg));
+    l
+}
+/// `>|x`, `>&x` and `&>x` are `>x` as well (`2>&1` and `>&-` name no file)
+fn one_arrow(s: &str) -> String {
+    let s = s.replace(">|", ">").replace("&>", ">");
+    let mut out = String::with_capacity(s.len());
+    let mut l = s.split(">&");
+    out.push_str(l.next().unwrap_or_default());
+    for x in l {
+        out.push_str(if x.starts_with(|c: char| c.is_ascii_digit() || c == '-') { ">&" } else { ">" });
+        out.push_str(x);
+    }
+    out
+}
+/// a script of sed that writes or starts something: `w x`, `/a/w x`, `s/a/b/gw x`, `1e x`. (Not `/new way/p` nor `/window/p`)
+fn sed_slips(s: &str) -> bool {
+    let c: Vec<char> = s.chars().collect();
+    (0..c.len()).any(|i| {
+        let after = |l: &str| i == 0 || c[i - 1].is_ascii_digit() || l.contains(c[i - 1]);
+        let next = c.get(i + 1).copied();
+        match c[i] {
+            'w' => after("$/;{}! gpim") && next.is_some_and(|n| n.is_whitespace() || "\\~.".contains(n) || c.get(i + 2) == Some(&':') || (n == '/' && c[i + 2..].contains(&'/'))),
+            'e' => after("$/;{}!") && next.is_none_or(|n| n.is_whitespace() || ";}".contains(n)),
+            _ => false,
+        }
+    })
+}
+/// tools that look, in the way of theirs that writes a file or starts something: `sed 'w x'`, `sed '1e x'`, `sort --outp=x`, `uniq a x`
+fn slips(w: &[String]) -> bool {
+    let Some((p, rest)) = called(w) else { return false };
+    let any = |f: &dyn Fn(&str) -> bool| rest.iter().any(|w| f(w));
+    let plain = rest.iter().filter(|w| !w.starts_with('-')).count();
+    match prog(p) {
+        // (and a script that is read from a file may do either)
+        "sed" => any(&|w| sed_slips(w) || w.starts_with("-f") || w.starts_with("--f") || w.starts_with("--i") || (w.starts_with('-') && !w.starts_with("--") && w.contains('i'))),
+        "awk" | "gawk" | "mawk" => any(&|w| w.contains('>') || w.contains("system") || w.contains('|') || w.starts_with("-f") || w.starts_with("-i")),
+        "sort" => any(&|w| w.starts_with("--o") || w.starts_with("--c") || (w.starts_with('-') && !w.starts_with("--") && w.contains('o'))),
+        "rg" => any(&|w| w.starts_with("--pre") || w.starts_with("--hostname")),
+        "file" => any(&|w| w.starts_with("--c") || (w.starts_with('-') && w.contains('c'))),
+        "find" => any(&|w| ["-delete", "-exec", "-ok", "-fprint", "-fls"].iter().any(|x| w.starts_with(x))),
+        "diff" | "tree" => any(&|w| w.starts_with("--o") || w == "-o"),
+        "uniq" | "xxd" => plain > 1,
+        _ => false,
+    }
+}
+/// a command that does nothing but look, whatever is written behind it (its words in small letters). Shorter than the list in stands.rs, and
+/// no tool with a second way that writes or starts something: `sed 'w x'`, `sort --outp=x`, `rg --pre x`, `file -C`, `xxd a b`
+fn peeks(w: &[&str]) -> bool {
+    let Some((p, rest)) = w.split_first() else { return false };
+    let no = |f: &dyn Fn(&str) -> bool| !rest.iter().any(|w| f(w));
+    match prog(p) {
+        "cd" | "set-location" | "ls" | "dir" | "cat" | "type" | "head" | "tail" | "wc" | "stat" | "du" | "pwd" | "echo" | "grep" | "egrep" | "fgrep" | "findstr" | "cmp" | "cut" | "nl" | "basename" | "dirname" | "realpath"
+        | "readlink" | "test" | "[" | "true" | "cygpath" | "sha256sum" | "md5sum" | "get-content" | "gc" | "get-childitem" | "gci" | "select-string" | "sls" | "get-item" | "gi" | "test-path" | "get-filehash" | "select-object"
+        | "measure-object" | "sort-object" | "out-string" => true,
+        "find" => no(&|w| ["-delete", "-exec", "-ok", "-fprint", "-fls"].iter().any(|x| w.starts_with(x))),
+        "diff" => no(&|w| w.starts_with("--o")),
+        "sort" => no(&|w| w.starts_with("--") || (w.starts_with('-') && w.contains('o'))),
+        "uniq" => rest.iter().filter(|w| !w.starts_with('-')).count() < 2,
+        "rg" => no(&|w| w.starts_with("--pre") || w.starts_with("--hostname")),
+        // (lines by their numbers, and nothing else)
+        "sed" => no(&|w| w.starts_with('-') && !matches!(w, "-n" | "-e" | "-ne")) && rest.iter().any(|w| w.starts_with("-n")) && rest.iter().find(|w| !w.starts_with('-')).is_some_and(|w| w.chars().all(|c| c.is_ascii_digit() || ",p;$".contains(c))),
+        _ => false,
+    }
+}
+/// `cd <the kit's examples> && find . -name '*.blood' | head`: a look around in the game kit. A `cd` out of the project asks, because what
+/// stands behind it could write there. Here nothing does: every part only looks, and each place it stands in or names lies in the project
+/// or in what is open of the kit. Given back is what is left to be asked about: the same line without its `cd`
+fn kit_look(cfg: &Config, ctx: &ApprovalCtx, cmd: &str, cwd: &str) -> Option<String> {
+    if !crate::gamekit::here(cfg) || cmd.contains(['$', '`', '%', '(', '{', '~', '^', '<', '\n']) {
+        return None;
+    }
+    let top = ctx.worktree.as_ref().unwrap_or(&ctx.folder);
+    let base = if cwd.is_empty() || crate::rules::cwd_is_overlay(cwd) { top.clone() } else { PathBuf::from(cwd) };
+    let kit = |f: &Path| crate::gamekit::open(cfg, f);
+    let fine = |f: &Path| within(f, top) || kit(f);
+    let all = crate::stands::laid(&literal(cmd), &base);
+    let mut left: Vec<String> = vec![];
+    let mut there = false;
+    for l in &all {
+        if !l.looks || !peeks(&l.c.low.iter().map(String::as_str).collect::<Vec<_>>()) || !l.at.iter().all(|a| fine(a)) {
+            return None;
+        }
+        there |= l.at.iter().any(|a| kit(a));
+        let goes = matches!(l.c.low[0].as_str(), "cd" | "set-location");
+        for w in l.c.raw.iter().skip(1) {
+            // (`-f/etc/x`, `--file=C:\x`: a place that is no word of its own)
+            if w.starts_with('-') && w.contains(['/', '\\', ':']) {
+                return None;
+            }
+            for a in &l.at {
+                let named = match place(w, a) {
+                    Err(()) => return None,
+                    Ok(Some(f)) => vec![f],
+                    Ok(None) => abs_paths(w).iter().map(PathBuf::from).chain(std::iter::once(normalize(&below(a, w)))).collect(),
+                };
+                if !named.iter().all(|f| fine(f)) {
+                    return None;
+                }
+            }
+        }
+        if !goes {
+            left.push(l.c.raw.iter().map(|w| if w.chars().all(|c| c.is_alphanumeric() || "-_./\\:=".contains(c)) { w.clone() } else { format!("'{}'", w.replace('\'', "")) }).collect::<Vec<_>>().join(" "));
+        }
+    }
+    (there && !left.is_empty()).then(|| left.join("\n"))
 }
 /// does this command (in small letters) give the variable `n` a value?
 fn given(low: &str, n: &str) -> bool {
@@ -698,7 +830,33 @@ fn bare(cmd: &str, tools: &[(String, String)]) -> String {
             let (place, rest) = (&t[i..i + n], &t[i + n..end]);
             let aims = ws.last().is_some_and(|w| w.starts_with('-') && (matches!(*w, "-o" | "-d") || ["out", "dest", "dir", "target", "prefix", "root"].iter().any(|k| w.contains(k))));
             let odd = rest.contains(['$', '%', '~', ':', '^']) || (cfg!(unix) && rest.contains('\\')) || rest.split(SEP).any(|s| s == "..") || (place.contains(' ') && !whole);
-            if !(odd || aims || puts(seg) || seg.trim_end_matches([' ', '"', '\'']).ends_with('>')) {
+            let of_kit = tools.iter().any(|(k, v)| k == crate::gamekit::KIT && (seen[i..].starts_with(v.as_str()) || (cfg!(windows) && t[i..].starts_with(&format!("\\{}{}", &v[..1], &v[2..])))));
+            // (an example of the game kit that is copied into the project)
+            let source = || {
+                let to = &t[end..][..t[end..].find([';', '&', '|', '\n', '>', '<']).unwrap_or(t.len() - end)];
+                let named = |w: &&str| !w.trim_matches(['"', '\'']).is_empty() && !w.starts_with('-');
+                of_kit && ws.first().is_some_and(|w| COPIES.contains(&prog(w))) && !ws.iter().any(|w| w.starts_with("-t") || w.starts_with("--t") || w.starts_with("-d")) && !seg.contains('>') && to.split_whitespace().any(|w| named(&w))
+            };
+            // the game kit is for every project: what is in it is started, looked at or copied from. Anything else that names it asks
+            let known = || {
+                let (mut q, mut to) = (quote, t.len());
+                for (j, c) in t[end..].char_indices() {
+                    match q {
+                        Some(x) if x == c => q = None,
+                        None if matches!(c, '"' | '\'') => q = Some(c),
+                        None if ";&|\n(){}><".contains(c) => {
+                            to = end + j;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let into = t[..i].trim_end_matches([' ', '"', '\'']);
+                let all: Vec<&str> = t[from..to].split(|c: char| c.is_whitespace() || "\"'".contains(c)).filter(|w| !w.is_empty()).collect();
+                let starts = ws.iter().all(|w| matches!(*w, "start-process" | "start" | "call" | "time" | "timeout" | "-filepath") || w.parse::<u32>().is_ok());
+                ![">", ">|", ">&"].iter().any(|x| into.ends_with(x)) && (starts || source() || peeks(&all))
+            };
+            if !(odd || aims || (of_kit && !known()) || (puts(seg) && !source()) || seg.trim_end_matches([' ', '"', '\'']).ends_with('>')) {
                 out.push_str(cmd[i..end].rsplit(['\\', '/']).find(|s| !s.is_empty()).unwrap_or("tools"));
                 i = end;
                 continue;
@@ -1829,6 +1987,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn every_arrow_into_a_file_is_one() {
+        assert_eq!(one_arrow("a >| b && c >& d; e &> f &>> g"), "a > b && c > d; e > f >> g");
+        assert_eq!(one_arrow("a 2>&1 | b >&2 2>&-"), "a 2>&1 | b >&2 2>&-");
+    }
+    /// a tool that looks has a way to write as well
+    #[test]
+    fn a_look_that_writes_is_none() {
+        let of = |s: &str| slips(&s.split('|').map(String::from).collect::<Vec<_>>());
+        for yes in ["sed|w d:/x/a.md|a.txt", "sed|-n|1w d:/x|a", "sed|/a/w/etc/x|a", "sed|s/a/b/gw x|a", "sed|1e date|a", "sed|e|a", "sed|-n|-f|x|a", "sed|-ni|1p|a", "sed|--in-place|1p|a", "sort|--outp=x|a", "sort|-uo|x|a", "rg|--pre|x|y", "uniq|a|b", "xxd|a|b",
+            "file|-c|-m|a", "find|.|-fprint|x", "find|.|-exec|rm|{}", "awk|{print > \"x\"}|a", "diff|--output=x|a|b", "time|sort|-o|x|a"] {
+            assert!(of(yes), "{yes}");
+        }
+        for no in ["sed|-n|1,200p|a", "sed|-n|/window/,/}/p|a", "sed|-n|/new way/p|a", "sed|-n|/the thing/,$p|a", "sed|s/e/w/|a", "sed|-e|s/walk/run/g|a", "sort|-u|a", "sort|-k2|-n|a", "rg|-n|preview|a", "uniq|-c|a", "xxd|-l|a", "find|.|-name|*.rs", "awk|{print $1}|a", "cat|a|b", "diff|-u|a|b", "ls"] {
+            assert!(!of(no), "{no}");
+        }
+    }
     /// what changes Vabrik itself is the owner's in every mode, and looking at it is not that
     #[test]
     fn a_change_to_vabrik_itself_always_asks() {
@@ -1844,13 +2019,13 @@ mod tests {
         let card = |tool: &str, input: Value| json!({"tool": tool, "input": input, "cwd": work.to_string_lossy(), "warn": []});
         let of = |tool: &str, input: Value| own_change(&g, &p, &LiveKind::Plain, &w, &card(tool, input));
         let cmd = |c: &str| of("bash", json!({"command": c.replace("V/", &format!("{}/", v))}));
-        for c in ["sed -i s/a/b/ V/desk/extensions/a.ts", "cp a.ts V/desk/extensions/a.ts", "cd V/desk/extensions && rm a.ts", "echo x > V/app/extensions/a.ts", "node patch.js V/desk/extensions/a.ts", "mv V/runtime V/runtime2", "rm -rf V/desk"] {
+        for c in ["sed 'w V/desk/extensions/a.ts' b.ts", "sort --outp=V/desk/extensions/a.ts b.ts", "uniq b.ts V/desk/extensions/a.ts", "sed -i s/a/b/ V/desk/extensions/a.ts", "cp a.ts V/desk/extensions/a.ts", "cd V/desk/extensions && rm a.ts", "echo x > V/app/extensions/a.ts", "node patch.js V/desk/extensions/a.ts", "mv V/runtime V/runtime2", "rm -rf V/desk"] {
             assert_eq!(cmd(c), Some(crate::own::PROGRAM), "{}", c);
         }
         for c in ["echo '{}' > V/app/state/approval.json", "rm V/app/sessions/x.jsonl", "rm -rf ../llm", "cp V/desk/a V/app/state/b"] {
             assert_eq!(cmd(c), Some(crate::own::DATA), "{}", c);
         }
-        for c in ["cat V/desk/extensions/a.ts | head -20", "grep -rn x V/desk 2>/dev/null", "ls V/app/state", "V/runtime/node/node.exe build.js", "cp a.gguf V/models/a.gguf", "npm run build", "rm -rf build", "find V/desk -name '*.ts'", "curl -o V/models/b.gguf https://x.example/desk/b"] {
+        for c in ["sed -n '/the window/,$p' V/desk/extensions/a.ts", "sort -u V/desk/extensions/a.ts", "cat V/desk/extensions/a.ts | head -20", "grep -rn x V/desk 2>/dev/null", "ls V/app/state", "V/runtime/node/node.exe build.js", "cp a.gguf V/models/a.gguf", "npm run build", "rm -rf build", "find V/desk -name '*.ts'", "curl -o V/models/b.gguf https://x.example/desk/b"] {
             assert_eq!(cmd(c), None, "{}", c);
         }
         assert_eq!((of("edit", json!({"path": format!("{}/desk/extensions/a.ts", v)})), of("read", json!({"path": format!("{}/desk/a.ts", v)})), of("write", json!({"path": "a.txt"}))), (Some(crate::own::PROGRAM), None, None));
@@ -1887,6 +2062,75 @@ mod tests {
 
     /// what is installed may be used by its full place; what could put something there asks
     #[cfg(windows)] // (Linux: auto_on_linux and auto_reads_a_path_on_linux)
+    #[test]
+    #[cfg(windows)]
+    fn the_game_kit_is_read_without_a_question_and_never_changed_without_one() {
+        // (not in the folder for temporary files, where Auto reads everything)
+        let d = std::env::current_exe().unwrap().with_file_name(format!("od-kitread-{}", rand_hex(5)));
+        let cfg = Config { llm_root: d.join("v"), root: d.join("v").join("app"), state_dir: d.join("v").join("app").join("state"), ..Default::default() };
+        let (kit, game) = (crate::gamekit::home(&cfg), d.join("game"));
+        for f in [r"docs\guide.md", "bgd.cmd", r".toolchain\tmp\other\own.blood"] {
+            std::fs::create_dir_all(kit.join(f).parent().unwrap()).unwrap();
+            std::fs::write(kit.join(f), "x").unwrap();
+        }
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&cfg.state_dir).unwrap();
+        let g = game.to_string_lossy().into_owned();
+        let far = |f: &Path| json!([format!("outside the working folder: {}", f.display())]);
+        let look = |tool: &str, f: &Path, free: Freedom| goes(&cfg, &Projects::default(), &LiveKind::Plain, &g, &json!({"tool": tool, "input": {"path": f.to_string_lossy(), "file_path": f.to_string_lossy()}, "cwd": g, "warn": far(f)}), free);
+        let run = |cmd: &str, free: Freedom| goes(&cfg, &Projects::default(), &LiveKind::Plain, &g, &json!({"tool": "bash", "input": {"command": cmd}, "cwd": g, "warn": []}), free);
+        let (guide, others) = (kit.join("docs").join("guide.md"), kit.join(".toolchain").join("tmp").join("other").join("own.blood"));
+        // (a folder that only looks like the kit, before all of it is there)
+        assert!(look("read", &guide, Freedom::Manual).is_err());
+        std::fs::write(kit.join("kit.json"), r#"{"kit":"a","godot":"b","blood":"c","clang":"d"}"#).unwrap();
+        for f in [Freedom::Manual, Freedom::Edits, Freedom::Auto, Freedom::Alone, Freedom::Plus] {
+            assert!(look("read", &guide, f) == Ok("the game kit") && look("grep", &kit.join("docs"), f).is_ok(), "{:?}", f);
+            assert!(look("write", &guide, f).is_err() && look("edit", &guide, f).is_err(), "{:?}", f);
+        }
+        for f in [Freedom::Manual, Freedom::Edits, Freedom::Auto] {
+            assert!(look("read", &others, f).is_err(), "another project's part, {:?}", f);
+            assert!(look("read", &cfg.state_dir.join("x.json"), f).is_err());
+        }
+        let p = |f: &Path| f.to_string_lossy().into_owned();
+        for c in ["bgd build".to_string(), "bgd check".into(), "bgd test".into(), "bgd doc Node.add_child".into(), "bgd run . -- --headless --quit-after 60".into(), "godot --headless --path . --import".into(),
+            format!("cat \"{}\"", p(&guide)), format!("\"{}\" build", p(&kit.join("bgd.cmd"))), format!("cp -r \"{}\" .", p(&kit.join("examples").join("coin_rain")))] {
+            assert!(run(&c, Freedom::Auto).is_ok(), "{} {:?}", c, run(&c, Freedom::Auto));
+            assert!(run(&c, Freedom::Manual).is_err(), "{}", c);
+        }
+        // (named from the project: looking goes, with every tool that can do nothing else)
+        for c in ["ls K/docs", "sed -n '1,200p' \"K/docs/guide.md\"", "sed -n 5p K/docs/guide.md", "grep -rn \"lock\" K/examples | head -20", "find K/examples -name '*.blood'", "rg lock K/docs", "head -50 K/docs/guide.md | wc -l", "diff a.blood K/examples/coin_rain/a.blood",
+            "test -f K/docs/guide.md && echo yes", "Get-Content 'K/docs/guide.md' -TotalCount 50", "wc -l K/docs/guide.md > lines.txt", "grep -c lock K/docs/guide.md >> lines.txt"] {
+            let c = c.replace('K', &p(&kit).replace('\\', "/"));
+            assert!(run(&c, Freedom::Auto).is_ok(), "{} {:?}", c, run(&c, Freedom::Auto));
+        }
+        for c in ["sed 'w K/docs/guide.md' a.txt", "sed -n '1w K/docs/guide.md' a.txt", "sed -n -f K/docs/guide.md a.txt", "sort --outp=K/docs/guide.md a.txt", "sort -uo K/docs/guide.md a.txt", "xxd a.txt K/docs/guide.md", "cat a.txt >| K/docs/guide.md",
+            "cat a.txt >& K/docs/guide.md", "cat a.txt &> K/docs/guide.md", "cat K/docs/guide.md > K/docs/other.md", "cat K/docs/guide.md >K/docs/other.md", "cat K/docs/guide.md > lines.txt 2> K/docs/other.md", "rg --pre ./x.sh y K/docs", "awk '{print > \"K/docs/guide.md\"}' a.txt", "split -l 1 a.txt K/docs/", "python x.py K/docs/guide.md",
+            "godot --headless --path K/examples/coin_rain --quit", "uniq a.txt K/docs/guide.md", "sort --outp=K/bgd.cmd a.txt", "find . -fprint K/docs/guide.md", "Set-Content -Path 'K/docs/guide.md' -Value x", "ls | sc K/docs/guide.md"] {
+            let c = c.replace('K', &p(&kit).replace('\\', "/"));
+            for f in [Freedom::Auto, Freedom::Alone, Freedom::Plus] {
+                assert!(run(&c, f).is_err(), "{} {:?}", c, f);
+            }
+        }
+        // (a look around in its examples, as bash and as PowerShell write it)
+        let (sh, there) = (p(&kit.join("examples")).replace('\\', "/"), kit.join("examples").join("coin_rain"));
+        std::fs::create_dir_all(&there).unwrap();
+        for c in [format!("cd \"{}\" && find . -name '*.blood' | head -30", sh), format!("cat README.md; cd {} && find . -name '*.blood' | head -30", sh), format!("cd '{}'; ls; cat coin_rain/a.blood", sh)] {
+            assert!(run(&c, Freedom::Auto).is_ok(), "{} {:?}", c, run(&c, Freedom::Auto));
+            assert!(run(&c, Freedom::Manual).is_err(), "{}", c);
+        }
+        // (nothing but looking, and at nothing else: what is written behind the `cd` would land in the kit)
+        let state = p(&cfg.state_dir).replace('\\', "/");
+        for c in ["cd K && echo x > a.txt".to_string(), "cd K && rm a.blood".into(), "cd K && cp a.blood b.blood".into(), "cd K && find . -delete".into(), "cd K && cat ../.toolchain/tmp/other/own.blood".into(), "cd K/../.toolchain && ls".into(), "cd K; cd ..; cat .toolchain/tmp/other/own.blood".into(),
+            format!("cd K && cat {}/x.json", state), "cd K && grep -f/etc/passwd x a.blood".into(), "cd K && cat $HOME/x".into(), "cd K && bash go.sh".into(), "cd K && sed -n 'w b.blood' a.blood".into(), "cd K && sed 1e a.blood".into(), "cd K && sort --outp=b.txt a.blood".into(), "cd K && sort -uo b.txt a.blood".into(),
+            "cd K && rg --pre ./x.sh y".into(), "cd K && file -C -m a.blood".into(), "cd K && uniq a.blood b.blood".into(), "cd K && xxd a.blood b.blood".into(), "cd K && sort -o a.txt b.txt".into(), "cd K && cat a.blood | tee b.blood".into(), format!("cd K && ls && cd {} && cat x.json", state)] {
+            let c = c.replace('K', &sh);
+            assert!(run(&c, Freedom::Auto).is_err(), "{}", c);
+        }
+        for c in [format!("cat \"{}\"", p(&others)), format!("echo x > \"{}\"", p(&guide)), format!("rm -rf \"{}\"", p(&kit)), format!("cp a.md \"{}\"", p(&guide)), format!("cp \"{0}\" \"{0}.txt\"", p(&guide)), format!("cp -t \"{}\" a.md", p(&kit.join("docs"))), format!("mv \"{}\" .", p(&guide)), format!("cp -r \"{}\" .", p(&kit.join(".toolchain"))), format!("cp -r \"{}\" ../elsewhere", p(&kit.join("docs"))), format!("sed -i s/a/b/ \"{}\"", p(&guide))] {
+            assert!(run(&c, Freedom::Auto).is_err(), "{}", c);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn auto_uses_what_is_installed() {
         let tools: Vec<(String, String)> = [("programfiles", r"c:\program files"), ("programfiles(x86)", r"c:\program files (x86)"), ("android_home", r"d:\android\sdk")].map(|(a, b)| (a.into(), b.into())).into();

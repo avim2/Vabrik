@@ -219,6 +219,8 @@ mod tests {
         for text in ["The work stopped before it was done. The coder declined a task.", "The coder declined a task."] {
             assert_eq!(of(json!({"ev": "escalation", "escalation": {"id": "e-1", "projectName": "Bees", "kind": "stopped", "text": text}})), ("Bees".to_string(), "stopped early: The coder declined a task.".to_string()));
         }
+        let tried = |t: &str| of(json!({"ev": "escalation", "escalation": {"id": "e-1", "projectName": "Bees", "kind": "checkin", "text": t}})).1;
+        assert_eq!((tried("The hive opens."), tried("")), ("can be tried: The hive opens.".to_string(), "has something you can try".to_string()));
         assert_eq!(of(json!({"ev": "card", "card": {"reqId": "r-1"}})).1, "waits for your yes or no");
         assert_eq!(of(json!({"ev": "card", "card": {"reqId": "r-1", "tool": "bash", "what": "dir"}})).1, "wants to run dir");
     }

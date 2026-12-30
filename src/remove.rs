@@ -32,6 +32,7 @@ const PARTS: &[(&str, Of)] = &[
     ("claude-signin.sh", Program),
     ("codex-signin.cmd", Program),
     ("codex-signin.sh", Program),
+    ("cpp-tools.cmd", Program),
     ("dl", Program),
     ("lab", Program),
     ("licences.txt", Program),

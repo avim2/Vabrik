@@ -1,7 +1,8 @@
 // Git and its bash for the programs that work with models. Pi (local models) and Claude Code run every command in bash, and
 // on a PC without Git for Windows neither finds one: a local model could then run nothing at all. Vabrik brings a Git of
 // its own (runtime\git); a PC that has Git keeps using that one, and only where there is none do they get ours. Windows'
-// own System32\bash.exe is never taken: it opens Linux, where the project's folder and programs are other ones.
+// own System32\bash.exe is never taken: it opens Linux, where the project's folder and programs are other ones. So that `bash x.sh` in a
+// test command or in PowerShell does not find it either, a real bash goes in front of it on everybody's PATH.
 use crate::util::{exec_out, Config};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -54,18 +55,31 @@ pub fn any(cfg: &Config, env: &Env) -> PathBuf {
     if cfg!(unix) { None } else { own(env) }.unwrap_or_else(|| crate::os::bash_in(&cfg.llm_root))
 }
 
-/// what a child's environment needs so that it finds Git: ours at the very end of PATH if there is none, and our bash for
-/// Claude Code (it reads CLAUDE_CODE_GIT_BASH_PATH; a path that is not there would stop it)
+/// the first bash.exe on this PATH opens Linux (Windows' own, or its shop's), or there is none
+fn no_bash(path: &str) -> bool {
+    let first = std::env::split_paths(path).find(|d| d.join("bash.exe").is_file());
+    first.is_none_or(|d| d.file_name().is_some_and(|n| ["system32", "sysnative", "syswow64", "windowsapps"].iter().any(|w| n.eq_ignore_ascii_case(w))))
+}
+/// what a child's environment needs so that it finds Git: ours at the very end of PATH if there is none, our bash for
+/// Claude Code (it reads CLAUDE_CODE_GIT_BASH_PATH; a path that is not there would stop it), and a real bash at the front of PATH
+/// where `bash` would open Linux
 pub fn add(cfg: &Config, env: &mut Vec<(String, String)>) {
     if cfg!(unix) {
         return;
     }
     let bash = lent(cfg, env).filter(|b| b.is_file());
+    let front = bash.clone().or_else(|| own(env)).and_then(|b| b.parent().map(Path::to_path_buf));
     let dir = cfg.llm_root.join(crate::os::rel(r"runtime\git\cmd"));
     if git_on_path(env).is_none() && dir.join("git.exe").is_file() {
         match env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
             Some((_, v)) => *v = format!("{};{}", v.trim_end_matches(';'), dir.display()),
             None => env.push(("PATH".into(), dir.to_string_lossy().into_owned())),
+        }
+    }
+    if let Some(d) = front.filter(|_| no_bash(var(env, "PATH").unwrap_or(""))) {
+        match env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+            Some((_, v)) => *v = format!("{};{}", d.display(), v),
+            None => env.push(("PATH".into(), d.to_string_lossy().into_owned())),
         }
     }
     if let Some(b) = bash {
@@ -116,20 +130,23 @@ mod tests {
             let e: Vec<(&str, &Path)> = e.iter().map(|(k, v)| (*k, v.as_path())).collect();
             assert_eq!((lent(&c, &env(&e)), after(&e).1), (None, None));
         }
-        // Git somewhere else, on PATH: PATH stays as it is
+        // Git somewhere else, on PATH: only its bash goes in front, and not even that where a real one is found
+        let real = t.join(crate::os::rel(r"else\bin"));
         put(t.join(crate::os::rel(r"else\bin\bash.exe")));
         for d in [r"else\cmd", r"else\mingw64\bin"] {
             put(t.join(d).join("git.exe"));
-            assert_eq!(after(&[("PATH", &t.join(d))]), (t.join(d).to_string_lossy().into_owned(), None));
+            assert_eq!(after(&[("PATH", &t.join(d))]), (format!("{};{}", real.display(), t.join(d).display()), None));
         }
-        // no Git, and Windows' bash (Linux) on PATH: ours, last on PATH
+        let both = std::env::join_paths([real.clone(), t.join(r"else\cmd")]).unwrap();
+        assert_eq!(after(&[("PATH", Path::new(&both))]).0, both.to_string_lossy());
+        // no Git, and Windows' bash (Linux) on PATH: our bash in front of it, our git last
         let sys = t.join("System32");
         put(sys.join("bash.exe"));
         let (path, bash) = after(&[("ProgramFiles", &none), ("Path", &sys)]);
-        assert_eq!((path, bash), (format!("{};{}", sys.display(), c.llm_root.join(crate::os::rel(r"runtime\git\cmd")).display()), Some(ours.clone())));
+        assert_eq!((path, bash), (format!("{};{};{}", ours.parent().unwrap().display(), sys.display(), c.llm_root.join(crate::os::rel(r"runtime\git\cmd")).display()), Some(ours.clone())));
         // a git.exe that brings no bash: git stays theirs, bash is ours
         put(t.join(crate::os::rel(r"mini\cmd\git.exe")));
-        assert_eq!(after(&[("PATH", &t.join(crate::os::rel(r"mini\cmd")))]), (t.join(crate::os::rel(r"mini\cmd")).to_string_lossy().into_owned(), Some(ours)));
+        assert_eq!(after(&[("PATH", &t.join(crate::os::rel(r"mini\cmd")))]), (format!("{};{}", ours.parent().unwrap().display(), t.join(crate::os::rel(r"mini\cmd")).display()), Some(ours)));
         let _ = std::fs::remove_dir_all(&t);
     }
 

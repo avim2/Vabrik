@@ -1,0 +1,39 @@
+namespace coin_rain
+
+@derive(Copy, Eq) pub enum Kind { Coin, Gem, Bomb }
+
+/// Something that falls. The basket catches it, or it lands.
+/// @signal landed(kind: Kind)
+pub struct Drop {
+    base: Area2D
+    /// @export
+    kind: Kind = .Coin
+    /// @export_range(20, 600)
+    speed: f64 = 160.0
+}
+
+pub fn Drop._ready(this: Drop) needs { Godot } {
+    let circle = CircleShape2D.new()
+    circle.set_radius(12.0)
+    let shape = CollisionShape2D.new()
+    shape.set_shape(circle)
+    this.base.add_child(shape)
+}
+
+pub fn Drop._physics_process(mut this: Drop, delta: f64) needs { Godot } {
+    this.base.translate(Vector2.new(0.0, this.speed * delta))
+    if this.base.get_position().y > 490.0 {
+        this.base.queue_free()
+        this.emit_landed(this.kind)
+    }
+}
+
+pub fn Drop._draw(this: Drop) needs { Godot } {
+    let color = match this.kind {
+        .Coin => Color.GOLD
+        .Gem => Color.CYAN
+        .Bomb => Color.CRIMSON
+    }
+    this.base.draw_circle(Vector2.ZERO, 12.0, color)
+    this.base.draw_circle(Vector2.new(-4.0, -4.0), 3.0, Color.WHITE)
+}

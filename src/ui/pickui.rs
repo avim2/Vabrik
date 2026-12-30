@@ -440,6 +440,11 @@ impl App {
         let c = self.chosen();
         c.provider == "local" && self.cat_row(&json!({"provider": c.provider, "id": c.id})).is_some_and(|r| r["draws"] == json!(true))
     }
+    /// ... or videos
+    pub(super) fn films(&self) -> bool {
+        let c = self.chosen();
+        self.draws() && self.cat_row(&json!({"provider": c.provider, "id": c.id})).is_some_and(|r| r["films"] == json!(true))
+    }
     /// the efforts of the model the next message goes to, and the one in use
     pub(super) fn levels(&self) -> (Vec<String>, String) {
         let c = self.chosen();

@@ -90,7 +90,9 @@
    before it counts. Certain is only a plain `cd <folder>` to a folder that is there, which nothing before it can have kept from running or taken away: not one
    in a loop, a pipe, a comment or in front of a single `&`, and none in a line that Git Bash and PowerShell read differently. Everywhere else the name is
    read from every folder it could mean, so doubt makes a card and never spares one (`src/stands.rs`; its tests hold each way round it that a review
-   found). A command that only looks, and hands what it saw to nothing else, is no change; naming Vabrik's own files still asks. The card says in plain words that Vabrik may become unstable and that the next update
+   found). A command that only looks, and hands what it saw to nothing else, is no change; naming Vabrik's own files still asks. A tool that looks but has a
+   way to write counts as a change where that way is used: `sed 'w x'`, `sort --output=x`, `uniq a x`, and every arrow into a file (`>|`, `>&`, `&>`)
+   (`slips` and `one_arrow` in `src/freedom.rs`; `a_look_that_writes_is_none`, `every_arrow_into_a_file_is_one`). The card says in plain words that Vabrik may become unstable and that the next update
    undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed on the Updates page, and an
    update keeps copies of the changed files. What an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
    folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
@@ -104,7 +106,8 @@
    releases, and a file whose checksum is wrong is not run. One engine is an exception: the one that makes pictures comes from the releases of its makers (leejet/stable-diffusion.cpp).
    It is one build, named with its checksum in `updates/pictures.py`, fetched only when the owner adds a model that makes pictures, and never renewed by itself (test: "an engine whose checksum is wrong is not unpacked").
    Its server listens on this PC only (127.0.0.1), wants a key that is new for each start, fetches nothing itself, and gets words, a size and a number, and, to make a picture larger, that picture from the chat's folder "pictures" with a script of fixed text (`pictures-rpc.mjs`): such a model has no tools, no files and no project (`src/pictures.rs`,
-   self-test part PICTURES). The parts a picture model needs come from the pages named in `updates/pictures.py`, with the checksums that Hugging Face lists. A new model under its maker's own licence is only listed, unless
+   self-test part PICTURES). A model that makes videos holds to the same: its script (`extensions/films.mjs`) has a fixed text into which only whole numbers and the places of the model's own files are written, those files lie in the folder "models" and nowhere else,
+   the words and one picture that the owner sent along go in as inputs, and the clip comes back as bytes and is written into the chat's folder "videos", without the script that the engine puts into it (it names the model's files) (tests: "nothing else can be written into it" in `test/films-test.mjs`, `the_files_of_a_video_model_lie_in_models`). A still picture of a film named in an answer is made by Windows' own reader in a program of its own (`src/toolbox/apart.rs`), after the answer and beside the chat. The parts a picture or video model needs come from the pages named in `updates/pictures.py` and `updates/films.py`, with the checksums that Hugging Face lists. A new model under its maker's own licence is only listed, unless
    the owner switched that on. Builds with their safety training removed are never found, suggested or fetched by itself; somebody who adds one themself, by its link or as a file, can (`updates/own.py`): that is their choice. What a model may do in a chat does not depend on which model it is. Nothing is looked for, fetched or
    tested by itself before a setup was finished on this PC (one with models of its own counts as set up), and nothing is looked for or
    fetched by itself on a connection Windows calls metered, unless the owner switched that on (`set_up`, `paid` in `updates/updates.py`).
@@ -170,6 +173,11 @@
     chat changes them, a phone gets one only with the chat it may see, never one of a chat in a folder that stays on this PC, and they go when
     the chat is deleted (`a_chat_without_a_project_has_its_own_pages`). The list of all of them (`pages.rs weaves`) tells another device only of
     projects and chats it may see, and of none in a folder that stays on this PC (part `PHONE`, "the list of all weaves").
+    **What can be tried** (`checkin.rs`) goes to a phone with its words and up to three pictures, which an architect names and which must lie in the project's own
+    folder, wherever links lead. Another computer is not even asked whether it has one, and a part of the project that stays on this PC gives none. Of a
+    folder that stays on this PC a phone hears only that there is something. A phone whose app is older than these cards gets none, since it would show it as
+    a question that waits. What the person says about one goes to the architect as their message, never as the answer to something else that it asked
+    (part `CHECKIN`, and the unit tests of `checkin.rs` and `pause.rs`).
 11. **The model of the Research page can only search and open web pages:** no files, no commands, no other tool. It opens only
     addresses that a search, an opened page or the owner's question gave it, never one on this PC or the home network, whatever a
     page tells it. The search services get the search words and nothing else from this PC; their keys lie in a file of their own and
@@ -347,7 +355,8 @@ which folders that is (`src/kit.rs`; `%LOCALAPPDATA%` in place of the account's 
 downloads or installs anything.
 
 Commands of a model run in Git's bash: the PC's own Git for Windows, or the one that comes with Vabrik (`src/gitbash.rs`). Never
-in `System32\bash.exe`, which opens Linux, where none of the paths above mean the same.
+in `System32\bash.exe`, which opens Linux, where none of the paths above mean the same. What Vabrik starts itself (a project's tests, a tool in the terminal)
+finds Git's bash under the name `bash` too: where Windows' own would come first, or there is none, Git's folder stands in front on the PATH of what Vabrik starts.
 
 The setup proposes a folder inside the user's own one. A new folder anywhere else is made for this account, Windows and the
 administrators alone (`src/rights.rs`): at the top of a drive Windows lets everybody who uses the PC change files, so another account could
@@ -680,6 +689,19 @@ What does not hold: any other program that runs as this Windows account can ask 
     - It gives no right: what passes still goes to the judge, the queue and the owner's Apply. What was broken before a piece does not hold that piece up, and is said.
     - What a run leaves behind in a worker's copy is removed from there and nowhere else, before the piece is written down.
     The switch "Test by itself" is the owner's; no model has a tool for it. Tests: "tested: ..." in part `ARCH`, and the unit tests of both files.
+43. **The game kit for Godot** (`src/gamekit.rs`, `updates/gamekit.py`; the owner, 30 Dec 2026) is code of others that this PC fetches and models may then run.
+    - It comes only after somebody pressed "Get it" in the window at this PC. No model, no phone and no other PC can order it; a phone can only switch on what is there.
+    - Its four parts have fixed addresses, sizes and checksums. What does not match is deleted and nothing of it is run. It lies in a folder of its own, needs no
+      administrator, and changes nothing outside: the PATH is only that of the programs Vabrik starts, and there the kit stands last, so it takes no name from another program.
+    - Its guide, its examples and its tools may be read in every permission mode without a card, by every model that may read files. That is the only thing outside of a
+      chat's folder that is open to all. Not open is what it builds for the projects (`.toolchain`, but for Blood's own library): that holds other projects' code.
+    - A line of commands that goes there (`cd <examples> && find. | head`) needs no card in Auto either, if every part of it only looks and all it names lies in the
+      kit's open part or in the project (`kit_look` in `src/freedom.rs`).
+    - Nobody changes the kit without a card, in any mode. Without one it is started, copied from, or looked at with a tool from a short list that can do nothing
+      else (`peeks`); any other command that names it asks.
+    - Microsoft's C++ build tools are got by the person: `cpp-tools.cmd` opens in sight, names Microsoft's terms and waits for the key. Vabrik presses nothing in it.
+    Tests: `updates/gamekit_test.py`, part `GAMEKIT`, and the unit tests `the_game_kit_is_read_without_a_question_and_never_changed_without_one` (`src/freedom.rs`) and
+    `the_file_for_microsofts_build_tools` (`src/gamekit.rs`).
 
 ## What needs no guarding
 

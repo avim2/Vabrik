@@ -87,6 +87,33 @@ pub(super) fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path,
     t.check("judged: signed off, the finished copy is cleared away, and its change can still be looked at", str_of(&r, "text").starts_with("Signed off") && gone && sub_by(be, &pid, &cid)["worktree"]["cleared"] == json!(true) && d.contains("frog.rs"), format!("{} {}", str_of(&r, "text"), d));
     t.check("judged: the sign-off names a role that has done nothing", str_of(&r, "text").contains("have done nothing in this project so far: painter"), str_of(&r, "text"));
 
+    // ---- the track record (track.rs): what became of each piece is kept with the task, and said from five pieces on
+    let mut l = be.score_records();
+    let r = l.iter().find(|r| r["pid"] == json!(pid) && r["task"] == json!(tid)).cloned().unwrap_or_default();
+    let kept: Vec<(bool, Value)> = r["pieces"].as_array().into_iter().flatten().filter(|p| p["role"] == json!("coder")).map(|p| (p["first"] == json!(true), p["right"].clone())).collect();
+    let coder = proj(be, &pid)["roster"][0].clone();
+    let few = crate::track::of_role(&l, &proj(be, &pid), &coder);
+    be.write_board_digest(&pid, Some(&sid));
+    let board = |be: &Backend| std::fs::read_to_string(crate::board::board_file(&be.cfg, &pid)).unwrap_or_default();
+    let quiet = !board(be).contains("How your roles did");
+    let real = l.clone();
+    for n in 0..4 {
+        let mut x = r.clone();
+        x["task"] = json!(format!("made-up-{}", n));
+        x["pieces"] = json!([{"model": crate::notes::mkey(&coder["model"]), "role": "coder", "first": true, "right": true, "ms": 120_000}]);
+        l.push(x);
+    }
+    let f = be.cfg.state_dir.join("scoreboard.json");
+    let was = std::fs::read(&f).unwrap_or_default();
+    let mut whole: Value = serde_json::from_slice(&was).unwrap_or_default();
+    if whole.is_array() { whole = json!(l) } else { whole["records"] = json!(l) }
+    let _ = std::fs::write(&f, whole.to_string());
+    let read = be.score_records().len() == real.len() + 4;
+    be.write_board_digest(&pid, Some(&sid));
+    let said = board(be);
+    let _ = std::fs::write(&f, was);
+    t.check("track record: a rejected first try is kept as one, the better second try too; from five tasks on the architect hears how its coder does", read && quiet && kept.first() == Some(&(true, json!(false))) && kept.last() == Some(&(false, json!(true))) && few.starts_with("Too few pieces") && said.contains("How your roles did") && said.contains("coder: 4 of 5 right at the first try"), format!("{} {} {:?} {} {}", read, quiet, kept, few, said.chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect::<String>()));
+
     // ---- no verdict: it waits, and goes in once somebody approves it
     let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@write reed.rs // MAYBE"}));
     let e = last_sub(be, &pid, "coder");

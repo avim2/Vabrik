@@ -31,6 +31,8 @@ use fit::AppFit;
 mod compose;
 #[path = "crew.rs"]
 mod crew;
+#[path = "tries.rs"]
+mod tries;
 #[path = "work.rs"]
 mod work;
 #[path = "pics.rs"]
@@ -226,6 +228,8 @@ pub struct PhoneApp {
     at: Option<String>,
     mode: Mode,
     esc_text: HashMap<String, String>,
+    /// which words of a step that can be tried the open box is about (tries.rs)
+    try_rev: HashMap<String, Value>,
     /// what is ticked on a question where several may be chosen
     ticked: HashMap<String, HashSet<u64>>,
     addr_edit: String,
@@ -346,10 +350,10 @@ fn notice(e: &Value) -> Option<(String, String)> {
             let x = &e["escalation"];
             let t = s(x, "text");
             // (a team's work that ended before it was done asks nothing: the PC's halts.rs)
-            let (does, t) = if s(x, "kind") == "stopped" { ("stopped early", t.strip_prefix("The work stopped before it was done. ").unwrap_or(t)) } else { ("asks", t) };
+            let (does, t) = if s(x, "kind") == "checkin" { ("can be tried", t) } else if s(x, "kind") == "stopped" { ("stopped early", t.strip_prefix("The work stopped before it was done. ").unwrap_or(t)) } else { ("asks", t) };
             let what = one_line(t, 90);
             // (of a folder that stays on the PC there are no words)
-            let text = if what.is_empty() { "waits for your answer".into() } else { format!("{}: {}", does, what) };
+            let text = if what.is_empty() { if s(x, "kind") == "checkin" { "has something you can try".into() } else { "waits for your answer".into() } } else { format!("{}: {}", does, what) };
             Some((if s(x, "projectName").is_empty() { "A chat" } else { s(x, "projectName") }.into(), text))
         }
         _ => None,
@@ -468,6 +472,7 @@ impl PhoneApp {
             at: None,
             mode: Mode::Say,
             esc_text: HashMap::new(),
+            try_rev: HashMap::new(),
             ticked: HashMap::new(),
             addr_edit,
             field: String::new(),
@@ -807,6 +812,7 @@ impl PhoneApp {
     fn on_done(&mut self, key: &str, v: &Value) {
         self.busy.remove(key);
         self.esc_text.remove(key);
+        self.try_rev.remove(key);
         self.ticked.remove(key);
         // the page as it is now, also while a yes is waited for
         if let Some(at) = key.strip_prefix("setdo@") {
@@ -948,7 +954,7 @@ impl PhoneApp {
     // ---------------------------------------------------------------- what is known
     fn needs_count(&self) -> usize {
         let n = |k: &str| self.needs.as_ref().and_then(|n| n[k].as_array()).cloned().unwrap_or_default();
-        n("cards").iter().filter(|c| !self.answered.contains(s(c, "reqId"))).count() + n("escalations").len()
+        n("cards").iter().filter(|c| !self.answered.contains(s(c, "reqId"))).count() + n("escalations").iter().filter(|e| !tries::is(e)).count()
     }
     fn title(&self) -> String {
         match &self.screen {
@@ -1044,6 +1050,7 @@ impl PhoneApp {
         self.sheet = None;
         self.drawer = false;
         self.esc_text.clear();
+        self.try_rev.clear();
         self.ticked.clear();
         self.drafts.clear();
         self.picks.clear();

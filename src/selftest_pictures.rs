@@ -18,13 +18,31 @@ pub fn card(cfg: &Config, id: &str, label: &str, port: u16, more: &[&str]) -> Va
         "pictures": {"steps": 4, "cfg": 1.0, "shapes": {"square": [512, 512], "wide": [768, 448], "tall": [448, 768]}}, "measured": {}})
 }
 
+/// the same for one that makes videos
+pub fn film_card(cfg: &Config, id: &str, label: &str, port: u16) -> Value {
+    let mut c = card(cfg, id, label, port, &[]);
+    if let Some(o) = c.as_object_mut() {
+        o.remove("pictures");
+    }
+    c["description"] = json!("Makes videos with sound. For the tests");
+    c["server"]["model"] = json!("models/clips/a.gguf");
+    c["server"]["parts"] = json!({"text": "models/clips/t.gguf", "vae": "models/clips/v.safetensors", "audio": "models/clips/s.safetensors", "upscaler": "models/clips/u.safetensors"});
+    c["video"] = json!({"family": "ltx-2.5", "fps": 24, "seconds": 5, "most": 10});
+    c["measured"] = json!({"film_s": 140.0});
+    c
+}
+
 pub fn pictures_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ab = base.join("pictures");
     let (be, rx, cfg) = desk(&ab, llm, &[]);
     let _ = write_json(&cfg.cards.join("painter.json"), &card(&cfg, "painter", "Painter", 8135, &[]));
     let _ = write_json(&cfg.cards.join("no-painter.json"), &card(&cfg, "no-painter", "Broken painter", 8136, &["--broken"]));
+    let _ = write_json(&cfg.cards.join("filmer.json"), &film_card(&cfg, "filmer", "Filmer", 8137));
     let mut ev = Ev { rx, log: vec![] };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(t, &be, &mut ev, &cfg, &ab)));
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(t, &be, &mut ev, &cfg, &ab);
+        clips(t, &be, &mut ev, &cfg, &ab);
+    }));
     if res.is_err() {
         t.check("pictures end-to-end ran without a panic", false, "panic");
     }
@@ -123,4 +141,52 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let _ = be.chat_send(&c, "A red boat", &[]);
     let back = wait_until(40000, || made(&c).len() == 3) && state() == "painter";
     t.check("pictures: ... and back again", back, format!("{} {} {:?}", state(), json!(made(&c)), flat(&be.chat_history(&c).unwrap_or_default())));
+}
+
+/// one that makes videos: the same way, with a clip and its still picture as what comes back
+fn clips(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
+    let rest = |sid: &str, n: usize| wait_until(40000, || be.chat_history(sid).is_ok_and(|h| flat(&h).len() >= n && h["streaming"] == json!(false)) && be.chat_view(sid).is_ok_and(|v| v["waiting"].is_null()));
+    let made = |sid: &str| -> Vec<Value> { be.chat_history(sid).unwrap_or_default()["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().cloned().unwrap_or_default()).collect() };
+    let cat = be.chat_catalogue();
+    let row = |id: &str| cat["list"].as_array().into_iter().flatten().find(|r| r["id"] == json!(id)).cloned().unwrap_or_default();
+    t.check("films: a model that makes videos stands in the menu of chats, marked as such", row("filmer")["draws"] == json!(true) && row("filmer")["films"] == json!(true) && row("painter")["films"].is_null(), format!("{} {}", row("filmer"), row("painter")));
+
+    let c = be.chat_new(None, None, Some(&m("filmer")), None, None).unwrap_or_default();
+    let sent = be.chat_send(&c, "A red boat rocks on a lake, 3 seconds", &[]);
+    let there = rest(&c, 2);
+    let first = ev.wait(3000, |v| v["sid"] == json!(c) && v["t"] == json!("made")).unwrap_or_default();
+    let more = ev.wait(20000, |v| v["sid"] == json!(c) && v["t"] == json!("made_more")).unwrap_or_default();
+    t.check("films: the card comes at once, and its still after it", first["made"][0]["id"].is_string() && more["made"][0]["id"] == first["made"][0]["id"] && more["made"][0]["w"] == json!(320), format!("{} {}", first, more));
+    let l = made(&c);
+    let f = l.first().cloned().unwrap_or_default();
+    let inside = Path::new(str_of(&f, "path")).parent().is_some_and(|d| d.ends_with("Chats/videos"));
+    let still = crate::media::picture_size(Path::new(str_of(&f, "still")));
+    t.check(
+        "films: words go in, and the clip stands in the chat's folder and as a card with its still, its size and its length",
+        sent.is_ok() && there && l.len() == 1 && f["kind"] == json!("video") && inside && (f["w"].as_u64(), f["h"].as_u64()) == (Some(320), Some(192)) && still == Some((320, 192)) && f["secs"].as_f64().is_some_and(|s| (0.8..1.4).contains(&s)),
+        format!("{:?} {} {} {:?} {:?}", sent, there, json!(l), still, flat(&be.chat_history(&c).unwrap_or_default())),
+    );
+    let d = crate::made::for_device(&json!(l));
+    t.check("films: a phone is told of the still and the length, and of no place on this PC", d[0]["pic"] == json!(true) && d[0]["secs"].is_number() && d[0]["still"].is_null() && d[0]["path"].is_null(), d.to_string());
+    let p = be.phone_pic(&crate::phonefiles::Who { fp: "", key: "", cid: 0 }, &c, &json!({"made": f["id"], "max": 1600}));
+    t.check("films: ... and gets the still when it asks for the picture", p.as_ref().is_ok_and(|p| (p["w"].as_u64(), p["h"].as_u64()) == (Some(320), Some(192))), format!("{:?}", p.map(|p| json!([p["w"], p["h"], p["of"]]))));
+
+    // what goes along: one picture, and nothing else
+    let pic = ab.join("start.png");
+    let _ = crate::selftest::checkin_t::picture(&pic, 640, 360);
+    let id = |p: &Path| crate::attach::take(cfg, p, false, &|_| {}).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
+    let (one, note) = (id(&pic), id(&ab.join("note.txt")));
+    let no = [vec![note.clone()], vec![one.clone(), note], vec![one.clone(), one.clone()]].iter().map(|l| be.chat_send(&c, "Begin with this", l).err().unwrap_or_default()).collect::<Vec<_>>();
+    t.check("films: other files than one picture are refused in words", no.iter().take(2).all(|e| e.contains("can begin a clip with one picture")), format!("{:?}", no));
+    rest(&c, 2);
+    let n = made(&c).len();
+    let sent = be.chat_send(&c, "The boat drifts away", &[one]);
+    let two = wait_until(40000, || made(&c).len() == n + 1);
+    let said = flat(&be.chat_history(&c).unwrap_or_default());
+    t.check("films: a clip begins with the picture that came along, and has its form", sent.is_ok() && two && said.last().is_some_and(|x| x.contains("1280 x 704")) && be.chat_history(&c).unwrap_or_default().to_string().contains("with your picture"), format!("{:?} {} {:?}", sent, two, said));
+
+    let ws = ab.join("ws").join("films");
+    let _ = std::fs::create_dir_all(&ws);
+    let lead = be.project_create("Films", &ws.to_string_lossy(), &m("filmer"), None);
+    t.check("films: it leads no project either, and is told apart from one that makes pictures", lead.as_ref().is_err_and(|e| e.contains("Filmer makes videos.")), format!("{:?}", lead.err()));
 }

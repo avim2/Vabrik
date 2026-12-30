@@ -1,0 +1,12 @@
+[configuration]
+
+entry_symbol = "bgd_entry"
+compatibility_minimum = "4.7"
+reloadable = true
+
+[libraries]
+
+windows.x86_64 = "res://bin/red_tide.dll"
+linux.x86_64 = "res://bin/libred_tide.so"
+linux.arm64 = "res://bin/libred_tide.so"
+macos = "res://bin/libred_tide.dylib"

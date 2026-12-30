@@ -26,7 +26,7 @@ def rd():
     try: return again(lambda: json.load(open(P, encoding="utf-8")))
     except (OSError, ValueError): return FIX
 def wr(v):
-    for p in [P] + ([os.path.join(STATE, "state.json")] if "setup" in v or "library" in v else []):         # (the app reads a setup's state from the real tool's own file)
+    for p in [P] + ([os.path.join(STATE, "state.json")] if "setup" in v or "library" in v or "gamekit" in v else []):         # (the app reads a setup's state from the real tool's own file)
         with open(p + ".t", "w", encoding="utf-8") as f: f.write(json.dumps(v))
         again(lambda: os.replace(p + ".t", p))
 def say(ev, **k): print(json.dumps(dict(k, ev=ev)), flush=True)
@@ -73,6 +73,8 @@ elif a[0] == "own":
     if "Canvas" in x: look = dict(L, id="Painter/Canvas-GGUF", name="Canvas", maker="Painter", kind="picture", builds=[], why="This model makes pictures, but it is of a kind that Vabrik cannot set up yet. These work: Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion (1.5, 2.1, XL).")
     elif "Z-Image" in x: look = dict(L, id="Painter/Z-Image-Turbo-GGUF", name="Z-Image-Turbo", maker="Painter", kind="picture", makes="pictures", family="z-image-turbo", familyName="Z-Image Turbo", extra=2.8 * GB, also="The parts it needs beside this file come with it (2.8 GB).",
         builds=[dict(b("z-image-turbo-Q8_0.gguf", 7.2, "card", card, "", True), parts=[{"path": "z", "size": 7.2 * GB, "sha": "0" * 64}]), dict(b("z-image-turbo-Q4_K_M.gguf", 4.0, "card", card, ""), parts=[{"path": "y", "size": 4 * GB, "sha": "0" * 64}])])
+    elif "LTX" in x: look = dict(L, id="unsloth/LTX-2.5-GGUF", name="LTX-2.5", maker="unsloth", kind="video", makes="videos", family="ltx-2.5", familyName="LTX-2.5", licence="", extra=0, also="The parts it needs beside this file are here already. Free to use, unless your company earns 10 million dollars a year or more and uses it for its business.",
+        builds=[dict(b("ltx-2.5-22b-distilled-Q6_K.gguf", 17.8, "split", "It is on this PC already. Its parts take turns on the graphics card and wait in main memory.", "", True), here=True, parts=[{"path": "z", "size": 17.8 * GB, "sha": "0" * 64}]), dict(b("ltx-2.5-22b-distilled-Q4_K_M.gguf", 13.6, "split", "Its parts take turns on the graphics card and wait in main memory.", ""), parts=[{"path": "y", "size": 13.6 * GB, "sha": "0" * 64}])])
     elif "Comet" in x: look = dict(L, id="Good/Comet-14B-GGUF", name="Comet-14B", maker="Good", params=14 * GB, builds=[b("Comet-14B-BF16.gguf", 28, None, "Too big: this PC has room for a model of about 25 GB.", "full, as its makers have it"), b("Comet-14B-Q8_0.gguf", 15, "split", split, "very good"),
         b("Comet-14B-Q5_K_M.gguf", 10.2, "card", card, "good"), b("Comet-14B-Q4_K_M.gguf", 8.6, "card", card, "good", True), b("Comet-14B-Q3_K_M.gguf", 7, "card", card, "fair"), b("Comet-14B-Q2_K.gguf", 5.4, "card", card, "fair")])
     else: look = dict(L, id="file:my-7b-q4-k-m", name="My-7B-Q4_K_M", maker="", licence="", params=7 * GB, path=x, builds=[b("My-7B-Q4_K_M.gguf", 4.4, "card", card, "good", True)])
@@ -83,6 +85,10 @@ elif a[0] == "own-take" and v["own"]["look"].get("makes"):
     import struct, zlib
     i = v["own"]["look"]["id"]; f = os.path.join(STATE, "trial picture.png"); row = lambda y: b"\0" + b"".join(bytes((40 + y // 3, 60 + x // 4, 120)) for x in range(320)); c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     open(f, "wb").write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 320, 320, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(b"".join(map(row, range(320))))) + c(b"IEND", b""))
+    if v["own"]["look"]["makes"] == "videos":
+        clip = os.path.join(STATE, "trial clip.webm"); open(clip, "wb").write(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clip.webm"), "rb").read())
+        v["finds"].append(find(i, "LTX-2.5", "added", makes="videos")); say("progress", text="Making a trial clip with LTX-2.5. This takes a few minutes", pct=50)
+        v["setup"]["run"] = {"engine": "cuda", "models": [i], "at": NOW, "step": "done", "done": True, "results": {i: {"done": True, "ok": True, "card": "film-ltx-2-5", "makes": "videos", "measured": {"film_s": 145.4, "seconds": 5, "size": [1280, 704]}, "sample": clip, "still": f, "bytes": os.path.getsize(clip)}}}; wr(v); say("state"); say("done", did=True); sys.exit(0)
     v["finds"].append(find(i, "Z-Image-Turbo", "added", makes="pictures")); say("progress", text="Making a trial picture with Z-Image-Turbo", pct=50)
     v["setup"]["run"] = {"engine": "cuda", "models": [i], "at": NOW, "step": "done", "done": True, "results": {i: {"done": True, "ok": True, "card": "pic-z-image-turbo", "makes": "pictures", "measured": {"picture_s": 15.4, "size": [1024, 1024]}, "sample": f, "bytes": os.path.getsize(f)}}}; wr(v); say("state"); say("done", did=True)
 elif a[0] == "own-take":
@@ -107,6 +113,20 @@ elif a[0] == "library-show":
     wr(v); say("done", did=True)
 elif a[0] == "setup-stop": v["setup"]["run"].update(stopped=True, why=""); wr(v); say("done", did=False)
 elif a[0] == "setup-end": v["setup"]["run"].update(done=True, ended=True, stopped=False); wr(v); say("done", did=False)
+elif a[0].startswith("gamekit"):
+    # the first download runs until it is stopped, the next one works; Microsoft's part is missing until <kit>.tools is there
+    import shutil
+    K = os.environ["QD_GAMEKIT"]; g = v.setdefault("gamekit", {}); here = lambda: os.path.exists(os.path.join(K, "kit.json"))
+    def look(**k): g.update(k, offered=True, have=here(), size=569000000, left=0 if here() else 569000000, disk=700000000, needs="" if os.path.exists(K + ".tools") else "the C++ build tools", version=1); wr(v); say("state")
+    if a[0] == "gamekit-get":
+        g["gets"] = g.get("gets", 0) + 1; look(want=True, why="")
+        if g["gets"] == 1: forever("Downloading Godot 4.8: 26 of 70 MB")
+        say("progress", text="Building a small test game", pct=None); time.sleep(1)
+        for f, x in (("docs/guide.md", "the guide"), ("bgd.cmd", ""), (".toolchain/tmp/other/own.blood", "x"), ("kit.json", '{"kit": "a", "godot": "b", "blood": "c", "clang": "d"}')):
+            q = os.path.join(K, *f.split("/")); os.makedirs(os.path.dirname(q), exist_ok=True); open(q, "w").write(x)
+        g["want"] = False
+    elif a[0] == "gamekit-drop": shutil.rmtree(K, ignore_errors=True); g.update(want=False, why="")
+    look(); say("done", did=True)
 elif a[0] == "engine":
     c = next(c for c in v["engines"]["cards"] if c["id"] == x); n = next(o["name"] for o in v["engines"]["options"] if o["build"] == a[2]); c["try"] = t = {"status": "testing", "build": a[2], "name": n, "why": ""}
     wr(v); say("state"); say("progress", text="Testing %s: speed on %s" % (c["label"], n), pct=55); time.sleep(4)

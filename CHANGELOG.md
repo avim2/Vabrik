@@ -2,6 +2,32 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.6, 30 December 2026
+
+New
+- Models that make videos with sound: write what should happen, and the clip is in the chat
+- LTX-2.5 is the first. Add it by its link, and Vabrik tries it with a clip of its own
+- Send a picture along, and the clip begins with it; after a made one say "make it move"
+- "8 seconds", "tall" or "the same, but at night" work too, as they do with pictures
+- When a team has made something you can try, a card says so, on the PC and on the phone
+- "Good" is one press; "Change this" tells the architect while it works on
+- "Wait for my answer" in the project's settings lets the team rest until you have looked
+- A role's card says how its model does: "18 of 22 right at the first try"
+- The architect hears it too, and gives work to the role that does it better
+- Games with Godot: Vabrik offers an extra once, in a project that uses it (Windows)
+- With it, games stay smooth where very much moves at once
+- It is 570 MB, comes only after your yes, and can be deleted under Updates
+
+Better
+- A role still at work is no longer stopped after an hour, only one that stands still
+- A video that a model made shows a still picture and its length, on the phone too
+- When a sign-in to a service fails, the reason stands there at once
+- Long names in program code are no longer taken for a secret, so you are asked less
+
+Fixed
+- Tests that start with "bash" failed inside Windows' Linux; now they run where they should
+- In Auto+, a few commands could write into Vabrik's own files without asking; now they ask
+
 ## 0.2.5, 29 December 2026
 
 New

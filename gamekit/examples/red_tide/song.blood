@@ -1,0 +1,751 @@
+/// The music and all sounds. Dark industrial techno: every instrument is worked out here, sample by sample; nothing is recorded.
+/// 120 beats per minute, so a bar is two seconds. Everything that has a pitch is in D minor, drums and metal too.
+namespace red_tide
+
+const RATE: f64 = 48000.0
+
+/// Chance that is the same every time.
+struct Noise { seed: u64 = 1 }
+
+fn Noise.next(mut this: Noise) -> f64 {
+    this.seed = (this.seed * 1103515245 + 12345) % 2147483648
+    (this.seed / 256).to_f64() / 4194304.0 - 1.0
+}
+
+/// A filter: what is below a frequency, around it, and above it.
+struct Filter { a: f64 = 0.0, b: f64 = 0.0, low: f64 = 0.0, band: f64 = 0.0, high: f64 = 0.0 }
+
+/// `narrow` is how much the frequency itself stands out: 0.7 is flat.
+fn Filter.pass(mut this: Filter, x: f64, hertz: f64, narrow: f64) {
+    let w = PI * hertz.min(20000.0) / RATE
+    let g = w.sin() / w.cos()
+    let k = 1.0 / narrow
+    let v1 = (this.a + g * (x - this.b)) / (1.0 + g * (g + k))
+    let v2 = this.b + g * v1
+    this.a = 2.0 * v1 - this.a
+    this.b = 2.0 * v2 - this.b
+    this.low = v2
+    this.band = v1 * k
+    this.high = x - k * v1 - v2
+}
+
+/// A saw wave without the harsh corner. `p` is the place in the wave, 0 to 1.
+fn saw(p: f64, step: f64) -> f64 {
+    let v = 2.0 * p - 1.0
+    if p < step {
+        let x = p / step
+        return v - (x + x - x * x - 1.0)
+    }
+    if p > 1.0 - step {
+        let x = (p - 1.0) / step
+        return v - (x * x + x + x + 1.0)
+    }
+    v
+}
+
+/// A saw wave without every fifth overtone. Those are major thirds: a plain saw on D hums an F sharp, which rubs against the F of
+/// D minor.
+fn dark(p: f64, step: f64) -> f64 {
+    if step > 0.09 { return saw(p, step) }
+    let q = p * 5.0
+    saw(p, step) - saw(q - q.floor(), step * 5.0) * 0.2
+}
+
+/// An amplifier that is driven hard makes the same overtones anew. This takes them out after it.
+struct Minor { a: Filter = Filter {}, b: Filter = Filter {}, c: Filter = Filter {} }
+
+fn Minor.pass(mut this: Minor, x: f64, hertz: f64) -> f64 {
+    this.a.pass(x, hertz * 5.0, 8.0)
+    this.b.pass(this.a.low + this.a.high, hertz * 10.0, 8.0)
+    this.c.pass(this.b.low + this.b.high, hertz * 15.0, 8.0)
+    this.c.low + this.c.high
+}
+
+/// Louder is pressed together, as by an amplifier.
+fn press(x: f64) -> f64 {
+    let y = x.clamp(-3.0, 3.0)
+    y * (27.0 + y * y) / (27.0 + 9.0 * y * y)
+}
+
+/// The frequency of a key of the piano; 69 is the A of 440 Hz.
+fn hz(key: f64) -> f64 { 440.0 * ((key - 69.0) * 0.05776226504666211).exp() }
+
+fn turn(p: f64) -> f64 { (p * PI * 2.0).sin() }
+
+/// The last 4 ms fade, so that no sound ends with a click.
+fn soft_end(mut s: Vec<f32>) {
+    let n = s.len()
+    for i in 0..std.num.min(n, 192) { s[n - 1 - i] *= i.to_f32() / 192.0 }
+}
+
+fn samples(seconds: f64) -> u64 { (seconds * RATE).to_u64() }
+
+/// The kick drum: driven so hard that it is almost a square wave, and still round below.
+fn kick(end: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise {}
+    let low = Filter {}
+    let p = 0.0
+    for i in 0..samples(0.44) {
+        let t = i.to_f64() / RATE
+        p += (end + 190.0 * (-t * 46.0).exp() + 1700.0 * (-t * 280.0).exp()) / RATE
+        let body = turn(p) * (-t * 7.5).exp() * ((0.3 - t) / 0.12).clamp(0.0, 1.0)
+        let x = press(body * 5.5 + noise.next() * (-t * 300.0).exp() * 1.4)
+        low.pass(x, 700.0 + 6500.0 * (-t * 46.0).exp(), 0.7)
+        s.push((low.low * 0.95).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// What a hall full of concrete makes of the kick: a low tone that rolls until the next one.
+fn rumble(key: f64, seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let deep = Filter {}
+    let out = Filter {}
+    let f = hz(key)
+    let swell: Vec<f64> = [0.0, 0.62, 1.0, 0.8]
+    for i in 0..samples(0.5) {
+        let t = i.to_f64() / RATE
+        let step = (t / 0.125).to_u64()
+        let u = t / 0.125 - step.to_f64()
+        let loud = if step > 3 { 0.0 } else { swell[step] } * (u * 9.0).min(1.0) * (1.0 - u * 0.55)
+        deep.pass(noise.next(), if f > 50.0 { f } else { f * 2.0 }, 9.0)
+        out.pass(press((turn(f * t) * 0.9 + deep.band * 2.6) * 2.4) * loud, 150.0, 0.7)
+        s.push(out.low.to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// A large drum with a skin.
+fn drum(hertz: f64, seconds: f64, seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let skin = Filter {}
+    let p = 0.0
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        p += hertz * (1.0 + 0.8 * (-t * 46.0).exp()) / RATE
+        let d = 5.0 / seconds
+        let body = turn(p) * (-t * d).exp() + turn(p * 1.5874) * (-t * d * 2.2).exp() * 0.45 + turn(p * 2.0) * (-t * d * 3.4).exp() * 0.3
+        skin.pass(noise.next(), 950.0, 0.9)
+        s.push(press(body * 1.3 + skin.low * (-t * 34.0).exp() * 2.6).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// Noise through a gate: it stays, and is cut off.
+fn snare(seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let ring = Filter {}
+    let air = Filter {}
+    for i in 0..samples(0.24) {
+        let t = i.to_f64() / RATE
+        let n = noise.next()
+        ring.pass(n, 1500.0, 1.4)
+        air.pass(n, 3800.0, 0.7)
+        let gate = (0.45 + 0.55 * (-t * 60.0).exp()) * ((0.15 - t) / 0.02).clamp(0.0, 1.0)
+        s.push((press((ring.band * 1.2 + air.high * 0.7) * gate * 3.0 + turn(t * 174.61) * (-t * 26.0).exp() * 1.6) * 0.7).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// Metal on metal in a factory. It is noise in three narrow bands, driven hard, and short: it clangs and does not ring.
+/// The bands lie on D, F and A. `by` may be 1, 1.3348 (G minor), 0.7492 (A minor), or half of these.
+fn clang(by: f64, seconds: f64, seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let a = Filter {}
+    let b = Filter {}
+    let c = Filter {}
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let n = noise.next() * (1.0 + 5.0 * (-t * 160.0).exp())
+        a.pass(n, 587.33 * by, 3.2)
+        b.pass(n, 1396.91 * by, 3.6)
+        c.pass(n, 3520.0 * by, 3.0)
+        s.push((press((a.band + b.band * 0.9 + c.band * 0.7) * 2.6 * (-t * 5.5 / seconds).exp()) * 0.75).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+fn hat(fall: f64, seconds: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed: 5 }
+    let f = Filter {}
+    for i in 0..samples(seconds) {
+        f.pass(noise.next(), 8200.0, 1.1)
+        s.push((f.high * (-i.to_f64() / RATE * fall).exp() * 0.8).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+fn crash(seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let f = Filter {}
+    let g = Filter {}
+    for i in 0..samples(3.4) {
+        let t = i.to_f64() / RATE
+        let n = noise.next()
+        f.pass(n, 5200.0, 0.8)
+        g.pass(n, 3300.0, 0.9)
+        s.push(((f.high * 0.7 + g.band * 0.35) * (-t * 1.7).exp() * (t * 400.0).min(1.0)).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// The bass of a machine: saws through a filter that bites, and then through an amplifier that is too small for them.
+fn bass(key: f64, seconds: f64, open: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let f = hz(key)
+    let p: Vec<f64> = [0.0, 0.41, 0.0]
+    let steps: Vec<f64> = [f / RATE, f * 2.004 / RATE, f * 0.998 / RATE]
+    let low = Filter {}
+    let more = Filter {}
+    let minor = Minor {}
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let x: f64 = 0.0
+        for k in 0..3u64 {
+            p[k] += steps[k]
+            if p[k] >= 1.0 { p[k] -= 1.0 }
+            x += dark(p[k], steps[k])
+        }
+        low.pass(x * 0.55, 95.0 + open * (-t * 19.0).exp(), 3.4)
+        more.pass(minor.pass(press(low.low * 3.2), f), 3600.0, 0.7)
+        s.push((more.low * 0.72 * (t * 500.0).min(1.0) * ((seconds - t) / 0.012).clamp(0.0, 1.0)).to_f32())
+    }
+    s
+}
+
+/// The dirt above the bass, another one for each ear.
+fn grit(key: f64, seconds: f64, open: f64, side: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let f = hz(key)
+    let p: Vec<f64> = [0.2, 0.7]
+    let steps: Vec<f64> = [f * 2.0 * (1.0 + 0.0022 * side) / RATE, f * 3.0 * (1.0 - 0.0022 * side) / RATE]
+    let band = Filter {}
+    let minor = Minor {}
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let x: f64 = 0.0
+        for k in 0..2u64 {
+            p[k] += steps[k]
+            if p[k] >= 1.0 { p[k] -= 1.0 }
+            x += dark(p[k], steps[k])
+        }
+        band.pass(press(x * 2.5), 420.0 + open * (-t * 15.0).exp(), 2.2)
+        s.push((minor.pass(press(band.band * 2.0), f) * 0.6 * (-t * 7.0).exp() * (t * 500.0).min(1.0) * ((seconds - t) / 0.01).clamp(0.0, 1.0)).to_f32())
+    }
+    s
+}
+
+/// A short dark chord: root, fifth and octaves carry it, and the minor third colours it. An amplifier that is driven hard makes
+/// new tones out of a chord, which are in no key; so each tone goes through its own one.
+fn stab(key: f64, third: f64, seconds: f64, bright: f64, side: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let keys: Vec<f64> = [0.0, third, 7.0, 12.0, -12.0, 12.0 + third]
+    let loud: Vec<f64> = [1.0, 0.7, 0.9, 0.9, 1.0, 0.6]
+    let p: Vec<f64> = []
+    let steps: Vec<f64> = []
+    for k in 0..keys.len() {
+        p.push(chance(k.to_f64() + side * 11.0))
+        steps.push(hz(key + keys[k]) * (1.0 + side * 0.002 * (if k % 2 == 0 { 1.0 } else { -1.0 })) / RATE)
+    }
+    let low = Filter {}
+    let high = Filter {}
+    let minor = Minor {}
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let x: f64 = 0.0
+        for k in 0..p.len() {
+            p[k] += steps[k]
+            if p[k] >= 1.0 { p[k] -= 1.0 }
+            x += press(dark(p[k], steps[k]) * 2.4) * loud[k]
+        }
+        low.pass(x * 0.3, 240.0 + bright * (-t * 9.0).exp(), 1.9)
+        high.pass(minor.pass(press(low.low * 1.1), hz(key)), 170.0, 0.7)
+        s.push((high.high * 0.8 * (t * 400.0).min(1.0) * (-t * 2.0).exp() * ((seconds - t) / 0.03).clamp(0.0, 1.0)).to_f32())
+    }
+    s
+}
+
+/// Saws that rub against each other while a filter chews on them, `chews` times a second. The pitch may sink by `sink` keys.
+fn growl(key: f64, seconds: f64, open: f64, chews: f64, sink: f64, side: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let apart: Vec<f64> = [1.0 + 0.003 * side, 1.0 - 0.0035 * side, 2.0 + 0.005 * side, if key < 30.0 { 1.0 } else { 0.5 }]
+    let p: Vec<f64> = [0.0, 0.33, 0.61, 0.0]
+    let low = Filter {}
+    let band = Filter {}
+    let after = Filter {}
+    let minor = Minor {}
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let f = hz(key - sink * t / seconds) / RATE
+        let x: f64 = 0.0
+        for k in 0..4u64 {
+            let step = f * apart[k]
+            p[k] += step
+            if p[k] >= 1.0 { p[k] -= 1.0 }
+            x += dark(p[k], step)
+        }
+        let mouth = if chews > 0.0 { 0.5 - 0.5 * (t * chews * PI * 2.0).cos() } else { (-t * 1.6).exp() }
+        let at = 110.0 + open * mouth * mouth
+        low.pass(x * 0.5, at, 2.2)
+        band.pass(x * 0.5, at * 2.3 + side * 60.0, 3.0)
+        after.pass(minor.pass(press((low.low + band.band * 0.7) * 3.4), f * RATE), 5200.0, 0.7)
+        s.push((after.low * 0.62 * (t * 120.0).min(1.0) * ((seconds - t) / 0.12).clamp(0.0, 1.0)).to_f32())
+    }
+    s
+}
+
+/// Rises until the moment in which it stops. The tone climbs over the notes of the chord, D F A, and does not slide between them.
+fn riser(seconds: f64, side: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed: (side * 100.0 + 900.0).to_u64() }
+    let f = Filter {}
+    let p = 0.0
+    let q = 0.3
+    let stairs: Vec<f64> = [50.0, 53.0, 57.0, 62.0, 65.0, 69.0, 74.0]
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        let u = t / seconds
+        f.pass(noise.next(), 260.0 * (u * 3.5).exp(), 1.5)
+        let step = hz(stairs[std.num.min((u * u * 7.0).to_u64(), 6)]) / RATE
+        p += step
+        q += step * (1.003 + side * 0.001)
+        if p >= 1.0 { p -= 1.0 }
+        if q >= 1.0 { q -= 1.0 }
+        // It shakes, faster and faster.
+        let shake = 0.65 + 0.35 * turn(t * (3.0 + 7.0 * u * u))
+        s.push((press(f.band * 1.1 + (dark(p, step) + dark(q, step)) * 0.22 * u) * u * u * shake).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// The way down after a hit: noise that closes.
+fn downer(seconds: f64, seed: u64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed }
+    let f = Filter {}
+    for i in 0..samples(seconds) {
+        let u = i.to_f64() / RATE / seconds
+        f.pass(noise.next(), 9000.0 * (-u * 4.2).exp() + 120.0, 1.2)
+        s.push((f.band * (1.0 - u) * (1.0 - u)).to_f32())
+    }
+    s
+}
+
+/// A tone that falls so low that it is only felt.
+fn fall(from: f64, to: f64, seconds: f64) -> Vec<f32> {
+    let s: Vec<f32> = []
+    let p = 0.0
+    for i in 0..samples(seconds) {
+        let t = i.to_f64() / RATE
+        p += (to + (from - to) * (-t * 13.0).exp()) / RATE
+        s.push((press(turn(p) * 1.5) * (-t * 2.6 / seconds).exp() * (t * 200.0).min(1.0) * ((seconds - t) / 0.3).min(1.0)).to_f32())
+    }
+    s
+}
+
+fn add_scaled(mut to: [f32], from: [f32], by: f32) {
+    if to.len() != from.len() { return }
+    for i in 0..to.len() { to[i] += from[i] * by }
+}
+
+/// Where all sounds meet. Each has a left and a right part.
+pub struct Score {
+    left: Vec<f32> = []
+    right: Vec<f32> = []
+    /// What steps back whenever the kick drum hits.
+    soft_left: Vec<f32> = []
+    soft_right: Vec<f32> = []
+    /// What the large room hears.
+    room_left: Vec<f32> = []
+    room_right: Vec<f32> = []
+    /// What the echo repeats, from one side to the other.
+    echo_left: Vec<f32> = []
+    echo_right: Vec<f32> = []
+    kicks: Vec<f64> = []
+    /// Moments of silence before the large hits: from and to.
+    still: Vec<f64> = []
+}
+
+/// `side` is -1 at the left and 1 at the right; `room` is how much of it goes into the reverb.
+fn Score.put(mut this: Score, sound: [f32], at: f64, loud: f64, side: f64, room: f64, soft: bool) {
+    let from = samples(at.max(0.0))
+    if from >= this.left.len() { return }
+    let n = std.num.min(sound.len(), this.left.len() - from)
+    let a = (side + 1.0) * PI * 0.25
+    let l = (loud * a.cos() * 1.4142).to_f32()
+    let r = (loud * a.sin() * 1.4142).to_f32()
+    let part = sound[0..n]
+    if soft {
+        add_scaled(mut this.soft_left.slice_mut(from, from + n), part, l)
+        add_scaled(mut this.soft_right.slice_mut(from, from + n), part, r)
+    } else {
+        add_scaled(mut this.left.slice_mut(from, from + n), part, l)
+        add_scaled(mut this.right.slice_mut(from, from + n), part, r)
+    }
+    if room > 0.0 {
+        add_scaled(mut this.room_left.slice_mut(from, from + n), part, l * room.to_f32())
+        add_scaled(mut this.room_right.slice_mut(from, from + n), part, r * room.to_f32())
+    }
+}
+
+/// The same two sounds, one for each ear: `wide` of 1 puts them all the way out.
+fn Score.pair(mut this: Score, left: [f32], right: [f32], at: f64, loud: f64, wide: f64, room: f64, echo: f64) {
+    this.put(left, at, loud, -wide, room, true)
+    this.put(right, at, loud, wide, room, true)
+    if echo <= 0.0 { return }
+    let from = samples(at)
+    if from >= this.echo_left.len() { return }
+    let n = std.num.min(std.num.min(left.len(), right.len()), this.echo_left.len() - from)
+    add_scaled(mut this.echo_left.slice_mut(from, from + n), left[0..n], (loud * echo).to_f32())
+    add_scaled(mut this.echo_right.slice_mut(from, from + n), right[0..n], (loud * echo).to_f32())
+}
+
+/// The machines that work in every bar.
+struct Band {
+    kick: Vec<f32>, kick_b: Vec<f32>, kick_c: Vec<f32>, rumble: Vec<f32>, rumble_b: Vec<f32>, rumble_c: Vec<f32>, snare_l: Vec<f32>, snare_r: Vec<f32>, hat: Vec<f32>, open_l: Vec<f32>, open_r: Vec<f32>
+    crash_l: Vec<f32>, crash_r: Vec<f32>, deep: Vec<f32>, sub: Vec<f32>, down_l: Vec<f32>, down_r: Vec<f32>, clangs: Vec<Vec<f32>>
+}
+
+/// The bars in which the bass plays the third row of STEPS.
+fn goes_down(bar: u64) -> bool { bar == 7 || bar == 15 }
+
+fn Score.beat(mut this: Score, band: Band, at: f64, loud: f64) {
+    // In the bars that go down to B flat and C, the kick goes along.
+    let half = at.to_u64()
+    this.put(if !goes_down(half / 2) { band.kick } else { if half % 2 == 1 { band.kick_c } else { band.kick_b } }, at, loud, 0.0, 0.05, false)
+    this.kicks.push(at)
+}
+
+fn Score.snare(mut this: Score, band: Band, at: f64, loud: f64) {
+    this.put(band.snare_l, at, loud, -0.75, 0.3, false)
+    this.put(band.snare_r, at + 0.004, loud, 0.75, 0.3, false)
+}
+
+/// The rolling bass: sixteen steps, each with the distance from the D. 99 is a rest. The second row climbs to C, A and F; the
+/// third one goes down to B flat and C, so that the next bar comes home.
+const STEPS: [f64; 48] = [
+    99.0, 0.0, 12.0, 0.0,  99.0, 0.0, 0.0, 12.0,  99.0, 0.0, 12.0, 0.0,  99.0, 3.0, 0.0, 12.0,
+    99.0, 0.0, 12.0, 0.0,  99.0, 3.0, 0.0, 12.0,  99.0, 0.0, 12.0, 0.0,  99.0, 10.0, 7.0, 3.0,
+    99.0, -4.0, 8.0, -4.0,  99.0, -4.0, -4.0, 8.0,  99.0, -2.0, 10.0, -2.0,  99.0, -2.0, 3.0, 10.0]
+
+fn Score.low(mut this: Score, bar: u64, row: u64, open: f64, loud: f64) {
+    for i in 0..16u64 {
+        let step = STEPS[row * 16 + i]
+        if step > 90.0 { continue }
+        let at = bar.to_f64() * 2.0 + i.to_f64() * 0.125
+        let strong = if i % 4 == 2 { 1.0 } else { 0.8 }
+        let wide = open * (0.75 + 0.5 * chance(i.to_f64() + bar.to_f64() * 16.0))
+        this.put(bass(38.0 + step, 0.118, wide), at, loud * strong * 0.72, 0.0, 0.0, true)
+        this.pair(grit(38.0 + step, 0.12, wide * 1.5, 1.0), grit(38.0 + step, 0.12, wide * 1.5, -1.0), at, loud * strong * 1.25, 1.0, 0.1, if i % 8 == 7 { 0.5 } else { 0.0 })
+    }
+}
+
+/// The machine hall of one bar. `busy` is how much of it runs: 1 to 4. `from` leaves out the first sixteenths.
+fn Score.drums(mut this: Score, band: Band, bar: u64, busy: i64, from: i64) {
+    let at = bar.to_f64() * 2.0
+    for i in from..16i64 {
+        let t = at + i.to_f64() * 0.125
+        if i % 4 == 0 {
+            this.beat(band, t, 1.0)
+            this.put(if !goes_down(bar) { band.rumble } else { if i < 8 { band.rumble_b } else { band.rumble_c } }, t, 0.3, 0.0, 0.0, false)
+        }
+        if i % 8 == 4 && busy > 1 { this.snare(band, t, 0.62) }
+        if i % 4 == 2 {
+            this.put(band.open_l, t, 0.5, -0.9, 0.05, false)
+            this.put(band.open_r, t, 0.5, 0.9, 0.05, false)
+        }
+        if busy > 1 { this.put(band.hat, t, if i % 2 == 0 { 0.26 } else { 0.4 }, if i % 2 == 0 { -0.6 } else { 0.6 }, 0.03, false) }
+        // Hammers, from one wall to the other.
+        if busy > 1 && (i == 3 || i == 11) { this.put(band.clangs[0], t, 0.6, -0.9, 0.4, false) }
+        if busy > 2 && (i == 6 || i == 14) { this.put(band.clangs[1], t, 0.6, 0.9, 0.4, false) }
+        if busy > 2 && (i == 9 || i == 15) { this.put(band.clangs[2], t, 0.42, if i == 9 { 0.4 } else { -0.4 }, 0.3, false) }
+        if busy > 3 && i % 4 == 3 { this.snare(band, t, 0.16) }
+        if busy > 3 && i == 14 { this.beat(band, t, 0.7) }
+    }
+}
+
+/// The dark chord on the steps between the beats, with an echo from side to side. `down` is the bar in which the bass goes down too.
+fn Score.stabs(mut this: Score, bar: u64, down: bool, bright: f64, loud: f64) {
+    for i in [3.0f64, 6.0, 11.0] {
+        let key = if down { if i > 7.0 { 48.0 } else { 46.0 } } else { 50.0 }
+        let third = if down { 4.0 } else { 3.0 }
+        this.pair(stab(key, third, 0.17, bright, 1.0), stab(key, third, 0.17, bright, -1.0), bar.to_f64() * 2.0 + i * 0.125, loud * 1.9, 0.95, 0.25, 0.4)
+    }
+}
+
+/// A bar of growling. `down` goes with the bass to B flat and C.
+fn Score.growls(mut this: Score, bar: u64, down: bool, open: f64, chews: f64, loud: f64) {
+    let at = bar.to_f64() * 2.0
+    if !down {
+        this.pair(growl(38.0, 1.95, open, chews, 0.0, 1.0), growl(38.0, 1.95, open, chews, 0.0, -1.0), at, loud, 0.95, 0.1, 0.0)
+        return
+    }
+    for half in 0..2u64 {
+        let key = 34.0 + half.to_f64() * 2.0
+        this.pair(growl(key, 0.97, open, chews, 0.0, 1.0), growl(key, 0.97, open, chews, 0.0, -1.0), at + half.to_f64(), loud, 0.95, 0.1, 0.0)
+    }
+}
+
+/// The large hit that opens a part, after a moment of silence.
+fn Score.hit(mut this: Score, band: Band, at: f64, loud: f64, hush: f64) {
+    if hush > 0.0 {
+        this.still.push(at - hush)
+        this.still.push(at)
+    }
+    this.beat(band, at, loud)
+    this.snare(band, at, loud * 0.4)
+    this.put(band.deep, at, loud * 0.7, 0.0, 0.7, false)
+    this.put(band.sub, at, loud * 0.36, 0.0, 0.0, false)
+    this.put(band.clangs[3], at, loud * 0.5, -0.8, 0.8, false)
+    this.put(band.clangs[4], at + 0.003, loud * 0.5, 0.8, 0.8, false)
+    this.put(band.crash_l, at, loud * 0.3, -0.95, 0.3, false)
+    this.put(band.crash_r, at, loud * 0.3, 0.95, 0.3, false)
+    this.put(band.down_l, at, loud * 0.35, -0.95, 0.3, false)
+    this.put(band.down_r, at, loud * 0.35, 0.95, 0.3, false)
+}
+
+fn Score.rise(mut this: Score, to: f64, seconds: f64, loud: f64) {
+    this.put(riser(seconds, 1.0), to - seconds, loud, -0.95, 0.25, false)
+    this.put(riser(seconds, -1.0), to - seconds, loud, 0.95, 0.25, false)
+}
+
+/// Snares that come faster and faster until `to`.
+fn Score.roll(mut this: Score, band: Band, from: f64, to: f64, loud: f64) {
+    let at = from
+    while at < to - 0.02 {
+        let u = (at - from) / (to - from)
+        this.snare(band, at, loud * (0.25 + 0.75 * u))
+        at += if u < 0.5 { 0.25 } else { if u < 0.8 { 0.125 } else { 0.0625 } }
+    }
+}
+
+/// An echo of three eighths that goes from one ear to the other. Returns the left and the right side.
+fn echo(left: [f32], right: [f32]) -> Vec<Vec<f32>> {
+    let n = left.len()
+    let back = samples(0.375)
+    let a: Vec<f32> = Vec.filled(n, 0.0)
+    let b: Vec<f32> = Vec.filled(n, 0.0)
+    let dull_a = Filter {}
+    let dull_b = Filter {}
+    for i in back..n {
+        // What went into the left ear comes back at the right one, darker each time.
+        dull_a.pass((left[i - back] + b[i - back] * 0.5).to_f64(), 3200.0, 0.7)
+        dull_b.pass((right[i - back] * 0.3 + a[i - back]).to_f64() * 0.62, 3200.0, 0.7)
+        a[i] = dull_a.low.to_f32()
+        b[i] = dull_b.low.to_f32()
+    }
+    [a, b]
+}
+
+/// A line in which sound runs around; the length says how long.
+struct Line { all: Vec<f32> = [], at: u64 = 0, dull: f64 = 0.0 }
+
+/// A large hall: eight long lines that feed each other. Returns the left and the right side.
+fn hall(left: [f32], right: [f32], seconds: f64) -> Vec<Vec<f32>> {
+    let lengths: [u64; 8] = [2473, 2767, 3217, 3571, 3907, 4057, 4409, 4919]
+    let lines: Vec<Line> = []
+    let keep: Vec<f64> = []
+    for n in lengths {
+        lines.push(Line { all: Vec.filled(n, 0.0) })
+        keep.push((-6.9078 * n.to_f64() / RATE / seconds).exp())
+    }
+    // Short lines first, that make many echoes out of one.
+    let shorts: [u64; 8] = [229, 347, 563, 797, 241, 367, 541, 773]
+    let first: Vec<Line> = []
+    for n in shorts { first.push(Line { all: Vec.filled(n, 0.0) }) }
+    let a: Vec<f32> = Vec.with_capacity(left.len())
+    let b: Vec<f32> = Vec.with_capacity(left.len())
+    let cut_l = Filter {}
+    let cut_r = Filter {}
+    let late = 1100u64
+    for i in 0..left.len() {
+        // The low tones stay out, or all becomes mud.
+        cut_l.pass(if i < late { 0.0 } else { left[i - late].to_f64() }, 170.0, 0.7)
+        cut_r.pass(if i < late { 0.0 } else { right[i - late].to_f64() }, 170.0, 0.7)
+        let x = cut_l.high
+        let y = cut_r.high
+        for k in 0..4u64 {
+            x = first[k].scatter(x)
+            y = first[k + 4].scatter(y)
+        }
+        let sum: f64 = 0.0
+        let out: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for k in 0..8u64 {
+            let v = lines[k].all[lines[k].at].to_f64()
+            // Walls swallow the high tones.
+            lines[k].dull += (v - lines[k].dull) * 0.42
+            out[k] = lines[k].dull * keep[k]
+            sum += out[k]
+        }
+        for k in 0..8u64 {
+            let at = lines[k].at
+            lines[k].all[at] = (out[k] - sum * 0.25 + (if k % 2 == 0 { x } else { y }) * 0.35).to_f32()
+            lines[k].at = if at + 1 == lines[k].all.len() { 0 } else { at + 1 }
+        }
+        a.push((out[0] - out[2] + out[4] - out[6]).to_f32())
+        b.push((out[1] - out[3] + out[5] - out[7]).to_f32())
+    }
+    [a, b]
+}
+
+fn Line.scatter(mut this: Line, x: f64) -> f64 {
+    let old = this.all[this.at].to_f64()
+    let new = x + old * 0.62
+    this.all[this.at] = new.to_f32()
+    this.at = if this.at + 1 == this.all.len() { 0 } else { this.at + 1 }
+    old - new * 0.62
+}
+
+/// The music is so many bars long and then begins again.
+const BARS: u64 = 16
+
+fn Score.compose(mut this: Score) {
+    let band = Band { kick: kick(55.0), kick_b: kick(58.27), kick_c: kick(65.41), rumble: rumble(26.0, 31), rumble_b: rumble(34.0, 31), rumble_c: rumble(36.0, 31), snare_l: snare(77), snare_r: snare(78), hat: hat(95.0, 0.06), open_l: hat(15.0, 0.2), open_r: hat(15.5, 0.21),
+        crash_l: crash(3), crash_r: crash(4), deep: drum(55.0, 1.3, 9), sub: fall(146.83, 36.71, 1.8), down_l: downer(1.9, 501), down_r: downer(1.9, 502),
+        clangs: [clang(1.0, 0.16, 601), clang(1.3348, 0.13, 602), clang(0.7492, 0.2, 603), clang(0.5, 0.9, 604), clang(0.6674, 1.0, 605)] }
+    for bar in 0..BARS {
+        let part = bar / 4
+        let down = goes_down(bar)
+        this.drums(band, bar, if part == 0 { 2 } else { if part == 3 { 4 } else { 3 } }, 0)
+        this.low(bar, if down { 2 } else { bar % 2 }, 900.0 + 500.0 * part.to_f64(), 0.5)
+        if part > 0 { this.stabs(bar, down, 1500.0 + 700.0 * part.to_f64(), 0.32) }
+        if part == 2 { this.growls(bar, down, 1100.0, 4.0, 0.2) }
+    }
+    this.hit(band, 0.0, 0.8, 0.0)
+    this.hit(band, 16.0, 0.9, 0.0)
+    this.rise(16.0, 4.0, 0.3)
+    this.rise(32.0, 4.0, 0.35)
+    this.roll(band, 30.0, 32.0, 0.4)
+}
+
+/// The music as 16 bit stereo, 48,000 times a second. What still sounds at its end goes on at its beginning, so nobody hears where that is.
+pub fn music() -> Vec<u8> {
+    let whole = samples(BARS.to_f64() * 2.0)
+    let n = whole + samples(3.0)
+    let s = Score { left: Vec.filled(n, 0.0), right: Vec.filled(n, 0.0), soft_left: Vec.filled(n, 0.0), soft_right: Vec.filled(n, 0.0),
+        room_left: Vec.filled(n, 0.0), room_right: Vec.filled(n, 0.0), echo_left: Vec.filled(n, 0.0), echo_right: Vec.filled(n, 0.0) }
+    s.compose()
+    let room = hall(s.room_left, s.room_right, 1.6)
+    let again = echo(s.echo_left, s.echo_right)
+    // The soft instruments step back when the kick hits.
+    let duck: Vec<f32> = Vec.filled(n, 1.0)
+    for at in s.kicks {
+        let from = samples(at)
+        for i in 0..samples(0.34) {
+            if from + i >= n { break }
+            let u = i.to_f64() / samples(0.34).to_f64()
+            duck[from + i] = duck[from + i].min((0.1 + 0.9 * u * u * (3.0 - 2.0 * u)).to_f32())
+        }
+    }
+    let left: Vec<f32> = Vec.filled(whole, 0.0)
+    let right: Vec<f32> = Vec.filled(whole, 0.0)
+    for i in 0..n {
+        let d = duck[i]
+        left[i % whole] += s.left[i] + s.soft_left[i] * d + (room[0][i] + again[0][i]) * (0.35 + 0.65 * d)
+        right[i % whole] += s.right[i] + s.soft_right[i] * d + (room[1][i] + again[1][i]) * (0.35 + 0.65 * d)
+    }
+    let deep_m = Filter {}
+    let deep_s = Filter {}
+    let air_m = Filter {}
+    let front = Filter {}
+    let bytes: Vec<u8> = Vec.with_capacity(whole * 4)
+    // The filters hear the last half second first, so that they are where they would be after one round.
+    let before = samples(0.5)
+    for k in 0..whole + before {
+        let i = (k + whole - before) % whole
+        deep_m.pass((left[i] + right[i]).to_f64() * 0.5, 40.0, 0.8)
+        deep_s.pass((left[i] - right[i]).to_f64() * 0.5, 160.0, 0.7)
+        air_m.pass(deep_m.high, 4200.0, 0.6)
+        front.pass(deep_m.high, 1500.0, 0.6)
+        if k < before { continue }
+        let m = deep_m.high + air_m.high * 0.4 + front.band * 0.6
+        let w = deep_s.high * 1.3
+        for v in [m + w, m - w] { push_16(mut bytes, press(v * 0.42) * 0.8) }
+    }
+    bytes
+}
+
+fn push_16(mut bytes: Vec<u8>, x: f64) {
+    let whole = ((x * 32767.0).clamp(-32700.0, 32700.0) + 65536.5).floor().to_i64() % 65536
+    bytes.push((whole % 256).to_u8())
+    bytes.push((whole / 256).to_u8())
+}
+
+fn mono(sound: [f32], loud: f64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(sound.len() * 2)
+    for x in sound { push_16(mut bytes, press(x.to_f64() * loud) * 0.9) }
+    bytes
+}
+
+/// Lays sounds over each other, from the same moment on.
+fn together(sounds: Vec<Vec<f32>>, loud: [f64]) -> Vec<f32> {
+    let n = 0u64
+    for s in sounds { n = std.num.max(n, s.len()) }
+    let all: Vec<f32> = Vec.filled(n, 0.0)
+    for k in 0..sounds.len() { add_scaled(mut all.slice_mut(0, sounds[k].len()), sounds[k], loud[k].to_f32()) }
+    all
+}
+
+/// A shot: a tone that falls, and a snap of noise. It is heard fourteen times a second, so it is short and soft.
+fn shot() -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed: 41 }
+    let cut = Filter {}
+    let p = 0.0
+    for i in 0..samples(0.11) {
+        let t = i.to_f64() / RATE
+        p += (146.83 + 1100.0 * (-t * 55.0).exp()) / RATE
+        cut.pass(noise.next(), 2600.0, 0.7)
+        s.push((press(turn(p) * 1.6) * (-t * 38.0).exp() * 0.6 + cut.band * (-t * 130.0).exp() * 0.5).to_f32())
+    }
+    soft_end(mut s)
+    s
+}
+
+/// A wreck: noise that closes, over a drum.
+fn wreck() -> Vec<f32> {
+    let s: Vec<f32> = []
+    let noise = Noise { seed: 97 }
+    let cut = Filter {}
+    for i in 0..samples(0.42) {
+        let t = i.to_f64() / RATE
+        cut.pass(noise.next(), 240.0 + 5200.0 * (-t * 16.0).exp(), 0.8)
+        s.push((press(cut.low * 2.6) * (-t * 10.0).exp()).to_f32())
+    }
+    soft_end(mut s)
+    together([s, drum(73.42, 0.4, 13)], [0.7, 0.7])
+}
+
+/// The sounds of the game, in the order of `Sound` in game.blood.
+pub fn sounds() -> Vec<Vec<u8>> {
+    [mono(shot(), 0.5), mono(wreck(), 0.9),
+        mono(together([fall(146.83, 36.71, 1.6), crash(3), downer(1.5, 501), drum(55.0, 1.0, 9)], [0.8, 0.3, 0.5, 0.7]), 1.0),
+        mono(together([growl(38.0, 0.9, 1800.0, 0.0, 5.0, 1.0), drum(55.0, 0.9, 9), clang(0.5, 0.9, 604)], [0.7, 0.9, 0.5]), 1.0),
+        mono(together([stab(50.0, 3.0, 0.5, 3600.0, 1.0), drum(55.0, 0.8, 9)], [1.2, 0.6]), 1.0),
+        mono(stab(62.0, 3.0, 0.14, 2400.0, 1.0), 0.8)]
+}
+
+/// Makes all of it on another thread, while the menu is already there.
+pub struct Composer { base: RefCounted, effects: Vec<Vec<u8>> = [], song: Vec<u8> = [] }
+
+pub fn Composer.compose_effects(mut this: Composer) { this.effects = sounds() }
+
+pub fn Composer.compose_music(mut this: Composer) { this.song = music() }
+
+pub fn Composer.effect(this: Composer, i: i64) -> Vec<u8> { this.effects[i.to_u64()].clone() }
+pub fn Composer.take_song(this: Composer) -> Vec<u8> { this.song.clone() }

@@ -43,8 +43,8 @@ pub fn closed_to(r: &Value, company: &str) -> bool {
 const PLAIN_RULES: &str = "You answer the owner in a chat of Vabrik, on their own PC. Your working folder is for this chat; the owner is asked before you change a file or run a command.";
 const TAKEN_BACK: &str = "taken back";
 /// ... and what this PC can build with
-fn plain_rules() -> String {
-    format!("{} {}\n\n{}", PLAIN_RULES, crate::made::told(), crate::kit::told())
+fn plain_rules(cfg: &Config, cwd: &str) -> String {
+    [format!("{} {}", PLAIN_RULES, crate::made::told()), crate::kit::told(), crate::gamekit::told(cfg, Path::new(cwd), true)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// which model answers in a chat from its next message on
@@ -470,6 +470,9 @@ impl Shared {
             }
             if p == "local" && cards.iter().any(|c| c["id"] == json!(id) && crate::pictures::draws(c)) {
                 r["draws"] = json!(true);
+                if cards.iter().any(|c| c["id"] == json!(id) && crate::pictures::films(c)) {
+                    r["films"] = json!(true);
+                }
             }
             rows.push((rank, r));
         }
@@ -556,7 +559,7 @@ impl Shared {
         }
         let card = self.card_for(m).ok_or_else(|| format!("The model \"{}\" is not on this PC any more. Choose another one.", if id.is_empty() { "?" } else { &id }))?;
         if pid.is_some() && crate::pictures::draws(&card) {
-            return Err(format!("{} {}", str_of(&card, "label"), crate::pictures::ONLY_CHATS));
+            return Err(crate::pictures::only_chats(&card));
         }
         Ok(card)
     }
@@ -604,11 +607,11 @@ impl Shared {
                     let conf = match prov.as_str() {
                         "gemini" => {
                             self.gemini_ready()?;
-                            crate::gemini::role_conf("run", &plain_rules(), None)
+                            crate::gemini::role_conf("run", &plain_rules(&self.cfg, cwd), None)
                         }
                         _ => {
                             self.cli_ready(&prov)?;
-                            crate::claude::role_conf("run", &[], &plain_rules(), None, None, None)
+                            crate::claude::role_conf("run", &[], &plain_rules(&self.cfg, cwd), None, None, None)
                         }
                     };
                     SpawnOpts { card: Some(card), claude: Some(conf), ..Default::default() }
@@ -828,7 +831,7 @@ impl Shared {
         let seq = self.txseq.load(Ordering::SeqCst);
         let mut h = to_history(&self.cfg, &file_msgs(Path::new(str_of(&row, "file"))));
         self.finish(&mut h, row["project"].as_str(), None);
-        self.made_dress(&mut h, Path::new(str_of(&row, "cwd")), row["project"].as_str());
+        self.made_dress(id, &mut h, Path::new(str_of(&row, "cwd")), row["project"].as_str());
         crate::seen::dress(&self.cfg.state_dir, id, &mut h);
         self.passes_into(id, &mut h);
         self.asides_into(id, &mut h);
@@ -865,7 +868,7 @@ impl Shared {
             }
         }
         self.finish(&mut h, pid.as_deref(), me.as_ref());
-        self.made_dress(&mut h, Path::new(&cwd), pid.as_deref());
+        self.made_dress(id.as_deref().unwrap_or_default(), &mut h, Path::new(&cwd), pid.as_deref());
         if let Some(id) = &id {
             crate::seen::dress(&self.cfg.state_dir, id, &mut h);
             self.passes_into(id, &mut h);
@@ -939,7 +942,7 @@ impl Shared {
         }
         // what cannot be sent is said now, not after a model was loaded for it
         let atts = self.attach_take(files, str_of(&row, "cwd"))?;
-        crate::pictures::no_files(self.chat_pick(id).card.as_ref(), atts.len())?;
+        crate::pictures::no_files(self.chat_pick(id).card.as_ref(), &atts)?;
         let (whole, _) = crate::attach::compose(text, &atts, &self.attach_can(Some(id)))?;
         {
             let mut c = self.lock();

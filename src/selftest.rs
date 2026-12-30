@@ -54,6 +54,10 @@ mod back_t;
 pub(crate) mod connect_t;
 #[path = "selftest_nocode.rs"]
 mod nocode_t;
+#[path = "selftest_gamekit.rs"]
+mod gamekit_t;
+#[path = "selftest_checkin.rs"]
+pub(crate) mod checkin_t;
 #[path = "selftest_cloud.rs"]
 mod cloud_t;
 #[path = "selftest_models.rs"]
@@ -402,6 +406,18 @@ pub fn run() -> i32 {
             t.check("the mode without code end-to-end ran without a panic", false, "panic");
         }
     }
+    if want("GAMEKIT") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gamekit_t::gamekit_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("the game kit end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("CHECKIN") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checkin_t::checkin_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("the check-ins end-to-end ran without a panic", false, "panic");
+        }
+    }
     if want("CLOUD") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cloud_t::cloud_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
@@ -435,6 +451,12 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| abreast_t::abreast_e2e(&mut t, &llm, &base, &mut pids_started)));
         if res.is_err() {
             t.check("a team side by side end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("STILL") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| abreast_t::still_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a team at work over a restart end-to-end ran without a panic", false, "panic");
         }
     }
     if want("REOPEN") {
@@ -1202,6 +1224,7 @@ pub fn ui_test(out: &Path) -> i32 {
     over.insert("QD_SESSIONS", base.join("sessions").to_string_lossy().into());
     over.insert("QD_STATE", base.join("state").to_string_lossy().into());
     over.insert("QD_WORKSPACE", base.join("default-ws").to_string_lossy().into());
+    over.insert("QD_GAMEKIT", base.join("the kit").to_string_lossy().into());
     over.insert("QD_QWEN_FLAG", base.join("qwen-mode.on").to_string_lossy().into());
     over.insert("QD_GUARD_IMAGE", "no-such-llama-server.exe".into());
     // (a stand-in too, and not there before its part of the test: a PC without a switch shows none)

@@ -1,0 +1,386 @@
+/// The Blood side of the runtime. `bgd` copies this file into your project; do not edit it there.
+namespace @NS@
+
+/// What a function needs to talk to the engine: `fn f() needs { Godot }`.
+/// The operations are for the generated code; call the classes instead.
+pub extern service Godot {
+    fn init(get_proc: u64, library: u64, init: u64, setup: u64, create: u64, drop: u64, call: u64, wait: u64, trap_code: u64, trap_msg: u64) -> u8 = "bgd_init"
+    fn push_nil() = "bgd_push_nil"
+    fn push_bool(v: bool) = "bgd_push_bool"
+    fn push_i64(v: i64) = "bgd_push_i64"
+    fn push_f64(v: f64) = "bgd_push_f64"
+    fn push_rid(v: u64) = "bgd_push_rid"
+    fn push_str(v: [u8]) = "bgd_push_str"
+    fn push_name(v: [u8]) = "bgd_push_name"
+    fn push_path(v: [u8]) = "bgd_push_path"
+    fn push_obj(id: u64) = "bgd_push_obj"
+    fn push_result(id: u64) = "bgd_push_result"
+    fn push_slot(handle: u64, kind: u32) = "bgd_push_slot"
+    fn push_target(handle: u64, kind: u32) = "bgd_push_target"
+    fn push_bytes(v: [u8]) = "bgd_push_bytes"
+    fn push_i32s(v: [i32]) = "bgd_push_i32s"
+    fn push_i64s(v: [i64]) = "bgd_push_i64s"
+    fn push_f32s(v: [f32]) = "bgd_push_f32s"
+    fn push_f64s(v: [f64]) = "bgd_push_f64s"
+    fn push_vector2s(v: [Vector2]) = "bgd_push_vector2s"
+    fn push_vector3s(v: [Vector3]) = "bgd_push_vector3s"
+    fn push_colors(v: [Color]) = "bgd_push_colors"
+    fn push_vector4s(v: [Vector4]) = "bgd_push_vector4s"
+    fn push_strs(count: u64) = "bgd_push_strs"
+    fn strs_set(i: u64, v: [u8]) = "bgd_strs_set"
+    fn to_var() = "bgd_to_var"
+    fn in_bool() -> bool = "bgd_in_bool"
+    fn in_i64() -> i64 = "bgd_in_i64"
+    fn in_f64() -> f64 = "bgd_in_f64"
+    fn in_rid() -> u64 = "bgd_in_rid"
+    fn in_obj() -> u64 = "bgd_in_obj"
+    fn in_slot(kind: u32) -> u64 = "bgd_in_slot"
+    fn in_type() -> u32 = "bgd_in_type"
+    fn in_cast(kind: u32) -> bool = "bgd_in_cast"
+    fn in_len() -> u64 = "bgd_in_len"
+    fn in_text(mut out: [u8]) = "bgd_in_text"
+    fn in_item_len(i: u64) -> u64 = "bgd_in_item_len"
+    fn in_item(i: u64, mut out: [u8]) = "bgd_in_item"
+    fn in_bytes(mut out: [u8]) = "bgd_in_bytes"
+    fn in_i32s(mut out: [i32]) = "bgd_in_i32s"
+    fn in_i64s(mut out: [i64]) = "bgd_in_i64s"
+    fn in_f32s(mut out: [f32]) = "bgd_in_f32s"
+    fn in_f64s(mut out: [f64]) = "bgd_in_f64s"
+    fn in_vector2s(mut out: [Vector2]) = "bgd_in_vector2s"
+    fn in_vector3s(mut out: [Vector3]) = "bgd_in_vector3s"
+    fn in_colors(mut out: [Color]) = "bgd_in_colors"
+    fn in_vector4s(mut out: [Vector4]) = "bgd_in_vector4s"
+@MATH_OPS@
+    fn mcall(method: u32, object: u64, count: u32, kind: u32) = "bgd_mcall"
+    fn vcall(method: u32, object: u64, count: u32) = "bgd_vcall"
+    fn bcall(method: u32, count: u32, kind: u32) = "bgd_bcall"
+    fn ucall(function: u32, count: u32, kind: u32) = "bgd_ucall"
+    fn construct(kind: u32, which: u32, count: u32) = "bgd_construct"
+    fn oper(op: u32, left: u32, right: u32, kind: u32) = "bgd_oper"
+    fn make(class_name: [u8]) -> u64 = "bgd_new"
+    fn single(index: u32) -> u64 = "bgd_single"
+    fn alive(id: u64) -> bool = "bgd_alive"
+    fn is_class(id: u64, class_name: [u8]) -> bool = "bgd_is"
+    fn free_object(id: u64) = "bgd_free"
+    fn report(level: u32, text: [u8], where_: [u8]) = "bgd_error"
+    fn arg(i: u32, kind: u32) = "bgd_arg"
+    fn ret(kind: u32) = "bgd_ret"
+    fn state() -> u64 = "bgd_state"
+    fn hold_begin() = "bgd_hold_begin"
+    fn hold_obj(id: u64) = "bgd_hold_obj"
+    fn hold_slot(handle: u64) = "bgd_hold_slot"
+    fn hold_end() = "bgd_hold_end"
+    fn part(id: u64, class: u32) -> bool = "bgd_part"
+    fn part_spare(class: u32) -> u64 = "bgd_part_spare"
+    fn part_keep(class: u32, state: u64) -> bool = "bgd_part_keep"
+    fn part_open(id: u64, class: u32, state: u64) = "bgd_part_open"
+    fn part_close(id: u64) -> u64 = "bgd_part_close"
+    fn reg_class(index: u32, parent: u32, flags: u32, name: [u8], base: [u8], native: [u8], icon: [u8]) = "bgd_reg_class"
+    fn reg_info(kind: u32, name: [u8], class_name: [u8], hint: u32, hint_string: [u8], usage: u32, meta: u32) = "bgd_reg_info"
+    fn reg_method(class: u32, id: u32, flags: u32, defaults: u32, name: [u8]) = "bgd_reg_method"
+    fn reg_property(class: u32, setter: [u8], getter: [u8]) = "bgd_reg_property"
+    fn reg_group(class: u32, level: u32, name: [u8], prefix: [u8]) = "bgd_reg_group"
+    fn reg_signal(class: u32, name: [u8]) = "bgd_reg_signal"
+    fn reg_const(class: u32, group: [u8], name: [u8], value: i64, bits: bool) = "bgd_reg_const"
+    fn rpc_ready() -> bool = "bgd_rpc_ready"
+    fn reg_rpc(id: u64, method: [u8], mode: u32, call_local: bool, transfer: u32, channel: u32) = "bgd_reg_rpc"
+    fn verify() -> i64 = "bgd_verify"
+    fn live_slots() -> i64 = "bgd_live_slots"
+}
+
+/// What a method needs to wait: `pub fn Bomb.light(mut this: Bomb) needs { Godot, Await } { this.wait_seconds(2.0) }`.
+/// The operations are for the generated code; call `wait_for`, `wait_seconds` and `wait_frame` of your class instead.
+pub extern service Await {
+    fn setup(get_proc: u64, library: u64) = "bgd_await_setup"
+    fn mark() -> u32 = "bgd_await_mark"
+    fn forget(mark: u32) = "bgd_await_forget"
+    fn whole(class: u32) -> u32 = "bgd_await_whole"
+    fn begin(class: u32, source: u64, signal: [u8]) -> bool = "bgd_await_begin"
+    fn stop() -> bool = "bgd_await_stop"
+    fn count() -> u32 = "bgd_await_count"
+    fn value(i: u32) = "bgd_await_value"
+}
+
+@MATH_TYPES@
+
+/// A handle of one of the engine's servers.
+@repr(C) @derive(Copy, Eq, Show) pub struct RID { priv id: u64 = 0 }
+pub fn RID.is_null(this: RID) -> bool { this.id == 0 }
+
+/// A Godot Array: a list of Variants that is shared, not copied. The default value is an empty one.
+/// Like a Dictionary, Callable or Signal, it lives until the engine callback that got it returns,
+/// or as long as a field of your class keeps it.
+@derive(Copy, Eq, Show) pub struct Array { priv handle: u64 = 0 }
+@derive(Copy, Eq, Show) pub struct Dictionary { priv handle: u64 = 0 }
+@derive(Copy, Eq, Show) pub struct Callable { priv handle: u64 = 0 }
+@derive(Copy, Eq, Show) pub struct Signal { priv handle: u64 = 0 }
+
+/// Any value that Godot knows. `match` on it, or use `as_i64()` and the like.
+@derive(Eq) pub enum Variant {
+    Nil
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+@MATH_VARIANTS@
+    /// A StringName. `as_str()` reads it like a `Str`.
+    Name(str)
+    /// A NodePath. `as_str()` reads it like a `Str`.
+    Path(str)
+    Rid(RID)
+    Object(Object)
+    Callable(Callable)
+    Signal(Signal)
+    Dictionary(Dictionary)
+    Array(Array)
+    Bytes(Vec<u8>)
+    Int32s(Vec<i32>)
+    Int64s(Vec<i64>)
+    Float32s(Vec<f32>)
+    Float64s(Vec<f64>)
+    Strs(Vec<str>)
+    Vector2s(Vec<Vector2>)
+    Vector3s(Vec<Vector3>)
+    Colors(Vec<Color>)
+    Vector4s(Vec<Vector4>)
+}
+
+/// Numbers and texts look as in GDScript. `GD.to_text([v])` also shows what is in an Array.
+impl Show for Variant { fn show(v: Variant, mut s: str) {
+    match v {
+        .Nil => s.push("<null>")
+        .Bool(x) => s.push("$x")
+        .Int(x) => s.push("$x")
+        .Float(x) => s.push("$x")
+        .Str(x) | .Name(x) | .Path(x) => s.push(x)
+@MATH_SHOW@
+        .Rid(x) => s.push("RID(${x.id})")
+        .Object(x) => s.push("<Object#${x.id}>")
+        .Callable(_) => s.push("<Callable>")
+        .Signal(_) => s.push("<Signal>")
+        .Dictionary(_) => s.push("<Dictionary>")
+        .Array(_) => s.push("<Array>")
+        .Bytes(x) => s.push("$x")
+        .Int32s(x) => s.push("$x")
+        .Int64s(x) => s.push("$x")
+        .Float32s(x) => s.push("$x")
+        .Float64s(x) => s.push("$x")
+        .Strs(x) => s.push("$x")
+        .Vector2s(x) => s.push("$x")
+        .Vector3s(x) => s.push("$x")
+        .Colors(x) => s.push("$x")
+        .Vector4s(x) => s.push("$x")
+    }
+} }
+
+/// A type that can be sent to Godot as a Variant: `5i64.to_variant()`.
+pub trait ToVariant { fn to_variant(v: Self) -> Variant; }
+impl ToVariant for Variant { fn to_variant(v: Variant) -> Variant { v.clone() } }
+impl ToVariant for bool { fn to_variant(v: bool) -> Variant { .Bool(v) } }
+impl ToVariant for i64 { fn to_variant(v: i64) -> Variant { .Int(v) } }
+impl ToVariant for i32 { fn to_variant(v: i32) -> Variant { .Int(v.to_i64()) } }
+impl ToVariant for u64 { fn to_variant(v: u64) -> Variant { .Int(v.to_i64()) } }
+impl ToVariant for u32 { fn to_variant(v: u32) -> Variant { .Int(v.to_i64()) } }
+impl ToVariant for f64 { fn to_variant(v: f64) -> Variant { .Float(v) } }
+impl ToVariant for f32 { fn to_variant(v: f32) -> Variant { .Float(v.to_f64()) } }
+impl ToVariant for str { fn to_variant(v: str) -> Variant { .Str(v.clone()) } }
+impl ToVariant for RID { fn to_variant(v: RID) -> Variant { .Rid(v) } }
+impl ToVariant for Array { fn to_variant(v: Array) -> Variant { .Array(v) } }
+impl ToVariant for Dictionary { fn to_variant(v: Dictionary) -> Variant { .Dictionary(v) } }
+impl ToVariant for Callable { fn to_variant(v: Callable) -> Variant { .Callable(v) } }
+impl ToVariant for Signal { fn to_variant(v: Signal) -> Variant { .Signal(v) } }
+impl ToVariant for Vec<u8> { fn to_variant(v: Vec<u8>) -> Variant { .Bytes(v.clone()) } }
+impl ToVariant for Vec<i32> { fn to_variant(v: Vec<i32>) -> Variant { .Int32s(v.clone()) } }
+impl ToVariant for Vec<i64> { fn to_variant(v: Vec<i64>) -> Variant { .Int64s(v.clone()) } }
+impl ToVariant for Vec<f32> { fn to_variant(v: Vec<f32>) -> Variant { .Float32s(v.clone()) } }
+impl ToVariant for Vec<f64> { fn to_variant(v: Vec<f64>) -> Variant { .Float64s(v.clone()) } }
+impl ToVariant for Vec<str> { fn to_variant(v: Vec<str>) -> Variant { .Strs(v.clone()) } }
+impl ToVariant for Vec<Vector2> { fn to_variant(v: Vec<Vector2>) -> Variant { .Vector2s(v.clone()) } }
+impl ToVariant for Vec<Vector3> { fn to_variant(v: Vec<Vector3>) -> Variant { .Vector3s(v.clone()) } }
+impl ToVariant for Vec<Color> { fn to_variant(v: Vec<Color>) -> Variant { .Colors(v.clone()) } }
+impl ToVariant for Vec<Vector4> { fn to_variant(v: Vec<Vector4>) -> Variant { .Vector4s(v.clone()) } }
+
+pub fn Variant.is_nil(this: Variant) -> bool { this is .Nil }
+pub fn Variant.as_bool(this: Variant) -> Option<bool> { match this { .Bool(v) => .Some(v), .Int(v) => .Some(v != 0), _ => .None } }
+/// The number, also if it is a float: that is cut off, as `int()` does in GDScript.
+pub fn Variant.as_i64(this: Variant) -> Option<i64> { match this { .Int(v) => .Some(v), .Float(v) => .Some(v.to_i64()), .Bool(v) => .Some(if v { 1 } else { 0 }), _ => .None } }
+pub fn Variant.as_f64(this: Variant) -> Option<f64> { match this { .Float(v) => .Some(v), .Int(v) => .Some(v.to_f64()), _ => .None } }
+pub fn Variant.as_str(this: Variant) -> Option<str> { match this { .Str(v) | .Name(v) | .Path(v) => .Some(v.clone()), _ => .None } }
+pub fn Variant.as_rid(this: Variant) -> Option<RID> { match this { .Rid(v) => .Some(v), _ => .None } }
+/// The object. A null object is `None`; `Sprite2D.cast(object)` makes it a more specific one.
+pub fn Variant.as_object(this: Variant) -> Option<Object> { match this { .Object(v) => if v.id == 0 { .None } else { .Some(v) }, _ => .None } }
+pub fn Variant.as_array(this: Variant) -> Option<Array> { match this { .Array(v) => .Some(v), _ => .None } }
+pub fn Variant.as_dictionary(this: Variant) -> Option<Dictionary> { match this { .Dictionary(v) => .Some(v), _ => .None } }
+pub fn Variant.as_callable(this: Variant) -> Option<Callable> { match this { .Callable(v) => .Some(v), _ => .None } }
+pub fn Variant.as_signal(this: Variant) -> Option<Signal> { match this { .Signal(v) => .Some(v), _ => .None } }
+@MATH_AS@
+
+/// One entry of what `_get_property_list` returns.
+pub struct PropertyInfo {
+    name: str
+    kind: Variant.Type = Variant.Type { value: 0 }
+    class_name: str = ""
+    hint: PropertyHint = PropertyHint { value: 0 }
+    hint_string: str = ""
+    usage: PropertyUsageFlags = PropertyUsageFlags { value: 6 }
+}
+
+/// A new, empty Array.
+pub fn Array.new() -> Array needs { Godot } { Godot.construct(28, 0, 0)
+    Array { handle: Godot.in_slot(28) } }
+/// An Array with a copy of these values.
+pub fn Array.of(items: [Variant]) -> Array needs { Godot } {
+    let a = Array.new()
+    for v in items { a.push_back(v) }
+    a
+}
+pub fn Array.to_vec(this: Array) -> Vec<Variant> needs { Godot } {
+    let out: Vec<Variant> = []
+    for i in 0..this.size() { out.push(this.get(i)) }
+    out
+}
+pub fn Dictionary.new() -> Dictionary needs { Godot } { Godot.construct(27, 0, 0)
+    Dictionary { handle: Godot.in_slot(27) } }
+/// The method of `object` with this name, to connect signals to or to call later.
+pub fn Callable.new<T: IsObject>(object: T, method: str) -> Callable needs { Godot } {
+    Godot.push_obj(IsObject.id_of(object))
+    Godot.push_name(method)
+    Godot.construct(25, 2, 2)
+    Callable { handle: Godot.in_slot(25) }
+}
+/// The signal of `object` with this name.
+pub fn Signal.new<T: IsObject>(object: T, signal: str) -> Signal needs { Godot } {
+    Godot.push_obj(IsObject.id_of(object))
+    Godot.push_name(signal)
+    Godot.construct(26, 2, 2)
+    Signal { handle: Godot.in_slot(26) }
+}
+
+// What follows is for the generated code.
+
+priv fn bgd_str() -> str needs { Godot } {
+    let n = Godot.in_len()
+    if n == 0 { return "" }
+    let b: Vec<u8> = Vec.filled<u8>(n, 0)
+    Godot.in_text(mut b)
+    std.text.from_utf8(b) ?? ""
+}
+priv fn bgd_strs() -> Vec<str> needs { Godot } {
+    let out: Vec<str> = []
+    let count = Godot.in_len()
+    for i in 0..count {
+        let n = Godot.in_item_len(i)
+        let b: Vec<u8> = Vec.filled<u8>(n, 0)
+        Godot.in_item(i, mut b)
+        out.push(std.text.from_utf8(b) ?? "")
+    }
+    out
+}
+priv fn bgd_push_strs(v: [str]) needs { Godot } {
+    Godot.push_strs(v.len())
+    for i in 0..v.len() { Godot.strs_set(i, v[i]) }
+}
+priv fn bgd_bytes() -> Vec<u8> needs { Godot } { let v: Vec<u8> = Vec.filled<u8>(Godot.in_len(), 0)
+    Godot.in_bytes(mut v)
+    v }
+priv fn bgd_i32s() -> Vec<i32> needs { Godot } { let v: Vec<i32> = Vec.filled<i32>(Godot.in_len(), 0)
+    Godot.in_i32s(mut v)
+    v }
+priv fn bgd_i64s() -> Vec<i64> needs { Godot } { let v: Vec<i64> = Vec.filled<i64>(Godot.in_len(), 0)
+    Godot.in_i64s(mut v)
+    v }
+priv fn bgd_f32s() -> Vec<f32> needs { Godot } { let v: Vec<f32> = Vec.filled<f32>(Godot.in_len(), 0.0)
+    Godot.in_f32s(mut v)
+    v }
+priv fn bgd_f64s() -> Vec<f64> needs { Godot } { let v: Vec<f64> = Vec.filled<f64>(Godot.in_len(), 0.0)
+    Godot.in_f64s(mut v)
+    v }
+priv fn bgd_vector2s() -> Vec<Vector2> needs { Godot } { let v: Vec<Vector2> = Vec.filled<Vector2>(Godot.in_len(), Vector2 {})
+    Godot.in_vector2s(mut v)
+    v }
+priv fn bgd_vector3s() -> Vec<Vector3> needs { Godot } { let v: Vec<Vector3> = Vec.filled<Vector3>(Godot.in_len(), Vector3 {})
+    Godot.in_vector3s(mut v)
+    v }
+priv fn bgd_colors() -> Vec<Color> needs { Godot } { let v: Vec<Color> = Vec.filled<Color>(Godot.in_len(), Color {})
+    Godot.in_colors(mut v)
+    v }
+priv fn bgd_vector4s() -> Vec<Vector4> needs { Godot } { let v: Vec<Vector4> = Vec.filled<Vector4>(Godot.in_len(), Vector4 {})
+    Godot.in_vector4s(mut v)
+    v }
+
+priv fn bgd_push_var(v: Variant) needs { Godot } {
+    match v {
+        .Nil => Godot.push_nil()
+        .Bool(x) => Godot.push_bool(x)
+        .Int(x) => Godot.push_i64(x)
+        .Float(x) => Godot.push_f64(x)
+        .Str(x) => Godot.push_str(x)
+@MATH_PUSH@
+        .Name(x) => Godot.push_name(x)
+        .Path(x) => Godot.push_path(x)
+        .Rid(x) => Godot.push_rid(x.id)
+        .Object(x) => Godot.push_obj(x.id)
+        .Callable(x) => Godot.push_slot(x.handle, 25)
+        .Signal(x) => Godot.push_slot(x.handle, 26)
+        .Dictionary(x) => Godot.push_slot(x.handle, 27)
+        .Array(x) => Godot.push_slot(x.handle, 28)
+        .Bytes(x) => Godot.push_bytes(x)
+        .Int32s(x) => Godot.push_i32s(x)
+        .Int64s(x) => Godot.push_i64s(x)
+        .Float32s(x) => Godot.push_f32s(x)
+        .Float64s(x) => Godot.push_f64s(x)
+        .Strs(x) => bgd_push_strs(x)
+        .Vector2s(x) => Godot.push_vector2s(x)
+        .Vector3s(x) => Godot.push_vector3s(x)
+        .Colors(x) => Godot.push_colors(x)
+        .Vector4s(x) => Godot.push_vector4s(x)
+    }
+    Godot.to_var()
+}
+
+priv fn bgd_var() -> Variant needs { Godot } {
+    match Godot.in_type() {
+        1 => .Bool(Godot.in_bool())
+        2 => .Int(Godot.in_i64())
+        3 => .Float(Godot.in_f64())
+        4 => .Str(bgd_str())
+@MATH_TAKE@
+        21 => .Name(bgd_str())
+        22 => .Path(bgd_str())
+        23 => .Rid(RID { id: Godot.in_rid() })
+        24 => .Object(Object { id: Godot.in_obj() })
+        25 => .Callable(Callable { handle: Godot.in_slot(25) })
+        26 => .Signal(Signal { handle: Godot.in_slot(26) })
+        27 => .Dictionary(Dictionary { handle: Godot.in_slot(27) })
+        28 => .Array(Array { handle: Godot.in_slot(28) })
+        29 => .Bytes(bgd_bytes())
+        30 => .Int32s(bgd_i32s())
+        31 => .Int64s(bgd_i64s())
+        32 => .Float32s(bgd_f32s())
+        33 => .Float64s(bgd_f64s())
+        34 => .Strs(bgd_strs())
+        35 => .Vector2s(bgd_vector2s())
+        36 => .Vector3s(bgd_vector3s())
+        37 => .Colors(bgd_colors())
+        38 => .Vector4s(bgd_vector4s())
+        _ => .Nil
+    }
+}
+
+/// Keeps what a Variant in a field refers to.
+priv fn bgd_hold_var(v: Variant) needs { Godot } {
+    match v {
+        .Object(x) => Godot.hold_obj(x.id)
+        .Callable(x) => Godot.hold_slot(x.handle)
+        .Signal(x) => Godot.hold_slot(x.handle)
+        .Dictionary(x) => Godot.hold_slot(x.handle)
+        .Array(x) => Godot.hold_slot(x.handle)
+        _ => {}
+    }
+}
+
+/// An object that came in as a Variant.
+priv fn bgd_obj() -> u64 needs { Godot } { let _ = Godot.in_cast(24)
+    Godot.in_obj() }
+
+priv fn bgd_cast(id: u64, class_name: str) -> u64 needs { Godot } { if Godot.is_class(id, class_name) { id } else { 0 } }

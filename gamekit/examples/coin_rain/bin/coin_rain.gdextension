@@ -1,0 +1,12 @@
+[configuration]
+
+entry_symbol = "bgd_entry"
+compatibility_minimum = "4.7"
+reloadable = true
+
+[libraries]
+
+windows.x86_64 = "res://bin/coin_rain.dll"
+linux.x86_64 = "res://bin/libcoin_rain.so"
+linux.arm64 = "res://bin/libcoin_rain.so"
+macos = "res://bin/libcoin_rain.dylib"

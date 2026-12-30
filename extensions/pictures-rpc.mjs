@@ -8,6 +8,9 @@
 // A picture model does not know the chat. What it can understand of one is read here: "another one", "wide", "the same, but at
 // night", "3 pictures of ...", "1536x1024", "seed 7", "upscale it", "a harbour in 4k".
 //
+// A model that makes videos (conf.film, src/pictures.rs) goes the same way: what a message asks for and the script for the engine are in
+// films.mjs, the clip is saved under videos\, and a picture sent along is what the clip begins with.
+//
 // Larger than the picture model paints: the same server then runs SeedVR2 over the picture (UPSCALE, a script of fixed text; the
 // picture goes in as bytes and comes back as bytes). Its two files lie under models\picture-parts\seedvr2.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
@@ -16,6 +19,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { SCRIPT, bare, framesOf, inputsOf, planFilm, sizeOf } from "./films.mjs";
 
 export const SHAPES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MOST = 4, STEP = 16;
@@ -53,7 +57,7 @@ export function plan(text, last, conf = {}) {
   }
   m = bare.match(/^(?:(?:make|do|try) )?(?:it |that |this |the same(?:,)? |same |again )?(?:but )?(?:in |as )?(?:a )?(wide|wider|landscape|tall|taller|portrait|square)(?: one| format| picture| image)?$/i);
   if (m && last) { const [w, h] = shapes[shapeOf(m[1])]; return from({ w, h, seed: last.seed }); }
-  m = t.match(/^(?:the same|same)(?: one| picture)?[ ,:;-]+(?:but |only |just |now )?(?:with |in |at )?(.+)$/i);
+  m = t.match(/^(?:the same|same)(?: one| thing| scene| picture)?(?:[ ]*[,:;-]+ *| +(?=(?:but|only|just|now|with|without|in|at|as|on|and) ))(?:but |only |just |now )?(?:with |in |at )?(.+)$/i);
   if (m && last) {
     const add = t.slice(t.length - m[1].length), word = t.slice(0, t.length - add.length).match(/(with|in|at) $/i)?.[0] || "";
     return from({ prompt: last.prompt.replace(/[ ,.;]+$/, "") + ", " + (word + add).trim(), seed: last.seed });
@@ -78,7 +82,7 @@ export function plan(text, last, conf = {}) {
 }
 /// a file name from the first words of what was asked for
 export function nameOf(prompt) {
-  const w = prompt.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").slice(0, 7).join(" ").slice(0, 60).trim();
+  const w = prompt.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").slice(0, 7).join(" ").slice(0, 60).trim().replace(/( (a|an|the|of|on|in|at|to|by|for|from|with|and|or|its|into|onto|through|over|under|his|her|their))+$/, "");
   return !w || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(w) ? "picture" : w;
 }
 const took = (ms) => (ms < 1500 ? "1 second" : ms < 90000 ? Math.round(ms / 1000) + " seconds" : Math.round(ms / 6000) / 10 + " minutes");
@@ -169,8 +173,9 @@ function main() {
   });
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
   let job = null, aborted = false;
-  /// sends a job and waits for it: the PNG that `pick` finds in its result, or null when it was stopped
-  async function follow(at, body, pick, told) {
+  const PNG = 0x89504e47, WEBM = 0x1a45dfa3;
+  /// sends a job and waits for it: the PNG (or film) that `pick` finds in its result, or null when it was stopped
+  async function follow(at, body, pick, told, kind = PNG) {
     const j = await call("POST", at, body);
     job = j.id;
     if (aborted) await call("POST", "/sdcpp/v1/jobs/" + job + "/cancel").catch(() => {});
@@ -180,7 +185,7 @@ function main() {
         let s; try { s = await call("GET", "/sdcpp/v1/jobs/" + job); bad = 0; } catch (e) { if (++bad > 5) throw e; continue; }
         if (s.status === "completed") {
           const b = Buffer.from(String(pick(s.result) || ""), "base64");
-          if (b.length < 100 || b.readUInt32BE(0) !== 0x89504e47) throw new Error("the picture server sent no picture");
+          if (b.length < 100 || b.readUInt32BE(0) !== kind) throw new Error(kind === PNG ? "the picture server sent no picture" : "the engine sent no film");
           return b;
         }
         if (s.status === "cancelled") return null;
@@ -194,6 +199,8 @@ function main() {
     return follow("/sdcpp/v1/img_gen", { prompt: p.prompt, negative_prompt: conf.negative || "", width: p.w, height: p.h, seed, batch_count: 1, output_format: "png", embed_image_metadata: false, sample_params: { sample_steps: conf.steps || 8, guidance, ...(conf.sampler ? { sample_method: conf.sampler } : {}) } }, (r) => r?.images?.[0]?.b64_json, told);
   }
   const enlarge = (png, factor, told) => follow("/sdcpp/v1/dgl/jobs", { source: UPSCALE(factor), inputs: { picture: { type: "bytes", value: png.toString("base64") } } }, (r) => r?.media?.[0]?.b64_json, told);
+  const shoot = (p, seed, first, told) => follow("/sdcpp/v1/dgl/jobs", { source: SCRIPT({ w: p.w, h: p.h, frames: framesOf(p.secs, conf.film.fps), fps: conf.film.fps, seed, framed: !!first, files: conf.film.files }), inputs: inputsOf(p.prompt, first) },
+    (r) => r?.media?.[0]?.b64_json, told, WEBM);
   /// the pictures of `files` (under the chat's folder) made larger, one tool step: { made, bad }
   async function larger(files, prompt, w, h, factor) {
     const size = w * factor + " x " + h * factor, id = "big_" + randomBytes(6).toString("hex"), args = { words: prompt, size, ...(files.length > 1 ? { pictures: files.length } : {}) };
@@ -222,25 +229,76 @@ function main() {
     return { made, bad, size };
   }
   /// a free place under the chat's folder. The folder has to be the one it looks like: a link that leads elsewhere is not followed
-  function place(prompt, more = "") {
-    const dir = path.join(conf.cwd, "pictures"); mkdirSync(dir, { recursive: true });
-    if (path.relative(realpathSync(conf.cwd), realpathSync(dir)).toLowerCase() !== "pictures") throw new Error("the folder \"pictures\" in this chat's folder leads somewhere else");
-    const base = nameOf(prompt);
-    for (let i = 1; ; i++) { const n = base + more + (i > 1 ? " " + i : "") + ".png"; if (!existsSync(path.join(dir, n))) return { rel: "pictures" + path.sep + n, full: path.join(dir, n) }; }
+  function place(prompt, more = "", under = "pictures", end = ".png") {
+    const dir = path.join(conf.cwd, under); mkdirSync(dir, { recursive: true });
+    if (path.relative(realpathSync(conf.cwd), realpathSync(dir)).toLowerCase() !== under) throw new Error("the folder \"" + under + "\" in this chat's folder leads somewhere else");
+    const base = nameOf(prompt).replace(/^picture$/, under === "videos" ? "clip" : "picture");
+    for (let i = 1; ; i++) { const n = base + more + (i > 1 ? " " + i : "") + end; if (!existsSync(path.join(dir, n))) return { rel: under + path.sep + n, full: path.join(dir, n) }; }
   }
 
   // -------------------------------------------------------------- one message
   let busy = false;
   const queue = [];
-  async function run(text) {
+  async function run(text, image) {
     busy = true; aborted = false; out({ type: "agent_start" });
-    for (let t = text; t !== undefined && !aborted; t = queue.shift()) await turn(t);
+    for (let t = { text, image }; t !== undefined && !aborted; t = queue.shift()) await (conf.film ? film(t.text, t.image) : turn(t.text));
     out({ type: "agent_settled", aborted }); busy = false;
+  }
+  /// a clip, or a few of them. `image`: the picture that came with the message
+  async function film(text, image) {
+    const user = { role: "user", content: [...(text ? [{ type: "text", text }] : []), ...(image ? [{ type: "image", data: image.data, mimeType: image.mimeType }] : [])], timestamp: Date.now() };
+    out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
+    const said = text.replace(/\n*<attached files="[\s\S]*$/, ""), size = image ? sizeOf(Buffer.from(image.data, "base64")) : null;
+    if (image && !size) return say("A clip can begin with a PNG or JPEG picture. This one is neither.");
+    // (the chat made pictures before, with another model: a message about the last one makes a clip that begins with it)
+    const before = last && !last.secs ? { ...last, secs: conf.film.seconds || 5, seed: null, framed: undefined } : last, png = !image && last && !last.secs ? last.files?.at(-1) : null;
+    let own = null; if (png) try { own = readFileSync(path.join(conf.cwd, "pictures", path.win32.basename(png))); } catch {}
+    let p = planFilm(said, before, conf.film, size), still = false;
+    if (own && sizeOf(own)) { const q = planFilm(said, { ...before, still: true }, conf.film, sizeOf(own)), fresh = planFilm(said, null, conf.film); if (!q.say && (fresh.say || fresh.prompt !== q.prompt)) { p = q; still = true; } }
+    if (p.say) return say(p.say);
+    // (once more from the same picture: it stands with the message it came with, or in the chat's folder)
+    const began = image ? user.timestamp : still ? path.win32.basename(png) : p.framed;
+    const kept = (f) => { if (typeof f === "string") try { return readFileSync(path.join(conf.cwd, "pictures", path.win32.basename(f))).toString("base64"); } catch { return null; } return messages.find((m) => m.role === "user" && m.timestamp === f)?.content?.find?.((c) => c.type === "image")?.data; };
+    const first = image?.data || (began ? kept(began) : null);
+    if (began && !first) return say("The picture that this clip began with is not here any more. Send it again with your words.");
+    const id = "clip_" + randomBytes(6).toString("hex"), args = { words: p.prompt, size: p.w + " x " + p.h, seconds: p.secs, ...(p.n > 1 ? { clips: p.n } : {}), ...(first ? { begins: still ? "with the last picture" : "with your picture" } : {}) };
+    out({ type: "message_start", message: { role: "assistant", content: [], timestamp: Date.now() } });
+    const tc = { type: "toolCall", id, name: "film", arguments: args };
+    out({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: tc } });
+    const a = assistant([tc], "toolUse"); keep(a); out({ type: "message_end", message: a });
+    out({ type: "tool_execution_start", toolCallId: id, toolName: "film", args });
+    const done = [], t0 = Date.now(), seed0 = p.seed ?? randomInt(1, 2 ** 31 - 40000); let bad = "", was = "";
+    // (told from what a usual clip took on this PC: twice as long takes about twice as long)
+    const ms = conf.film.takes ? (conf.film.takes * 1000 * framesOf(p.secs, conf.film.fps) * p.w * p.h) / (framesOf(conf.film.seconds || 5, conf.film.fps) * 1280 * 704) : 0;
+    for (let i = 0; i < p.n && !aborted; i++) {
+      let fine = false, far = 0;
+      const tell = (g) => {
+        if (g.stage === "sampling" && g.total) { if (far && (g.completed || 0) < far - 1) fine = true; far = g.completed || 0; }
+        const step = g.stage === "sampling" && g.total ? (fine ? "adding detail, step " : "step ") + Math.min(g.total, (g.completed || 0) + 1) + " of " + g.total : fine ? "finishing" : far ? "adding detail" : "loading";
+        const w = (p.n > 1 ? "clip " + (i + 1) + " of " + p.n + ", " : "") + step + (ms > 20000 ? ", about " + took(ms) + (p.n > 1 ? " each" : " in all") : "");
+        if (w !== was) out({ type: "tool_execution_update", toolCallId: id, toolName: "film", args, partialResult: { content: [{ type: "text", text: (was = w) }] } });
+      };
+      try {
+        tell({});
+        const b = await shoot(p, seed0 + i, first, tell);
+        if (!b) break;
+        const f = place(p.prompt, "", "videos", ".webm"); writeFileSync(f.full, bare(b), { flag: "wx" }); done.push({ file: f.rel, seed: seed0 + i });
+      } catch (e) { bad = String(e?.message || e); break; }
+    }
+    const r = { role: "toolResult", toolCallId: id, toolName: "film", content: [{ type: "text", text: done.length ? done.map((d) => d.file + ", seed " + d.seed).join("\n") : aborted ? "Stopped." : bad || "No clip." }], isError: !done.length, timestamp: Date.now() };
+    keep(r); out({ type: "tool_execution_end", toolCallId: id, toolName: "film", result: { content: r.content }, isError: r.isError });
+    if (done.length) {
+      last = { prompt: p.prompt, w: p.w, h: p.h, secs: p.secs, seed: done.at(-1).seed, files: done.map((d) => d.file), ...(first ? { framed: began } : {}) };
+      const each = p.secs + (p.secs === 1 ? " second, " : " seconds, ") + p.w + " x " + p.h;
+      say((done.length > 1 ? done.length + " clips" : "Your clip") + ", " + each + ", made in " + took(Date.now() - t0) + ": " + done.map((d) => "`" + d.file + "`").join(", ") +
+        (p.cut ? "\n\nThis is the most that this model makes here: " + (conf.film.most || 10) + " seconds, and about 1280 x 704 points." : "") + (bad ? "\n\nThe next one failed: " + bad : ""), "stop", { picture: last });
+    } else if (!aborted) say("", "error", { errorMessage: "No clip: " + (bad || "the engine sent none") });
   }
   async function turn(text) {
     const user = { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
     out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
-    const p = plan(text, last, conf);
+    // (after a clip, made with another model: its words and form hold, but there is no picture to make larger)
+    const p = plan(text, last?.secs ? { prompt: last.prompt, w: last.w, h: last.h, seed: null } : last, conf);
     if (p.say) return say(p.say);
     if (p.upscale) {
       const factor = factorFor(last.w, last.h, p.factor);
@@ -293,16 +351,16 @@ function main() {
       case "extension_ui_response": return;
       case "get_state": return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: "off", isStreaming: busy, model: { id: conf.model, provider: "local", contextWindow: conf.contextWindow || 4096 } });
       case "prompt": {
-        if (r.images?.length) return reply(id, "prompt", null, (conf.label || "This model") + " makes pictures from words. It cannot look at one.");
+        if (conf.film ? r.images?.length > 1 : r.images?.length) return reply(id, "prompt", null, (conf.label || "This model") + (conf.film ? " begins a clip with one picture, not with several." : " makes pictures from words. It cannot look at one."));
         const text = String(r.message ?? "");
-        if (busy) { queue.push(text); return reply(id, "prompt", { disposition: "queued" }); }
-        reply(id, "prompt", { disposition: "started" }); run(text); return;
+        if (busy) { queue.push({ text, image: r.images?.[0] }); return reply(id, "prompt", { disposition: "queued" }); }
+        reply(id, "prompt", { disposition: "started" }); run(text, r.images?.[0]); return;
       }
       case "get_messages": return reply(id, "get_messages", { messages });
       case "get_session_stats": return reply(id, "get_session_stats", { contextUsage: { tokens: 0, contextWindow: conf.contextWindow || 4096 } });
       case "set_thinking_level": return reply(id, "set_thinking_level", {});
       case "abort": aborted = busy; queue.length = 0; if (job) call("POST", "/sdcpp/v1/jobs/" + job + "/cancel").catch(() => {}); return reply(id, "abort", {});
-      case "compact": return reply(id, "compact", null, "A picture model does not read the chat; there is nothing to compact.");
+      case "compact": return reply(id, "compact", null, (conf.film ? "A video" : "A picture") + " model does not read the chat; there is nothing to compact.");
       default: return reply(id, r.type, null, "unsupported by the picture adapter: " + r.type);
     }
   }

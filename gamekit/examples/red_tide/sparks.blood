@@ -1,0 +1,63 @@
+/// What flies off a wreck: glowing pieces that fall into the sea. Also the shots.
+namespace red_tide
+
+pub const MOST_SPARKS: u64 = 16000
+
+@derive(Copy) pub struct Spark { at: Vector3, way: Vector3, life: f32, whole: f32, color: Color }
+
+pub struct Sparks { all: Vec<Spark> = [], seed: f64 = 0.0 }
+
+fn Sparks.dice(mut this: Sparks) -> f64 {
+    this.seed += 1.0
+    chance(this.seed * 0.37)
+}
+
+/// `way` is how fast the wreck was, in metres a second.
+/// `most` is how many there may be on this PC.
+pub fn Sparks.burst(mut this: Sparks, at: Vector3, way: Vector3, count: u64, power: f64, color: Color, most: u64) {
+    for _ in 0..count {
+        if this.all.len() >= most { return }
+        let a = this.dice() * PI * 2.0
+        let out = power * (0.25 + this.dice())
+        let up = power * this.dice() * 0.9
+        let life = (0.35 + this.dice() * 0.75).to_f32()
+        let hot = this.dice() * 0.5
+        this.all.push(Spark { at, way: way.add(Vector3.new(a.cos() * out, up, a.sin() * out)), life, whole: life,
+            color: Color { r: color.r, g: color.g + hot.to_f32() * 0.6, b: color.b + hot.to_f32() * 0.25, a: 1.0 } })
+    }
+}
+
+pub fn Sparks.step(mut this: Sparks, d: f64, mut touches: Vec<f32>) {
+    let k = d.to_f32()
+    let slow = (-d * 1.7).exp().to_f32()
+    let rings = 40i64
+    let i = 0u64
+    while i < this.all.len() {
+        let s = this.all[i]
+        s.life -= k
+        s.way = Vector3 { x: s.way.x * slow, y: s.way.y * slow - 17.0 * k, z: s.way.z * slow }
+        s.at = Vector3 { x: s.at.x + s.way.x * k, y: s.at.y + s.way.y * k, z: s.at.z + s.way.z * k }
+        let wet = s.at.y < 0.0
+        if wet && rings > 0 {
+            touches.append_copy([s.at.x, s.at.z, 0.6, -0.06])
+            rings -= 1
+        }
+        if wet || s.life <= 0.0 {
+            let _ = this.all.swap_remove(i) catch { _ => s }
+            continue
+        }
+        this.all[i] = s
+        i += 1
+    }
+}
+
+pub fn Sparks.draw(this: Sparks, mut crowd: Crowd) {
+    for s in this.all {
+        let speed = s.way.length().max(0.001)
+        let u = (s.life / s.whole).to_f64()
+        crowd.streak(s.at, s.way.divf(speed), 0.08 + speed * 0.035, 0.02 + 0.045 * u, Color { r: s.color.r, g: s.color.g, b: s.color.b, a: u.to_f32() })
+    }
+}
+
+/// A shot goes straight on until it is used up. `left` is how many ships it can still go through.
+@derive(Copy) pub struct Shot { x: f64, z: f64, dx: f64, dz: f64, life: f64, left: i64 }

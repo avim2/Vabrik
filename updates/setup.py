@@ -3,7 +3,7 @@ Called by updates.py (`suggest`, `setup`), which owns the state, the downloads a
 
 Nothing here guesses speed: the order of the suggestions is an estimate of how good the answers will be, speed is measured after the
 download. What was measured on the makers' own PC is shown as such, with the card it was measured on."""
-import concurrent.futures, math, re, time, urllib.parse, pictures
+import concurrent.futures, math, re, time, urllib.parse, films, pictures
 import hw
 
 # the 40 problems of the test suite, solved with these models on an RX 7900 XTX with 64 GB of memory (12-23 Dec 2026)
@@ -128,12 +128,14 @@ def act(U, cmd, a, given=None):
         for i in ids:
             old = st["finds"].get(i) or {}; new = dict(l.get(i) or {}, status="chosen", why="", asked=True)
             if old.get("status") in BEGUN:
-                if not moved(U, old, k, one): continue
+                # (another file of the same page, of a model that makes pictures or videos: they are not measured, so nothing else would tell)
+                other = bool(old.get("makes")) and i in l and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []]
+                if not other and not moved(U, old, k, one): continue
                 # measured again for this engine; until that is through, the card there is stays as it is, and `was` brings the entry back if it fails
-                keep = {x: v for x, v in old.items() if x not in ("phases", "engine", "pin", "measured", "ctx", "note", "was", "more")}; more = others(old, l.get(i) or old)
-                if i in l and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []]: keep.pop("model", None)       # another file suits this engine better
+                keep = {x: v for x, v in old.items() if x not in ("phases", "engine", "pin", "measured", "ctx", "note", "was", "more")}; more = others(old if not other or old.get("mine") else dict(old, parts=[]), l.get(i) or old)
+                if i in l and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []]: keep.pop("model", None); keep.pop("mine", None)       # another file suits this engine better
                 st["finds"][i] = dict(keep, **new, was=old.get("was") or old, **({"more": more} if more else {}))
-            elif i in l: st["finds"][i] = dict(new, **{x: old[x] for x in ("dir", "more") if x in old})
+            elif i in l: st["finds"][i] = dict(new, **{x: old[x] for x in ("dir", "more", "spare") if x in old})
             else: old.update(status="chosen", why="", asked=True)
         if lib: import library; library.want(U, lib)
         if voi: import voices; voices.want(U, voi)
@@ -170,7 +172,7 @@ def go(U):
     """the setup, from wherever it stopped. One model that does not work does not stop the others"""
     st = U.st(); R = st["setup"]["run"]
     def at(step): R["step"] = step; U.save()
-    words = [i for i in R["models"] if not st["finds"][i].get("makes")]; build = ""          # (a model that makes pictures has an engine of its own)
+    words = [i for i in R["models"] if not st["finds"][i].get("makes")]; build = ""          # (a model that makes pictures or videos has an engine of its own)
     if (words or not R["models"]) and not U.engines_here():
         at("engine"); U.say("progress", text="Looking for the newest engine", pct=None); U.check_engine(); e = st["engine"]
         if not e.get("latest"): raise U.Fail("no engine of this kind was found on llama.cpp's release page")
@@ -186,7 +188,7 @@ def go(U):
         if r.get("done"): continue
         try:
             if f.get("makes"):
-                pictures.go(U, i, at); r.update(done=True, ok=True, card=f["card"], measured=f["measured"], sample=f.get("sample"), bytes=U.os.path.getsize(f["sample"]) if f.get("sample") and U.os.path.exists(f["sample"]) else 0, makes="pictures"); U.save(); continue
+                (films if f["makes"] == "videos" else pictures).go(U, i, at); r.update(done=True, ok=True, card=f["card"], measured=f["measured"], sample=f.get("sample"), bytes=U.os.path.getsize(f["sample"]) if f.get("sample") and U.os.path.exists(f["sample"]) else 0, still=f.get("still"), makes=f["makes"]); U.save(); continue
             if f["status"] in ("chosen", "downloading", "found", "listed", "failed", "ignored", "dropped") and not (f.get("model") and U.os.path.exists(U.absp(f["model"]))): at("download"); U.get_model(i)
             if f["status"] not in ("measured", "tested", "added"): U.get_eyes(i); at("measure"); f["engine"] = build if not f.get("phases") else f.get("engine", build); U.trial_model(i, full=False)
             if f["status"] != "added": U.add_model(i)

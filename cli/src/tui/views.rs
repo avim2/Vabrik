@@ -333,7 +333,7 @@ impl App {
                 }
                 'e' => {
                     o.push(stop(i, vec![t("  ", l.text), t(cut(&one(s(x, "text")), w.saturating_sub(16)), l.text)], vec![t(ago(x["at"].as_u64().unwrap_or(0)), l.line)]));
-                    o.push(put(vec![t(format!("    {}, Enter answers it", s(x, "projectName")), l.muted)]));
+                    o.push(put(vec![t(format!("    {}, {}", s(x, "projectName"), if s(x, "kind") == "checkin" { "can be tried. Enter says what you think of it" } else { "Enter answers it" }), l.muted)]));
                 }
                 _ => {
                     let wh = Some(s(x, "projectName")).filter(|x| !x.is_empty()).map(|p| format!("  {}", p)).unwrap_or_default();
@@ -642,7 +642,7 @@ impl App {
             Tab::You => {
                 let Some((kind, x)) = self.yours().get(i).cloned() else { return };
                 match (k, kind) {
-                    (Key::Enter, 'e') => self.pop.push(Pop::words("Your answer", s(&x, "text"), "", "do", "escalation_answer", json!({"pid": x["pid"], "eid": x["id"]}), "text")),
+                    (Key::Enter, 'e') => self.pop.push(Pop::words("Your answer", s(&x, "text"), "", "do", "escalation_answer", json!({"pid": x["pid"], "eid": x["id"], "rev": x["rev"]}), "text")),
                     (Key::Enter, 'c') => self.open_chat(&s(&x, "sid").to_string()),
                     (Key::Enter, _) => self.open_chat(&s(&x, "id").to_string()),
                     (Key::Char(_), 'c') if !self.meant() => {}

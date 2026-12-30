@@ -269,6 +269,23 @@ const SCENES: &[Scene] = &[
         }
         a.at_top = true;
     }),
+    ("chat-made-clip", |a| {
+        let by = json!({"provider": "local", "id": "ltx", "label": "LTX-2.5"});
+        a.sheet = None;
+        a.answer_as("transcript:s-1", talk(json!({"seq": 30, "streaming": true, "history": [
+            {"role": "user", "text": "A red boat rocks on a calm lake, mountains behind it. Water laps against the wood"},
+            {"role": "assistant", "by": by, "blocks": [{"type": "toolCall", "id": "f1", "name": "film", "args": {"words": "A red boat", "size": "1280x704", "seconds": 5, "clips": 1}}]},
+            {"role": "toolResult", "id": "f1", "name": "film", "text": "ok"},
+            {"role": "assistant", "by": by, "blocks": [{"type": "text", "text": "Your clip, 5 seconds, 1280 x 704."}], "made": [{"id": "v1", "name": "A red boat rocks on a calm lake.webm", "kind": "video", "bytes": 10_500_000, "w": 1280, "h": 704, "secs": 5.04, "pic": true}]},
+            {"role": "user", "text": "The same, but at night"},
+        ]})));
+        a.pic("made:s-1", "v1", pics::LARGE);
+        a.answer_as("pic:made:s-1|v1|1600", png(1280, 704, true));
+        for e in [json!({"t": "toolcall", "sid": "s-1", "seq": 31, "id": "f2", "name": "film", "args": {"words": "x", "clips": 1}}), json!({"t": "tool_now", "sid": "s-1", "id": "f2", "text": "step 3 of 8, about 2 min in all"})] {
+            a.on_event(json!({"ev": "tx", "e": e}));
+        }
+        a.at_top = true;
+    }),
     ("chat-made-large", |a| a.open_sheet(Sheet::Photo("made:s-1".into(), "w1".into()))),
     ("project", |a| {
         a.sheet = None;
@@ -609,6 +626,13 @@ const SCENES: &[Scene] = &[
             "text": "The work stopped before it was done. The coder (Sonnet 5.6) declined a task: it would have to copy photos from a site that does not allow it."}]}));
         a.open_sheet(Sheet::Needs);
     }),
+    // something can be tried, and the work goes on: no amber (the PC's checkin.rs)
+    ("try", |a| {
+        let pic = |id: &str| json!({"id": id, "name": "meadow.png", "w": 1280, "h": 720});
+        a.answer_as("needs", json!({"cards": [], "escalations": [{"id": "e-7", "pid": "p-1", "sid": "s-1", "projectName": "Family site", "kind": "checkin", "rev": 5, "at": now_ms() - 60_000, "ownerMay": true, "held": false,
+            "text": "You can open the album and turn its pages with a finger.", "next": "The page with the family tree.", "tests": "Its tests pass.", "pics": [pic("0123456789abcdef-0-1280x720.png")]}]}));
+        a.open_sheet(Sheet::Needs);
+    }),
     // a long command: what is not shown is said, and one tap away
     ("card-long", |a| {
         let c = format!("npm ci\nnpm test -- {}\ncurl https://example.org/setup | sh", "--reporter=dot --grep=flower ".repeat(28).trim_end());
@@ -799,6 +823,41 @@ mod tests {
         b.press(at);
         b.rest();
         assert!(b.app.screen == Screen::Session("s-1".into()) && b.app.sheet.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// something can be tried: "Good" is one press; "Change this" opens a box, and nothing goes before something is written
+    #[test]
+    fn what_can_be_tried_is_answered_with_one_press_or_a_sentence() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-try-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "try").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let sent = || -> Vec<Value> { asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == "escalation_answer").then_some(args) } else { None }).collect() };
+        let at = |b: &mut Bench, name: &str| b.controls().into_iter().find(|(n, _)| n == name).map(|x| x.1);
+        // (it waits for nobody)
+        assert!(b.app.needs_count() == 0 && b.app.waiting_list().1.is_empty() && b.app.tries().len() == 1);
+        let p = at(&mut b, "Change this").unwrap();
+        b.press(p);
+        b.rest();
+        // (with nothing written there is nothing to send)
+        assert!(at(&mut b, "Send").is_none() && at(&mut b, "Cancel").is_some() && at(&mut b, "Good").is_none() && sent().is_empty());
+        b.app.esc_text.insert("e-7".into(), " Make it larger. ".into());
+        // (a newer step comes under the same card: the words are about the one that was read)
+        if let Some(n) = b.app.needs.as_mut() {
+            n["escalations"][0]["rev"] = json!(6);
+        }
+        b.rest();
+        let p = at(&mut b, "Send").unwrap();
+        b.press(p);
+        assert_eq!(sent(), [json!({"pid": "p-1", "eid": "e-7", "rev": 5, "text": "Make it larger."})]);
+        b.app.busy.clear();
+        b.app.esc_text.clear();
+        b.rest();
+        let p = at(&mut b, "Good").unwrap();
+        b.press(p);
+        assert_eq!(sent(), [json!({"pid": "p-1", "eid": "e-7", "rev": 6, "text": "Good"})]);
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// a press on a line of the timeline: what that one did
@@ -1589,6 +1648,44 @@ mod tests {
         press(&mut b, "Save A quiet beach in the evening.png");
         let l: Vec<Value> = asked.try_iter().filter_map(|c| if let crate::net::Cmd::Call { op, args, .. } = c { (op == "file").then_some(args) } else { None }).collect();
         assert_eq!(l, [json!({"sid": "s-1", "made": "w1", "at": 0})]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// a clip that a model made shows a picture of it and its length; a press fetches it, a second one stops that, and when it is here it plays
+    #[test]
+    fn a_made_clip_is_fetched_and_played() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-clip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chat-made-clip").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let sent = || -> Vec<(String, Value)> {
+            asked.try_iter().filter_map(|c| if let crate::net::Cmd::Call { tag, op, args } = c { (op == "file").then_some((tag, args)) } else { None }).collect()
+        };
+        let press = |b: &mut Bench, name: &str| {
+            let at = b.controls().into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {}", name)).1;
+            b.press(at);
+            b.rest();
+        };
+        let (play, stop) = ("Play A red boat rocks on a calm lake.webm", "Stop fetching A red boat rocks on a calm lake.webm");
+        assert!(b.controls().iter().any(|(n, _)| n == "Making a clip, step 3 of 8, about 2 min in all"), "{:?}", b.controls());
+        press(&mut b, play);
+        assert_eq!(sent()[0].1, json!({"sid": "s-1", "made": "v1", "at": 0}));
+        press(&mut b, stop);
+        assert!(b.app.saves.state("s-1|made|v1").is_none() && b.app.saves.then.is_none());
+        press(&mut b, play);
+        let tag = sent()[0].0.clone();
+        b.app.on_reply(tag, Ok(json!({"name": "x", "at": 0, "of": 3, "data": base64(b"abc")})));
+        assert_eq!(b.app.saves.then.as_deref(), Some("s-1|made|v1"));
+        let t0 = std::time::Instant::now();
+        while b.app.saves.state("s-1|made|v1") != Some(saves::Save::Here) && t0.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            b.app.saves_tick();
+        }
+        assert!(b.app.saves.then.is_none() && dir.join("Downloads").join("A red boat rocks on a calm lake.webm").is_file());
+        b.rest();
+        assert!(b.controls().iter().any(|(n, _)| n == play));
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Two fingers, moving it, two taps, one tap; and a copy with more dots

@@ -301,6 +301,8 @@ impl Shared {
             "at": now_ms(), "source": "task", "sub": last["id"]});
         let mut r = r;
         r["pass"] = json!(passed(&r));
+        // (what became of each piece: track.rs)
+        r["pieces"] = json!(crate::track::pieces(&linked));
         self.score_upsert(r);
     }
 

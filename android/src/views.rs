@@ -244,7 +244,7 @@ impl PhoneApp {
             return;
         };
         let (cards, escs) = self.waiting_list();
-        if cards.is_empty() && escs.is_empty() {
+        if cards.is_empty() && escs.is_empty() && self.tries().is_empty() {
             ui.add_space(ui.clip_rect().height() * 0.24);
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
@@ -263,6 +263,7 @@ impl PhoneApp {
             self.escalation_view(ui, e);
             ui.add_space(TIGHT);
         }
+        self.tries_list(ui);
         if let Some(h) = n["hidden"].as_u64().filter(|h| *h > 0) {
             muted(ui, format!("{} more in projects hidden here: answer on the PC (or turn on \"Show on my other devices\" there).", h), 13.5);
         }

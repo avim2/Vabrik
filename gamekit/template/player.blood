@@ -1,0 +1,27 @@
+namespace {{name}}
+
+/// A square that the arrow keys move.
+/// @signal moved(to: Vector2)
+pub struct Player {
+    base: Node2D
+    /// @export_range(0, 1000)
+    speed: f64 = 300.0
+    /// @export
+    color: Color = Color { r: 0.8, g: 0.1, b: 0.2 }
+}
+
+pub fn Player._ready(this: Player) needs { Godot } {
+    GD.print("Hello from Blood! The arrow keys move the square.")
+}
+
+pub fn Player._process(mut this: Player, delta: f64) needs { Godot } {
+    let direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+    if direction == Vector2.ZERO { return }
+    let to = this.base.get_position().add(direction.mulf(this.speed * delta))
+    this.base.set_position(to)
+    this.emit_moved(to)
+}
+
+pub fn Player._draw(this: Player) needs { Godot } {
+    this.base.draw_rect(Rect2.from_xywh(-24.0, -24.0, 48.0, 48.0), this.color)
+}

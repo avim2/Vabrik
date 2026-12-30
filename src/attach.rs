@@ -57,6 +57,8 @@ pub struct Can {
     pub looks: Option<u32>,
     /// it reads a PDF itself: up to this many pages
     pub pdf: Option<u32>,
+    /// ... only as a PNG or a JPEG: other pictures are made into one
+    pub plain: bool,
     /// what one message may weigh, all files together
     pub weight: Option<u64>,
     /// how many letters of one text go into the message itself
@@ -69,7 +71,7 @@ pub struct Can {
 
 impl Default for Can {
     fn default() -> Can {
-        Can { who: "This model".into(), edge: None, pictures: 0, looks: None, pdf: None, weight: None, letters: INLINE, opens: true, company: false }
+        Can { who: "This model".into(), edge: None, pictures: 0, looks: None, pdf: None, plain: false, weight: None, letters: INLINE, opens: true, company: false }
     }
 }
 
@@ -93,6 +95,8 @@ pub fn can(card: Option<&Value>, opens: bool) -> Can {
         "codex" => Can { edge: Some(2048), pictures: usize::MAX, company: true, ..base },
         "devin" => Can { edge: Some(2000), pictures: usize::MAX, company: true, ..base },
         "gemini" => Can { looks: Some(2048), company: true, ..base },
+        // (what a clip begins with: pictures.rs)
+        _ if crate::pictures::films(k) => Can { edge: Some(2048), pictures: 1, plain: true, opens: false, ..base },
         _ if sees(k) => Can { edge: Some(2000), pictures: usize::MAX, ..base },
         _ => base,
     }
@@ -613,7 +617,7 @@ pub fn along(req: &mut Value, atts: &[Value], own: Vec<Value>, can: &Can) -> Res
         may.push(str_of(a, "text").into());
         if let Some(e) = can.looks {
             if str_of(a, "kind") == "picture" {
-                may.push(ready(a, e)?.to_string_lossy().into_owned());
+                may.push(ready(a, e, false)?.to_string_lossy().into_owned());
             }
             may.extend(a["stills"].as_array().into_iter().flatten().map(|s| str_of(s, "path").to_string()));
         }
@@ -655,11 +659,11 @@ fn mime(p: &Path) -> Option<&'static str> {
     }
 }
 /// a picture at most `edge` points long, in a form every model takes: the file as it came when it already is
-fn ready(a: &Value, edge: u32) -> Result<PathBuf, String> {
+fn ready(a: &Value, edge: u32, plain: bool) -> Result<PathBuf, String> {
     let p = PathBuf::from(str_of(a, "path"));
     let (w, h) = (a["w"].as_u64().unwrap_or(0) as u32, a["h"].as_u64().unwrap_or(0) as u32);
     let is = mime(&p);
-    if is.is_some() && w.max(h) <= edge && a["turned"] != json!(true) && a["bytes"].as_u64().unwrap_or(u64::MAX) <= PIC_BYTES {
+    if is.is_some_and(|m| !plain || matches!(m, "image/png" | "image/jpeg")) && w.max(h) <= edge && a["turned"] != json!(true) && a["bytes"].as_u64().unwrap_or(u64::MAX) <= PIC_BYTES {
         return Ok(p);
     }
     let d = p.parent().ok_or("no folder")?;
@@ -708,13 +712,13 @@ pub fn compose(text: &str, atts: &[Value], can: &Can) -> Result<(String, Vec<Val
             "video" | "sound" => format!("{}, {}", kind, clock(a["secs"].as_f64().unwrap_or(0.0))),
             k => k.to_string(),
         };
-        let shown = if give == Give::Look && kind == "picture" { ready(a, can.looks.unwrap_or(2048))?.to_string_lossy().into_owned() } else { str_of(a, "path").to_string() };
+        let shown = if give == Give::Look && kind == "picture" { ready(a, can.looks.unwrap_or(2048), false)?.to_string_lossy().into_owned() } else { str_of(a, "path").to_string() };
         let place = if can.opens { format!(" path=\"{}\"", shown) } else { String::new() };
         m.push_str(&format!("<file name=\"{}\" kind=\"{}\" size=\"{}\"{}>\n", name, what, size(a["bytes"].as_u64().unwrap_or(0)), place));
         let letters = group(a["chars"].as_u64().unwrap_or(0));
         let inner = match give {
             Give::Picture => {
-                add(&mut own, &ready(a, can.edge.unwrap_or(2000))?);
+                add(&mut own, &ready(a, can.edge.unwrap_or(2000), can.plain)?);
                 format!("The picture is with this message (number {}).", own.len())
             }
             Give::Pdf => {
@@ -961,6 +965,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(at);
     }
     /// what a chain's questions have room for (chain\\qchain.py): never more than a chat gets, and it grows with the window
+    /// the engine that makes clips opens PNG and JPEG only; every other model gets the picture as it is
+    #[test]
+    fn a_picture_a_clip_begins_with_is_a_png_or_a_jpeg() {
+        let d = std::env::temp_dir().join(format!("od-att-{}", rand_hex(4)));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.webp");
+        let small: [u8; 38] = [82, 73, 70, 70, 30, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 17, 0, 0, 0, 47, 63, 192, 9, 0, 7, 80, 173, 34, 23, 165, 255, 129, 136, 232, 127, 0, 0];
+        std::fs::write(&p, small).unwrap();
+        let a = json!({"path": p.to_string_lossy(), "w": 64, "h": 40, "bytes": small.len()});
+        assert_eq!(ready(&a, 2048, false).unwrap(), p);
+        let q = ready(&a, 2048, true).unwrap();
+        assert!(q != p && matches!(mime(&q), Some("image/png" | "image/jpeg")), "{:?}", q);
+        let k = json!({"label": "LTX-2.5", "provider": "local", "kind": "picture-server", "video": {"family": "ltx-2.5"}});
+        assert!(crate::pictures::films(&k) && can(Some(&k), true).plain);
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn a_chain_has_less_room_for_files_than_a_chat() {
         let k = |w: u64| json!({"label": "M", "provider": "local", "api": {"contextWindow": w}});

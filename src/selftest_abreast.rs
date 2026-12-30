@@ -163,6 +163,32 @@ pub fn abreast_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     desk_end(&be, pids);
 }
 
+/// what stands still is stopped; what goes on taking steps is not, however long it takes (here after 4 seconds, else after an hour)
+pub fn still_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
+    let ab = base.join("still");
+    let (be, rx, cfg) = desk(&ab, llm, &[("QD_SUB_TIMEOUT_MS", "4000".into())]);
+    let _ev = Ev { rx, log: vec![] };
+    be.claude_check();
+    let _ = be.aside_set(false);
+    let (pid, e) = project(&be, &cfg, &ab, "orchard", &[role("walker", 1), role("sleeper", 1)]);
+    let c = be.chat_new(Some(&pid), None, Some(&claude()), None, Some(Freedom::Plus)).unwrap_or_default();
+    let steps: String = (0..9).map(|i| format!("@sleep 1000\n@write far.txt {}\n", i)).collect();
+    let task = |role: &str, task: String| format!("@callall delegate {}", json!({"role": role, "task": task}));
+    let _ = be.chat_send(&c, &format!("Go\n{}\n{}\n@say OUT", task("walker", format!("{}@say arrived", steps)), task("sleeper", "@write bed.txt x\n@sleep 60000\n@say awake".into())), &[]);
+    let over = |r: &str| matches!(str_of(&last(&be, &pid, r), "status"), "done" | "failed" | "stopped");
+    let asleep = wait_until(25000, || over("sleeper"));
+    let on = str_of(&last(&be, &pid, "walker"), "status") == "working";
+    let ok = wait_until(30000, || over("walker"));
+    let (w, s) = (last(&be, &pid, "walker"), last(&be, &pid, "sleeper"));
+    let took = w["ended"].as_u64().unwrap_or(0).saturating_sub(w["started"].as_u64().unwrap_or(0));
+    t.check(
+        "side by side: a role that stands still is stopped and says so; one that goes on taking steps works on past that time",
+        e.is_none() && asleep && on && ok && w["status"] == json!("done") && took > 8000 && s["status"] == json!("failed") && s.to_string().contains("Nothing came from the sub-agent for 4 seconds"),
+        format!("{:?} {} {} {} {} {} {}", e, asleep, on, ok, took, w["status"], s.to_string().chars().take(900).collect::<String>()),
+    );
+    desk_end(&be, pids);
+}
+
 /// Vabrik is closed while the architect rests and one of its team works
 pub fn reopen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ab = base.join("reopen");

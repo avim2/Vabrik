@@ -1,0 +1,875 @@
+/// Red Tide: you against the swarm, over a sea that is really simulated.
+/// The course of the game is one method that waits (`play`), and everything that moves is in `advance`.
+namespace red_tide
+
+/// How high all ships fly, and how far you can go from the middle.
+const HEIGHT: f64 = 1.7
+const WIDE: f64 = 46.0
+const LONG: f64 = 34.0
+/// The sounds, in the order of `sounds()` in song.blood.
+const SHOT: u64 = 0
+const WRECK: u64 = 1
+const BLAST: u64 = 2
+const HURT: u64 = 3
+const WAVE: u64 = 4
+const CHARGED: u64 = 5
+
+@derive(Copy, Eq) pub enum Mode { Tune, Menu, Play, Over }
+
+/// The sizes of the sea that the benchmark tries: points along each side.
+const LEVELS: [i64; 7] = [256, 384, 512, 640, 768, 1024, 1280]
+
+/// What you want in this frame, from the keyboard and mouse, a controller, or the robot.
+@derive(Copy) struct Wish { x: f64 = 0.0, z: f64 = 0.0, aim_x: f64 = 0.0, aim_z: f64 = 0.0, fire: bool = false, blast: bool = false }
+
+/// @signal cleared
+pub struct Game {
+    base: Node3D
+    /// Points along each side of the sea. With 0 a benchmark at the start finds out how many this PC can do.
+    /// @export_range(0, 1536, 64)
+    sea_points: i64 = 0
+    fixed: bool = false
+    /// @property
+    mode: Mode = .Tune
+    /// @property
+    score: i64 = 0
+    /// @property
+    best: i64 = 0
+    /// @property
+    lives: i64 = 0
+    /// @property
+    wave: i64 = 0
+    /// @property
+    kills: i64 = 0
+    /// Where the best score is kept.
+    /// @property
+    save_file: str = "user://red_tide.cfg"
+    /// The robot plays: `bgd run examples/red_tide -- -- --robot`. It shows the game, and never sets a best score.
+    /// @property
+    robot: bool = false
+    /// @property
+    paused: bool = false
+    /// Milliseconds that Blood needs for a frame on the main thread, and for the sea on its own.
+    /// @property
+    cost: f64 = 0.0
+    /// @property
+    sea_cost: f64 = 0.0
+    /// @property
+    most_ships: i64 = 4000
+    /// @property
+    most_sparks: i64 = 16000
+    // How long a frame may take, and how many of the last ones took longer.
+    frame: f64 = 16.7
+    frames: i64 = 0
+    late: i64 = 0
+    last_cost: f64 = 0.0
+
+    // Time in the game, in seconds. `pace` slows it down for a moment after a hit.
+    clock: f64 = 0.0
+    pace: f64 = 1.0
+    over_at: f64 = 0.0
+    coming: i64 = 0
+    /// Which game this is. A `play` that still waits in an older one sees that it is over.
+    round: i64 = 0
+
+    x: f64 = 0.0
+    z: f64 = 0.0
+    vx: f64 = 0.0
+    vz: f64 = 0.0
+    face_x: f64 = 0.0
+    face_z: f64 = -1.0
+    safe: f64 = 0.0
+    reload: f64 = 0.0
+    /// How much of the blast is loaded, up to 1.
+    /// @property
+    charge: f64 = 1.0
+    /// Whether the key of the blast was up in this game: the one that starts the game is the same.
+    let_go: bool = false
+    /// How far the blast has come; less than 0 if there is none.
+    ring: f64 = -1.0
+    ring_x: f64 = 0.0
+    ring_z: f64 = 0.0
+    combo: f64 = 0.0
+    shake: f64 = 0.0
+    seed: f64 = 0.0
+
+    swarm: Swarm = Swarm {}
+    shots: Vec<Shot> = []
+    sparks: Sparks = Sparks {}
+    tide: Option<Tide.Ref> = .None
+    /// What touched the water since it was last sent off, and the time since then.
+    touches: Vec<f32> = []
+    sea_time: f64 = 0.0
+    /// What works on other threads; -1 is nothing.
+    sea_task: i64 = -1
+    song_task: i64 = -1
+
+    camera: Camera3D = Camera3D {}
+    world: Option<Environment> = .None
+    /// 0 is the view of the menu, low over the waves; 1 is the view of the game, from above.
+    view: f64 = 0.0
+    see_x: f64 = 0.0
+    see_z: f64 = 0.0
+    title: MeshInstance3D = MeshInstance3D {}
+    ship: MeshInstance3D = MeshInstance3D {}
+    lamp: OmniLight3D = OmniLight3D {}
+    front: SpotLight3D = SpotLight3D {}
+    sun: DirectionalLight3D = DirectionalLight3D {}
+    circle: MeshInstance3D = MeshInstance3D {}
+    enemies: Crowd = Crowd {}
+    trails: Crowd = Crowd {}
+    glow: Crowd = Crowd {}
+    hud: Node2D = Node2D {}
+    letters: Letters = Letters {}
+    message: str = ""
+    message_at: f64 = -9.0
+    held: Vec<bool> = [false, false, false, false]
+    /// You aim with a controller, and the mouse lies still at this place.
+    pad: bool = false
+    mouse: Vector2 = Vector2.ZERO
+    players: Vec<AudioStreamPlayer> = []
+    song: AudioStreamPlayer = AudioStreamPlayer {}
+    silent: bool = false
+    wreck_at: f64 = 0.0
+}
+
+pub fn Game._ready(mut this: Game) needs { Godot } {
+    for a in OS.get_cmdline_user_args() { if a == "--robot" { this.robot = true } }
+    let save = ConfigFile.new()
+    if save.load(this.save_file) == Error.OK { this.best = save.get_value("game", "best", Variant.Int(0)).as_i64() ?? 0 }
+
+    let e = night()
+    let world = WorldEnvironment.new()
+    world.set_environment(e)
+    this.base.add_child(world)
+    this.world = .Some(e)
+    this.camera = Camera3D.new()
+    this.camera.set_far(400.0)
+    this.base.add_child(this.camera)
+    this.add_eclipse()
+    this.letters = Letters.make()
+
+    let red = blood_surface()
+    red.set_albedo(Color.new(0.7, 0.006, 0.016))
+    red.set_metallic(0.55)
+    red.set_roughness(0.2)
+    this.title = this.body(word(this.letters.black.alphabet, "RED TIDE", 0.4, 0.05, 48.0, 0.03).mesh(), red)
+    this.title.set_scale(Vector3.new(4.6, 4.6, 4.6))
+    this.ship = this.body(ship_mesh(), surface(Color.new(0.85, 0.9, 1.0), 0.6, 0.25))
+    this.ship.set_layer_mask(SHIPS)
+    this.lamp = OmniLight3D.new()
+    this.lamp.set_param(Light3D.Param.RANGE, 26.0)
+    this.lamp.set_param(Light3D.Param.ENERGY, 4.0)
+    this.lamp.set_param(Light3D.Param.SPECULAR, 0.0)
+    this.lamp.set_color(Color.new(0.7, 0.85, 1.0))
+    this.base.add_child(this.lamp)
+    // The light of the eclipse glitters on the waves; a second one from behind the camera shows the ships.
+    this.sun = DirectionalLight3D.new()
+    this.sun.set_color(Color.new(1.0, 0.2, 0.12))
+    this.sun.set_param(Light3D.Param.ENERGY, 1.4)
+    this.base.add_child(this.sun)
+    this.sun.look_at_from_position(Vector3.new(0.0, 27.0, -60.0), Vector3.ZERO)
+    let fill = DirectionalLight3D.new()
+    fill.set_color(Color.new(1.0, 0.9, 0.9))
+    fill.set_param(Light3D.Param.ENERGY, 1.3)
+    fill.set_param(Light3D.Param.SPECULAR, 0.0)
+    fill.set_cull_mask(2)
+    this.base.add_child(fill)
+    fill.look_at_from_position(Vector3.new(-10.0, 30.0, 22.0), Vector3.ZERO)
+    this.front = SpotLight3D.new()
+    this.front.set_param(Light3D.Param.RANGE, 60.0)
+    this.front.set_param(Light3D.Param.SPOT_ANGLE, 40.0)
+    this.front.set_param(Light3D.Param.ENERGY, 9.0)
+    this.front.set_param(Light3D.Param.SPECULAR, 0.6)
+    this.front.set_color(Color.new(1.0, 0.86, 0.82))
+    this.base.add_child(this.front)
+    this.front.look_at_from_position(Vector3.new(-12.0, 13.0, 34.0), Vector3.new(0.0, 2.0, 4.0))
+
+    this.circle = this.body(ring(0.012).mesh(), shine(Color.new(1.0, 0.35, 0.25), 6.0))
+    this.circle.set_visible(false)
+
+    let metal = surface(Color.new(1.0, 1.0, 1.0), 0.1, 0.5)
+    metal.set_flag(BaseMaterial3D.Flags.ALBEDO_FROM_VERTEX_COLOR, true)
+    this.enemies = Crowd.make(this.base, ship_mesh(), metal, MOST_SHIPS)
+    this.trails = Crowd.make(this.base, cube().mesh(), glow_surface(), MOST_SHIPS)
+    this.glow = Crowd.make(this.base, cube().mesh(), glow_surface(), MOST_SPARKS + 600)
+
+    let layer = CanvasLayer.new()
+    this.base.add_child(layer)
+    this.hud = Node2D.new()
+    this.hud.set_texture_filter(CanvasItem.TextureFilter.LINEAR_WITH_MIPMAPS)
+    layer.add_child(this.hud)
+    this.hud.connect_draw(this.base, "on_paint")
+
+    this.song = AudioStreamPlayer.new()
+    this.song.set_volume_db(-7.0)
+    this.base.add_child(this.song)
+    RenderingServer.viewport_set_measure_render_time(this.base.get_viewport().get_viewport_rid(), true)
+    this.base.get_window().connect_focus_exited(this.base, "on_left")
+    let _ = this.base.call_deferred("tune", [])
+}
+
+/// You went to another window.
+pub fn Game.on_left(mut this: Game) { if this.mode == .Play && !this.robot { this.paused = true } }
+
+/// The threads must be done before their objects go.
+pub fn Game._exit_tree(mut this: Game) needs { Godot } {
+    if this.mode == .Play { this.keep_best() }
+    this.song.stop()
+    for p in this.players { p.stop() }
+    this.collect()
+    if this.song_task >= 0 { let _ = WorkerThreadPool.wait_for_task_completion(this.song_task) }
+    this.song_task = -1
+}
+
+// ---- The benchmark ----
+
+/// Plays a large battle behind the loading screen, each time with a finer sea, and keeps the finest one with which this PC has
+/// time to spare. It takes one or two seconds.
+pub fn Game.tune(mut this: Game) needs { Godot, Await } {
+    this.frame = 1000.0 / DisplayServer.screen_get_refresh_rate().clamp(60.0, 120.0)
+    let usual = this.frame
+    let window = this.base.get_viewport()
+    let screen = window.get_viewport_rid()
+    let wanted = this.sea_points
+    this.fixed = wanted > 0
+    for i in 0..1500i64 { this.swarm.add(mix(-40.0, 40.0, chance(i.to_f64())), mix(-30.0, 30.0, chance(i.to_f64() + 0.4)), (i % 3).to_u8()) }
+    let good = 0u64
+    let level = 0u64
+    let picture = 0i64
+    let looks = 0i64
+    this.set_sea(LEVELS[0])
+    while wanted <= 0 && level < LEVELS.len() {
+        // The first frames with a new sea are slower than the later ones.
+        let quick = this.frame > 20.0
+        for _ in 0..(if quick { 3i64 } else { 5 }) { this.wait_frame() }
+        let main: Vec<f64> = []
+        let sea: Vec<f64> = []
+        let card: Vec<f64> = []
+        let gaps: Vec<f64> = []
+        let late = this.late
+        for _ in 0..(if quick { 5i64 } else { 9 }) {
+            this.wait_frame()
+            main.push(this.last_cost)
+            sea.push(this.sea_cost)
+            card.push(RenderingServer.viewport_get_measured_render_time_gpu(screen))
+            gaps.push(this.base.get_process_delta_time() * 1000.0)
+        }
+        if OS.is_stdout_verbose() { GD.print("sea of ${this.sea_points}: main ${middle(main)}, sea ${middle(sea)}, graphics ${middle(card)} of ${this.frame} ms, late ${this.late - late}") }
+        if level == 0 {
+            // Frames that are further apart than the work takes are so on purpose: a slower screen, or a limit in the driver.
+            let apart = middle(gaps).min(34.0)
+            let fits = middle(main) < apart * 0.35 && middle(card) < apart * 0.6
+            this.frame = if fits { usual.max(apart) } else { usual }
+        }
+        // The sea may take longer than a frame, since nothing waits for it; but it should still move sixty times a second.
+        let busy = middle(main) > this.frame * 0.35
+        let heavy = middle(card) > this.frame * 0.6
+        let slow = heavy || (if level == 0 { busy } else { middle(sea) > 11.0 || this.late > late + 2 })
+        // Look again before you believe it: a PC that had nothing to do needs a moment to wake up, and other programs come in between.
+        let doubt = slow || (level == 0 && this.frame > usual * 1.2)
+        if doubt && looks < (if level > 0 { 1 } else { if slow { 4 } else { 1 } }) {
+            looks += 1
+            continue
+        }
+        if slow && level > 0 { break }
+        if level == 0 && busy {
+            this.most_ships = 1500
+            this.most_sparks = 5000
+        }
+        if heavy && picture < 2 {
+            // Even with the smallest sea the graphics card is too slow: a simpler picture.
+            picture += 1
+            window.set_msaa_3d(Viewport.MSAA.DISABLED)
+            if picture == 2 { window.set_scaling_3d_scale(0.67) }
+            looks = 3
+            continue
+        }
+        looks = 0
+        good = level
+        level += 1
+        if level < LEVELS.len() { this.set_sea(LEVELS[level]) }
+    }
+    this.set_sea(if wanted > 0 { wanted } else { LEVELS[good] })
+    GD.print("Red Tide: ${this.sea_points} x ${this.sea_points} points of water, up to ${this.most_ships} ships and ${this.most_sparks} sparks")
+    this.swarm.clear()
+    this.sparks.all.clear()
+    this.touches.clear()
+    this.clock = 0.0
+    this.view = 0.0
+    this.mode = .Menu
+    let _ = this.base.call_deferred("listen", [])
+}
+
+/// The one in the middle: a single slow frame does not count.
+fn middle(times: Vec<f64>) -> f64 {
+    let t = times.clone()
+    for i in 1..t.len() {
+        let k = i
+        while k > 0 && t[k - 1] > t[k] {
+            let a = t[k]
+            t[k] = t[k - 1]
+            t[k - 1] = a
+            k -= 1
+        }
+    }
+    t[t.len() / 2]
+}
+
+fn Game.set_sea(mut this: Game, points: i64) needs { Godot } {
+    this.collect()
+    this.sea_points = points
+    if this.tide is .None { this.tide = .Some(Tide.Ref.new()) }
+    if this.tide is .Some(tide) { tide.fill(this.base, points) }
+}
+
+/// Between two waves: if the PC has more to do than at the start and frames came late, the sea gets coarser.
+fn Game.ease_off(mut this: Game) needs { Godot } {
+    if this.frames > 200 && this.late * 12 > this.frames {
+        this.most_sparks = std.num.max(this.most_sparks * 2 / 3, 3000)
+        let lower = 0i64
+        for n in LEVELS { if n < this.sea_points { lower = n } }
+        if lower > 0 && !this.fixed { this.set_sea(lower) }
+    }
+    this.frames = 0
+    this.late = 0
+}
+
+// ---- The sea, on its own thread ----
+
+fn Game.dip(mut this: Game, x: f64, z: f64, radius: f64, by: f64) { this.touches.append_copy([x.to_f32(), z.to_f32(), radius.to_f32(), by.to_f32()]) }
+
+fn Game.collect(mut this: Game) needs { Godot } {
+    if this.sea_task < 0 { return }
+    let _ = WorkerThreadPool.wait_for_task_completion(this.sea_task)
+    this.sea_task = -1
+    if this.tide is .Some(tide) { this.sea_cost = tide.get_cost() }
+}
+
+/// If the water is not done yet, the game goes on without it and sends all together with the next frame.
+fn Game.send_sea(mut this: Game, d: f64) needs { Godot } {
+    this.sea_time = (this.sea_time + d).min(0.05)
+    if this.sea_task >= 0 && !WorkerThreadPool.is_task_completed(this.sea_task) { return }
+    this.collect()
+    let .Some(tide) = this.tide else { return }
+    this.sea_task = WorkerThreadPool.add_task(Callable.new(tide, "flow").bind([this.sea_time.to_variant(), this.touches.to_variant()]), true)
+    this.touches.clear()
+    this.sea_time = 0.0
+}
+
+fn Game.body<M: IsMesh, N: IsMaterial>(this: Game, mesh: M, material: N) -> MeshInstance3D needs { Godot } {
+    let node = MeshInstance3D.new()
+    node.set_mesh(mesh)
+    node.set_material_override(material)
+    this.base.add_child(node)
+    node
+}
+
+/// A black moon before a ring of light.
+fn Game.add_eclipse(this: Game) needs { Godot } {
+    let black = shine(Color.new(0.0, 0.0, 0.0), 1.0)
+    black.set_flag(BaseMaterial3D.Flags.DISABLE_FOG, true)
+    let moon = this.body(ball(64).mesh(), black)
+    moon.set_position(Vector3.new(0.0, 27.0, -190.0))
+    moon.set_scale(Vector3.new(17.0, 17.0, 17.0))
+    let light = shine(Color.new(1.0, 0.24, 0.14), 5.0)
+    light.set_flag(BaseMaterial3D.Flags.DISABLE_FOG, true)
+    let corona = this.body(ring(0.022).mesh(), light)
+    corona.set_position(Vector3.new(0.0, 27.0, -190.0))
+    corona.set_scale(Vector3.new(17.1, 17.1, 17.1))
+}
+
+// ---- Sound ----
+
+/// The music is composed on another thread while you are in the menu, after the benchmark, which it would disturb. This method
+/// looks in every frame whether it is done.
+pub fn Game.listen(mut this: Game) needs { Godot, Await } {
+    let composer = Composer.Ref.new()
+    this.song_task = WorkerThreadPool.add_task(Callable.new(composer, "compose_effects"))
+    this.composed()
+    for i in 0..6i64 {
+        let player = AudioStreamPlayer.new()
+        player.set_stream(sound_of(composer.effect(i), false))
+        player.set_max_polyphony(if i < 2 { 8 } else { 2 })
+        player.set_volume_db([-15.0f64, -11.0, -4.0, -4.0, -8.0, -10.0][i.to_u64()])
+        this.base.add_child(player)
+        this.players.push(player)
+    }
+    this.song_task = WorkerThreadPool.add_task(Callable.new(composer, "compose_music"))
+    this.composed()
+    this.song.set_stream(sound_of(composer.take_song(), true))
+    this.song.play()
+    this.song.set_stream_paused(this.silent)
+}
+
+fn Game.composed(mut this: Game) needs { Godot, Await } {
+    while this.song_task >= 0 && !WorkerThreadPool.is_task_completed(this.song_task) { this.wait_frame() }
+    if this.song_task >= 0 { let _ = WorkerThreadPool.wait_for_task_completion(this.song_task) }
+    this.song_task = -1
+}
+
+fn sound_of(bytes: Vec<u8>, song: bool) -> AudioStreamWAV needs { Godot } {
+    let s = AudioStreamWAV.new()
+    s.set_format(AudioStreamWAV.Format.FORMAT_16_BITS)
+    s.set_mix_rate(48000)
+    s.set_stereo(song)
+    if song {
+        s.set_loop_mode(AudioStreamWAV.LoopMode.FORWARD)
+        s.set_loop_end((bytes.len() / 4).to_i64())
+    }
+    s.set_data(bytes)
+    s
+}
+
+fn Game.sound(this: Game, which: u64, pitch: f64) needs { Godot } {
+    if which >= this.players.len() { return }
+    this.players[which].set_pitch_scale(pitch)
+    this.players[which].play()
+}
+
+// ---- The course of the game ----
+
+pub fn Game.start(mut this: Game) needs { Godot } {
+    if this.mode == .Play || this.mode == .Tune { return }
+    this.mode = .Play
+    this.round += 1
+    this.let_go = false
+    this.frames = 0
+    this.late = 0
+    this.score = 0
+    this.kills = 0
+    this.lives = 3
+    this.wave = 0
+    this.combo = 0.0
+    this.charge = 1.0
+    this.safe = 2.0
+    this.x = 0.0
+    this.z = 0.0
+    this.vx = 0.0
+    this.vz = 0.0
+    this.ring = -1.0
+    this.swarm.clear()
+    this.shots.clear()
+    let _ = this.base.call_deferred("play", [])
+}
+
+/// One game from its first wave to its end. It only waits and counts; the work is in the methods that it calls.
+pub fn Game.play(mut this: Game) needs { Godot, Await } {
+    let mine = this.round
+    this.rest(1.2)
+    while this.lives > 0 && this.round == mine {
+        this.wave += 1
+        this.ease_off()
+        this.say("WAVE ${this.wave}")
+        this.sound(WAVE, 1.0)
+        this.rest(1.3)
+        let parts = std.num.min(3 + this.wave, 12)
+        for part in 0..parts {
+            this.arrive(part, parts)
+            this.rest(0.9)
+            if this.lives <= 0 || this.round != mine { return }
+        }
+        this.coming = 0
+        if this.swarm.count() > 0 { this.wait_for(this.base, "cleared") }
+        if this.lives <= 0 || this.round != mine { return }
+        this.score += this.wave * 500
+        this.rest(1.0)
+    }
+}
+
+/// Waits in the time of the game: it stands still in a pause, and is slow when the game is slow.
+fn Game.rest(mut this: Game, seconds: f64) needs { Godot, Await } {
+    let until = this.clock + seconds
+    while this.clock < until { this.wait_frame() }
+}
+
+fn Game.say(mut this: Game, text: str) {
+    this.message = text.clone()
+    this.message_at = this.clock
+}
+
+fn Game.dice(mut this: Game) -> f64 {
+    this.seed += 1.0
+    chance(this.seed * 0.61 + 0.2)
+}
+
+/// A part of the wave comes in from beyond the edge of the picture, as one school.
+fn Game.arrive(mut this: Game, part: i64, parts: i64) {
+    let w = (this.wave - 1).to_f64()
+    let all = 110.0 + 80.0 * w + 13.0 * w * w
+    let count = std.num.min((all / parts.to_f64()).ceil().to_i64(), std.num.max(this.most_ships - this.swarm.count().to_i64(), 0))
+    this.coming = parts - part - 1
+    let a = this.dice() * PI * 2.0
+    let kind = if this.wave == 1 { 0u8 } else { ((part + this.wave) % (if this.wave < 3 { 2 } else { 3 })).to_u8() }
+    let wide = count.to_f64().sqrt() * 0.55 + 1.0
+    for _ in 0..count {
+        let b = this.dice() * PI * 2.0
+        let r = this.dice().sqrt() * wide
+        this.swarm.add(this.x * 0.6 + a.cos() * 42.0 + b.cos() * r, this.z * 0.6 + a.sin() * 36.0 + b.sin() * r, kind)
+    }
+}
+
+// ---- Every frame ----
+
+pub fn Game._process(mut this: Game, delta: f64) needs { Godot } {
+    let began = Time.get_ticks_usec()
+    // A pause does not count, and neither does the time in which the music is composed.
+    if !this.paused && this.song_task < 0 {
+        this.frames += 1
+        if delta * 1000.0 > this.frame * 1.4 { this.late += 1 }
+    }
+    this.keys()
+    if !this.paused {
+        // A frame that comes too late makes the game slower for a moment. It never calculates twice to catch up.
+        let d = delta.min(1.0 / 30.0)
+        this.pace += (1.0 - this.pace) * (1.0 - (-d * 2.2).exp())
+        this.advance(d * this.pace)
+    }
+    this.look(delta.min(0.1))
+    this.hud.queue_redraw()
+    let took = (Time.get_ticks_usec() - began).to_f64() / 1000.0
+    this.last_cost = took
+    this.cost += (took - this.cost) * 0.05
+}
+
+/// Keys that count once when they go down.
+fn Game.keys(mut this: Game) needs { Godot } {
+    let now: Vec<bool> = [
+        Input.is_physical_key_pressed(Key.SPACE) || Input.is_physical_key_pressed(Key.ENTER) || Input.is_joy_button_pressed(0, JoyButton.A) || Input.is_joy_button_pressed(0, JoyButton.START),
+        Input.is_physical_key_pressed(Key.ESCAPE) || Input.is_physical_key_pressed(Key.P) || Input.is_joy_button_pressed(0, JoyButton.START),
+        Input.is_physical_key_pressed(Key.F11),
+        Input.is_physical_key_pressed(Key.M)]
+    let hit: Vec<bool> = []
+    for i in 0..now.len() { hit.push(now[i] && !this.held[i]) }
+    this.held = now
+    // The robot starts by itself, again and again.
+    if this.robot && ((this.mode == .Menu && this.clock > 2.5) || (this.mode == .Over && this.clock > this.over_at + 5.0)) { this.start() }
+    if hit[0] && (this.mode == .Menu || this.mode == .Over) && (this.mode == .Menu || this.clock > this.over_at + 1.0) {
+        this.start()
+        return
+    }
+    if hit[1] {
+        if this.mode == .Play { this.paused = !this.paused } else {
+            // Not at once after the end: that was meant to be a pause.
+            if Input.is_physical_key_pressed(Key.ESCAPE) && (this.mode != .Over || this.clock > this.over_at + 1.0) { this.base.get_tree().quit() }
+        }
+    }
+    if hit[2] {
+        let full = DisplayServer.window_get_mode() == DisplayServer.WindowMode.FULLSCREEN
+        DisplayServer.window_set_mode(if full { DisplayServer.WindowMode.WINDOWED } else { DisplayServer.WindowMode.FULLSCREEN })
+    }
+    if hit[3] {
+        this.silent = !this.silent
+        this.song.set_stream_paused(this.silent)
+    }
+}
+
+fn Game.wish(mut this: Game) -> Wish needs { Godot } {
+    if this.robot { return this.robot_wish() }
+    let w = Wish {}
+    if Input.is_physical_key_pressed(Key.A) || Input.is_physical_key_pressed(Key.LEFT) { w.x -= 1.0 }
+    if Input.is_physical_key_pressed(Key.D) || Input.is_physical_key_pressed(Key.RIGHT) { w.x += 1.0 }
+    if Input.is_physical_key_pressed(Key.W) || Input.is_physical_key_pressed(Key.UP) { w.z -= 1.0 }
+    if Input.is_physical_key_pressed(Key.S) || Input.is_physical_key_pressed(Key.DOWN) { w.z += 1.0 }
+    let sx = Input.get_joy_axis(0, JoyAxis.LEFT_X)
+    let sz = Input.get_joy_axis(0, JoyAxis.LEFT_Y)
+    if sx * sx + sz * sz > 0.05 {
+        w.x = sx
+        w.z = sz
+    }
+    let ax = Input.get_joy_axis(0, JoyAxis.RIGHT_X)
+    let az = Input.get_joy_axis(0, JoyAxis.RIGHT_Y)
+    let mouse = this.base.get_viewport().get_mouse_position()
+    let click = Input.is_mouse_button_pressed(MouseButton.LEFT)
+    if click || mouse.distance_to(this.mouse) > 2.0 { this.pad = false }
+    this.mouse = mouse
+    if ax * ax + az * az > 0.12 {
+        this.pad = true
+        w.aim_x = ax
+        w.aim_z = az
+        w.fire = true
+    } else if this.pad {
+        w.aim_x = this.face_x
+        w.aim_z = this.face_z
+    } else {
+        // Where the mouse points on the plane in which the ships fly.
+        let from = this.camera.project_ray_origin(mouse)
+        let way = this.camera.project_ray_normal(mouse)
+        if way.y < -0.01 {
+            let far = (HEIGHT - from.y.to_f64()) / way.y.to_f64()
+            w.aim_x = from.x.to_f64() + way.x.to_f64() * far - this.x
+            w.aim_z = from.z.to_f64() + way.z.to_f64() * far - this.z
+        }
+        w.fire = click
+    }
+    w.blast = Input.is_physical_key_pressed(Key.SPACE) || Input.is_mouse_button_pressed(MouseButton.RIGHT) || Input.is_joy_button_pressed(0, JoyButton.RIGHT_SHOULDER) || Input.is_joy_button_pressed(0, JoyButton.LEFT_SHOULDER)
+    w
+}
+
+/// Flies away from what is near, and shoots at what is nearest.
+fn Game.robot_wish(this: Game) -> Wish {
+    let w = Wish { x: -this.x * 0.02, z: -this.z * 0.03, aim_x: this.face_x, aim_z: this.face_z }
+    let nearest = 900.0
+    let close = 0i64
+    for i in 0..this.swarm.count() {
+        let dx = this.swarm.x[i].to_f64() - this.x
+        let dz = this.swarm.z[i].to_f64() - this.z
+        let d = dx * dx + dz * dz + 0.01
+        if d < nearest {
+            nearest = d
+            w.aim_x = dx
+            w.aim_z = dz
+            w.fire = true
+        }
+        if d < 140.0 {
+            w.x -= dx / d * 2.0
+            w.z -= dz / d * 2.0
+        }
+        if d < 30.0 { close += 1 }
+    }
+    // Around the swarm and not only away from it, or it ends in a corner.
+    let x = w.x
+    w.x += w.z * 0.7
+    w.z -= x * 0.7
+    w.blast = close > 5
+    w
+}
+
+fn Game.advance(mut this: Game, d: f64) needs { Godot } {
+    this.clock += d
+    this.safe -= d
+    if this.mode == .Play { this.fly(d) }
+    let prey = Prey { x: this.x, z: this.z, vx: this.vx, vz: this.vz, alive: this.mode == .Play }
+    if this.swarm.count() > 0 { this.swarm.step(d, this.clock, prey, 1.0 + std.num.max(this.wave - 1, 0).to_f64() * 0.035) }
+    this.move_shots(d)
+    if this.mode == .Play { this.touch_enemies() }
+    this.move_ring(d)
+    this.bury()
+    this.combo = (this.combo - d * (4.0 + this.combo * 0.25)).max(0.0)
+    if this.mode == .Tune && this.sparks.all.len() < 6000 { this.sparks.burst(Vector3.new(0.0, 12.0, 0.0), Vector3.ZERO, 400, 25.0, WHITE, 6000) }
+    this.sparks.step(d, mut this.touches)
+    this.send_sea(d)
+}
+
+fn Game.fly(mut this: Game, d: f64) needs { Godot } {
+    let w = this.wish()
+    let long = (w.x * w.x + w.z * w.z).sqrt()
+    if long > 1.0 {
+        w.x = w.x / long
+        w.z = w.z / long
+    }
+    let grip = 1.0 - (-d * 9.0).exp()
+    this.vx += (w.x * 19.0 - this.vx) * grip
+    this.vz += (w.z * 19.0 - this.vz) * grip
+    this.x = (this.x + this.vx * d).clamp(-WIDE, WIDE)
+    this.z = (this.z + this.vz * d).clamp(-LONG, LONG)
+    let aim = (w.aim_x * w.aim_x + w.aim_z * w.aim_z).sqrt()
+    if aim > 0.05 {
+        this.face_x = w.aim_x / aim
+        this.face_z = w.aim_z / aim
+    }
+    // The ship presses the water down below it; that makes its wake.
+    let speed = (this.vx * this.vx + this.vz * this.vz).sqrt()
+    this.dip(this.x, this.z, 1.3, -(0.4 + speed * 0.11) * d)
+    this.reload -= d
+    if w.fire && this.reload <= 0.0 {
+        this.reload = 0.07
+        this.shoot()
+    }
+    if !w.blast { this.let_go = true }
+    if w.blast && this.let_go && this.charge >= 1.0 {
+        this.charge = 0.0
+        this.blast(0.8)
+    }
+}
+
+fn Game.shoot(mut this: Game) needs { Godot } {
+    let streams = std.num.clamp(1 + this.wave, 2, 6)
+    for i in 0..streams {
+        let side = i.to_f64() - (streams - 1).to_f64() * 0.5
+        let a = side * 0.045 + (this.dice() - 0.5) * 0.03
+        let dx = this.face_x * a.cos() - this.face_z * a.sin()
+        let dz = this.face_z * a.cos() + this.face_x * a.sin()
+        this.shots.push(Shot { x: this.x + dx * 0.9 - this.face_z * side * 0.28, z: this.z + dz * 0.9 + this.face_x * side * 0.28, dx, dz, life: 0.62, left: 2 })
+    }
+    this.sound(SHOT, 0.96 + this.dice() * 0.08)
+}
+
+fn Game.blast(mut this: Game, shake: f64) needs { Godot } {
+    this.ring = 0.0
+    this.ring_x = this.x
+    this.ring_z = this.z
+    this.shake = shake
+    this.dip(this.x, this.z, 3.5, -1.3)
+    this.sound(BLAST, 1.0)
+}
+
+fn Game.move_shots(mut this: Game, d: f64) needs { Godot } {
+    let i = 0u64
+    while i < this.shots.len() {
+        let s = this.shots[i]
+        // In two steps, so that a fast shot does not jump over a ship.
+        for _ in 0..2i64 {
+            s.x += s.dx * 58.0 * d * 0.5
+            s.z += s.dz * 58.0 * d * 0.5
+            if s.left <= 0 { continue }
+            let hit = this.swarm.first(s.x, s.z, 0.85)
+            if hit < this.swarm.count() {
+                s.left -= 1
+                this.swarm.dead[hit] = true
+            }
+        }
+        s.life -= d
+        if s.life <= 0.0 || s.left <= 0 {
+            let _ = this.shots.swap_remove(i) catch { _ => s }
+            continue
+        }
+        this.shots[i] = s
+        i += 1
+    }
+}
+
+/// The blast runs over the water, and nothing that it meets stays in the air.
+fn Game.move_ring(mut this: Game, d: f64) {
+    if this.ring < 0.0 { return }
+    let before = this.ring
+    this.ring += 30.0 * d
+    for i in 0..this.swarm.count() {
+        let dx = this.swarm.x[i].to_f64() - this.ring_x
+        let dz = this.swarm.z[i].to_f64() - this.ring_z
+        let r = (dx * dx + dz * dz).sqrt()
+        if r < this.ring + 0.6 && r > before - 1.5 { this.swarm.dead[i] = true }
+    }
+    for i in 0..48i64 {
+        let a = i.to_f64() / 48.0 * PI * 2.0
+        this.dip(this.ring_x + a.cos() * this.ring, this.ring_z + a.sin() * this.ring, 1.4, 7.0 * d * (1.0 - this.ring / 26.0))
+    }
+    if this.ring > 25.0 { this.ring = -1.0 }
+}
+
+fn Game.touch_enemies(mut this: Game) needs { Godot } {
+    if this.safe > 0.0 || this.swarm.first(this.x, this.z, 0.95) >= this.swarm.count() { return }
+    this.lives -= 1
+    this.combo = 0.0
+    this.safe = 2.6
+    this.pace = 0.12
+    this.sparks.burst(Vector3.new(this.x, HEIGHT, this.z), Vector3.ZERO, 500, 22.0, Color { r: 0.6, g: 0.8, b: 1.0, a: 1.0 }, this.most_sparks.to_u64())
+    this.blast(1.6)
+    this.sound(HURT, 1.0)
+    Input.start_joy_vibration(0, 0.6, 1.0, 0.4)
+    if this.lives > 0 { return }
+    this.mode = .Over
+    this.over_at = this.clock
+    this.keep_best()
+    this.emit_cleared()
+}
+
+fn Game.keep_best(mut this: Game) needs { Godot } {
+    if this.score <= this.best || this.robot { return }
+    this.best = this.score
+    let save = ConfigFile.new()
+    save.set_value("game", "best", this.best)
+    let _ = save.save(this.save_file)
+}
+
+/// Takes out what was hit: sparks, a hole in the water, and points.
+fn Game.bury(mut this: Game) needs { Godot } {
+    let gone = 0i64
+    let i = this.swarm.count()
+    while i > 0 {
+        i -= 1
+        if !this.swarm.dead[i] { continue }
+        let x = this.swarm.x[i].to_f64()
+        let z = this.swarm.z[i].to_f64()
+        let way = Vector3.new(this.swarm.vx[i].to_f64() * 40.0, 2.0, this.swarm.vz[i].to_f64() * 40.0)
+        this.sparks.burst(Vector3.new(x, HEIGHT, z), way, if gone < 60 { 24 } else { 8 }, 9.0, kind_color(this.swarm.kind[i]), this.most_sparks.to_u64())
+        if gone < 80 { this.dip(x, z, 1.1, -0.28) }
+        this.swarm.remove(i)
+        gone += 1
+    }
+    if gone == 0 { return }
+    if this.mode == .Play {
+        for _ in 0..gone {
+            this.combo = (this.combo + 1.0).min(200.0)
+            this.score += 10 * this.times()
+        }
+        this.kills += gone
+        // The blast does not load itself.
+        if this.ring < 0.0 && this.charge < 1.0 {
+            this.charge = (this.charge + gone.to_f64() / 90.0).min(1.0)
+            if this.charge >= 1.0 { this.sound(CHARGED, 1.0) }
+        }
+    }
+    this.shake = this.shake.max((gone.to_f64() * 0.03).min(0.5))
+    if this.clock > this.wreck_at + 0.045 {
+        this.wreck_at = this.clock
+        this.sound(WRECK, 0.85 + this.dice() * 0.3)
+    }
+    if this.mode == .Play && this.coming == 0 && this.swarm.count() == 0 { this.emit_cleared() }
+}
+
+/// How many times a kill counts.
+fn Game.times(this: Game) -> i64 { 1 + (this.combo / 20.0).to_i64() }
+
+// ---- The picture ----
+
+fn Game.look(mut this: Game, d: f64) needs { Godot } {
+    let t = this.clock
+    this.swarm.draw(mut this.enemies, mut this.trails, t, HEIGHT)
+    this.sparks.draw(mut this.glow)
+    for s in this.shots { this.glow.streak(Vector3.new(s.x, HEIGHT, s.z), Vector3.new(s.dx, 0.0, s.dz), 1.5, 0.09, Color { r: 1.6, g: 1.9, b: 2.6, a: 1.0 }) }
+    let alive = this.mode == .Play
+    if alive {
+        // The engine.
+        let hot = 0.6 + (this.vx * this.vx + this.vz * this.vz).sqrt() * 0.07 + (t * 90.0).sin() * 0.1
+        this.glow.streak(Vector3.new(this.x - this.face_x * 0.5, HEIGHT, this.z - this.face_z * 0.5), Vector3.new(this.face_x, 0.0, this.face_z), hot, 0.16, Color { r: 0.6, g: 1.2, b: 2.6, a: 1.0 })
+    }
+    this.enemies.show()
+    this.trails.show()
+    this.glow.show()
+
+    let shown = alive && (this.safe <= 0.0 || (t * 22.0).sin() > -0.2)
+    this.ship.set_visible(shown)
+    this.lamp.set_visible(alive)
+    if alive {
+        let at = Vector3.new(this.x, HEIGHT + (t * 2.0).sin() * 0.06, this.z)
+        // It leans into its turns.
+        let lean = (this.vx * -this.face_z + this.vz * this.face_x) * 0.035
+        this.ship.look_at_from_position(at, at.add(Vector3.new(this.face_x, 0.0, this.face_z)), Vector3.new(-this.face_z * lean, 1.0, this.face_x * lean))
+        this.ship.set_scale(Vector3.new(1.15, 1.15, 1.15))
+        this.lamp.set_position(at.add(Vector3.new(0.0, 2.2, 0.0)))
+    }
+    this.circle.set_visible(this.ring > 0.2)
+    if this.ring > 0.2 {
+        this.circle.set_rotation(Vector3.new(PI * 0.5, 0.0, 0.0))
+        this.circle.set_position(Vector3.new(this.ring_x, HEIGHT * 0.6, this.ring_z))
+        this.circle.set_scale(Vector3.new(this.ring, this.ring, 3.0))
+    }
+
+    let goal = if this.mode == .Menu { 0.0 } else { 1.0 }
+    this.view += (goal - this.view) * (1.0 - (-d * 2.4).exp())
+    let v = smooth(0.0, 1.0, this.view)
+    let follow = 1.0 - (-d * 6.0).exp()
+    this.see_x += (this.x * 0.86 + this.face_x * 1.5 - this.see_x) * follow
+    this.see_z += (this.z * 0.86 + this.face_z * 1.2 - this.see_z) * follow
+    this.shake *= (-d * 5.0).exp()
+    let sx = (t * 71.0).sin() * this.shake
+    let sz = (t * 83.0 + 1.0).sin() * this.shake
+    let low = Vector3.new((t * 0.21).sin() * 2.5, 2.5 + (t * 0.7).sin() * 0.25, 34.0)
+    let high = Vector3.new(this.see_x + sx, 24.0, this.see_z + 18.5 + sz)
+    let low_at = Vector3.new(0.0, 5.0, -40.0)
+    let high_at = Vector3.new(this.see_x + sx * 0.6, 0.0, this.see_z - 1.0 + sz * 0.6)
+    this.camera.set_fov(mix(58.0, 50.0, v))
+    this.camera.look_at_from_position(low.lerp(high, v), low_at.lerp(high_at, v), Vector3.UP)
+    if this.world is .Some(e) {
+        e.set_fog_density(mix(0.024, 0.005, v))
+        e.set_bg_energy_multiplier(mix(0.5, 0.9, v))
+        // With more glow the ring of light would fill the black moon.
+        e.set_glow_intensity(mix(0.2, 0.4, v))
+    }
+    this.sun.set_param(Light3D.Param.SPECULAR, 0.3 * v)
+    this.title.set_visible(this.mode != .Tune && this.view < 0.6)
+    this.front.set_visible(this.mode != .Tune && this.view < 0.6)
+    this.title.set_position(Vector3.new(0.0, mix(1.9 + (t * 0.9).sin() * 0.12, -5.0, v) - 7.0 * (1.0 - ease_out(t / 3.0)), 5.0))
+    Input.set_mouse_mode(if alive && !this.paused && !this.robot { Input.MouseMode.CONFINED_HIDDEN } else { Input.MouseMode.VISIBLE })
+}

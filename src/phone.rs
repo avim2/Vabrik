@@ -78,7 +78,7 @@ const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_ren
 /// what this PC can do beyond the first version ("can" in the first line)
 const CAN: [&str; 21] = ["role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
-const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
+const TX_EVENTS: [&str; 22] = ["suggest", "made_more", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
 /// (an event is never left out silently)
 const QUEUE: usize = 1024;
@@ -541,7 +541,8 @@ impl Shared {
                     out.push(json!({"ev": "sessions"}));
                     for e in me2.phone_open_escalations() {
                         let id = str_of(&e, "id").to_string();
-                        if known.insert(id.clone()) {
+                        // (an app from before there were steps to try would show it as a question that waits)
+                        if known.insert(id.clone()) && !(crate::checkin::is(&e) && me2.phone_app_before(peer2, crate::checkin::APP)) {
                             out.push(json!({"ev": "escalation", "id": me2.notices.id_of(&format!("esc:{}", id)), "escalation": e}));
                         }
                     }
@@ -619,7 +620,13 @@ impl Shared {
                 }
                 Ok(json!({}))
             }
-            "needs" => Ok(self.phone_needs()),
+            "needs" => {
+                let mut v = self.phone_needs();
+                if self.phone_app_before(&odlink::node_id_of(&odlink::unhex(who.key).unwrap_or_default()), crate::checkin::APP) {
+                    v["escalations"].as_array_mut().map(|l| l.retain(|e| !crate::checkin::is(e)));
+                }
+                Ok(v)
+            }
             "answer" => {
                 let reqid = str_of(req, "reqId").to_string();
                 let choice = str_of(req, "choice").to_string();
@@ -664,7 +671,7 @@ impl Shared {
                     return Err(hidden);
                 }
                 let eid = str_of(req, "eid").to_string();
-                let r = self.esc_answer_by_owner(&pid, &eid, str_of(req, "text"), &self.phone_who(fp));
+                let r = self.esc_answer(&pid, &eid, req["rev"].as_u64(), str_of(req, "text"), &self.phone_who(fp));
                 match &r {
                     Ok(_) => self.phone_log(fp, op, true, format!("answered escalation {}: {}", eid, one_line(str_of(req, "text"), 200))),
                     Err(e) => self.phone_log(fp, op, false, format!("could not answer escalation {}: {}", eid, e)),
@@ -961,7 +968,7 @@ impl Shared {
             let id = str_of(&p, "id").to_string();
             let mine: Vec<&Value> = sessions.iter().filter(|s| s["project"] == json!(id)).collect();
             let cards = needs["cards"].as_array().map(|a| a.iter().filter(|c| c["project"] == json!(id)).count()).unwrap_or(0);
-            let escs = needs["escalations"].as_array().map(|a| a.iter().filter(|e| e["pid"] == json!(id)).count()).unwrap_or(0);
+            let escs = needs["escalations"].as_array().map(|a| a.iter().filter(|e| e["pid"] == json!(id) && !crate::checkin::is(e)).count()).unwrap_or(0);
             let board = p["board"].as_array().cloned().unwrap_or_default();
             let open = board.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused")).count();
             list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(), "away": p["away"], "paused": crate::pause::is(&p).then(|| crate::pause::say(&p, now_ms())),
@@ -1047,10 +1054,14 @@ impl Shared {
         let mut escalations = self.phone_open_escalations();
         let hidden_esc = {
             let c = self.lock();
-            c.projects.recs.values().filter(|r| !self.phone_sees(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null()).count()).unwrap_or(0)).sum::<usize>()
+            c.projects.recs.values().filter(|r| !self.phone_sees(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null() && !crate::checkin::is(e)).count()).unwrap_or(0)).sum::<usize>()
         };
         escalations.truncate(100);
         json!({"cards": cards, "escalations": escalations, "hidden": hidden + hidden_esc})
+    }
+    /// how many questions of a project the phone's list calls waiting
+    pub(crate) fn phone_waits(&self, pid: &str) -> u64 {
+        self.phone_projects()["list"].as_array().into_iter().flatten().find(|p| p["id"] == json!(pid)).map_or(0, |p| p["escalations"].as_u64().unwrap_or(0) + p["cards"].as_u64().unwrap_or(0))
     }
     pub(crate) fn phone_open_escalations(&self) -> Vec<Value> {
         let recs: Vec<Value> = self.lock().projects.recs.values().cloned().collect();
@@ -1060,7 +1071,13 @@ impl Shared {
                 continue;
             }
             for e in r["escalations"].as_array().cloned().unwrap_or_default() {
-                if e["answer"].is_null() {
+                if e["answer"].is_null() && crate::checkin::is(&e) {
+                    // (of a folder that stays on the PC no more than that there is something)
+                    let open = self.phone_open(str_of(&r, "id")).is_ok();
+                    let text = if open { cap(str_of(&e, "text"), TEXT_CAP) } else { "Look at it in Vabrik on the PC.".into() };
+                    out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": text, "from": e["from"], "at": e["at"], "ownerMay": true, "held": crate::checkin::held(&r),
+                        "next": if open { e["next"].clone() } else { Value::Null }, "tests": if open { e["tests"].clone() } else { Value::Null }, "rev": e["rev"], "pics": if open { e["pics"].clone() } else { json!([]) }}));
+                } else if e["answer"].is_null() {
                     out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": cap(str_of(&e, "text"), TEXT_CAP), "from": e["from"],
                         "run": e["run"], "step": e["step"], "at": e["at"], "ownerMay": e["kind"] != json!("done")}));
                 }

@@ -1,0 +1,255 @@
+/// The sea: a real simulation of water. Every point is pulled by its four neighbours, and all of them are in the picture.
+namespace red_tide
+
+/// A water surface: every point is pulled by its four neighbours.
+pub struct Water {
+    size: u64 = 0
+    height: Vec<f32> = []
+    speed: Vec<f32> = []
+}
+
+/// So that height and speed do not lie a multiple of 4096 bytes apart: a load would wait for the store to the other one.
+pub const SHIFT: u64 = 344
+
+pub fn Water.start(mut this: Water, size: u64) {
+    this.size = size
+    this.height = Vec.filled(size * size, 0.0)
+    this.speed = Vec.filled(size * size + SHIFT, 0.0)
+}
+
+pub fn Water.step(mut this: Water) {
+    let n = this.size
+    for y in 1..n - 1 {
+        let at = y * n
+        flow(this.height[at - n..at], this.height[at..at + n], this.height[at + n..at + n + n], mut this.speed.slice_mut(SHIFT + at, SHIFT + at + n))
+    }
+    add_to(mut this.height, this.speed[SHIFT..this.speed.len()])
+}
+
+fn flow(above: [f32], row: [f32], below: [f32], mut speed: [f32]) {
+    let n = row.len()
+    if above.len() != n || below.len() != n || speed.len() != n { return }
+    for x in 1..n - 1 {
+        let pull = row[x - 1] + row[x + 1] + above[x] + below[x] - row[x] * 4.0
+        speed[x] = (speed[x] + pull * 0.2) * 0.999
+    }
+}
+
+fn add_to(mut a: [f32], b: [f32]) {
+    if a.len() != b.len() { return }
+    for i in 0..a.len() { a[i] += b[i] }
+}
+
+pub struct Sea {
+    water: Water = Water {}
+    /// Points along each side.
+    size: u64 = 0
+    mesh: Option<ArrayMesh> = .None
+    rid: RID = RID {}
+    node: MeshInstance3D = MeshInstance3D {}
+    step: f32 = 0.04
+    flat: Vec<f32> = []
+    /// What the graphics card gets: first the places of all points, 12 bytes for each. Then 8 bytes for each: 4 for the normal, and
+    /// 4 for a tangent, which Godot adds to every mesh with normals. Nothing uses the tangents here, but they take their room.
+    data: Vec<u8> = []
+    steps: i64 = 0
+    /// The part of a step that is left over from the last frame.
+    rest: f64 = 0.0
+    air: f64 = 0.0
+    winds: i64 = 0
+}
+
+pub fn Sea.make(parent: Node3D, size: u64, width: f64) -> Sea needs { Godot } {
+    let sea = Sea { size }
+    sea.water.start(size)
+    sea.step = (width / size.to_f64()).to_f32()
+    let points: Vec<Vector3> = Vec.with_capacity(size * size)
+    for j in 0..size {
+        for i in 0..size { points.push(Vector3 { x: sea.place(i), y: 0.0, z: sea.place(j) }) }
+    }
+    let normals: Vec<Vector3> = Vec.filled(size * size, Vector3 { x: 0.0, y: 1.0, z: 0.0 })
+    let index: Vec<i32> = Vec.with_capacity(size * size * 6)
+    for j in 0..size - 1 {
+        for i in 0..size - 1 {
+            let a = (j * size + i).to_i32()
+            let n = size.to_i32()
+            index.append_copy([a, a + 1, a + n, a + 1, a + n + 1, a + n])
+        }
+    }
+    sea.flat = Vec.filled(size * size, 0.0)
+    sea.data = Vec.filled(size * size * 20, 0)
+    for j in 0..size {
+        for i in 0..size {
+            let x = sea.place(i).to_bits()
+            let z = sea.place(j).to_bits()
+            std.bytes.store_u32_le_slice(mut sea.data, (j * size + i) * 12, x)
+            std.bytes.store_u32_le_slice(mut sea.data, (j * size + i) * 12 + 8, z)
+            // The tangent points along x.
+            std.bytes.store_u32_le_slice(mut sea.data, size * size * 12 + (j * size + i) * 8 + 4, 65535 | (49151 << 16))
+        }
+    }
+    let mesh = Solid { points, normals, index }.mesh()
+    mesh.set_custom_aabb(AABB.new(Vector3.new(width * -0.5, -8.0, width * -0.5), Vector3.new(width, 16.0, width)))
+    sea.rid = mesh.get_rid()
+    sea.node = MeshInstance3D.new()
+    sea.node.set_mesh(mesh)
+    sea.mesh = .Some(mesh)
+    parent.add_child(sea.node)
+    sea
+}
+
+fn Sea.place(this: Sea, i: u64) -> f32 { (i.to_f32() - this.size.to_f32() * 0.5) * this.step }
+
+/// The number of the point next to a place, if there is one well inside.
+pub fn Sea.near(this: Sea, x: f64, z: f64) -> Option<u64> {
+    let i = x / this.step.to_f64() + this.size.to_f64() * 0.5
+    let j = z / this.step.to_f64() + this.size.to_f64() * 0.5
+    let most = this.size.to_f64() - 4.0
+    if i < 4.0 || j < 4.0 || i > most || j > most { return .None }
+    .Some(j.to_u64() * this.size + i.to_u64())
+}
+
+/// Pushes the water with a soft round thing.
+pub fn Sea.touch(mut this: Sea, x: f64, z: f64, radius: f64, by: f64) {
+    let r = (radius / this.step.to_f64()).ceil().to_i64()
+    for j in -r..r + 1 {
+        for i in -r..r + 1 {
+            let .Some(o) = this.near(x + i.to_f64() * this.step.to_f64(), z + j.to_f64() * this.step.to_f64()) else { continue }
+            let d = (i * i + j * j).to_f64() / (r * r).to_f64()
+            if d >= 1.0 { continue }
+            let w = (1.0 - d) * (1.0 - d)
+            this.water.height[o] += (by * w).to_f32()
+        }
+    }
+}
+
+pub fn Sea.run(mut this: Sea, steps: i64) {
+    for _ in 0..steps { this.water.step() }
+    this.steps += steps
+}
+
+/// Gives all heights and normals to the graphics card. `back` is how far before the last step, so that it moves smoothly.
+fn Sea.show(mut this: Sea, back: f64) needs { Godot } {
+    let n = this.size
+    for j in 0..n {
+        level_row(mut this.flat.slice_mut(j * n, j * n + n), this.water.height[j * n..j * n + n], this.water.speed[SHIFT + j * n..SHIFT + j * n + n], back.to_f32())
+    }
+    // First the places of all points, then their normals. Only the heights of the places change.
+    let normals = n * n * 12
+    for j in 0..n {
+        let row = j * n
+        let up = if j == 0 { row } else { row - n }
+        let down = if j == n - 1 { row } else { row + n }
+        put_heights(mut this.data.slice_mut(row * 12, row * 12 + n * 12), this.flat[row..row + n])
+        normal_row(mut this.data.slice_mut(normals + row * 8, normals + row * 8 + n * 8), this.flat[up..up + n], this.flat[row..row + n], this.flat[down..down + n], 1.0 / (this.step * 2.0))
+    }
+    RenderingServer.mesh_surface_update_vertex_region(this.rid, 0, 0, this.data)
+}
+
+fn put_heights(mut to: [u8], y: [f32]) {
+    if to.len() != y.len() * 12 { return }
+    for i in 0..y.len() { std.bytes.store_u32_le_slice(mut to, i * 12 + 4, y[i].to_bits()) }
+}
+
+fn level_row(mut to: [f32], height: [f32], speed: [f32], back: f32) {
+    let n = to.len()
+    if height.len() != n || speed.len() != n { return }
+    for i in 0..n { to[i] = height[i] - speed[i] * back }
+}
+
+/// Normals in the form that Godot keeps them in: two numbers of 16 bits for the place on an octahedron.
+fn normal_row(mut to: [u8], above: [f32], row: [f32], below: [f32], by: f32) {
+    let n = row.len()
+    if above.len() != n || to.len() != n * 8 || below.len() != n { return }
+    for i in 0..n {
+        let x = (row[if i == 0 { 0 } else { i - 1 }] - row[if i == n - 1 { i } else { i + 1 }]) * by
+        let z = (above[i] - below[i]) * by
+        let sum = x.abs() + 1.0 + z.abs()
+        let ox = x / sum
+        let oy = 1.0 / sum
+        let turned = z < 0.0
+        let fx = if turned { (1.0 - oy) * (if x < 0.0 { -1.0 } else { 1.0 }) } else { ox }
+        let fy = if turned { 1.0 - ox.abs() } else { oy }
+        let a = ((fx * 0.5 + 0.5) * 65535.0).to_u32()
+        let b = ((fy * 0.5 + 0.5) * 65535.0).to_u32()
+        std.bytes.store_u32_le_slice(mut to, i * 8, a | (b << 16))
+    }
+}
+
+/// How fast waves run, in metres a second. A finer sea needs more steps for that.
+const WAVES: f64 = 9.0
+
+/// Wind: soft hits all over the sea, sixty times a second.
+fn Sea.wind(mut this: Sea) {
+    let n = this.winds.to_f64()
+    this.winds += 1
+    let side = this.size.to_f64() * this.step.to_f64() * 0.5 - 5.0
+    let m = n * 2.0
+    this.touch(mix(-side, side, chance(m)), mix(-side, side, chance(m + 0.4)), mix(1.8, 3.8, chance(m + 0.2)), (chance(m + 0.7) - 0.5) * 1.1)
+    for k in 0..7i64 {
+        let m = n * 7.0 + k.to_f64() + 0.11
+        this.touch(mix(-side, side, chance(m)), mix(-side, side, chance(m + 0.4)), mix(0.5, 1.0, chance(m + 0.2)), (chance(m + 0.7) - 0.5) * 0.3)
+    }
+}
+
+/// The water goes on by `d` seconds, at most four steps. What does not fit is left out: a sea that is late must not make the next frame late too.
+fn Sea.flow(mut this: Sea, d: f64) needs { Godot } {
+    this.air += d * 60.0
+    if this.air >= 1.0 {
+        this.wind()
+        this.air = (this.air - 1.0).min(1.0)
+    }
+    // A wave goes 0.447 points far in a step.
+    this.rest += d * WAVES / (this.step.to_f64() * 0.447)
+    for _ in 0..4i64 {
+        if this.rest < 1.0 { break }
+        this.run(1)
+        this.rest -= 1.0
+    }
+    if this.rest >= 1.0 { this.rest = 0.0 }
+    this.show(1.0 - this.rest)
+}
+
+/// The sea as an object of its own, so that it can work on another thread while the game goes on. The game says what touches
+/// the water, and does not wait before the next frame.
+pub struct Tide {
+    base: RefCounted
+    sea: Sea = Sea {}
+    /// Milliseconds that the last frame took.
+    /// @property
+    cost: f64 = 0.0
+}
+
+/// Makes the water, `points` along each side. If there was a sea before, the new one goes on with its waves.
+pub fn Tide.fill(mut this: Tide, parent: Node3D, points: i64) needs { Godot } {
+    let old = this.sea.water.height.clone()
+    let before = this.sea.size
+    if before > 0 { this.sea.node.queue_free() }
+    let n = points.to_u64()
+    this.sea = Sea.make(parent, n, 150.0)
+    let wet = blood_surface()
+    wet.set_albedo(Color.new(0.5, 0.03, 0.035))
+    wet.set_metallic(0.75)
+    wet.set_roughness(0.12)
+    this.sea.node.set_material_override(wet)
+    if before == 0 {
+        for i in 0..200i64 {
+            if i % 2 == 0 { this.sea.wind() }
+            this.sea.run(1)
+        }
+        return
+    }
+    for j in 1..n - 1 {
+        for i in 1..n - 1 { this.sea.water.height[j * n + i] = old[j * before / n * before + i * before / n] }
+    }
+}
+
+/// `touches` has four numbers for each touch: x, z, radius and strength.
+pub fn Tide.flow(mut this: Tide, d: f64, touches: Vec<f32>) needs { Godot } {
+    let began = Time.get_ticks_usec()
+    for i in 0..touches.len() / 4 {
+        this.sea.touch(touches[i * 4].to_f64(), touches[i * 4 + 1].to_f64(), touches[i * 4 + 2].to_f64(), touches[i * 4 + 3].to_f64())
+    }
+    this.sea.flow(d)
+    this.cost = (Time.get_ticks_usec() - began).to_f64() / 1000.0
+}

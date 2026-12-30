@@ -138,8 +138,34 @@ impl App {
                 wait!(self.pj.own.open && idle && ut_still("own:text"), "UI: Add a model: back on its page");
                 self.ut_click("own:text", PointerButton::Primary);
                 self.ut_key(Key::A, Modifiers::COMMAND);
-                self.ut_text("Good/Comet-14B-GGUF");
-                Some(OWN_STAGE + 4)
+                // (first one that makes videos, then the page goes on)
+                let first = str_of(&own["look"], "name") != "LTX-2.5";
+                self.ut_text(if first { "huggingface.co/unsloth/LTX-2.5-GGUF" } else { "Good/Comet-14B-GGUF" });
+                if first {
+                    self.ut_key(Key::Enter, Modifiers::NONE);
+                }
+                Some(OWN_STAGE + if first { 18 } else { 4 })
+            }
+            18 => {
+                wait!(idle && str_of(&own["look"], "name") == "LTX-2.5" && ut_still("own:go"), "UI: Add a model: one that makes videos can be set up");
+                let said = cleantest::words(ctx);
+                let has = |t: &str| said.iter().any(|w| w.contains(t));
+                self.ut_check("UI: Add a model: one that makes videos says so, and that its files are here already", has("makes videos with sound (LTX-2.5)") && has("are here already") && has("Set it up") && !has("Download and set up") && has("trial clip of 5 seconds"), format!("{:?}", said));
+                whole(self, "UI: Add a model: a video model's files are whole");
+                self.ut_shoot("own-video-files.png");
+                self.ut_click("own:go", PointerButton::Primary);
+                next
+            }
+            19 => {
+                let run = view["setup"]["run"].clone();
+                wait!(idle && run["models"] == json!(["unsloth/LTX-2.5-GGUF"]) && run["done"] == json!(true) && ut_still("made-pic:the trial clip"), "UI: Add a model: its trial clip is shown");
+                let said = cleantest::words(ctx);
+                let has = |t: &str| said.iter().any(|w| w.contains(t));
+                self.ut_check("UI: Add a model: the setup shows the trial clip and how long one takes", has("makes a clip of 5 seconds in 2 minutes") && has("Its trial clip") && has("0:05") && has("New chat with it"), format!("{:?}", said));
+                whole(self, "UI: Add a model: a video model's setup is whole");
+                self.ut_shoot("own-video-done.png");
+                self.own_open();
+                Some(OWN_STAGE + 17)
             }
             _ => {
                 let run = view["setup"]["run"].clone();

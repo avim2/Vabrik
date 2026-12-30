@@ -594,11 +594,12 @@ impl App {
         let kind = str_of(run, "engine");
         let ename = list(&v["pc"]["engines"]).iter().find(|e| str_of(e, "kind") == kind).map(|e| str_of(e, "name").to_string()).unwrap_or_else(|| kind.to_string());
         let entry = |id: &str| list(&v["finds"]).iter().chain(list(&v["setup"]["suggest"]["list"])).find(|f| str_of(f, "id") == id);
-        let paints = |id: &str| entry(id).is_some_and(|f| f["makes"] == json!("pictures"));
+        let paints = |id: &str| entry(id).is_some_and(|f| f["makes"].is_string());
+        let films = |id: &str| entry(id).is_some_and(|f| f["makes"] == json!("videos"));
         let ids: Vec<&str> = list(&run["models"]).iter().filter_map(Value::as_str).collect();
-        // (a model that makes pictures has an engine of its own, and it comes with the first of them)
+        // (a model that makes pictures or videos has an engine of its own, and it comes with the first of them)
         let only = !ids.is_empty() && ids.iter().all(|i| paints(i));
-        let ename = if only { "stable-diffusion.cpp, for pictures".to_string() } else { ename };
+        let ename = if only { "stable-diffusion.cpp, for pictures and videos".to_string() } else { ename };
         line(&format!("Engine: {}", ename), if only { if done || step == "measure" { ("ready", Some(OK())) } else if job.is_object() { ("downloading", Some(ACCENT())) } else { ("waits", None) } } else if step == "engine" && !done { if job.is_object() { ("working", Some(ACCENT())) } else { ("waits", None) } } else { ("ready", Some(OK())) }, str_of(run, "build").to_string());
         let mut current = step != "engine";
         let mut trials = vec![];
@@ -617,6 +618,10 @@ impl App {
                         l.push(format!("makes a picture in {}", if s < 90.0 { format!("{:.0} seconds", s.max(1.0)) } else { format!("{:.0} minutes", s / 60.0) }));
                         trials.push(res.clone());
                     }
+                    if let (Some(s), Some(n)) = (res["measured"]["film_s"].as_f64(), res["measured"]["seconds"].as_u64()) {
+                        l.push(format!("makes a clip of {} seconds in {}", n, if s < 90.0 { format!("{:.0} seconds", s.max(1.0)) } else { format!("{:.0} minutes", (s / 60.0).max(2.0)) }));
+                        trials.push(res.clone());
+                    }
                     if let Some(c) = res["ctx"].as_u64() {
                         l.push(format!("remembers {} thousand tokens", c / 1000));
                     }
@@ -626,7 +631,7 @@ impl App {
                 }
             } else if current && job.is_object() {
                 current = false;
-                line(name, (if step == "measure" && paints(id) { "trial picture" } else if step == "measure" { "tuning" } else { "downloading" }, Some(ACCENT())), String::new());
+                line(name, (if step == "measure" && films(id) { "trial clip" } else if step == "measure" && paints(id) { "trial picture" } else if step == "measure" { "tuning" } else { "downloading" }, Some(ACCENT())), String::new());
             } else {
                 line(name, ("waits", None), String::new());
             }
@@ -659,9 +664,25 @@ impl App {
         }
         // the first picture it made here
         for r in trials.iter().filter(|r| r["sample"].is_string()) {
-            muted(ui, "Its trial picture:", 12.5);
+            let (sample, size, film) = (str_of(r, "sample"), &r["measured"]["size"], r["makes"] == json!("videos"));
+            muted(ui, if film { "Its trial clip:" } else { "Its trial picture:" }, 12.5);
             ui.add_space(TIGHT);
-            let (sample, size) = (str_of(r, "sample"), &r["measured"]["size"]);
+            if film {
+                let f = json!({"path": sample, "still": r["still"], "secs": r["measured"]["seconds"], "name": "the trial clip", "bytes": r["bytes"], "w": size[0], "h": size[1]});
+                if super::picui::show(ui, &f) {
+                    let p = std::path::PathBuf::from(sample);
+                    self.op(Op::Alert, move |be| {
+                        // (the PC's own player; a test opens nothing)
+                        let (verb, file) = crate::projects::open_call(&p);
+                        if !be.cfg.test_mode {
+                            crate::projects::shell_open(&verb, &file)?;
+                        }
+                        Ok(json!({"ok": true}))
+                    });
+                }
+                ui.add_space(TIGHT);
+                continue;
+            }
             if super::picui::show(ui, &json!({"path": sample, "name": "the trial picture", "bytes": r["bytes"], "w": size[0], "h": size[1]})) {
                 self.large = Some(json!({"path": sample, "name": "The trial picture"}));
             }

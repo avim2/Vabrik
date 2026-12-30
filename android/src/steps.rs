@@ -49,6 +49,7 @@ enum Kind {
     Closer,
     Titles,
     Paint,
+    Film,
     Note,
     Other,
 }
@@ -74,6 +75,7 @@ fn kind(tool: &str) -> Kind {
         "look_closer" => Kind::Closer,
         "subtitles" => Kind::Titles,
         "paint" => Kind::Paint,
+        "film" => Kind::Film,
         "remember" | "project_rule" | "note_user" => Kind::Note,
         "schedule" => Kind::Later,
         "apps" => Kind::Apps,
@@ -94,7 +96,7 @@ pub fn sort(tool: &str) -> &'static str {
         Kind::Change | Kind::Make => "Files it changed",
         Kind::Ask => "Its team",
         Kind::Hear | Kind::Sounds | Kind::Titles => "Sound",
-        Kind::Closer | Kind::Paint => "Pictures",
+        Kind::Closer | Kind::Paint | Kind::Film => "Pictures",
         _ => "Other tools",
     }
 }
@@ -116,6 +118,7 @@ pub fn on(tool: &str, args: &Value) -> String {
         Kind::Doc | Kind::Closer | Kind::Titles => first(&["file"]).map(|p| name(p).to_string()),
         // (with where it stands behind it while it is made: `at`)
         Kind::Paint => Some(match args["pictures"].as_u64() { Some(n) if n > 1 => format!("{} pictures", n), _ => "a picture".into() }),
+        Kind::Film => Some(match args["clips"].as_u64() { Some(n) if n > 1 => format!("{} clips", n), _ => "a clip".into() }),
         Kind::Look => first(&["pattern", "query", "Query", "words", "name"]).or(path).or(first(&["file"]).map(name)).map(String::from),
         Kind::Run => first(&["command", "CommandLine", "cmd", "description"]).map(String::from),
         Kind::Web => first(&["question", "query", "url", "q", "prompt"]).map(String::from),
@@ -167,7 +170,7 @@ pub fn asked(tool: &str, args: &Value, back: &str) -> Option<(String, String)> {
 
 /// where a step stands ("step 3 of 8"), kept behind what it is done on until it is over
 pub fn at(on: &str, now: &str) -> String {
-    format!("{}\u{1f}{}", on.split('\u{1f}').next().unwrap_or(""), short(now, 60))
+    format!("{}\u{1f}{}", on.split('\u{1f}').next().unwrap_or(""), short(now, 80))
 }
 
 /// the words for `n` times one kind of thing; `now`: it is happening
@@ -206,11 +209,11 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         Kind::Doc => files("Looked in", "Looking in"),
         Kind::Closer => files("Looked closely at", "Looking closely at"),
         Kind::Titles => files("Made subtitles for", "Making subtitles for"),
-        Kind::Paint => {
+        Kind::Paint | Kind::Film => {
             let l = l.last().map_or("", |d| d.on.as_str());
             let (what, at) = l.split_once('\u{1f}').unwrap_or((l, ""));
-            match (now, at.starts_with("picture ")) {
-                (false, _) if n > 1 => format!("Made pictures {} times", n),
+            match (now, at.starts_with("picture ") || at.starts_with("clip ")) {
+                (false, _) if n > 1 => format!("Made {} {} times", if k == Kind::Film { "clips" } else { "pictures" }, n),
                 (false, _) => format!("Made {}", what),
                 (true, true) => format!("Making {}", at),
                 (true, false) => format!("Making {}{}{}", what, if at.is_empty() { "" } else { ", " }, at),
@@ -508,6 +511,19 @@ mod tests {
         now.on = at(&now.on, "picture 2 of 3, step 1 of 8");
         assert_eq!((say(std::slice::from_ref(&now), true), one(&now)), ("Making picture 2 of 3, step 1 of 8".into(), "Made 3 pictures".into()));
         assert_eq!(say(&[one_p, three], false), "Made pictures 2 times");
+    }
+    #[test]
+    fn a_clip_that_is_made() {
+        let one_c = did("film", json!({"words": "a boat", "size": "1280x704", "seconds": 5, "clips": 1}));
+        let two = did("film", json!({"words": "a boat", "clips": 2}));
+        assert_eq!((say(std::slice::from_ref(&one_c), true), one(&one_c)), ("Making a clip".into(), "Made a clip".into()));
+        let mut now = one_c.clone();
+        now.on = at(&at(&now.on, "loading"), "step 3 of 8, about 2 min in all");
+        assert_eq!((say(std::slice::from_ref(&now), true), one(&now)), ("Making a clip, step 3 of 8, about 2 min in all".into(), "Made a clip".into()));
+        let mut now = two.clone();
+        now.on = at(&now.on, "clip 2 of 2, adding detail");
+        assert_eq!((say(std::slice::from_ref(&now), true), one(&now)), ("Making clip 2 of 2, adding detail".into(), "Made 2 clips".into()));
+        assert_eq!(say(&[one_c, two], false), "Made clips 2 times");
     }
     #[test]
     fn a_command_that_downloads_says_how_far_it_is() {

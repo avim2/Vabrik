@@ -25,6 +25,42 @@ const ON: &str = "Your work was paused for a while and goes on now. Your files a
 pub fn is(rec: &Value) -> bool {
     rec["paused"].is_object()
 }
+// Two things can hold a project: somebody paused it, and a step of its team that waits for the person's answer (checkin.rs). Both stand
+// in the same mark ("why" and "held": the second one, "own": the first one as well), and it goes on when neither is left.
+/// somebody paused it
+pub(crate) fn by_hand(p: &Value) -> bool {
+    p.is_object() && (p["why"].is_null() || p["own"] == json!(true))
+}
+/// a step waits for an answer from now on
+pub(crate) fn hold(r: &mut Value, now: u64) {
+    let own = by_hand(&r["paused"]);
+    if !is(r) {
+        r["paused"] = json!({"at": now, "now": false, "until": null, "go": []});
+    }
+    (r["paused"]["why"], r["paused"]["held"], r["paused"]["own"]) = (json!(crate::checkin::CHECKIN), json!(now), json!(own));
+}
+/// it has its answer. True: nothing else holds the project
+fn unhold(r: &mut Value) -> bool {
+    let held = crate::checkin::held(r);
+    if held && by_hand(&r["paused"]) {
+        r["paused"].as_object_mut().map(|p| ["why", "held", "own"].map(|k| p.remove(k)));
+        return false;
+    }
+    held
+}
+/// the time of a pause is over. True: nothing else holds the project
+fn own_over(r: &mut Value) -> bool {
+    if crate::checkin::held(r) {
+        (r["paused"]["own"], r["paused"]["until"], r["paused"]["now"]) = (json!(false), Value::Null, json!(false));
+        return false;
+    }
+    true
+}
+/// a turn that began at `turn` stands still for it
+fn stands(p: &Value, turn: u64) -> bool {
+    let since = |k: &str| p[k].as_u64().is_some_and(|at| turn <= at);
+    by_hand(p) && since("at") || since("held")
+}
 fn message() -> String {
     format!("{} and goes on now)\n\nCarry on where you stopped. What your team was doing goes on by itself: look at the board before you hand out anything again.", MARK)
 }
@@ -38,6 +74,9 @@ pub fn said(text: &str) -> &str {
 /// for the owner: since when, and until when
 pub fn say(rec: &Value, now: u64) -> String {
     let p = &rec["paused"];
+    if !by_hand(p) {
+        return "It rests until you say what you think of the last step.".into();
+    }
     let until = p["until"].as_u64().map(|t| format!(" It goes on {}.", near(t, now))).unwrap_or_default();
     format!("Paused since {}.{}", near(p["at"].as_u64().unwrap_or(now), now).trim_start_matches("today at "), until)
 }
@@ -101,10 +140,9 @@ impl Shared {
     /// the answer to a tool call of the architect or the dispatcher waits as long as the project is paused. Only in a turn that began
     /// before: who talks to the architect meanwhile gets an answer (what it hands out waits by itself)
     pub(crate) fn pause_holds(&self, pid: &str, lid: u64, req: &str) {
-        let at = self.pause_of(pid)["at"].as_u64();
-        let there = || self.lock().lives.get(&lid).is_some_and(|l| l.streaming && l.odtool.iter().any(|r| r == req));
-        if at.is_some_and(|at| self.lock().lives.get(&lid).is_some_and(|l| l.turn_at <= at)) {
-            self.pause_over(pid, &|| !there());
+        let turn = || self.lock().lives.get(&lid).filter(|l| l.streaming && l.odtool.iter().any(|r| r == req)).map(|l| l.turn_at);
+        while !self.quitting.load(Ordering::SeqCst) && turn().is_some_and(|t| stands(&self.pause_of(pid), t)) {
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
     /// a project's chats that are answering right now: (chat, live child, does it wait for its team)
@@ -123,6 +161,9 @@ impl Shared {
         self.with_proj(pid, |r| {
             let was = r["paused"].take();
             r["paused"] = json!({"at": was["at"].as_u64().unwrap_or_else(now_ms), "now": now || was["now"] == json!(true), "until": until, "go": if was["go"].is_array() { was["go"].clone() } else { json!([]) }});
+            if was["why"].is_string() {
+                (r["paused"]["why"], r["paused"]["held"], r["paused"]["own"]) = (was["why"].clone(), was["held"].clone(), json!(true));
+            }
             Ok(())
         })?;
         if now {
@@ -163,12 +204,24 @@ impl Shared {
         }
     }
     pub fn project_resume(self: &Arc<Self>, pid: &str) -> Result<Value, String> {
+        self.goes_on(pid, |_| true)
+    }
+    /// the step that waited for an answer has one: a pause of the person's own stays
+    pub(crate) fn hold_over(self: &Arc<Self>, pid: &str) {
+        let _ = self.goes_on(pid, unhold);
+    }
+    /// `may`: does it go on now? Asked with the project held, so nothing comes in between
+    fn goes_on(self: &Arc<Self>, pid: &str, may: impl Fn(&mut Value) -> bool) -> Result<Value, String> {
         let was = self.with_proj(pid, |r| {
             if !is(r) {
                 return Err("This project is not paused.".into());
             }
-            Ok(r["paused"].take())
+            Ok(if may(r) { r["paused"].take() } else { Value::Null })
         })?;
+        if was.is_null() {
+            self.push_sessions();
+            return self.project_get(pid);
+        }
         let now = now_ms();
         self.timed_rested(pid, now.saturating_sub(was["at"].as_u64().unwrap_or(now)), now);
         let chats: Vec<String> = self.lock().projects.recs.get(pid).and_then(|r| r["sessions"].as_array()).into_iter().flatten().map(js_string).collect();
@@ -200,7 +253,7 @@ impl Shared {
         let l: Vec<(String, Value)> = self.lock().projects.recs.iter().filter(|(_, r)| is(r)).map(|(p, r)| (p.clone(), r["paused"].clone())).collect();
         for (pid, p) in l {
             if p["until"].as_u64().is_some_and(|t| t <= now) {
-                let _ = self.project_resume(&pid);
+                let _ = self.goes_on(&pid, own_over);
                 continue;
             }
             let go = kept(&p["go"], &self.answering(&pid).into_iter().map(|x| x.0).collect::<Vec<_>>(), fresh);
@@ -285,6 +338,29 @@ mod tests {
             assert!(read(no, now).is_err(), "{no}");
         }
         assert!(marked(&message()) && !marked("Carry on") && said(&message()).starts_with("Carry on where") && said("a (b)\n\nc") == "a (b)\n\nc");
+    }
+    /// somebody paused it, a step waits for an answer, or both: it goes on when neither is left
+    #[test]
+    fn two_reasons_to_rest() {
+        let two = |r: &Value| (is(r), crate::checkin::held(r), by_hand(&r["paused"]));
+        // only the step
+        let mut r = json!({});
+        hold(&mut r, 100);
+        assert_eq!(two(&r), (true, true, false));
+        assert!(say(&r, 200).contains("until you say") && stands(&r["paused"], 90) && !stands(&r["paused"], 110) && unhold(&mut r.clone()));
+        // paused by hand, and then a step: the answer lifts the one, the time the other, whichever comes first
+        let mut r = json!({"paused": {"at": 100, "now": true, "until": 500, "go": [{"sid": "a", "cut": true}]}});
+        assert!(!unhold(&mut r.clone()) && own_over(&mut r.clone()));
+        hold(&mut r, 300);
+        assert_eq!(two(&r), (true, true, true));
+        // (a turn that began during the pause waits for the answer too)
+        assert!(say(&r, 400).starts_with("Paused since") && stands(&r["paused"], 250) && !stands(&r["paused"], 310));
+        let mut a = r.clone();
+        assert!(!unhold(&mut a) && two(&a) == (true, false, true) && a["paused"]["until"] == json!(500) && !stands(&a["paused"], 250) && own_over(&mut a));
+        let mut b = r.clone();
+        assert!(!own_over(&mut b) && two(&b) == (true, true, false) && b["paused"]["until"].is_null() && b["paused"]["now"] == json!(false) && b["paused"]["go"] == r["paused"]["go"] && unhold(&mut b));
+        // a pause from before there were steps
+        assert!(by_hand(&json!({"at": 1})) && !by_hand(&Value::Null) && !stands(&Value::Null, 0));
     }
     #[test]
     fn the_turns_that_are_taken_up_again() {

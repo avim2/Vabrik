@@ -66,6 +66,12 @@ how = lambda card, ram, size, parts: Q.fits(PC(card, ram), size * G, parts * G)
 ck("a picture model fits on the card", how(24, 64, 7.2, 2.8)[0] == "card" and how(16, 32, 7.2, 2.8)[0] == "card"); ck("or its parts wait in main memory", how(12, 32, 7.2, 2.8)[0] == "split" and how(12, 32, 7.2, 2.8)[2] == ["--offload-to-cpu"] and how(8, 32, 3.8, 2.8)[0] == "split")
 ck("or it is too big", how(8, 32, 7.2, 2.8)[0] is None and how(12, 12, 7.2, 2.8)[0] is None); ck("no graphics card, no pictures", how(0, 64, 3, 0)[0] is None and "graphics card" in how(0, 64, 3, 0)[1])
 ck("the engine is one build, by its checksum, from its makers' own releases", len(Q.ENGINE["sha"]) == 64 and Q.ENGINE["url"].startswith("https://github.com/leejet/stable-diffusion.cpp/releases/download/" + Q.ENGINE["tag"] + "/"), Q.ENGINE)
+# models that make videos (films.py)
+import films
+for t, w in [("unsloth/LTX-2.5-GGUF", "ltx-2.5"), ("ltx-2.5-22b-distilled-Q6_K.gguf", "ltx-2.5"), ("Lightricks/LTXv-2.5", "ltx-2.5"), ("ltx-video-0.9", ""), ("wan2.2-ti2v-5b", ""), ("MiniMax-H3", "")]: ck("video family of %s" % t, films.family(t) == w, films.family(t))
+roll = lambda card, ram: films.fits(PC(card, ram), int(16.6 * G), int(17.7 * G), int(14.1 * G))
+ck("a video model takes turns with its parts", roll(24, 64)[0] == "split"); ck("or is too big for the card, or for main memory", roll(16, 64)[0] is None and "graphics card" in roll(16, 64)[1] and roll(24, 32)[0] is None and "main memory" in roll(24, 32)[1]); ck("no graphics card, no videos", roll(0, 64)[0] is None)
+ck("its parts are known by name", films.part("ltx-2.5-audio-vae-bf16.safetensors") and films.part("GEMMA4-12b-with-proj-ltx-2.5-Q8_0.gguf") and not films.part("ltx-2.5-22b-distilled-Q6_K.gguf"))
 os.environ.update(OD_LLM=os.path.join(tempfile.gettempdir(), "no-vabrik"), UPD_TEST="1"); sys.argv = ["updates.py"]; import updates
 L = lambda *n: "\r\n".join('"%s","4","Console","1","9 K"' % x for x in n)
 ck("a model server that runs is seen, one that makes pictures too", updates.busy(L("a.exe", "llama-server.exe")) and updates.busy(L("SD-Server.exe")) and not updates.busy(L("a.exe", "my-sd-server.exe")) and not updates.busy("")); ck("a test looks for its own", updates.busy(L("x.exe"), "X.exe") and not updates.busy(L("llama-server.exe"), "x.exe"))

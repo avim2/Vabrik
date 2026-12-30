@@ -1,0 +1,5 @@
+Package {
+    name: "red_tide"
+    ffi: Ffi { symbols: ["bgd_*", "blood_last_trap_*"], common: Link { c_sources: ["blood_gen/bgd_shim.c", "blood_gen/bgd_table.c"] },
+        windows: Link { libs: ["libvcruntime"] } }
+}

@@ -811,7 +811,7 @@ impl App {
         l
     }
     fn waits(&self) -> usize {
-        self.cards().len() + list(&self.needs, "escalations").len()
+        self.cards().len() + list(&self.needs, "escalations").iter().filter(|e| s(e, "kind") != "checkin").count()
     }
     /// the card that belongs into this chat: its own, or one of its team
     fn card_here(&self) -> Option<Value> {

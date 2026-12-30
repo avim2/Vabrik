@@ -342,7 +342,7 @@ impl Shared {
                     }
                 }
                 for e in r["escalations"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                    if e["answer"].is_null() && e["at"].as_u64().map(|a| a >= t0).unwrap_or(false) {
+                    if e["answer"].is_null() && !crate::checkin::is(e) && e["at"].as_u64().map(|a| a >= t0).unwrap_or(false) {
                         waiting.push(json!({"pid": pid, "project": pname, "escalation": e["id"], "title": one_line(str_of(e, "text"), 120), "status": "escalation"}));
                     }
                 }

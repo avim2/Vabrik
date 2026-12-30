@@ -9,7 +9,7 @@ import hashlib, json, os, re, subprocess, sys
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 import make as M
 HOST = "x86_64-unknown-linux-gnu"; NODE = "runtime/node/"; PY = "runtime/python/"
-GONE = ("rocm-", "voice/", "runtime/", "claude-signin.cmd", "codex-signin.cmd", "desk/updates/hw_win.py", "desk/updates/jail_win.py", "desk/updates/voices.py", M.CPU)
+GONE = ("rocm-", "voice/", "runtime/", "claude-signin.cmd", "codex-signin.cmd", "cpp-tools.cmd", "desk/updates/hw_win.py", "desk/updates/jail_win.py", "desk/updates/voices.py", M.CPU)
 M.TAKE = [t for t in M.TAKE if not t[1].startswith(GONE)] + [
     ("desk:installer/claude-signin.sh", "claude-signin.sh", ()), ("desk:installer/codex-signin.sh", "codex-signin.sh", ()),
     ("desk:updates/hw_linux.py", "desk/updates/hw_linux.py", ()), ("desk:updates/jail_linux.py", "desk/updates/jail_linux.py", ()), ("desk:updates/voices.py", "desk/updates/voices.py", ()),

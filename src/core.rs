@@ -85,6 +85,8 @@ pub struct Shared {
     /// what began to wait for the owner, and chats whose hooks run (hooks.rs)
     pub(crate) hook_waits: Mutex<Vec<(String, String, u64)>>,
     pub(crate) hook_busy: Mutex<Vec<String>>,
+    /// films whose still is to be made (made.rs)
+    pub(crate) films: crate::made::Films,
     /// connected services: connect.rs
     pub(crate) links: crate::connect::Links,
     pub(crate) screen: crate::screen::Now,
@@ -223,6 +225,8 @@ pub struct Live {
     pub got_delta: bool,
     pub error: Option<String>,
     pub last_active: u64,
+    /// when its program last said anything by itself (a worker that is silent for too long stands still: projects.rs)
+    pub heard: u64,
     pub born: u64,
     pub pending: Vec<(String, Value)>,
     reqs: HashMap<String, Sender<Result<Value, String>>>,
@@ -451,6 +455,7 @@ impl Shared {
             asks: Default::default(),
             hook_waits: Default::default(),
             hook_busy: Default::default(),
+            films: Default::default(),
             links: Default::default(),
             screen: Default::default(),
             web: Default::default(),
@@ -1243,6 +1248,7 @@ impl Shared {
                     t_health = now;
                     let m2 = me.clone();
                     std::thread::spawn(move || m2.health_tick());
+                    me.films_tick();
                 }
                 if now - t_guard >= 5000 {
                     t_guard = now;
@@ -1347,7 +1353,7 @@ impl Shared {
         } else if let Some(k) = card.as_ref().filter(|k| crate::pictures::draws(k)) {
             // a model that makes pictures (pictures.rs, extensions\pictures-rpc.mjs)
             if opts.kind != LiveKind::Plain {
-                return Err(format!("{} {}", str_of(k, "label"), crate::pictures::ONLY_CHATS));
+                return Err(crate::pictures::only_chats(k));
             }
             self.picture_command(k, cwd, file)?
         } else if opts.kind == LiveKind::Research {
@@ -1502,6 +1508,7 @@ impl Shared {
             got_delta: false,
             error: None,
             last_active: now_ms(),
+            heard: now_ms(),
             born: now_ms(),
             pending: vec![],
             reqs: HashMap::new(),
@@ -1595,6 +1602,7 @@ impl Shared {
             got_delta: false,
             error: None,
             last_active: now_ms(),
+            heard: now_ms(),
             born: now_ms(),
             pending: vec![],
             reqs: HashMap::new(),
@@ -1751,6 +1759,9 @@ impl Shared {
             let free = if typ == "extension_ui_request" { c.lives.get(&lid).map(|l| self.freedom_of(c, Some(&l.kind), l.id.as_deref().unwrap_or(""))).unwrap_or_default() } else { Default::default() };
             let Some(l) = c.lives.get_mut(&lid) else { return };
             let sid = json!(l.id);
+            if typ != "response" {
+                l.heard = now_ms();
+            }
             // the architect and its dispatcher both call Vabrik's tools
             let is_orch = matches!(l.kind, LiveKind::Orch { .. } | LiveKind::Disp { .. });
             let is_arch = matches!(l.kind, LiveKind::Orch { .. });
@@ -2555,7 +2566,7 @@ impl Shared {
             (l.kind.clone(), l.streaming, l.cwd.clone(), l.remote.is_some())
         };
         let atts = self.attach_take(files, &cwd)?;
-        crate::pictures::no_files(self.chat_pick(id).card.as_ref(), atts.len())?;
+        crate::pictures::no_files(self.chat_pick(id).card.as_ref(), &atts)?;
         let mut can = self.attach_can(Some(id));
         can.opens &= !far;
         let (whole, own) = crate::attach::compose(text, &atts, &can)?;
@@ -2847,6 +2858,7 @@ impl Shared {
         self.points_drop(id);
         self.seen_drop(id);
         self.copy_drop(&copy);
+        self.checkin_gone(id);
         self.push_sessions();
         Ok(json!({"ok": true}))
     }

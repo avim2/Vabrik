@@ -68,13 +68,28 @@ pub fn show(ui: &mut Ui, f: &Value) -> bool {
     let (Some(w), Some(h)) = (f["w"].as_f64(), f["h"].as_f64()) else { return false };
     let (rect, resp) = ui.allocate_exact_size(fit(w as f32, h as f32, ui.available_width()), Sense::click());
     if ui.is_rect_visible(rect) {
-        match tex(ui.ctx(), str_of(f, "path"), f["bytes"].as_u64().unwrap_or(0)) {
+        // (of a film: one picture of it, with a sign that it plays)
+        let film = f["still"].as_str();
+        match tex(ui.ctx(), film.unwrap_or(str_of(f, "path")), f["bytes"].as_u64().unwrap_or(0)) {
             Some(Some(t)) => {
                 let all = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().add(egui::epaint::RectShape::filled(rect, BOX, egui::Color32::WHITE).with_texture(t.id(), all));
                 let hot = ui.ctx().animate_bool(resp.id.with("hot"), resp.hovered() || resp.has_focus());
                 if hot > 0.0 {
                     ui.painter().rect_filled(rect, BOX, dim((24.0 * hot) as u8));
+                }
+                if film.is_some() {
+                    let (c, r) = (rect.center(), (rect.height() * 0.13).clamp(14.0, 28.0));
+                    ui.painter().circle_filled(c, r, egui::Color32::from_black_alpha(150 + (60.0 * hot) as u8));
+                    let k = r * 0.42;
+                    let tip = [c + vec2(-k * 0.75, -k), c + vec2(k * 1.15, 0.0), c + vec2(-k * 0.75, k)];
+                    ui.painter().add(egui::Shape::convex_polygon(tip.to_vec(), egui::Color32::WHITE, egui::Stroke::NONE));
+                    if let Some(s) = f["secs"].as_f64() {
+                        let g = ui.painter().layout_no_wrap(crate::attach::clock(s.round()), bold(12.0), egui::Color32::WHITE);
+                        let b = Rect::from_min_size(rect.right_bottom() - g.size() - vec2(20.0, 14.0), g.size() + vec2(12.0, 6.0));
+                        ui.painter().rect_filled(b, SMALL, egui::Color32::from_black_alpha(150));
+                        ui.painter().galley(b.center() - g.size() / 2.0, g, egui::Color32::WHITE);
+                    }
                 }
                 probe(&format!("made-pic:{}", str_of(f, "name")), &resp);
             }
@@ -85,7 +100,7 @@ pub fn show(ui: &mut Ui, f: &Value) -> bool {
             }
         }
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show {} large", str_of(f, "name"))));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if f["still"].is_string() { format!("Play {}", str_of(f, "name")) } else { format!("Show {} large", str_of(f, "name")) }));
     let hit = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     ui.add_space(TIGHT);
     hit

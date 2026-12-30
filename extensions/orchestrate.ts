@@ -227,6 +227,9 @@ export default function (pi: any) {
       summary: Type.String({ description: "what you accept as done" }),
       tasks: Type.Optional(Type.Array(Type.String(), { description: "board task ids to mark done (default: every task in review)" })),
       untested_reason: Type.Optional(Type.String({ description: "only when a task's latest run_tests failed or never ran, or no judge approved its last change: why you sign it off anyway (the owner sees it)" })),
+      milestone: Type.Optional(Type.String({ description: "only when the owner can now try something they could not before: what they can do, in one plain sentence. They get a card of it, and you go on" })),
+      next: Type.Optional(Type.String({ description: "with milestone: what you do next, in one sentence" })),
+      pictures: Type.Optional(Type.Array(Type.String(), { description: "with milestone: up to 3 image files in the project folder that show it" })),
     }),
   });
 

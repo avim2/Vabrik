@@ -130,6 +130,18 @@ impl Shared {
     }
     /// a message for a chat that is at work: into its queue. None: nothing works there, so it can go
     pub(crate) fn queue_add(self: &Arc<Self>, id: &str, text: &str, files: &[String]) -> Option<Result<Value, String>> {
+        let qid = match self.queue_put(id, text, files)? {
+            Ok(q) => q,
+            Err(e) => return Some(Err(e)),
+        };
+        // answered at once, on the side (aside.rs). What comes with files is for the one that works
+        if files.is_empty() && crate::aside::wanted(&self.cfg) {
+            let _ = self.aside(id, text, Some(&qid));
+        }
+        Some(Ok(json!({"ok": true, "disposition": "queued"})))
+    }
+    /// ... and only that: its number in the queue. None: nothing is at work there
+    pub(crate) fn queue_put(self: &Arc<Self>, id: &str, text: &str, files: &[String]) -> Option<Result<String, String>> {
         let qid = {
             let mut c = self.lock();
             if !at_work(&c, id) {
@@ -151,11 +163,7 @@ impl Shared {
         };
         self.queue_said(id);
         self.push_sessions();
-        // answered at once, on the side (aside.rs). What comes with files is for the one that works
-        if files.is_empty() && crate::aside::wanted(&self.cfg) {
-            let _ = self.aside(id, text, Some(&qid));
-        }
-        Some(Ok(json!({"ok": true, "disposition": "queued"})))
+        Some(Ok(qid))
     }
     /// one message of the queue (None: the first) starts a turn of its own
     pub(crate) fn queue_go(self: &Arc<Self>, id: &str, qid: Option<&str>) -> bool {

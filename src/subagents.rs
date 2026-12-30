@@ -108,7 +108,7 @@ impl Shared {
         fits(lead, m)?;
         let card = self.check_model(&rec["boundary"], Path::new(str_of(rec, "folder")), m, "a subagent")?;
         if crate::pictures::draws(&card) {
-            return Err(format!("{} makes pictures. It cannot be a subagent.", str_of(&card, "label")));
+            return Err(format!("{} It cannot be a subagent.", crate::pictures::makes(&card)));
         }
         Ok(card)
     }
@@ -190,7 +190,7 @@ impl Shared {
         let pid = self.chat_pick(id).pid;
         let card = self.may_answer(pid.as_deref(), Path::new(str_of(row, "cwd")), m)?;
         if crate::pictures::draws(&card) {
-            return Err(format!("{} makes pictures. It cannot be a subagent.", str_of(&card, "label")));
+            return Err(format!("{} It cannot be a subagent.", crate::pictures::makes(&card)));
         }
         self.may_hear(Path::new(str_of(row, "file")), str_of(&card, "provider"))?;
         Ok(card)

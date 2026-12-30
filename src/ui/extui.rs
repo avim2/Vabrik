@@ -443,6 +443,7 @@ impl App {
         let r = ui.menu_button(RichText::new("Suggest").font(din(12.5)).color(ACCENT()), |ui| {
             ui.set_min_width(380.0);
             ui.label(RichText::new(format!("Models for {} work (from the scoreboard; you pick)", kind)).font(bold(12.0)).color(TEXT()));
+            muted(ui, &format!("Its model now. {}.", crate::track::of_role(&self.pj.ext.records, rec, role)), 12.0);
             for (j, m) in list.iter().take(10).enumerate() {
                 let measured = m["basis"] == json!("measured");
                 let text = if measured {

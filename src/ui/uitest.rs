@@ -269,6 +269,10 @@ mod pausetest;
 mod judgetest;
 #[path = "testedtest.rs"]
 mod testedtest;
+#[path = "kittest.rs"]
+mod kittest;
+#[path = "checkintest.rs"]
+mod checkintest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -3415,6 +3419,16 @@ impl App {
                     next!(s);
                 }
             }
+            checkintest::TRY_STAGE..=2089 => {
+                if let Some(s) = self.ut_checkin(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            kittest::KIT_STAGE..=2069 => {
+                if let Some(s) = self.ut_kit(ctx, stage, el) {
+                    next!(s);
+                }
+            }
             testedtest::TESTED_STAGE..=2049 => {
                 if let Some(s) = self.ut_tested(ctx, stage, el) {
                     next!(s);
@@ -3475,7 +3489,7 @@ impl App {
                     next!(s);
                 }
             }
-            owntest::OWN_STAGE..=1027 => {
+            owntest::OWN_STAGE..=1029 => {
                 if let Some(s) = self.ut_own(ctx, stage, el) {
                     next!(s);
                 }

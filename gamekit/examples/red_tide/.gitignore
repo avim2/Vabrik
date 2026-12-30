@@ -1,0 +1,10 @@
+# Godot
+.godot/
+
+# Blood: made by `bgd build`
+blood_gen/
+bin/*.dll
+bin/*.so
+bin/*.dylib
+bin/~*
+bin/*.old*

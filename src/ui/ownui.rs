@@ -59,7 +59,7 @@ impl App {
     }
     pub(super) fn own_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        intro(ui, "Open models that answer in words or make pictures can work here. Vabrik says how one would run on this PC, picks the file that suits it, sets it up and tries it.", "Models that answer in words come as GGUF files. For pictures these kinds work: Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion; what they need beside the file is fetched with them. Videos, sound and 3D shapes do not work yet: for such a model Vabrik says so before anything is downloaded.");
+        intro(ui, "Open models that answer in words or make pictures or videos can work here. Vabrik says how one would run on this PC, picks the file that suits it, sets it up and tries it.", "Models that answer in words come as GGUF files. For pictures these kinds work: Z-Image, FLUX.1, FLUX.2 klein and Stable Diffusion; what they need beside the file is fetched with them. For videos it is LTX-2.5. Sound alone and 3D shapes do not work yet: for such a model Vabrik says so before anything is downloaded.");
         let Some(v) = self.pj.upd.view.clone() else {
             muted(ui, "Loading...", 12.0);
             return;
@@ -193,13 +193,18 @@ impl App {
             }
         }
         ui.add_space(GAP);
-        let here = builds.iter().all(|b| list(&b["parts"]).is_empty());
-        let size = builds.iter().find(|b| str_of(b, "name") == on).and_then(|b| b["size"].as_f64()).unwrap_or(0.0) + m["extra"].as_f64().unwrap_or(0.0);
+        let one = builds.iter().find(|b| str_of(b, "name") == on);
+        // (a file that is on this PC already is not fetched again: films.py)
+        let own = one.is_some_and(|b| b["here"] == json!(true));
+        let size = one.filter(|_| !own).and_then(|b| b["size"].as_f64()).unwrap_or(0.0) + m["extra"].as_f64().unwrap_or(0.0);
+        let here = builds.iter().all(|b| list(&b["parts"]).is_empty()) || own && size == 0.0;
         if !str_of(&m, "also").is_empty() {
             muted(ui, str_of(&m, "also"), 12.5);
             ui.add_space(TIGHT);
         }
-        let room = here || size + 15e9 < v["freeGb"].as_f64().unwrap_or(0.0) * 1e9;
+        // (what is made here beside what is fetched needs room too)
+        let more = m["room"].as_f64().unwrap_or(0.0);
+        let room = here && more == 0.0 || size + more + 15e9 < v["freeGb"].as_f64().unwrap_or(0.0) * 1e9;
         let run = &v["setup"]["run"];
         let free = !run.is_object() || run["done"] == json!(true);
         ui.horizontal(|ui| {
@@ -211,7 +216,7 @@ impl App {
                 self.pj.setup.open = true;
                 (self.pj.setup.ticked, self.pj.setup.engine) = (None, None);
             }
-            muted(ui, if !free { "Another setup is still going on. This can start after it.".to_string() } else if !room { "15 GB of the drive must stay free: there is not enough room.".into() } else if m["makes"] == json!("pictures") { "Then it makes a trial picture.".into() } else { "Then about 20 to 30 minutes to tune it; longer on a slow PC.".into() }, 12.5);
+            muted(ui, if !free { "Another setup is still going on. This can start after it.".to_string() } else if !room { "15 GB of the drive must stay free: there is not enough room.".into() } else if m["makes"] == json!("pictures") { "Then it makes a trial picture.".into() } else if m["makes"] == json!("videos") { "Then it makes a trial clip of 5 seconds, which takes a few minutes.".into() } else { "Then about 20 to 30 minutes to tune it; longer on a slow PC.".into() }, 12.5);
         });
         ui.add_space(WIDE);
     }
@@ -243,6 +248,7 @@ mod tests {
         assert_eq!(about(&m), "From unsloth, 35B parameters, sees pictures, licence apache-2.0");
         assert_eq!(about(&json!({"params": 0})), "");
         assert_eq!(about(&json!({"maker": "unsloth", "makes": "pictures", "familyName": "Z-Image Turbo", "params": 0})), "From unsloth, makes pictures (Z-Image Turbo)");
+        assert_eq!(about(&json!({"maker": "unsloth", "makes": "videos", "familyName": "LTX-2.5", "params": 0})), "From unsloth, makes videos with sound (LTX-2.5)");
         let b = json!({"note": "Fits whole on the graphics card.", "grain": "good", "best": true});
         assert_eq!((own_note(&b, false), own_note(&b, true)), ("Suits this PC best. Fits whole on the graphics card. Quality: good.".into(), "Fits whole on the graphics card. Quality: good.".into()));
         assert_eq!(own_note(&json!({"note": "x", "grain": ""}), false), "x");

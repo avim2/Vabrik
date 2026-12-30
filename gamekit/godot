@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$(cd "$(dirname "$0")" && pwd)/.toolchain/godot-4.8/Godot_v4.8-stable_win64_console.exe" "$@"

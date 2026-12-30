@@ -170,7 +170,7 @@ impl App {
     }
     /// replies (and failures) the owner has not read; a question counts as waiting
     pub(super) fn new_replies(&self) -> usize {
-        self.unread_rows().iter().filter(|r| r["unread"]["kind"] != json!("question")).count()
+        self.unread_rows().iter().filter(|r| r["unread"]["kind"] != json!("question")).count() + self.checkins()
     }
     /// of one project's chats: (questions, finished replies, failures) the owner has not seen
     pub(super) fn project_news(&self, pid: &str) -> (usize, usize, usize) {

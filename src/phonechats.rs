@@ -353,7 +353,7 @@ impl Shared {
         }
         let src = match str_of(&a, "kind") {
             "picture" => a["path"].as_str(),
-            "video" => a["stills"][0]["path"].as_str(),
+            "video" => a["stills"][0]["path"].as_str().or(a["still"].as_str()),
             _ => None,
         };
         let src = PathBuf::from(src.ok_or("The PC has no picture of this file.")?);

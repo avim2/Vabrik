@@ -10,6 +10,9 @@ Run from the working copy (the working copy) in Git Bash. Choose by what was cha
 | Changed | Run | Takes | Passes with |
 |---|---|---|---|
 | `updates/*.py` | `py -3 -X utf8 updates/updates_test.py` | 1 min | `ALL PASS` |
+| the game kit for Godot: `updates/gamekit.py`, `src/gamekit.rs`, `src/ui/kitui.rs` | `py -3 -X utf8 updates/gamekit_test.py`, the self-test (part GAMEKIT), the window test from stage 2050 | 1 min | `ALL PASS` |
+| what a team made that can be tried: `src/checkin.rs`, `src/ui/checkinui.rs`, `android/src/tries.rs` | the unit tests (`checkin::`, `pause::`), the self-test (parts CHECKIN and PAUSE), the window test from stage 2070, the phone app's tests (`what_can_be_tried`) | 1 min | `ALL PASS` |
+| what lies in the game kit: `gamekit/` | `py -3 -X utf8 installer/gamekit.py` (packs it and writes its checksum down), then `py -3 -X utf8 installer/gamekit.py check` | seconds | no complaint. A kit that is public already needs a new number |
 | the way to the web of the updater, its certificates: `web`, `fetch`, `trust` in `updates/updates.py` | `py -3 -X utf8 updates/trust_test.py` (needs Git for its `openssl`) | 2 s | `ALL PASS` |
 | picture parts: `updates/eyes.py` | `py -3 -X utf8 updates/eyes_test.py` | 10 s | `ALL PASS` |
 | any Rust | `./cargo.sh build --release --offline -j 12`, then `./cargo.sh test --offline --release -j 12` | 2 min for the build | `test result: ok` |
@@ -25,6 +28,7 @@ Run from the working copy (the working copy) in Git Bash. Choose by what was cha
 | `vabrik ask`: `src/ask.rs`, `askname.rs`, `onpath.rs`, `cli/` | `./cargo.sh build --release --offline --manifest-path cli/Cargo.toml --target-dir cli/target`, the unit tests, then the self-test (part TERM) | 1 min | `ALL PASS` |
 | paid services: `src/service.rs`, `src/ui/serviceui.rs`; anything a request to a company goes through (`egress.rs`) | the unit tests, the self-test (part SERVICE), the window test (`QD_UITEST_FROM=1300` for these steps alone) | 2 min | a stand-in for the service on 127.0.0.1, only in a test; never a real key, never money |
 | Vabrik's own new versions: `src/renew.rs`, `by_itself` in `src/install.rs`, `installer/release.py` | the unit tests, the self-test (part RENEW), the window test (`QD_UITEST_FROM=1400`). For a change to the exchange or the signature also a real one: a program built with `OD_VERSION=0.0.9` in an install of your own takes the newest release |
+| how long a role may work: `too_long` and `run_sub_inner` in `src/projects.rs`; an architect beside its team: `src/abreast.rs` | the unit tests (`projects::`), the self-test (parts STILL, ABREAST, REOPEN) | 3 min | `ALL PASS` |
 | a chat's subagents: `src/subagents.rs`; how a role is run (`run_sub` in `projects.rs`) | the unit tests, the self-test (part SUBS; for `run_sub` also PROJECTS), the window test (`QD_UITEST_FROM=1300`) | 2 min | `ALL PASS` |
 | `extensions/webread.mjs`, `research-rpc.mjs`, `web-find.mjs`, `manual.mjs`, `lookup.ts`, `src/lookup.rs` | `node test/research-test.mjs`, then the self-test (part RESEARCH) | 30 s | `ALL PASS` |
 | files in the message box: `src/attach.rs`, `media.rs`, the `*-rpc.mjs` programs | the self-test (part ATTACH), then the window test (`QD_UITEST_ATT_ONLY=1` for these steps alone) | 1 min | `ALL PASS` |

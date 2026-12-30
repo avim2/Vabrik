@@ -1,0 +1,92 @@
+/// Everything flat: points, lives, messages. The letters are pictures that type.blood calculates.
+namespace red_tide
+
+pub struct Letters { black: Face = Face {}, thin: Face = Face {} }
+
+pub fn Letters.make() -> Letters needs { Godot } { Letters { black: Face.make(0.215, 96.0, 1.0, 0.0), thin: Face.make(0.11, 48.0, 1.0, 0.0) } }
+
+/// Draws a line of text. `side`: 0 begins at x, 1 ends there, 0.5 is in the middle.
+fn Game.text(this: Game, face: Face, text: str, x: f64, y: f64, size: f64, side: f64, color: Color, track: f64) needs { Godot } {
+    let on = CanvasItem.of(this.hud)
+    let left = x - face.width(text, size, track) * side
+    let places = face.places(text, size, track)
+    // First a soft shadow, so that it can be read on the bright water too.
+    for i in 0..text.len() { face.letter(on, text.byte(i), left + places[i], y, size, Color.new(0.0, 0.0, 0.0, color.a.to_f64() * 0.8), 0.9) }
+    for i in 0..text.len() { face.letter(on, text.byte(i), left + places[i], y, size, color, 0.0) }
+}
+
+/// A whole number with commas.
+fn counted(n: i64) -> str {
+    let digits = "$n"
+    let text = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1].clone())
+    }
+    text
+}
+
+pub fn Game.on_paint(this: Game) needs { Godot } {
+    let black = this.letters.black
+    let thin = this.letters.thin
+    let soft = tint(WHITE, 0.75)
+    let ms = (this.cost * 10.0 + 0.5).to_i64()
+    let sea_ms = (this.sea_cost * 10.0 + 0.5).to_i64()
+    let enemies = this.swarm.count().to_i64()
+    if this.mode == .Tune {
+        this.hud.draw_rect(Rect2.from_xywh(-2000.0, -2000.0, 6000.0, 6000.0), Color.new(0.0, 0.0, 0.0))
+        this.text(black, "MEASURING YOUR PC", 960.0, 540.0, 48.0, 0.5, WHITE, 0.08)
+        this.text(thin, "Trying a sea of ${counted(this.sea_points * this.sea_points)} points, so that the game stays smooth", 960.0, 596.0, 24.0, 0.5, soft, 0.05)
+        return
+    }
+    if this.mode == .Menu {
+        let a = 0.7 + 0.3 * (this.clock * 3.0).sin()
+        this.text(black, "PRESS SPACE", 960.0, 790.0, 52.0, 0.5, tint(WHITE, a), 0.06)
+        this.text(thin, "WASD: FLY    MOUSE: AIM AND SHOOT    SPACE: BLAST    ESC: PAUSE    M: MUSIC    F11: FULL SCREEN", 960.0, 872.0, 22.0, 0.5, soft, 0.1)
+        this.text(thin, "OR A CONTROLLER: BOTH STICKS, AND A SHOULDER BUTTON FOR THE BLAST", 960.0, 912.0, 22.0, 0.5, soft, 0.1)
+        if this.best > 0 { this.text(black, "BEST ${counted(this.best)}", 960.0, 100.0, 34.0, 0.5, WHITE, 0.06) }
+        this.text(thin, "Every shape, letter, light and sound is made by Blood code.${if this.song_task < 0 { "" } else { " The music is being composed ..." }}", 960.0, 1030.0, 20.0, 0.5, tint(WHITE, 0.6), 0.05)
+        return
+    }
+    this.text(black, counted(this.score), 60.0, 104.0, 56.0, 0.0, WHITE, 0.03)
+    let times = this.times()
+    if times > 1 { this.text(black, "x$times", 60.0, 164.0, 36.0, 0.0, RED, 0.03) }
+    this.text(black, "WAVE ${this.wave}", 1860.0, 92.0, 38.0, 1.0, WHITE, 0.05)
+    this.text(thin, "BEST ${counted(std.num.max(this.best, this.score))}", 1860.0, 134.0, 22.0, 1.0, soft, 0.1)
+    // What Blood does in this very moment.
+    this.text(thin, "${Engine.get_frames_per_second().to_i64()} FPS    ${counted(enemies)} ENEMIES    ${counted(this.sparks.all.len().to_i64())} SPARKS", 60.0, 986.0, 18.0, 0.0, soft, 0.08)
+    this.text(thin, "GAME ${ms / 10}.${ms % 10} ms    SEA ${sea_ms / 10}.${sea_ms % 10} ms ON ITS OWN THREAD", 60.0, 1014.0, 18.0, 0.0, soft, 0.08)
+    this.text(thin, "${counted(this.sea_points * this.sea_points)} POINTS OF WATER", 60.0, 1042.0, 18.0, 0.0, soft, 0.08)
+
+    for i in 0..this.lives {
+        let x = 1846.0 - i.to_f64() * 40.0
+        this.hud.draw_colored_polygon([Vector2.new(x, 1004.0), Vector2.new(x + 13.0, 1040.0), Vector2.new(x, 1032.0), Vector2.new(x - 13.0, 1040.0)], Color.new(0.8, 0.9, 1.0, 0.95))
+    }
+    let full = this.charge >= 1.0
+    this.hud.draw_rect(Rect2.from_xywh(810.0, 1030.0, 300.0, 6.0), Color.new(1.0, 1.0, 1.0, 0.18))
+    this.hud.draw_rect(Rect2.from_xywh(810.0, 1030.0, 300.0 * this.charge, 6.0), if full { WHITE } else { RED })
+    this.text(thin, "BLAST", 960.0, 1016.0, 18.0, 0.5, if full { WHITE } else { tint(WHITE, 0.5) }, 0.16)
+
+    let age = this.clock - this.message_at
+    if this.mode == .Play && age < 2.0 {
+        let u = ease_out(age / 0.3)
+        this.text(black, this.message.clone(), 960.0, 420.0 - (1.0 - u) * 60.0, 110.0, 0.5, tint(WHITE, u * (1.0 - smooth(1.5, 2.0, age))), 0.04 + age * 0.02)
+    }
+    if this.paused { this.text(black, "PAUSE", 960.0, 560.0, 130.0, 0.5, WHITE, 0.04) }
+    if this.mode == .Over {
+        let u = ease_out((this.clock - this.over_at) / 0.5)
+        this.text(black, "GAME OVER", 960.0, 470.0, 150.0, 0.5, tint(WHITE, u), 0.03)
+        this.text(black, "${counted(this.score)} POINTS    ${counted(this.kills)} SHIPS    WAVE ${this.wave}", 960.0, 560.0, 40.0, 0.5, tint(RED, u), 0.05)
+        if this.score >= this.best && this.score > 0 && !this.robot { this.text(thin, "A NEW BEST", 960.0, 616.0, 30.0, 0.5, tint(WHITE, u), 0.12) }
+        if this.clock > this.over_at + 1.0 { this.text(thin, "SPACE: AGAIN    ESC: LEAVE", 960.0, 690.0, 26.0, 0.5, tint(WHITE, 0.55 + 0.45 * (this.clock * 3.0).sin()), 0.1) }
+    }
+    if !this.paused && this.mode == .Play && !this.robot && !this.pad {
+        let m = this.hud.get_global_mouse_position()
+        let x = m.x.to_f64()
+        let y = m.y.to_f64()
+        for way in [-1.0f64, 1.0] {
+            this.hud.draw_line(Vector2.new(x + 8.0 * way, y), Vector2.new(x + 22.0 * way, y), WHITE, 2.5)
+            this.hud.draw_line(Vector2.new(x, y + 8.0 * way), Vector2.new(x, y + 22.0 * way), WHITE, 2.5)
+        }
+    }
+}

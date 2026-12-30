@@ -107,7 +107,7 @@ impl App {
             return "Write to it while it works".into();
         }
         if self.draws() {
-            return "What should be in the picture?".into();
+            return if self.films() { "What should happen in the clip?" } else { "What should be in the picture?" }.into();
         }
         if let Some(p) = self.cur_proj().and_then(|p| self.proj(&p).cloned()) {
             return format!("Tell the architect of {} what you want", str_of(&p, "name"));
@@ -137,6 +137,10 @@ impl App {
             self.sign_line(ui);
             self.jobs_line(ui);
             self.also_line(ui);
+            // (in the lowest window the room above belongs to the chat)
+            if ui.ctx().content_rect().height() >= 480.0 {
+                self.kit_strip(ui, false);
+            }
             self.queue_rows(ui);
             // (in the lowest window the room above belongs to a card that waits, and its buttons)
             if ui.ctx().content_rect().height() >= 480.0 || self.desk.cards.is_empty() {

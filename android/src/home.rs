@@ -576,7 +576,7 @@ impl PhoneApp {
     }
     pub(super) fn waiting_list(&self) -> (Vec<Value>, Vec<Value>) {
         let g = |k: &str| self.needs.as_ref().map(|n| list(&n[k])).unwrap_or_default();
-        (g("cards").into_iter().filter(|c| !self.answered.contains(s(c, "reqId"))).collect(), g("escalations"))
+        (g("cards").into_iter().filter(|c| !self.answered.contains(s(c, "reqId"))).collect(), g("escalations").into_iter().filter(|e| !super::tries::is(e)).collect())
     }
     fn home_page(&mut self, ui: &mut Ui) {
         let (cards, escs) = self.waiting_list();
@@ -585,7 +585,7 @@ impl PhoneApp {
         let room = ui.clip_rect().height();
         let beside = self.beside;
         let shown = if beside { 0 } else { chats.len().min(6) };
-        let waits = (cards.len() + escs.len()).min(2) as f32;
+        let waits = (cards.len() + escs.len()).min(2).max(self.tries().len().min(1)) as f32;
         // its colours first: flatter where there is little room (the keyboard, a card), never gone
         let high = if room < 520.0 || waits > 0.0 { 88.0 } else { 148.0 };
         let used = 60.0 + high + EDGE + shown as f32 * (64.0 + GAP) + waits * 220.0;
@@ -608,6 +608,12 @@ impl PhoneApp {
             self.escalation_view(ui, e);
             ui.add_space(GAP);
             n += 1;
+        }
+        // (what can be tried stands here while nothing waits)
+        let tries = self.tries();
+        if n == 0 && let Some(e) = tries.first() {
+            self.try_view(ui, e);
+            ui.add_space(GAP);
         }
         self.fit_row(ui);
         let more = cards.len() + escs.len() - n;
@@ -854,6 +860,10 @@ impl PhoneApp {
         for e in escs.iter().filter(|e| s(e, "pid") == pid) {
             ui.add_space(GAP);
             self.escalation_view(ui, e);
+        }
+        for e in self.tries().iter().filter(|e| s(e, "pid") == pid) {
+            ui.add_space(GAP);
+            self.try_view(ui, e);
         }
         ui.add_space(EDGE);
         match sess {

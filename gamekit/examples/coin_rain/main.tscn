@@ -1,0 +1,26 @@
+[gd_scene load_steps=2 format=3]
+
+[sub_resource type="RectangleShape2D" id="1"]
+size = Vector2(72, 20)
+
+[node name="Game" type="Game"]
+
+[node name="Basket" type="Basket" parent="."]
+position = Vector2(320, 440)
+
+[node name="Shape" type="CollisionShape2D" parent="Basket"]
+shape = SubResource("1")
+
+[node name="Spawner" type="Timer" parent="."]
+
+[node name="Score" type="Label" parent="."]
+offset_left = 12.0
+offset_top = 8.0
+offset_right = 600.0
+offset_bottom = 34.0
+
+[node name="Message" type="Label" parent="."]
+offset_top = 200.0
+offset_right = 640.0
+offset_bottom = 260.0
+horizontal_alignment = 1

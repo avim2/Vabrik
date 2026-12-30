@@ -286,8 +286,9 @@ impl App {
             let _ = std::fs::write(&f, card.to_string());
             let m = json!({"provider": "local", "id": "long"});
             let roster = json!([{"name": LONG[1], "model": m, "permission": "write", "maxCopies": 16, "thinking": "medium", "job": "liest jeden Text zweimal, einmal vorwärts und einmal rückwärts"}, {"name": "Prüfer", "model": m, "permission": "read", "maxCopies": 1, "thinking": "high", "job": ""}]);
-            let r = self.be.project_update(&proj, &json!({"name": LONG[0], "roster": roster}));
-            self.ut_check("UI: clean: the long names are in place", r.is_ok(), format!("{:?}", r.err()));
+            let r = self.be.project_update(&proj, &json!({"name": LONG[0]})).and_then(|_| self.be.project_set_roster(&proj, roster.as_array().map(Vec::as_slice).unwrap_or_default()));
+            let there = r.as_ref().is_ok_and(|v| v["name"] == json!(LONG[0]) && v["roster"][0]["name"] == json!(LONG[1]) && v["roster"].as_array().is_some_and(|l| l.len() == 2));
+            self.ut_check("UI: clean: the long names are in place", there, format!("{:?}", r));
             self.be.session_rename(&demo, LONG[4]);
             let b = self.be.playbook_save(&proj, LONG[0], LONG[4]);
             self.ut_check("UI: clean: a playbook with a long name", b.is_ok(), format!("{:?}", b.err()));
@@ -296,7 +297,7 @@ impl App {
             self.ut_check("UI: clean: a playbook with a long name is applied", a.is_ok(), format!("{:?}", a.err()));
             self.pj.pb.list = self.be.playbooks_list();
         } else {
-            let _ = self.be.project_update(&proj, &json!({"name": "Corner shop website", "roster": []}));
+            let _ = self.be.project_update(&proj, &json!({"name": "Corner shop website"})).and_then(|_| self.be.project_set_roster(&proj, &[]));
             let _ = std::fs::remove_file(&f);
             self.cur = None;
             self.choose("local", "fake-endpoint");

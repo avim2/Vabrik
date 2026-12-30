@@ -54,7 +54,7 @@ fn done(p: &crate::Place, what: &str, as_json: bool, project: Option<String>, wo
             return Ok(json!({"cards": cards, "escalations": needs["escalations"]}).to_string());
         }
         let mut o: Vec<String> = cards.iter().enumerate().map(|(i, c)| format!("{}  {}", i + 1, card(c))).collect();
-        o.extend(list(&needs, "escalations").iter().map(|e| format!("?  {}  ({})", one(s(e, "text")), s(e, "projectName"))));
+        o.extend(list(&needs, "escalations").iter().map(|e| format!("{}  {}  ({})", if s(e, "kind") == "checkin" { "Can be tried:" } else { "?" }, one(s(e, "text")), s(e, "projectName"))));
         return Ok(if o.is_empty() { "Nothing waits for you.".into() } else { o.join("\n") });
     }
     // a yes is a person's: a program that has no terminal of its own has none to give

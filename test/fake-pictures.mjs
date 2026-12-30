@@ -1,5 +1,5 @@
 // Stand-in for the picture server (stable-diffusion.cpp's sd-server) in tests: the same addresses, key and job answers, and a small
-// real PNG in the size asked for. Words in the prompt steer it: SLOW (steps take 400 ms), FAILS (the job fails), EMPTY (no picture). With FAKE_PICTURES_FLAT every picture is black.
+// real PNG in the size asked for. For a model that makes videos it answers the script of films.mjs with test/clip.webm. Words in the prompt steer it: SLOW (steps take 400 ms), FAILS (the job fails), EMPTY (no picture). With FAKE_PICTURES_FLAT every picture is black.
 import { readFileSync, appendFileSync } from "node:fs";
 import http from "node:http";
 import { deflateSync, crc32 } from "node:zlib";
@@ -15,6 +15,10 @@ export function png(w, h, seed) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", h0), chunk("IDAT", deflateSync(raw, { level: 1 })), chunk("IEND", Buffer.alloc(0))]);
 }
 const jobs = new Map(); let n = 0;
+// (a second of a boat with sound, 320 x 192)
+// (as the engine makes it: with its script inside, in the block that lies empty in the file)
+const clip = () => { const b = readFileSync(new URL("./clip.webm", import.meta.url)), words = Buffer.from('load_dit("models/a place of my own/film.gguf")'); let at = b.indexOf(Buffer.from("ec0100", "hex")); at = b.indexOf(Buffer.from("ec0100", "hex"), at + 1);
+  const n = b.readUIntBE(at + 3, 6) + 9; b.writeUInt32BE(0x1254c367, at); b[at + 4] = 1; b.writeUIntBE(n - 12, at + 6, 6); b[at + 5] = 0; words.copy(b, at + 12); return b; };
 http.createServer((q, s) => {
   const send = (c, o) => { const b = Buffer.from(typeof o === "string" ? o : JSON.stringify(o)); s.writeHead(c, { "content-type": "application/json", "content-length": b.length }); s.end(b); };
   if (q.url === "/") return send(200, "<!doctype html>");
@@ -29,7 +33,14 @@ http.createServer((q, s) => {
     }
     // making larger: the picture comes as bytes, the factor stands in the script
     if (q.method === "POST" && q.url === "/sdcpp/v1/dgl/jobs") {
-      const b = JSON.parse(Buffer.concat(l).toString("utf8")), id = "job_" + ++n, pic = Buffer.from(b.inputs.picture.value, "base64");
+      const b = JSON.parse(Buffer.concat(l).toString("utf8")), id = "job_" + ++n;
+      if (/load_audio_vae/.test(b.source)) {
+        const v = (k) => b.inputs[k].value, num = (r) => +b.source.match(r)?.[1], words = v("prompt");
+        if (log) appendFileSync(log, JSON.stringify({ film: words, w: num(/latent_shape\(vae, width = (\d+)/) * 2, h: num(/latent_shape\(vae, width = \d+, height = (\d+)/) * 2, frames: num(/frames = (\d+)/), seed: num(/make_rng\("cuda", seed = (\d+)/),
+          files: [...b.source.matchAll(/ load_\w+\("([^"]+)"/g)].map((m) => m[1]), first: b.inputs.first ? Buffer.from(v("first"), "base64").length : 0, framed: /fn encode_frame/.test(b.source) }) + "\n");
+        jobs.set(id, { b: { prompt: words }, at: Date.now(), slow: /SLOW/.test(words), film: true, still: /still = image/.test(b.source) }); return send(202, { id, status: "queued" });
+      }
+      const pic = Buffer.from(b.inputs.picture.value, "base64");
       const f = +b.source.match(/shape\[1\] \* (\d)/)[1], w = pic.readUInt32BE(16), h = pic.readUInt32BE(20);
       if (log) appendFileSync(log, JSON.stringify({ upscale: f, w, h }) + "\n");
       jobs.set(id, { at: Date.now(), dgl: png(w * f, h * f, 1) }); return send(202, { id, status: "queued" });
@@ -38,6 +49,12 @@ http.createServer((q, s) => {
     if (m[2]) { j.cut = true; if (log) appendFileSync(log, JSON.stringify({ cancel: m[1] }) + "\n"); return send(200, { cancel_requested: true }); }
     if (j.cut) return send(200, { status: "cancelled", result: null, error: { code: "cancelled" } });
     if (j.dgl) return send(200, { status: "completed", result: { type: "dict", media: [{ name: "png", mime_type: "image/png", b64_json: j.dgl.toString("base64") }] } });
+    if (j.film) {
+      const k = Math.floor((Date.now() - j.at) / (j.slow ? 400 : 8));
+      if (k < 11) return send(200, { status: "generating", progress: k < 8 ? { stage: "sampling", completed: k, total: 8 } : { stage: "sampling", completed: k - 8, total: 3 }, result: null });
+      if (/FAILS/.test(j.b.prompt)) return send(200, { status: "failed", result: null, error: { code: "generation_failed", message: "not enough memory on the graphics card" } });
+      return send(200, { status: "completed", result: { type: "dict", media: [{ name: "film", mime_type: "video/webm", b64_json: clip().toString("base64") }, ...(j.still ? [{ name: "still", mime_type: "image/png", b64_json: png(1280, 704, 1).toString("base64") }] : [])] } });
+    }
     const total = j.b.sample_params.sample_steps, done = Math.floor((Date.now() - j.at) / (j.slow ? 400 : 8));
     if (done < total) return send(200, { status: "generating", progress: { stage: "sampling", completed: done, total, unit: "steps" }, result: null });
     if (/FAILS/.test(j.b.prompt)) return send(200, { status: "failed", result: null, error: { code: "generation_failed", message: "generate_image returned empty results" } });

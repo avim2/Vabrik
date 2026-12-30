@@ -696,7 +696,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     if me == "dispatcher" {
         s.push_str("Task board: the architect's tasks are on Vabrik's board (board_list, board_get). Pass board_id on every delegate / fan_out / ask for a task that is on the board; Vabrik stores each report there in full and gives you a summary. You can set a task's status (not done) with board_update; only the architect signs work off.\n");
     } else {
-        s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
+        s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. When the owner can now try something they could not before (a level to play, a page to open, a new button), and only then, say so in it: milestone, one plain sentence without technical words, and pictures if there are any. They get a card, and you go on. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
     }
     s.push_str(&crate::tested::told(rec));
     s.push_str(&crate::judged::told(rec));
@@ -878,6 +878,21 @@ pub(crate) struct SubSpec {
     pub look: Option<String>,
     /// the one piece this judge was asked about by Vabrik itself (judged.rs)
     pub of: Option<String>,
+}
+
+/// a worker that goes on taking steps may work this many times as long as one that stands still (6 hours, against one)
+const LONGEST: u64 = 6;
+/// why a worker is stopped now: nothing came from it for `still` milliseconds, or it is at work past the end of all patience
+fn too_long(now: u64, since: u64, end: u64, still: u64) -> Option<String> {
+    let long = |ms: u64| match ms / 60_000 {
+        0 => format!("{} seconds", ms / 1000),
+        m if m < 120 => format!("{} minutes", m),
+        m => format!("{} hours", m / 60),
+    };
+    if now > since + still {
+        return Some(format!("Nothing came from the sub-agent for {}, so it was stopped. What it had done until then is kept.", long(still)));
+    }
+    (now > end).then(|| format!("The sub-agent was still at work after {} and was stopped. What it had done until then is kept. Give the rest in smaller pieces.", long(LONGEST * still)))
 }
 
 impl Shared {
@@ -1079,7 +1094,7 @@ impl Shared {
         match p.as_str() {
             "local" => {
                 let c = self.local_card(&id).ok_or_else(|| format!("Unknown or invalid local model card \"{}\".", id))?;
-                if crate::pictures::draws(&c) { Err(format!("{} {}", str_of(&c, "label"), crate::pictures::ONLY_CHATS)) } else { Ok(c) }
+                if crate::pictures::draws(&c) { Err(crate::pictures::only_chats(&c)) } else { Ok(c) }
             }
             p if CLOUD_PROVIDERS.contains(&p) => {
                 let label = self.labels().get(&format!("{}/{}", p, id)).cloned().unwrap_or(id.clone());
@@ -1401,7 +1416,7 @@ impl Shared {
         let folder = self.lock().projects.recs.get(&pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
         let told = self.told(&kind, card, &folder);
         // the architect may run commands (each through the owner's card): what this PC can build with (kit.rs)
-        let told = if role == "dispatcher" { told } else { [crate::abreast::told(company, role == "architect").trim().to_string(), crate::kit::told(), crate::made::told().to_string(), told].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
+        let told = if role == "dispatcher" { told } else { [crate::abreast::told(company, role == "architect").trim().to_string(), crate::kit::told(), crate::gamekit::told(&self.cfg, &folder, true), crate::made::told().to_string(), told].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
         let with = |rules: String| [rules, told.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
         if str_of(card, "provider") == "gemini" {
             // a Gemini architect / dispatcher: its tools over MCP (gemini-rpc.mjs serves them; a workspace plugin in its
@@ -1654,6 +1669,7 @@ impl Shared {
         };
         // (the project was paused meanwhile: the model hears of it when the project goes on)
         self.pause_holds(&pid, lid, req);
+        let res = if p["tool"] == json!("sign_off") { self.checkin_told(&pid, &parent, res) } else { res };
         // a model may call several tools at once, and goes on when all of them are answered. The one that is done first must
         // not take the card back: the judge the other one asked may need it, and then each waits for the other (the owner's
         // run of 26 Dec 2026: "ask" and "run_tests" in one message, twenty minutes of standing still)
@@ -2444,12 +2460,14 @@ impl Shared {
         // and what earlier work found out, as far as this model may have it
         let told = Some(self.told(&kind, card, &if node { self.lock().projects.recs.get(&sp.pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default() } else { cwd.to_path_buf() })).filter(|t| !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
         let kit = if perm == "run" && !node { format!("\n\n{}", crate::kit::told()) } else { String::new() };
+        let home = self.lock().projects.recs.get(&sp.pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_else(|| cwd.to_path_buf());
+        let game = Some(crate::gamekit::told(&self.cfg, &home, perm == "run")).filter(|t| !node && !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
         let first = if sp.kind == crate::subagents::NAME { crate::subagents::rules(perm) } else { sub_rules(&role_name, str_of(&sp.role, "job")) };
         // (the rules the owner said in passing: toolbox/ruled.rs)
         let ruled = Some(crate::toolbox::ruled::told(&self.cfg, &sp.pid, node || is_cloud_provider(str_of(card, "provider")))).filter(|t| !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
         // (the skills its instructions name, whole: skills.rs)
         let skilled = Some(crate::skills::of_role(&self.cfg, cwd, str_of(&sp.role, "job"))).filter(|t| !node && !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
-        let rules = format!("{}{}{}{}{}{}{}", first, tests_line, memory, ruled, kit, told, skilled);
+        let rules = format!("{}{}{}{}{}{}{}{}", first, tests_line, memory, ruled, kit, game, told, skilled);
         let opts = if node {
             // a role on another PC: nothing starts here (node_open_live below)
             SpawnOpts { kind, ..Default::default() }
@@ -2573,7 +2591,9 @@ impl Shared {
             return Err(format!("The sub-agent did not take the brief: {}", e));
         }
         let parts: Vec<String> = sp.contract.as_ref().and_then(|c| c["parts"].as_array()).map(|a| a.iter().map(js_string).filter(|s| !s.trim().is_empty()).collect()).unwrap_or_default();
-        let mut end = now_ms() + self.cfg.sub_timeout_ms;
+        // (since when it can be standing still, and until when it may work at all: a pause of the project counts for neither)
+        let (mut since, mut end) = (now_ms(), now_ms() + LONGEST * self.cfg.sub_timeout_ms);
+        let mut late: Option<String> = None;
         let mut aborted_for_stop = false;
         // (stopped in the middle by a pause of the project: it goes on in this same conversation)
         let mut rests = false;
@@ -2607,7 +2627,8 @@ impl Shared {
                                 return Err(e);
                             }
                         }
-                        end += now_ms() - t0;
+                        since = now_ms();
+                        end += since - t0;
                     }
                     Ok(cut_off) => {
                         // stopped from elsewhere (the owner's Stop, a provider switched off): a turn cut off half-way is not "done"
@@ -2621,9 +2642,16 @@ impl Shared {
                     Err(RecvTimeoutError::Timeout) => {
                         // (its subagents rest with the project, and it waits for them)
                         if !rests && self.project_paused(&sp.pid) {
+                            since = now_ms();
                             end += 250;
                         }
-                        if (stop() || now_ms() > end) && !aborted_for_stop {
+                        // (a tool of Vabrik's or a card is being waited for: that is no standing still)
+                        let heard = self.lock().lives.get(&lid).map_or(0, |l| if l.odtool.is_empty() && l.pending.is_empty() { l.heard } else { now_ms() });
+                        since = since.max(heard);
+                        if late.is_none() && !stop() {
+                            late = too_long(now_ms(), since, end, self.cfg.sub_timeout_ms);
+                        }
+                        if (stop() || late.is_some()) && !aborted_for_stop {
                             aborted_for_stop = true;
                             self.abort_live(lid);
                         } else if !aborted_for_stop && !rests && self.paused_at_once(&sp.pid) {
@@ -2637,7 +2665,7 @@ impl Shared {
             if aborted_for_stop {
                 close(self);
                 drop(lease);
-                return if stop() { Ok("stopped".into()) } else { Err("The sub-agent ran out of time and was stopped.".into()) };
+                return if stop() { Ok("stopped".into()) } else { Err(late.unwrap_or_else(|| "The sub-agent was stopped.".into())) };
             }
             let msgs = match msgs {
                 Ok(m) => m,
@@ -3051,6 +3079,15 @@ mod tests {
     use super::*;
 
     /// a new role works, a judge only looks; and a team of lookers is told apart
+    #[test]
+    fn standing_still_is_stopped_soon_and_work_late() {
+        let h = 3_600_000;
+        assert_eq!(too_long(h, 0, LONGEST * h, h), None);
+        assert!(too_long(h + 1, 0, LONGEST * h, h).unwrap().starts_with("Nothing came from the sub-agent for 60 minutes"));
+        // (its last step was just now)
+        assert_eq!(too_long(5 * h, 5 * h - 1000, LONGEST * h, h), None);
+        assert!(too_long(LONGEST * h + 1, LONGEST * h, LONGEST * h, h).unwrap().contains("still at work after 6 hours"));
+    }
     #[test]
     fn what_a_new_role_may_do() {
         for (n, may) in [("", "run"), ("coder", "run"), ("joke maker", "run"), ("Judge 2", "read"), ("security reviewer", "read"), ("Fact checker", "read"), ("reader", "read")] {

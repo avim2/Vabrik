@@ -4,8 +4,8 @@ First it is only looked at: what kind of model it is, and how each of its files 
 goes (setup.py): the download with its checksum, the tuning, the check of its answers, and then the list of models.
 What somebody adds is their own choice, builds without safety training too (U.BAD only keeps those out of what Vabrik finds, suggests and fetches by
 itself). Not taken: models of a kind no engine here can run; it says which kind that is. A model whose maker wants a form filled in is fetched by the owner on its page, and then chosen as a file.
-Models that make pictures go their own way (pictures.py): another engine, parts beside the file, and a trial picture instead of the tuning."""
-import json, os, re, struct, time, urllib.parse, pictures, setup
+Models that make pictures or videos go their own way (pictures.py, films.py): another engine, parts beside the file, and a trial picture or clip instead of the tuning."""
+import json, os, re, struct, time, urllib.parse, films, pictures, setup
 GB = 10 ** 9
 SHOW = 24                     # files shown of one model at most
 PAGE = re.compile(r"(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/(?:models/)?([\w.-]+/[\w.-]+)(?:/(?:blob|resolve|tree|raw)/[^/\s?#]+(?:/([^\s?#]+))?)?(?::([\w.-]+))?", re.I)
@@ -91,6 +91,7 @@ def look_page(U, repo, file=None, label=None):
     repo = d.get("id") or repo; name = repo.split("/")[1]; k, w = kind_of(d); r = {"id": repo, "name": re.sub(r"[-_.]?GGUF$", "", name, flags=re.I), "maker": repo.split("/")[0], "url": U.HF + "/" + repo, "kind": k, "builds": [], "others": [],
         "known": repo.split("/")[0].lower() in [p.lower() for p in U.settings()["publishers"]], "licence": next((t[8:] for t in d.get("tags") or [] if t.startswith("license:")), "")}
     if k == "picture" or not d.get("pipeline_tag") and pictures.family(repo): return pictures.look_page(U, dict(r, kind="picture"), repo, d, file)
+    if k == "video" or not d.get("pipeline_tag") and films.family(repo): return films.look_page(U, dict(r, kind="video"), repo, d, file)
     if k != "text": return dict(r, why="This model %s. The engine here runs models that answer in words, so it cannot run this one." % w)
     if not files:
         r["others"] = others(U, repo)
@@ -181,7 +182,7 @@ def look_file(U, path):
     except (OSError, ValueError, struct.error) as e: raise U.Fail("this file cannot be used: %s" % (e if isinstance(e, ValueError) else "it could not be read"))
     arch = str(facts.get("general.architecture") or "")
     if arch in ("clip", "mmproj"): raise U.Fail("this is the part that lets a model see pictures, not a model")
-    pic = pictures.look_file(U, p, facts)
+    pic = films.look_file(U, p, facts) or pictures.look_file(U, p, facts)
     if pic: return pic
     if not arch or arch in ("dflash", "dspark", "eagle3", "imatrix"): raise U.Fail("this is a helper file that belongs to a model, not a model")
     for x in l[1:]:
@@ -206,7 +207,7 @@ def loose(U):
                 except (OSError, ValueError): whole = ""
                 if whole: out.append({"path": p, "name": n[:-12], "size": os.path.getsize(p)})
                 continue
-            if not n.lower().endswith(".gguf") or os.path.basename(os.path.dirname(os.path.dirname(p))) == "picture-parts" or "mmproj" in n.lower() or m and m.group(1) != "00001" or p.lower() in used: continue
+            if not n.lower().endswith(".gguf") or films.part(n) or os.path.basename(os.path.dirname(os.path.dirname(p))) == "picture-parts" or "mmproj" in n.lower() or m and m.group(1) != "00001" or p.lower() in used: continue
             try: out.append({"path": p, "name": n[:-5], "size": sum(os.path.getsize(x) for x in pieces(p) or [p])})
             except OSError: pass
     return out[:20]

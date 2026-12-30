@@ -525,6 +525,10 @@ impl Shared {
             .map(|e| {
                 let (eid, pid) = (str_of(e, "id"), str_of(e, "pid"));
                 let mut b = json!({"k": "escalation", "eid": eid, "pid": pid});
+                // (no question: something can be tried)
+                if crate::checkin::is(e) {
+                    b["kind"] = e["kind"].clone();
+                }
                 if self.phone_open(pid).is_ok() {
                     let t = str_of(e, "text");
                     let (stopped, t) = t.strip_prefix(crate::halts::LEAD).filter(|_| e["kind"] == json!(crate::halts::STOPPED)).map_or((false, t), |t| (true, t));
@@ -698,6 +702,8 @@ impl Shared {
                 }
                 if questions {
                     for (a, b) in me.notice_questions(false) {
+                        let tried = b["kind"] == json!(crate::checkin::CHECKIN);
+                        let to: Vec<String> = to.iter().filter(|p| !tried || !me.phone_app_before(p, crate::checkin::APP)).cloned().collect();
                         me.notice_queue(&to, me.notices.id_of(&a.name()), a, b);
                     }
                 }

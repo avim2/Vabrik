@@ -218,21 +218,21 @@ def ask(port, key, path, body=None, wait=20):
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=wait) as x: return json.loads(x.read() or b"null")
 
 
-def trial(U, i, build):
-    """one picture, twice: from a cold start and then again, which is how long the owner will wait. Keeps the first one to look at"""
-    f = U.st()["finds"][i]; fam = f["family"]; _, _, steps, cfg, few = FAMILIES[fam]; port = int(os.environ.get("UPD_SD_PORT") or 8121) if U.TEST else 8121; key = os.urandom(16).hex(); lab = os.path.join(U.STATE, "pictures"); os.makedirs(lab, exist_ok=True)
-    kf = os.path.join(lab, "trial.key"); side = SHAPES.get(fam, {}).get("square") or [1024, 1024]; parts = f.get("beside") or {}
+def serve(U, build, more, work):
+    """the engine for one trial, on this PC only and with a key of its own. work(ask, alive, why) is done while it runs; afterwards it and its key are gone"""
+    port = int(os.environ.get("UPD_SD_PORT") or 8121) if U.TEST else 8121; key = os.urandom(16).hex(); lab = os.path.join(U.STATE, "pictures"); os.makedirs(lab, exist_ok=True); kf = os.path.join(lab, "trial.key")
     with open(kf, "w") as h: h.write(key)
     exe = json.loads(os.environ["UPD_SD_SERVER"]) if U.TEST and os.environ.get("UPD_SD_SERVER") else [os.path.join(U.LLM, build, SERVER)]
-    args = ["--listen-ip", "127.0.0.1", "--listen-port", str(port), "--api-key-file", kf, "--autodl", "off", "--no-media-view", "--output-dir", lab, "--model" if f.get("whole") else "--diffusion-model", U.absp(f["model"])]
-    for k, v in parts.items(): args += ["--" + k, U.absp(v)]
-    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + (f.get("args") or []), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NOWIN); secs = []
+    args = ["--listen-ip", "127.0.0.1", "--listen-port", str(port), "--api-key-file", kf, "--autodl", "off", "--no-media-view", "--output-dir", lab]
+    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + more, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=U.LLM)
     def why():
         log.flush()
         try: t = open(log.name, encoding="utf-8", errors="replace").read()[-6000:]
         except OSError: return ""
         l = [x.split("] ", 1)[-1].strip() for x in t.splitlines() if re.search(r"\[ERROR|error:|failed", x, re.I)]
         return " (%s)" % l[-1][:160] if l else ""
+    def alive(when):
+        if p.poll() is not None: raise U.Fail("the picture engine stopped %s%s" % (when, why()))
     try:
         up = False
         while time.time() - t0 < 120 and not up:
@@ -240,14 +240,26 @@ def trial(U, i, build):
             try: urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:%d/" % port, timeout=3).close(); up = True
             except OSError: time.sleep(0.3)
         if not up: raise U.Fail("the picture engine did not start with it" + why())
+        work(lambda path, body=None: ask(port, key, path, body, 60), alive, why)
+    except (OSError, KeyError, ValueError) as e: raise U.Fail("the picture engine gave no usable answer (%s)%s" % (repr(e)[:80], why()))
+    finally:
+        p.kill(); p.wait(); log.close()
+        try: os.remove(kf)
+        except OSError: pass
+
+
+def trial(U, i, build):
+    """one picture, twice: from a cold start and then again, which is how long the owner will wait. Keeps the first one to look at"""
+    f = U.st()["finds"][i]; fam = f["family"]; _, _, steps, cfg, few = FAMILIES[fam]; lab = os.path.join(U.STATE, "pictures"); side = SHAPES.get(fam, {}).get("square") or [1024, 1024]; secs = []
+    args = ["--model" if f.get("whole") else "--diffusion-model", U.absp(f["model"])] + [x for k, v in (f.get("beside") or {}).items() for x in ("--" + k, U.absp(v))]
+    def work(ask, alive, why):
         for n in range(2):
             U.say("progress", text="Making a trial picture with %s" % f["name"], pct=None); t = time.time()
             body = {"prompt": "A small red boat on a calm lake, mountains behind it, early morning", "negative_prompt": "", "width": side[0], "height": side[1], "seed": 7 + n, "batch_count": 1, "output_format": "png", "sample_params": {"sample_steps": steps, "guidance": {"txt_cfg": cfg}}}
             if few and fam.startswith("flux"): body["sample_params"]["guidance"]["distilled_guidance"] = 3.5
-            j = ask(port, key, "/sdcpp/v1/img_gen", body)["id"]
+            j = ask("/sdcpp/v1/img_gen", body)["id"]
             while True:
-                if p.poll() is not None: raise U.Fail("the picture engine stopped while it made the trial picture" + why())
-                s = ask(port, key, "/sdcpp/v1/jobs/" + j); st = s.get("status")
+                alive("while it made the trial picture"); s = ask("/sdcpp/v1/jobs/" + j); st = s.get("status")
                 if st == "completed": break
                 if st in ("failed", "cancelled"): raise U.Fail("it could not make the trial picture: %s" % (((s.get("error") or {}).get("message") or "no reason given")[:160]))
                 if time.time() - t > 900: raise U.Fail("the trial picture was not done after 15 minutes: this model is too slow here")
@@ -260,11 +272,7 @@ def trial(U, i, build):
             if not n:
                 f["sample"] = os.path.join(lab, U.slug(i)[:60] + ".png")
                 with open(f["sample"], "wb") as h: h.write(png)
-    except (OSError, KeyError, ValueError) as e: raise U.Fail("the picture engine gave no usable answer (%s)%s" % (repr(e)[:80], why()))
-    finally:
-        p.kill(); p.wait(); log.close()
-        try: os.remove(kf)
-        except OSError: pass
+    serve(U, build, args + (f.get("args") or []), work)
     f["measured"] = {"picture_s": secs[-1], "first_s": secs[0], "size": side}; f["build"] = build; U.save()
 
 
@@ -273,10 +281,16 @@ def port_for(U):
     return next(p for p in range(8150, 8250) if p not in used)
 
 
+def name_for(U, f, start):
+    """the name of its card: the one it has, or a new one that no other model's card has"""
+    base = start + U.slug(f["name"])[:40].strip("-"); cid = f.get("card") or base; n = 2
+    while not f.get("card") and os.path.exists(os.path.join(U.CARDS, cid + ".json")) and (U.rd(os.path.join(U.CARDS, cid + ".json"), {}).get("server") or {}).get("model") != f["model"]: cid = "%s-%d" % (base, n); n += 1
+    return cid
+
+
 def card(U, i):
     """its card in the list of models"""
-    f = U.st()["finds"][i]; fam = f["family"]; name, _, steps, cfg, few = FAMILIES[fam]; base = "pic-" + U.slug(f["name"])[:40].strip("-"); cid = f.get("card") or base; n = 2; mine = f["model"]
-    while not f.get("card") and os.path.exists(os.path.join(U.CARDS, cid + ".json")) and (U.rd(os.path.join(U.CARDS, cid + ".json"), {}).get("server") or {}).get("model") != mine: cid = "%s-%d" % (base, n); n += 1
+    f = U.st()["finds"][i]; fam = f["family"]; name, _, steps, cfg, few = FAMILIES[fam]; cid = name_for(U, f, "pic-"); mine = f["model"]
     dst = os.path.join(U.CARDS, cid + ".json"); old = U.rd(dst, {}); s = f["measured"]["picture_s"]; os.makedirs(U.CARDS, exist_ok=True)
     c = {"id": cid, "label": f["name"][:60], "description": "Makes pictures (%s). About %s each on this PC." % (name, "%d seconds" % max(1, round(s)) if s < 90 else "%d minutes" % round(s / 60)), "kind": KIND,
         "server": {"port": (old.get("server") or {}).get("port") or port_for(U), "build": f["build"], "model": mine, "parts": f.get("beside") or {}, "args": f.get("args") or [], "whole": bool(f.get("whole"))},

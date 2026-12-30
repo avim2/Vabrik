@@ -18,6 +18,8 @@ pub fn now_ms() -> u64 {
 #[cfg_attr(test, derive(Default))]
 pub struct Config {
     pub llm_root: PathBuf,
+    /// the game kit for Godot, where a test has it (gamekit.rs)
+    pub gamekit: PathBuf,
     pub root: PathBuf, // LLMROOT\app
     pub agent_dir: PathBuf,
     pub sessions_dir: PathBuf,
@@ -46,7 +48,7 @@ pub struct Config {
     pub local_only_roots: Vec<PathBuf>,
     /// how long a delegate waits for the scheduler to give it the model card (QD_SCHED_TIMEOUT_MS)
     pub sched_timeout_ms: u64,
-    /// how long one sub-agent may run before it is stopped (QD_SUB_TIMEOUT_MS)
+    /// how long one sub-agent may stand still before it is stopped (QD_SUB_TIMEOUT_MS); at work it may stay LONGEST times that (projects.rs)
     pub sub_timeout_ms: u64,
     /// the Claude Code CLI (runtime\claude); a test may point QD_CLAUDE_BIN at a fake (test mode only)
     pub claude_bin: PathBuf,
@@ -235,6 +237,7 @@ impl Config {
             logs_dir: root.join("logs"),
             max_live: 3,
             root,
+            gamekit: if test_mode { get("QD_GAMEKIT").map(PathBuf::from).unwrap_or_default() } else { PathBuf::new() },
             llm_root: llm,
         }
     }
@@ -422,6 +425,7 @@ pub fn clean_env(cfg: &Config) -> Vec<(String, String)> {
     let mut e = vars();
     e.retain(|(k, _)| !env_dropped(k) && k != "QD_STATE_DIR" && k != "PI_OFFLINE");
     crate::gitbash::add(cfg, &mut e);
+    crate::gamekit::add(cfg, &mut e);
     e.push(("QD_STATE_DIR".into(), cfg.state_dir.to_string_lossy().into_owned()));
     e.push(("PI_OFFLINE".into(), "1".into()));
     e

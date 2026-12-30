@@ -158,7 +158,7 @@ pub const CHAPTERS: &[Chapter] = &[
     Chapter { id: "tools", name: "More tools", about: "Research, pictures, voice, search", project: false, steps: &[
         look(Go::Research, "resq", "Research", "Ask a question and get a short answer with its sources. With files from Kiwix it works without internet."),
         look(Go::Fly(Fly::Add), "voice:mode|voice:settings|fly", "Talk", "Speak instead of typing, and have answers read to you. All of it happens on this PC."),
-        look(Go::Fly(Fly::Model), "fly", "Pictures", "A model that makes pictures stands in the same list. Pick it and write what you want to see."),
+        look(Go::Fly(Fly::Model), "fly", "Pictures and videos", "A model that makes pictures or videos stands in the same list. Pick it and write what you want to see."),
         look(Go::Fly(Fly::Model), "helpers", "Subagents", "A model can hand pieces of its work to another one. Choose which, for each chat, and ask for them in your message."),
         look(Go::Search, "palette", "Search", "Finds words in every chat, and every page and command. Ctrl+K opens it."),
     ] },
@@ -243,6 +243,9 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Proj(Tab::Queue), "queue:judging|page", "Judged first", "New: a team's judge looks at each finished piece of code before it goes into the folder. Here you can switch it off."),
 ]), ("2026-12-31 c", &[
     look(Go::Proj(Tab::Team), "tests:section|page", "Tests by themselves", "New: Vabrik tests each finished piece and sends back what fails. Nothing to set up. Here you can switch it off."),
+]), ("2026-12-31 d", &[
+    look(Go::Proj(Tab::Team), "tests:section|page", "Something to try", "New: a card shows what your team made that you can try. The team goes on meanwhile. Here you can let it wait for your answer."),
+    look(Go::Updates, "kit:up|page", "Games with Godot", "New: an extra for games where very much moves at once. A project that uses Godot asks you once. Nothing comes before your yes."),
 ])];
 
 /// a card holds two short sentences, not more

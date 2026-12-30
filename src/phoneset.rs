@@ -12,6 +12,7 @@ use crate::policies;
 use crate::projects::one_line;
 use crate::util::*;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) const SET_OPS: [&str; 3] = ["set_page", "set_do", "look_set"];
@@ -897,6 +898,32 @@ impl Shared {
     }
 
     // ---------------------------------------------------------------- a project
+    /// the game kit for Godot on a phone: the same line as in the window, and the project's switch. It is fetched at the PC
+    fn set_kit(self: &Arc<Self>, rec: &Value) -> Option<Value> {
+        use crate::gamekit::{self, Line};
+        let dir = PathBuf::from(str_of(rec, "folder"));
+        let (said, here) = (gamekit::said(&self.cfg, &dir), gamekit::here(&self.cfg));
+        let l = self.kit_line(&dir, &format!("{} {}", str_of(rec, "name"), str_of(rec, "brief")));
+        if l == Line::Look {
+            let _ = self.kit_look();
+        }
+        let mut c = vec![];
+        if !matches!(l, Line::None | Line::Look) {
+            let (t, say, yes) = gamekit::words(&l, &self.kit_state(), self.nocode_all());
+            c.push(line(&t, "", say));
+            match l {
+                Line::Use => c.push(act("kit:yes", yes)),
+                Line::Comes => c.push(note(str_of(&self.updates_job(), "text"))),
+                _ => c.push(note("The button for it is in Vabrik on the PC.")),
+            }
+            if l != Line::Comes {
+                c.push(act("kit:no", "Not now"));
+            }
+        } else if here && (said.is_some() || gamekit::uses(&dir)) {
+            c.push(sw("kit", "Game kit for Godot", "On: models are told how to use Godot 4.8 and Blood. Off: they are told nothing of it.", said == Some(true)));
+        }
+        (!c.is_empty()).then(|| card(c))
+    }
     fn set_project(self: &Arc<Self>, page: &str, pid: &str, rec: &Value) -> Result<Value, String> {
         let name = str_of(rec, "name");
         let ago_of = |v: &Value| ago(v.as_u64().unwrap_or(0));
@@ -906,6 +933,7 @@ impl Shared {
                 let open = |k: &str| list(&rec[k]).iter().filter(|x| x["status"] == json!("open")).count();
                 let new = |n: usize| if n > 0 { format!("{} to decide", n) } else { String::new() };
                 l.push(words("name", "Name", "", name, 80, 1));
+                l.extend(self.set_kit(rec));
                 l.push(head("Its models"));
                 l.push(go("p:roles", "Roles", list(&rec["roster"]).len().to_string()));
                 l.push(go("p:memory", "Brief and memory", new(open("briefProposals"))));
@@ -933,6 +961,7 @@ impl Shared {
                 if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
                     l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
                 }
+                l.push(sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec)));
                 l.push(sw("apply", "Apply finished work automatically", "When its tests pass. Off: waits for you to apply it.", rec["queue"]["mode"] == json!("auto")));
                 l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
                 "Project settings".to_string()
@@ -968,6 +997,7 @@ impl Shared {
             }
             p if p.starts_with("role:") => {
                 let r = list(&rec["roster"]).iter().find(|r| str_of(r, "name") == &p[5..]).ok_or("That role is not there any more.")?;
+                l.push(note(format!("{}.", crate::track::of_role(&self.score_records(), rec, r))));
                 l.push(words("job", "Its job", "", str_of(r, "job"), 300, 3));
                 l.push(pick("permission", "It may", "", r["permission"].clone(), vec![opt("read", "Read", "Reads files and answers. Best for judges and reviewers"), opt("write", "Read and write", "Changes files too, but cannot build or test them"), opt("run", "Read, write and run commands", "Can also build, test and start things. The project's permission mode decides what asks you")]));
                 l.push(pick("maxCopies", "At once", "How many of it may work at the same time.", r["maxCopies"].clone(), (1..=8u64).map(|n| (json!(n), n.to_string(), String::new())).collect()));
@@ -1085,7 +1115,13 @@ impl Shared {
                 for r in ref_.iter().rev().take(20) {
                     l.push(line(&one_line(str_of(r, "task"), 160), capital(str_of(r, "role")), if r["passed"].is_object() { format!("{} took it over. {}", str_of(&r["passed"], "modelLabel"), one_line(str_of(r, "reason"), 300)) } else { one_line(str_of(r, "reason"), 300) }));
                 }
-                let esc = list(&rec["escalations"]);
+                let (tried, esc): (Vec<Value>, Vec<Value>) = list(&rec["escalations"]).iter().cloned().partition(crate::checkin::is);
+                if !tried.is_empty() {
+                    l.push(head("What could be tried"));
+                    for e in tried.iter().rev().take(20) {
+                        l.push(line(&one_line(str_of(e, "text"), 300), ago_of(&e["at"]), if e["answer"].is_null() { String::new() } else { one_line(str_of(&e["answer"], "text"), 300) }));
+                    }
+                }
                 if !esc.is_empty() {
                     l.push(head("Questions to the architect"));
                     for e in esc.iter().rev().take(20) {
@@ -1287,6 +1323,10 @@ impl Shared {
             }
             ("", "testing") => ok(self.project_testing(pid, on(v)?)),
             ("", "judging") => ok(self.project_judging(pid, on(v)?)),
+            ("", "checkin") => ok(self.project_checkin_wait(pid, on(v)?)),
+            // (to fetch it is for the PC: a yes from here is only for a kit that is there)
+            ("", "kit") if id == "yes" && !crate::gamekit::here(&self.cfg) => Err("Get it in Vabrik on the PC first.".into()),
+            ("", "kit") => self.kit_put(Path::new(str_of(rec, "folder")), match id { "yes" => true, "no" => false, _ => on(v)? }).map(|_| Value::Null),
             ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),

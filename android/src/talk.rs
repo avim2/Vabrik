@@ -20,6 +20,8 @@ pub struct Att {
     pub pic: bool,
     /// how wide and high it is, of a picture a model made
     pub size: (u32, u32),
+    /// how long a film is, in seconds
+    pub secs: Option<f64>,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -121,8 +123,8 @@ fn listed(v: &Value) -> Vec<Att> {
     l.iter()
         .map(|f| match f {
             // (a PC from before previews names them only)
-            Value::String(n) => Att { id: String::new(), name: n.clone(), kind: "other".into(), bytes: 0, pic: false, size: (0, 0) },
-            f => Att { id: g(f, "id").into(), name: g(f, "name").into(), kind: g(f, "kind").into(), bytes: f["bytes"].as_u64().unwrap_or(0), pic: f["pic"] == json!(true), size: (f["w"].as_u64().unwrap_or(0) as u32, f["h"].as_u64().unwrap_or(0) as u32) },
+            Value::String(n) => Att { id: String::new(), name: n.clone(), kind: "other".into(), bytes: 0, pic: false, size: (0, 0), secs: None },
+            f => Att { id: g(f, "id").into(), name: g(f, "name").into(), kind: g(f, "kind").into(), bytes: f["bytes"].as_u64().unwrap_or(0), pic: f["pic"] == json!(true), size: (f["w"].as_u64().unwrap_or(0) as u32, f["h"].as_u64().unwrap_or(0) as u32), secs: f["secs"].as_f64() },
         })
         .collect()
 }
@@ -506,6 +508,15 @@ impl Talk {
             "tool_pics" => self.looked(e),
             "aside" => self.aside(e),
             "made" => self.made(e),
+            // (the picture of a film: its card changes where it stands)
+            "made_more" => {
+                let l = listed(&e["made"]);
+                for f in self.items.iter_mut().filter_map(|i| if let Item::Made(m) = i { Some(m) } else { None }).flatten() {
+                    if let Some(n) = l.iter().find(|x| x.id == f.id) {
+                        *f = n.clone();
+                    }
+                }
+            }
             "working" => {
                 self.working = e["on"] == json!(true);
                 (self.suggest, self.wants) = (None, !self.working && e["aborted"] != json!(true));
@@ -584,10 +595,16 @@ mod tests {
         t.on(&ev(6, "delta", json!({"kind": "text", "delta": "third"})));
         t.on(&ev(7, "made", json!({"made": f})));
         assert_eq!(names(&t), ["user", "first", "step", "second", "m1", "user", "third", "m1"]);
+        // the still of a film comes later: the card changes where it stands, and no other does
+        let still = |t: &Talk| -> Vec<bool> { t.items.iter().filter_map(|i| if let Item::Made(l) = i { Some(l[0].size.0 > 0) } else { None }).collect() };
+        t.on(&ev(70, "made_more", json!({"made": [{"id": "m9", "name": "b.webm", "kind": "video", "bytes": 5, "w": 1280, "h": 704, "secs": 5}]})));
+        assert_eq!(still(&t), [false, false]);
+        t.on(&ev(71, "made_more", json!({"made": [{"id": "m1", "name": "a.apk", "kind": "video", "bytes": 5, "w": 1280, "h": 704, "secs": 5}]})));
+        assert_eq!((still(&t), names(&t).len()), (vec![true, true], 8));
         // what a schedule sent says so above it, from the history and as it comes
         let clock = |t: &Talk| t.items.windows(2).filter(|w| matches!(&w[0], Item::Notice { text, bad: false } if text == "Sent by a schedule: Every day at 9:00") && matches!(&w[1], Item::User { .. })).count();
         assert_eq!(clock(&t), 0);
-        t.on(&ev(8, "user", json!({"text": "Look", "sent": "Sent by a schedule: Every day at 9:00"})));
+        t.on(&ev(80, "user", json!({"text": "Look", "sent": "Sent by a schedule: Every day at 9:00"})));
         assert_eq!(clock(&t), 1);
         assert_eq!(clock(&Talk::of(&json!({"sid": "s", "history": [{"role": "user", "text": "Look", "sent": "Sent by a schedule: Every day at 9:00"}]}))), 1);
     }

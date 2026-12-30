@@ -5,14 +5,17 @@ use super::*;
 use crate::util::write_json;
 pub(super) const PIC_STAGE: u32 = 1030;
 const PROMPT: &str = "SLOW a lighthouse at dusk, wide";
+const FILM: &str = "SLOW a red boat on a lake";
 
 impl App {
     pub(super) fn ut_pic(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
-        const END: u32 = PIC_STAGE + 12;
+        const END: u32 = PIC_STAGE + 16;
         let was = egui::Id::unique("ut-pic-was");
         let file = self.be.cfg.cards.join("painter.json");
         let key = "made-pic:slow a lighthouse at dusk.png";
+        let clip = "made-pic:slow a red boat on a lake.webm";
+        let filmer = self.be.cfg.cards.join("filmer.json");
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {
@@ -132,6 +135,48 @@ impl App {
                 wait!(ut_still(key) && frames > 30, "UI: pictures: it is there again when the chat is loaded");
                 self.ut_check("UI: pictures: it is there again when the chat is loaded", true, String::new());
                 self.start_page();
+                // one that makes videos: the same chat, with a clip
+                let card = crate::selftest::pictures_t::film_card(&self.be.cfg, "filmer", "Filmer", 8138);
+                let there = write_json(&filmer, &card).is_ok();
+                self.cat_load();
+                let made = self.be.chat_new(None, None, Some(&json!({"provider": "local", "id": "filmer"})), None, None);
+                self.ut_check("UI: videos: (setup) a chat with a model that makes them", there && made.is_ok(), format!("{:?}", made));
+                self.select(&made.unwrap_or_default());
+                next
+            }
+            11 => {
+                wait!(self.cur_session().is_some() && self.chosen().id == "filmer" && self.chosen().label == "Filmer" && ut_still("composer") && frames > 25, "UI: videos: the chat is open");
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: videos: the box asks what should happen, and nothing asks for a permission", said.iter().any(|w| w.contains("What should happen in the clip?")) && probe_rect("free").is_none(), format!("{:?}", said));
+                let sid = self.cur_session().unwrap_or_default();
+                let r = self.be.chat_send(&sid, FILM, &[]);
+                self.ut_check("UI: videos: (setup) words go in", r.is_ok(), format!("{:?}", r));
+                next
+            }
+            12 => {
+                wait!(cleantest::words(ctx).iter().any(|w| w.contains("Making a clip, step ") && w.contains(" of 8")), "UI: videos: the chat says how far it is");
+                self.ut_check("UI: videos: the chat says how far it is", true, String::new());
+                self.ut_shoot("film-making.png");
+                next
+            }
+            13 => {
+                wait!(ut_still(clip) && cur_conv(self).is_some_and(|c| !c.working) && frames > 40, "UI: videos: the clip stands in the chat");
+                let r = probe_rect(clip).unwrap_or(Rect::NOTHING);
+                self.ut_check("UI: videos: the clip stands in the chat as a picture of it, in its own form", ctx.content_rect().contains_rect(r) && (r.width() / r.height() - 320.0 / 192.0).abs() < 0.03 && r.width() > 200.0, format!("{:?}", r));
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: videos: with its length", said.iter().any(|w| w == "0:01"), format!("{:?}", said));
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: videos: nothing of it is cut off", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("film-chat.png");
+                let _ = std::fs::remove_file(self.be.cfg.state_dir.join("made-opened.txt"));
+                self.ut_click(clip, PointerButton::Primary);
+                next
+            }
+            14 => {
+                let told = std::fs::read_to_string(self.be.cfg.state_dir.join("made-opened.txt")).unwrap_or_default();
+                wait!(told.contains("open") && told.contains("red boat"), "UI: videos: a press plays it in the PC's own player");
+                self.ut_check("UI: videos: a press plays it in the PC's own player", self.large.is_none(), told);
+                self.start_page();
                 self.pick.open = Some(Fly::Model);
                 next
             }
@@ -140,6 +185,7 @@ impl App {
                 (self.alert, self.pick.open, self.large) = (None, None, None);
                 self.start_page();
                 let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(&filmer);
                 match ctx.data(|d| d.get_temp::<String>(was)).filter(|s| !s.is_empty()) {
                     Some(id) => self.swap_model(&id),
                     None => _ = self.be.stop_model(),

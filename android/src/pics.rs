@@ -103,10 +103,48 @@ pub fn picture(b: &[u8]) -> Result<egui::ColorImage, String> {
 
 impl PhoneApp {
     /// a picture that a model made, in its own form, as wide as the chat (never higher than wide): a touch shows it large
+    /// Of a film it is one picture with a play sign: a touch fetches the film, says how far it is, and plays it when it is here
     pub(super) fn made_pic(&mut self, ui: &mut egui::Ui, sid: &str, f: &Att) {
-        self.wide_pic(ui, format!("made:{}", sid), f)
+        let Some(secs) = f.secs else { return self.wide_pic(ui, format!("made:{}", sid), f) };
+        let k = saves::key(sid, true, &f.id);
+        let going = match self.saves.state(&k) {
+            Some(saves::Save::Going { got, of, .. }) => Some(format!("{} %", got * 100 / of.max(1))),
+            Some(saves::Save::Last) => Some("100 %".into()),
+            _ => None,
+        };
+        let (r, hit) = self.wide_look(ui, format!("made:{}", sid), f, format!("{} {}", if going.is_some() { "Stop fetching" } else { "Play" }, f.name));
+        let p = ui.painter().clone();
+        let (c, a) = (r.center(), 11.0);
+        p.circle_filled(c, 28.0, egui::Color32::from_black_alpha(if hit.is_pointer_button_down_on() { 210 } else { 150 }));
+        match going {
+            None => _ = p.add(egui::Shape::convex_polygon(vec![c + vec2(-a * 0.75, -a), c + vec2(a * 1.15, 0.0), c + vec2(-a * 0.75, a)], egui::Color32::WHITE, egui::Stroke::NONE)),
+            Some(_) => _ = p.rect_filled(egui::Rect::from_center_size(c, vec2(17.0, 17.0)), 3.0, egui::Color32::WHITE),
+        }
+        let s = secs.round() as u64;
+        let g = p.layout_no_wrap(going.unwrap_or_else(|| format!("{}:{:02}", s / 60, s % 60)), sans(13.0), egui::Color32::WHITE);
+        let b = egui::Rect::from_min_size(r.right_bottom() - g.size() - vec2(24.0, 18.0), g.size() + vec2(14.0, 8.0));
+        p.rect_filled(b, 8.0, egui::Color32::from_black_alpha(150));
+        p.galley(b.center() - g.size() / 2.0, g, egui::Color32::WHITE);
+        if hit.clicked() {
+            let fresh = self.saves.state(&k).is_none();
+            self.file_press(sid, true, f);
+            // (it plays by itself only when this press really fetches it)
+            self.saves.then = (fresh && self.saves.state(&k).is_some()).then_some(k);
+        }
     }
     pub(super) fn wide_pic(&mut self, ui: &mut egui::Ui, of: String, f: &Att) {
+        let (_, resp) = self.wide_look(ui, of.clone(), f, format!("Picture {}", f.name));
+        if resp.clicked() {
+            match self.pic(&of, &f.id, LARGE) {
+                Some(Pic::None(e)) => {
+                    let e = format!("{}: {}", f.name, e);
+                    self.toast(e, false)
+                }
+                _ => self.open_sheet(Sheet::Photo(of, f.id.clone())),
+            }
+        }
+    }
+    fn wide_look(&mut self, ui: &mut egui::Ui, of: String, f: &Att, said: String) -> (egui::Rect, egui::Response) {
         let (tex, why) = match self.pic(&of, &f.id, LARGE) {
             Some(Pic::Here(t)) => (Some((t.id(), t.resolution_vec2())), None),
             Some(Pic::None(e)) => (None, Some(e.clone())),
@@ -116,7 +154,7 @@ impl PhoneApp {
         let most = ui.available_width().min(560.0);
         let k = (most / w).min(most / h).min(1.0);
         let (r, resp) = ui.allocate_exact_size(vec2((w * k).max(64.0), (h * k).max(64.0)), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Picture {}", f.name)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
         match tex {
             Some(t) => files::cover(ui, r, t, 18.0),
             None => {
@@ -126,12 +164,7 @@ impl PhoneApp {
             }
         }
         self.spots.borrow_mut().insert("made picture".into(), r);
-        if resp.clicked() {
-            match why {
-                Some(e) => self.toast(format!("{}: {}", f.name, e), false),
-                None => self.open_sheet(Sheet::Photo(of, f.id.clone())),
-            }
-        }
+        (r, resp)
     }
     /// the picture of a file, if it is here; the first look asks the PC for it. `of`: "sid:<chat>", "made:<chat>" or "up:<file on its way>"
     pub(super) fn pic(&mut self, of: &str, file: &str, size: u32) -> Option<&Pic> {

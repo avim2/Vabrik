@@ -49,7 +49,7 @@ fn names(d: &Path) -> Vec<String> {
 /// a file that says how a project is built or tested: with another one of these the tests may come out differently
 pub fn says_how(path: &str) -> bool {
     let n = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
-    ["cargo.toml", "cargo.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json", "go.mod", "go.sum", "pom.xml", "pyproject.toml", "requirements.txt", "pytest.ini", "cmakelists.txt", "makefile", "deno.json", "project.godot"].contains(&n.as_str())
+    ["cargo.toml", "cargo.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json", "go.mod", "go.sum", "pom.xml", "pyproject.toml", "requirements.txt", "pytest.ini", "cmakelists.txt", "makefile", "deno.json", "project.godot", "package.blood"].contains(&n.as_str())
         || [".csproj", ".sln", ".gradle", ".kts", ".tscn", ".tres"].iter().any(|e| n.ends_with(e))
 }
 fn part(cmd: String, from: String) -> Part {
@@ -94,6 +94,27 @@ fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
+/// `test "it catches" { … }` in one of the project's own files: without any, `bgd test` ends as if something had failed
+fn blood_tests(d: &Path) -> bool {
+    fn any(d: &Path, deep: usize, left: &mut usize) -> bool {
+        let mut below = vec![];
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if *left == 0 || n.starts_with('.') || matches!(n.as_str(), "addons" | "bin") {
+                continue;
+            }
+            *left -= 1;
+            match e.file_type() {
+                Ok(t) if t.is_dir() => below.push(e.path()),
+                Ok(t) if t.is_file() && n.ends_with(".blood") && text(&e.path()).lines().any(|l| l.trim_start().strip_prefix("test").is_some_and(|r| r.trim_start().starts_with(['"', '{']))) => return true,
+                _ => {}
+            }
+        }
+        deep > 0 && below.iter().any(|p| any(p, deep - 1, left))
+    }
+    any(d, 4, &mut 3000)
+}
+
 /// the ways of one folder, each with the name of its kind
 fn of(d: &Path, sub: &str) -> Vec<(&'static str, Part)> {
     let have = names(d);
@@ -105,6 +126,10 @@ fn of(d: &Path, sub: &str) -> Vec<(&'static str, Part)> {
     let mut out = vec![];
     if has("Cargo.toml") {
         out.push(("cargo", part(at("cargo test", format!("cargo test --manifest-path {}", if sub.contains(' ') { format!("\"{}/Cargo.toml\"", sub) } else { format!("{}/Cargo.toml", sub) })), from("Cargo.toml"))));
+    }
+    // (a game with Blood in it: the kit is found by its name, gamekit.rs)
+    if has("package.blood") && blood_tests(d) {
+        out.push(("blood", part(at("bgd test", format!("bgd test {}", q)), from("package.blood"))));
     }
     if has("package.json") {
         let v: Value = serde_json::from_str(&text(&d.join("package.json"))).unwrap_or_default();
@@ -221,6 +246,11 @@ mod tests {
         let one = |files: &[(&str, &str)], want: &[&str]| assert_eq!(cmds(files).1, want.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{:?}", files);
         one(&[("a.txt", "x")], &[]);
         one(&[("Cargo.toml", "[package]")], &["cargo test"]);
+        let t = "fn a() -> u32 { 1 }\n\ntest \"one\" { assert a() == 1 }\n";
+        one(&[("package.blood", "x"), ("project.godot", "x"), ("addons/blood/package.blood", "x"), ("game/swarm.blood", t)], &["bgd test"]);
+        one(&[("my game/package.blood", "x"), ("my game/project.godot", "x"), ("my game/swarm.blood", t)], &["bgd test \"my game\""]);
+        // (none of its own: those of the add-on are not the game's, and `tested` is no test)
+        one(&[("package.blood", "x"), ("project.godot", "x"), ("addons/blood/a.blood", t), ("swarm.blood", "let tested = 1\n// test \"x\" {\n")], &[]);
         one(&[("package.json", r#"{"scripts":{"test":"vitest run"}}"#)], &["npm run test"]);
         one(&[("package.json", r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1","build":"vite build"}}"#), ("pnpm-lock.yaml", "x")], &["pnpm run build"]);
         one(&[("package.json", r#"{"scripts":{"start":"x"}}"#)], &[]);

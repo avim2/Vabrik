@@ -5,6 +5,9 @@
 // It answers in chats without a project, and in nothing else: it reads no files, runs no commands and has no tools, so it can hold
 // no role in a team, answer no research question and lead no project.
 //
+// Models that make videos (30 Dec 2026) run on the same engine and hold to the same rules. Their card has a block `video`. The server starts without a model; the script of extensions\films.mjs names its files, and the
+// clip comes back as bytes. One picture can go along with the words: the clip begins with it.
+//
 // The server listens on this PC only and wants a key, a new one for every start (it also refuses requests that a web page makes).
 // Only the switches of `MAY` can stand in a card; where it listens, its key and its files are set here, and it downloads nothing.
 use crate::cards::{is_int, name_ok};
@@ -24,14 +27,28 @@ const MAY: [(&str, bool); 13] = [
 ];
 /// seconds without work after which the graphics card is given back; the server stays and loads again by itself
 const IDLE: &str = "600";
-pub const ONLY_CHATS: &str = "makes pictures. It answers in chats without a project; it cannot read files, use tools or hold a role.";
+const ONLY_CHATS: &str = "It answers in chats without a project; it cannot read files, use tools or hold a role.";
+/// the files of a model that makes videos, by the names of films.mjs
+pub const FILM_PARTS: [&str; 4] = ["text", "vae", "audio", "upscaler"];
 
 pub fn draws(card: &Value) -> bool {
     card["kind"] == json!(KIND)
 }
+/// ... and what it makes are videos
+pub fn films(card: &Value) -> bool {
+    draws(card) && card["video"].is_object()
+}
+/// "Z-Image Turbo makes pictures."
+pub fn makes(card: &Value) -> String {
+    format!("{} makes {}.", str_of(card, "label"), if films(card) { "videos" } else { "pictures" })
+}
+pub fn only_chats(card: &Value) -> String {
+    format!("{} {}", makes(card), ONLY_CHATS)
+}
 /// "" when the picture part of a card is right (cards.rs looked at its name and its api block)
 pub fn card_error(c: &Value) -> String {
     let sv = &c["server"];
+    let known: &[&str] = if films(c) { &FILM_PARTS } else { &PARTS };
     if !sv.is_object() {
         return "server block is missing".into();
     }
@@ -49,8 +66,8 @@ pub fn card_error(c: &Value) -> String {
     } else if !text(&sv["command"]) {
         return "server.command must be a string".into();
     }
-    if !sv["parts"].is_null() && !sv["parts"].as_object().is_some_and(|m| m.iter().all(|(k, v)| PARTS.contains(&k.as_str()) && text(v))) {
-        return format!("server.parts must map {} to files", PARTS.join(", "));
+    if !sv["parts"].is_null() && !sv["parts"].as_object().is_some_and(|m| m.iter().all(|(k, v)| known.contains(&k.as_str()) && text(v))) {
+        return format!("server.parts must map {} to files", known.join(", "));
     }
     if !sv["args"].is_null() && sv["command"].is_null() {
         let Some(a) = sv["args"].as_array().filter(|a| a.iter().all(|x| x.is_string() || x.is_number())) else { return "server.args must be a list of strings".into() };
@@ -62,6 +79,22 @@ pub fn card_error(c: &Value) -> String {
                 _ => {}
             }
         }
+    }
+    if films(c) {
+        let v = &c["video"];
+        if sv["command"].is_null() && FILM_PARTS.iter().any(|k| !text(&sv["parts"][*k])) {
+            return format!("server.parts must name {}", FILM_PARTS.join(", "));
+        }
+        for (k, most) in [("fps", 60.0), ("seconds", 30.0), ("most", 30.0)] {
+            if !is_int(v.get(k), 1.0, most) {
+                return format!("video.{} must be a whole number from 1 to {}", k, most);
+            }
+        }
+        let side = |n: &Value| is_int(Some(n), 256.0, 1920.0) && n.as_u64().is_some_and(|n| n % 64 == 0);
+        if !v["shapes"].is_null() && !v["shapes"].as_object().is_some_and(|m| m.iter().all(|(k, v)| ["square", "wide", "tall"].contains(&k.as_str()) && v.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(side)))) {
+            return "video.shapes must give square, wide and tall as [width, height], in steps of 64 from 256 to 1920".into();
+        }
+        return String::new();
     }
     let p = &c["pictures"];
     if !is_int(p.get("steps"), 1.0, 100.0) {
@@ -110,6 +143,20 @@ pub fn server(cfg: &Config, card: &Value, port: u64, abs: &dyn Fn(&str) -> Strin
     a.extend(own);
     a.extend(["--autodl", "off", "--no-media-view", "--output-dir"].map(String::from));
     a.push(dir.to_string_lossy().into_owned());
+    if films(card) {
+        // (its files go in with each clip: missing ones are said now, not after a minute)
+        for f in files(card) {
+            if !Path::new(&abs(&f)).is_file() {
+                return Err(format!("missing {}", abs(&f)));
+            }
+            if in_models(&cfg.llm_root, &f).is_none() {
+                return Err(format!("The files of {} have to lie in the folder {}.", str_of(card, "label"), cfg.llm_root.join("models").display()));
+            }
+        }
+        a.extend(["--weight-residency-ttl".into(), IDLE.into()]);
+        a.extend(listed);
+        return Ok((exe.to_string_lossy().into_owned(), a));
+    }
     // (a file with everything in it, or only the part that paints)
     a.extend([if sv["whole"] == json!(true) { "--model" } else { "--diffusion-model" }.into(), abs(str_of(sv, "model"))]);
     for (k, v) in sv["parts"].as_object().into_iter().flatten() {
@@ -121,9 +168,19 @@ pub fn server(cfg: &Config, card: &Value, port: u64, abs: &dyn Fn(&str) -> Strin
     a.extend(listed);
     Ok((exe.to_string_lossy().into_owned(), a))
 }
+/// where a file lies, as the engine's scripts name it: it reads models only from its folder "models", by places that begin there
+fn in_models(root: &Path, f: &str) -> Option<String> {
+    let p = PathBuf::from(abs_in(root, f));
+    let l: Vec<String> = p.strip_prefix(root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (l.len() > 1 && l[0].eq_ignore_ascii_case("models") && !l.iter().any(|x| x == "..")).then(|| l.join("/"))
+}
 /// files cannot go to a model that only reads what is asked for
-pub fn no_files(card: Option<&Value>, files: usize) -> Result<(), String> {
-    match card.filter(|c| files > 0 && draws(c)) {
+pub fn no_files(card: Option<&Value>, files: &[Value]) -> Result<(), String> {
+    match card.filter(|c| !files.is_empty() && draws(c)) {
+        Some(c) if films(c) => {
+            let one = files.len() == 1 && str_of(&files[0], "kind") == "picture";
+            if one { Ok(()) } else { Err(format!("{} can begin a clip with one picture, and takes no other files. Send one picture, and say what happens in the clip.", str_of(c, "label"))) }
+        }
         Some(c) => Err(format!("{} makes pictures from words and cannot look at a file. Send the words alone.", str_of(c, "label"))),
         None => Ok(()),
     }
@@ -138,7 +195,14 @@ impl Shared {
             return Err(format!("missing {}", shim.display()));
         }
         let p = &card["pictures"];
-        let conf = json!({"cwd": cwd, "sessionDir": cfg.sessions_dir, "sessionFile": file, "port": card["server"]["port"], "keyFile": key_file(cfg, str_of(card, "id")),
+        let film = films(card).then(|| {
+            let v = &card["video"];
+            let at = |f: &Value| in_models(&cfg.llm_root, f.as_str().unwrap_or("")).unwrap_or_default();
+            let mut l = json!({"model": at(&card["server"]["model"])});
+            FILM_PARTS.iter().for_each(|k| l[*k] = json!(at(&card["server"]["parts"][*k])));
+            json!({"files": l, "fps": v["fps"], "seconds": v["seconds"], "most": v["most"], "shapes": v["shapes"], "takes": card["measured"]["film_s"]})
+        });
+        let conf = json!({"film": film, "cwd": cwd, "sessionDir": cfg.sessions_dir, "sessionFile": file, "port": card["server"]["port"], "keyFile": key_file(cfg, str_of(card, "id")),
             "model": card["api"]["modelId"], "label": card["label"], "contextWindow": card["api"]["contextWindow"], "steps": p["steps"], "cfg": p["cfg"],
             "distilled": p["distilled"], "sampler": p["sampler"], "negative": p["negative"], "shapes": p["shapes"]});
         let mut cmd = Command::new(&cfg.node);
@@ -190,6 +254,49 @@ mod tests {
         assert_eq!(crate::cards::card_error(&c, "pic-mix", false), "");
         c["pictures"]["shapes"] = json!({"square": [768, 768], "wide": [1024, 576], "tall": [576, 1024]});
         assert_eq!(crate::cards::card_error(&c, "pic-mix", false), "");
+    }
+    fn clips() -> Value {
+        json!({"id": "f1", "label": "LTX-2.5", "description": "D", "kind": KIND, "server": {"port": 8151, "build": "sd.cpp-vulkan-b1", "model": "models/l/a.gguf",
+            "parts": {"text": "models/l/t.gguf", "vae": "models/l/v.safetensors", "audio": "models/l/s.safetensors", "upscaler": "models/l/u.safetensors"}, "args": []},
+            "api": {"modelId": "f1", "contextWindow": 4096, "maxTokens": 1, "reasoning": false}, "guard": {"budgetChars": 8000},
+            "video": {"family": "ltx-2.5", "fps": 24, "seconds": 5, "most": 10}, "measured": {"film_s": 143.0, "seconds": 5, "size": [1280, 704]}})
+    }
+    /// ... and the one of a model that makes videos (updates\films.py)
+    #[test]
+    fn a_video_card_says_what_is_wrong_with_it() {
+        let err = |c: &Value| crate::cards::card_error(c, "f1", false);
+        assert_eq!(err(&clips()), "");
+        assert!(films(&clips()) && draws(&clips()) && !films(&card()));
+        for (at, v, want) in [
+            ("/server/parts", json!({"vae": "a"}), "server.parts"),
+            ("/server/parts/audio", json!(""), "server.parts"),
+            ("/server/parts", json!({"llm": "a"}), "server.parts"),
+            ("/video/fps", json!(0), "video.fps"),
+            ("/video/most", json!(300), "video.most"),
+            ("/video/seconds", json!("5"), "video.seconds"),
+        ] {
+            let mut c = clips();
+            *c.pointer_mut(at).unwrap() = v;
+            assert!(err(&c).starts_with(want), "{}: {}", at, err(&c));
+        }
+        let mut c = clips();
+        c["video"]["shapes"] = json!({"wide": [1000, 704]});
+        assert!(err(&c).starts_with("video.shapes"));
+        c["video"]["shapes"] = json!({"wide": [1280, 704]});
+        assert_eq!(err(&c), "");
+        // what a card may not say of the server holds here too
+        c["server"]["args"] = json!(["--listen-ip", "0.0.0.0"]);
+        assert!(!err(&c).is_empty());
+    }
+    /// the engine's scripts read models from the folder "models" and from nowhere else
+    #[test]
+    fn the_files_of_a_video_model_lie_in_models() {
+        let root = if cfg!(windows) { Path::new("D:\\r") } else { Path::new("/r") };
+        assert_eq!(in_models(root, "models/l/a.gguf").as_deref(), Some("models/l/a.gguf"));
+        assert_eq!(in_models(root, &root.join("models").join("l").join("a.gguf").to_string_lossy()).as_deref(), Some("models/l/a.gguf"));
+        for f in ["state/a.gguf", "models", "models/../x.gguf", if cfg!(windows) { "E:\\models\\a.gguf" } else { "/other/models/a.gguf" }] {
+            assert_eq!(in_models(root, f), None, "{}", f);
+        }
     }
     /// SECURITY.md: where it listens, its key, its files and downloads are not a card's to say
     #[test]

@@ -1,0 +1,181 @@
+/// Colours, light and surfaces, and small helpers for numbers.
+namespace red_tide
+
+pub fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn ease_out(x: f64) -> f64 {
+    let u = 1.0 - x.clamp(0.0, 1.0)
+    1.0 - u * u * u * u
+}
+
+pub fn mix(a: f64, b: f64, x: f64) -> f64 { a + (b - a) * x }
+
+/// A number that looks like chance, from 0 to 1.
+pub fn chance(n: f64) -> f64 {
+    let x = (n * 12.9898 + 4.1414).sin() * 43758.5453
+    x - x.floor()
+}
+
+pub fn tint(c: Color, alpha: f64) -> Color { Color.new(c.r.to_f64(), c.g.to_f64(), c.b.to_f64(), c.a.to_f64() * alpha) }
+
+const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+const RED: Color = Color { r: 1.0, g: 0.07, b: 0.09, a: 1.0 }
+const STEEL: Color = Color { r: 0.76, g: 0.82, b: 0.9, a: 1.0 }
+
+fn noise(x: f64, y: f64) -> f64 {
+    let i = x.floor()
+    let j = y.floor()
+    let u = smooth(0.0, 1.0, x - i)
+    let v = smooth(0.0, 1.0, y - j)
+    mix(mix(chance(i + j * 57.0), chance(i + 1.0 + j * 57.0), u), mix(chance(i + j * 57.0 + 57.0), chance(i + 1.0 + j * 57.0 + 57.0), u), v)
+}
+
+/// Clouds at night with the light of an eclipse behind them, all around.
+pub fn night_sky() -> Sky needs { Godot } {
+    let width = 1024u64
+    let height = 512u64
+    let pixels = std.bytes.Bytes.with_capacity(width * height * 12)
+    for j in 0..height {
+        let up = 0.5 - (j.to_f64() + 0.5) / height.to_f64()
+        for i in 0..width {
+            let round = (i.to_f64() + 0.5) / width.to_f64() - 0.5
+            // The distance to the eclipse, in turns around the sky.
+            let dx = round * (up * PI).cos()
+            let dy = up - 0.0226
+            let d = (dx * dx + dy * dy).sqrt()
+            let glow = (-d * 17.0).exp() * 0.75 + (-d * 60.0).exp() * 2.4
+            let low = (-up.abs() * 26.0).exp() * (-round.abs() * 3.0).exp()
+            let cloud = 0.0
+            if up > 0.0 {
+                // Clouds lie on a flat ceiling, so they get smaller towards the horizon.
+                let far = 0.35 / (up + 0.035)
+                let x = round * 6.0 * far * 2.2 + 40.0
+                let y = far * 5.0
+                cloud = noise(x, y) * 0.5 + noise(x * 2.1 + 9.0, y * 2.1) * 0.25 + noise(x * 4.3, y * 4.3 + 5.0) * 0.14 + noise(x * 8.7, y * 8.7) * 0.08
+                cloud = smooth(0.42, 0.78, cloud)
+            }
+            // Straight above there are clouds too, on a flat ceiling. You see them when you look down: without them the water would
+            // have nothing to mirror, and nobody would see its waves.
+            let high = smooth(0.08, 0.26, up)
+            let over = 0.0
+            if high > 0.0 {
+                let e = up * PI
+                let a = round * PI * 2.0
+                let out = e.cos() / (e.sin() + 0.2) * 8.0
+                let x = a.sin() * out + 70.0
+                let y = a.cos() * out + 30.0
+                over = smooth(0.38, 0.72, noise(x, y) * 0.55 + noise(x * 2.3 + 7.0, y * 2.3) * 0.3 + noise(x * 5.1, y * 5.1 + 3.0) * 0.15)
+            }
+            let lit = 0.35 + cloud * 1.5
+            let behind = smooth(0.25, 0.5, round.abs()) * (-(up - 0.14) * (up - 0.14) * 160.0).exp() * 0.35
+            let r = glow * lit * 1.25 + low * 0.5 + cloud * 0.03 + behind + high * (0.01 + over * 0.6)
+            let g = glow * lit * 0.085 + low * 0.03 + cloud * 0.02 + behind * 0.8
+            let b = glow * lit * 0.06 + low * 0.03 + cloud * 0.03 + behind * 0.85
+            pixels.push_u32_le(r.to_f32().to_bits())
+            pixels.push_u32_le(g.to_f32().to_bits())
+            pixels.push_u32_le(b.to_f32().to_bits())
+        }
+    }
+    panorama(width, height, pixels.view_of())
+}
+
+pub fn panorama(width: u64, height: u64, pixels: [u8]) -> Sky needs { Godot } {
+    let image = Image.create_from_data(width.to_i64(), height.to_i64(), false, Image.Format.RGBF, pixels)
+    let picture = PanoramaSkyMaterial.new()
+    picture.set_panorama(ImageTexture.create_from_image(image))
+    let sky = Sky.new()
+    sky.set_material(picture)
+    sky.set_radiance_size(Sky.RadianceSize.RADIANCE_SIZE_512)
+    sky
+}
+
+/// A surface that light falls on.
+pub fn surface(color: Color, metallic: f64, roughness: f64) -> StandardMaterial3D needs { Godot } {
+    let m = StandardMaterial3D.new()
+    m.set_albedo(color)
+    m.set_metallic(metallic)
+    m.set_roughness(roughness)
+    m
+}
+
+/// Dark, wet and deep red.
+pub fn blood_surface() -> StandardMaterial3D needs { Godot } {
+    let m = surface(Color.new(0.36, 0.0, 0.01), 0.0, 0.14)
+    m.set_specular(0.6)
+    m.set_feature(BaseMaterial3D.Feature.CLEARCOAT, true)
+    m.set_clearcoat(1.0)
+    m.set_clearcoat_roughness(0.03)
+    m
+}
+
+/// A surface that only shines.
+pub fn shine(color: Color, energy: f64) -> StandardMaterial3D needs { Godot } {
+    let m = StandardMaterial3D.new()
+    m.set_shading_mode(BaseMaterial3D.ShadingMode.UNSHADED)
+    m.set_albedo(Color.new(color.r.to_f64() * energy, color.g.to_f64() * energy, color.b.to_f64() * energy, color.a.to_f64()))
+    m
+}
+
+/// Points and faces that are added up, like light on film.
+pub fn glow_surface() -> StandardMaterial3D needs { Godot } {
+    let m = StandardMaterial3D.new()
+    m.set_shading_mode(BaseMaterial3D.ShadingMode.UNSHADED)
+    m.set_transparency(BaseMaterial3D.Transparency.ALPHA)
+    m.set_blend_mode(BaseMaterial3D.BlendMode.ADD)
+    m.set_flag(BaseMaterial3D.Flags.ALBEDO_FROM_VERTEX_COLOR, true)
+    m.set_cull_mode(BaseMaterial3D.CullMode.DISABLED)
+    m
+}
+
+/// The picture settings: a night with fog, and light that glows.
+pub fn night() -> Environment needs { Godot } {
+    let e = Environment.new()
+    e.set_background(Environment.BGMode.COLOR)
+    e.set_bg_color(Color.new(0.0, 0.0, 0.0))
+    e.set_ambient_source(Environment.AmbientSource.SKY)
+    e.set_reflection_source(Environment.ReflectionSource.SKY)
+    e.set_ambient_light_sky_contribution(1.0)
+    e.set_ambient_light_energy(1.0)
+    // The middle of the light picture is ahead, along -z.
+    e.set_sky_rotation(Vector3.new(0.0, PI, 0.0))
+    e.set_tonemapper(Environment.ToneMapper.ACES)
+    e.set_glow_enabled(true)
+    e.set_glow_normalized(false)
+    e.set_glow_intensity(0.45)
+    e.set_glow_bloom(0.02)
+    e.set_glow_hdr_bleed_threshold(1.0)
+    e.set_glow_blend_mode(Environment.GlowBlendMode.SCREEN)
+    e.set_sky(night_sky())
+    e.set_background(Environment.BGMode.SKY)
+    e.set_fog_enabled(true)
+    e.set_fog_light_color(Color.new(0.16, 0.012, 0.01))
+    e.set_fog_sky_affect(0.0)
+    e.set_fog_aerial_perspective(0.25)
+    for i in 0..7i64 { e.set_glow_level(i, if i == 0 { 0.2 } else { 1.0 - i.to_f64() * 0.1 }) }
+    e
+}
+
+/// A small ship of flat faces: nose, two wings, a keel and a tail.
+pub fn ship_mesh() -> ArrayMesh needs { Godot } {
+    let nose = Vector3.new(0.0, 0.0, -1.3)
+    let left = Vector3.new(-0.72, -0.05, 0.62)
+    let right = Vector3.new(0.72, -0.05, 0.62)
+    let top = Vector3.new(0.0, 0.26, 0.42)
+    let under = Vector3.new(0.0, -0.17, 0.4)
+    let tail = Vector3.new(0.0, 0.04, 0.24)
+    let s = Solid {}
+    let faces: Vec<(Vector3, Vector3, Vector3)> = [(nose, top, left), (nose, right, top), (nose, left, under), (nose, under, right),
+        (left, top, tail), (right, tail, top), (left, tail, under), (right, under, tail)]
+    for f in faces {
+        let (a, b, c) = f
+        let n = c.sub(a).cross(b.sub(a)).normalized()
+        let i = s.points.len().to_i32()
+        s.points.append_copy([a, b, c])
+        s.normals.append_copy([n, n, n])
+        s.index.append_copy([i, i + 1, i + 2])
+    }
+    s.mesh()
+}

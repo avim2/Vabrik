@@ -152,6 +152,8 @@ pub enum POp {
     SubAct { sub: String },
     Note { pid: String },
     Paused { pid: String },
+    /// the answer to a step that can be tried (checkinui.rs)
+    Tried { eid: String, good: bool },
     ModelNote { key: String },
     ClaudeCheck,
     /// the updater was asked to fetch a maker's program
@@ -484,6 +486,7 @@ impl App {
                 }
             }
             // (that it is paused, or goes on, is in sight by itself)
+            POp::Tried { eid, good } => self.checkin_done(&eid, good, r),
             POp::Paused { pid } => {
                 if let Err(e) = r {
                     self.pj.note.insert(pid, (e, true));
@@ -1271,15 +1274,16 @@ impl App {
         }
         for (i, e) in list.iter().rev().take(100).enumerate() {
             let open = e["answer"].is_null();
+            let tried = crate::checkin::is(e);
             let col = match str_of(e, "kind") {
-                "done" => OK(),
+                "done" | crate::checkin::CHECKIN => OK(),
                 "refusal" | "disagreement" | "third-failure" | "incomplete-report" | crate::halts::STOPPED => BAD(),
                 _ => WARN(),
             };
             let r = card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    chip(ui, str_of(e, "kind"), Some(col));
+                    chip(ui, if tried { "can be tried" } else { str_of(e, "kind") }, Some(col));
                     ui.label(RichText::new(str_of(e, "id")).font(mono(11.5)).color(MUTED()));
                     ui.label(RichText::new(format!("from {}{}", if e["from"] == json!("dispatcher") { "the dispatcher" } else if e["run"].is_null() { "Vabrik" } else { "the dispatcher (forced by Vabrik)" }, e["step"].as_u64().map(|s| format!(", step {}", s)).unwrap_or_default())).font(sans(11.5)).color(MUTED()));
                     if let Some(rn) = e["run"].as_str() {
@@ -1289,9 +1293,9 @@ impl App {
                 });
                 ui.add(egui::Label::new(RichText::new(one_line_ui(str_of(e, "text"), 600)).font(sans(12.5)).color(TEXT())).wrap());
                 if open {
-                    ui.label(RichText::new(if e["kind"] == json!(crate::halts::STOPPED) { "Waiting for you: write to the architect how it goes on." } else { "Waiting for the architect's answer." }).font(sans(12.0)).color(WARN()));
+                    ui.label(RichText::new(if tried { "It stands under \"For you\"." } else if e["kind"] == json!(crate::halts::STOPPED) { "Waiting for you: write to the architect how it goes on." } else { "Waiting for the architect's answer." }).font(sans(12.0)).color(WARN()));
                 } else {
-                    let who = if e["kind"] == json!(crate::halts::STOPPED) { "Then" } else { "Architect" };
+                    let who = if tried || e["kind"] == json!(crate::halts::STOPPED) { "Then" } else { "Architect" };
                     ui.add(egui::Label::new(RichText::new(format!("{}: {}", who, str_of(&e["answer"], "text"))).font(sans(12.5)).color(OK())).wrap());
                 }
             });
@@ -1555,6 +1559,12 @@ impl App {
                     r["job"] = json!(job);
                     changed = true;
                 }
+                // (how its model does, once enough of its work was looked at)
+                if let Some(t) = crate::track::so_far(&self.pj.ext.records, p, r) {
+                    let l = ui.add(egui::Label::new(RichText::new(format!("{}.", t)).font(sans(12.0)).color(MUTED())).wrap());
+                    probe(&format!("role:{}:track", i), &l);
+                    l.on_hover_text("From the project's tests and its judge: how many pieces were right without a second try. Nothing is changed by it.");
+                }
             });
             ui.add_space(TIGHT);
         }
@@ -1605,6 +1615,8 @@ impl App {
         self.reach_row(ui, p);
         self.swarm_row(ui, p);
         self.tests_section(ui, p);
+        self.checkin_row(ui, p);
+        self.kit_row(ui, p);
         self.testpack_row(ui, &pid, roster.len());
         // templates
         setting(ui, "Templates", "Keep these roles for another project.", "", |ui| ui.horizontal_wrapped(|ui| {

@@ -1,0 +1,31 @@
+namespace coin_rain
+
+/// The player: moves with the left and right arrow keys.
+/// @signal caught(kind: Kind)
+pub struct Basket {
+    base: Area2D
+    /// @export_range(50, 1000)
+    speed: f64 = 420.0
+}
+
+pub fn Basket._ready(this: Basket) needs { Godot } {
+    this.base.connect_area_entered(this.base, "on_area_entered")
+}
+
+pub fn Basket._physics_process(this: Basket, delta: f64) needs { Godot } {
+    let at = this.base.get_position()
+    let x = at.x.to_f64() + Input.get_axis("ui_left", "ui_right") * this.speed * delta
+    this.base.set_position(Vector2.new(GD.clampf(x, 40.0, 600.0), at.y.to_f64()))
+}
+
+pub fn Basket.on_area_entered(mut this: Basket, area: Area2D) needs { Godot } {
+    let .Some(drop) = Drop.Ref.cast(area) else { return }
+    let kind = drop.get_kind()
+    drop.base().queue_free()
+    this.emit_caught(kind)
+}
+
+pub fn Basket._draw(this: Basket) needs { Godot } {
+    this.base.draw_rect(Rect2.from_xywh(-36.0, -10.0, 72.0, 20.0), Color.SANDY_BROWN)
+    this.base.draw_rect(Rect2.from_xywh(-40.0, -14.0, 80.0, 6.0), Color.PERU)
+}

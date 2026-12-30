@@ -328,6 +328,24 @@ fn worded(t: &str) -> f64 {
     }
     n as f64 / b.len().max(1) as f64
 }
+/// a name as code has it, from its first letter to its last: words of three letters or more, each with a capital in front and a vowel in it,
+/// and at most two small numbers (StringNewWithUtf8CharsAndLen2). Of random keys of 24 letters less than 1 in 100,000 looks like that
+fn a_name(t: &str) -> bool {
+    let (b, mut i, mut numbers) = (t.as_bytes(), 0, 0);
+    while i < b.len() {
+        let small = b[i + 1..].iter().take_while(|c| c.is_ascii_lowercase()).count();
+        let digits = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if (b[i].is_ascii_uppercase() || i == 0 && b[i].is_ascii_lowercase()) && small >= 2 && b[i..=i + small].iter().any(|c| b"aeiouy".contains(&c.to_ascii_lowercase())) {
+            i += small + 1;
+        } else if i > 0 && (1..=2).contains(&digits) && numbers < 2 {
+            numbers += 1;
+            i += digits;
+        } else {
+            return false;
+        }
+    }
+    true
+}
 /// the last stretch of a text: what stands before a word says what it is, and a file of a few MB in one line is not read again for
 /// every word in it
 fn near(t: &str) -> &str {
@@ -348,7 +366,7 @@ fn open_download(before: &str) -> bool {
 }
 /// a long mixed word that is no key: a checksum, a public key, a name made of words, what a compiler makes of a name
 fn harmless(before: &str, t: &str) -> bool {
-    if ["_ZN", "_ZS", "_ZT", "_ZL", "_RNv", "_RIN", "_RNC", "sha1-", "sha256-", "sha384-", "sha512-"].iter().any(|p| t.starts_with(p)) || worded(t) >= 0.7 || open_download(before) {
+    if ["_ZN", "_ZS", "_ZT", "_ZL", "_RNv", "_RIN", "_RNC", "sha1-", "sha256-", "sha384-", "sha512-"].iter().any(|p| t.starts_with(p)) || worded(t) >= 0.7 || a_name(t) || open_download(before) {
         return true;
     }
     let up = near(before);
@@ -1559,6 +1577,13 @@ mod tests {
         for t in ["    key = SDL_SCANCODE_ESCAPE;", "token = next_token_kind;", "auth: some_handler_name,", "\"key\": \"ui_accept_button\",", "api_key = config->key_of_user_1;"] {
             assert!(found("runtime/shim.c", t).is_empty(), "{t}");
         }
+        // (a long name with a number in it, as C headers are full of; one letter out of place, and it is looked at as before)
+        for t in ["FN(GDExtensionInt, StringNewWithUtf8CharsAndLen2, const char *text)", "callThisLaterWithVec3AndUtf16Text();"] {
+            assert!(found("native/shim.h", t).is_empty(), "{t}");
+        }
+        for t in ["StringNewWithUtf8CharsXnLen2", "StringNew9Utf8Chars7AndLen2", "StrngNwWthtf8ChrsnddLnq2Bcd"] {
+            assert_eq!(found("native/shim.h", t), ["high-entropy"], "{t}");
+        }
         // (the same words in a settings file are looked at as before)
         assert_eq!(found("app.env", "TOKEN=next_token_kind"), ["env-secret"]);
         for t in ["api_key = \"k8Vt2LmX9rB4\";", "password = \"correct_horse_battery\";", "DB_SECRET: 'summer-in-the-city'"] {
@@ -1644,7 +1669,7 @@ mod tests {
             assert!(at.elapsed().as_secs() < 20, "{:?}", at.elapsed());
         }
         // a made-up key of letters and digits is found as often as before (one in 300 may read like words)
-        let (mut seed, mut all, mut missed) = (0x2545_F491_4F6C_DD1Du64, 0, 0);
+        let (mut seed, mut all, mut missed, mut named) = (0x2545_F491_4F6C_DD1Du64, 0, 0, 0);
         for n in 0..4_000 {
             let t: String = (0..[24, 32, 40, 64][n % 4])
                 .map(|_| {
@@ -1656,10 +1681,11 @@ mod tests {
                 .collect();
             if t.bytes().any(|b| b.is_ascii_digit()) && entropy(&t) >= ENTROPY_DEFAULT.min(0.85 * (t.len() as f64).log2()) {
                 all += 1;
-                missed += usize::from(worded(&t) >= 0.7);
+                missed += usize::from(worded(&t) >= 0.7 || a_name(&t));
+                named += usize::from(a_name(&t));
             }
         }
-        assert!(all > 3_500 && missed * 300 <= all, "{} of {}", missed, all);
+        assert!(all > 3_500 && missed * 300 <= all && named == 0, "{} of {}, {}", missed, all, named);
         // what the chat hears about a send that already happened
         let hit = |rule: &str, label: &str| json!({"rule": rule, "label": label, "masked": "ab***cd"});
         let (lv, t) = went_words(&[hit("high-entropy", "random-looking text"), hit("github-token", "GitHub token")], "Claude", true).unwrap();

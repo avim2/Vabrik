@@ -365,6 +365,14 @@ impl Conv {
                 }
             }
             "made" => self.add_made(ev["made"].as_array().cloned().unwrap_or_default()),
+            // (the still of a film: its card changes where it stands)
+            "made_more" => {
+                for f in self.items.iter_mut().filter_map(|i| if let Kind::Asst(p) = &mut i.kind { Some(p) } else { None }).flatten().filter_map(|p| if let Part::Made(m) = p { Some(m) } else { None }).flatten() {
+                    if let Some(n) = ev["made"].as_array().into_iter().flatten().find(|x| x["id"] == f["id"]) {
+                        *f = n.clone();
+                    }
+                }
+            }
             "approval" => {
                 let a = Approval::from_event(ev);
                 let tid = a.tool_id.clone();
@@ -1242,9 +1250,14 @@ fn render_made(ui: &mut Ui, rc: &mut Rc, uid: u64, f: &Value) {
     let (id, name) = (str_of(f, "id").to_string(), str_of(f, "name").to_string());
     let run = f["run"] == json!(true);
     if f["w"].is_u64() && super::picui::show(ui, f) {
-        let mut file = f.clone();
-        file["sid"] = json!(rc.sid);
-        rc.actions.push(Action::Look { file });
+        if f["still"].is_string() {
+            // (the PC's own player)
+            rc.actions.push(Action::Made { id: id.clone(), show: run });
+        } else {
+            let mut file = f.clone();
+            file["sid"] = json!(rc.sid);
+            rc.actions.push(Action::Look { file });
+        }
     }
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(460.0), 62.0), egui::Sense::hover());
     let p = ui.painter().clone();
@@ -1258,7 +1271,7 @@ fn render_made(ui: &mut Ui, rc: &mut Rc, uid: u64, f: &Value) {
     p.rect_filled(rect, BOX, BG2().lerp_to_gamma(BG3(), hot));
     let pic = egui::Rect::from_min_size(rect.min + egui::vec2(9.0, 9.0), egui::vec2(44.0, 44.0));
     p.rect_filled(pic, SMALL, alpha(ACCENT(), 0.16 + 0.08 * hot));
-    p.text(pic.center(), egui::Align2::CENTER_CENTER, if f["kind"] == json!("picture") { ic::PICTURE } else { ic::FILE }, icons(17.0), ACCENT());
+    p.text(pic.center(), egui::Align2::CENTER_CENTER, match str_of(f, "kind") { "picture" => ic::PICTURE, "video" => ic::PLAY, _ => ic::FILE }, icons(17.0), ACCENT());
     p.rect_filled(br, br.height() / 2.0, BG3().lerp_to_gamma(MENU_HOVER(), hot));
     p.galley(br.center() - b.size() / 2.0, b, TEXT());
     if let Some(s) = &show {
@@ -1513,6 +1526,7 @@ fn tool_icon(name: &str) -> char {
         "bash" | "powershell" | "shell" => ic::TERMINAL,
         "read" | "visit" => ic::FILE,
         "paint" => ic::PICTURE,
+        "film" => ic::PLAY,
         "write" | "edit" => ic::EDIT,
         "grep" | "find" | "glob" | "search" | "research" => ic::SEARCH,
         "ls" => ic::FOLDER,
