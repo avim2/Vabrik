@@ -565,8 +565,13 @@ const SCENES: &[Scene] = &[
         a.sheet = None;
         a.go(Screen::Timeline("p-1".into()));
         a.answer_as("timeline:p-1", json!({"pid": "p-1", "run": "r-2", "runs": 3, "nth": 2, "origin": now_ms() - 7_200_000, "tEnd": 412.0, "live": false, "counts": [["tool call", 31], ["tests passed", 2]], "lanes": [
-            {"role": "architect", "model": "Opus 5.6", "cloud": true, "sys": false, "spans": [[0.0, 40.0, "work", false, ""], [380.0, 412.0, "work", false, ""]], "marks": [[12.0, "tool call"]]},
+            {"role": "architect", "model": "Opus 5.6", "cloud": true, "sys": false, "spans": [[0.0, 412.0, "work", false, ""]], "waits": [[42.0, 300.0], [304.0, 380.0]], "marks": [[12.0, "tool call"], [14.0, "sent to cloud"], [16.0, "sent to cloud"], [18.0, "approval (you)"], [20.0, "tests passed"], [390.0, "sent to cloud"], [396.0, "sign-off"]]},
             {"role": "coder", "model": "Qwen4 35B", "cloud": false, "sys": false, "spans": [[42.0, 300.0, "work", false, ""], [300.0, 330.0, "wait", false, ""]], "marks": [[90.0, "tool call"], [340.0, "tests passed"]]}]}));
+    }),
+    ("timeline-near", |a| {
+        // (its last third, as two fingers leave it)
+        a.part = Default::default();
+        a.part.by(3.0, 1.0, 412.0);
     }),
     ("pc", |a| {
         a.sheet = None;
@@ -649,7 +654,7 @@ impl PhoneApp {
         self.show_up();
     }
     fn show_up(&mut self) {
-        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "sharp", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
+        let can = ["weaves", "ask", "suggest", "subagents", "save", "free", "free+", "files", "pages", "chats", "pics", "sharp", "role_work", "team", "work", "research", "plan", "settings", "pause", "hear", "speak"].map(String::from).to_vec();
         self.saves.known = true;
         self.conn = Conn::Up { name: "Study PC".into(), fp: String::new(), relay: false, can };
         self.app_fit = fit::AppFit::of(&json!({"version": crate::VERSION}));
@@ -812,6 +817,79 @@ mod tests {
             b.app.sheet = None;
             b.rest();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// Two fingers bring it closer, one moves it sideways, the
+    /// page stands still meanwhile, no line opens for it, the PC is asked for the dots of that part, and one press shows the whole run again
+    #[test]
+    fn two_fingers_bring_the_timeline_closer() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-part-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "timeline").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        b.app.part_new = None;
+        b.rest();
+        let end = 412.0;
+        let parts = || -> Vec<(f64, f64)> {
+            asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == "timeline").then(|| (args["part"][0].as_f64().unwrap(), args["part"][1].as_f64().unwrap())) } else { None }).collect()
+        };
+        parts();
+        let lane = |b: &mut Bench| b.controls().into_iter().find(|(n, _)| n == "What the coder did").expect("the coder's line").1;
+        let c = lane(&mut b);
+        let touch = |id: u64, phase, x: f32| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: egui::pos2(x, c.y), force: None };
+        let (go, first) = (|x: f32, y: f32| egui::Event::PointerMoved(egui::pos2(x, y)), |x: f32, y: f32, pressed| egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        let (start, moves, gone) = (egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End);
+        b.frame(vec![touch(1, start, c.x - 30.0), go(c.x - 30.0, c.y), first(c.x - 30.0, c.y, true)]);
+        b.frame(vec![touch(2, start, c.x + 30.0)]);
+        for n in 1..=4 {
+            let d = 30.0 + 15.0 * n as f32;
+            b.frame(vec![touch(1, moves, c.x - d), go(c.x - d, c.y), touch(2, moves, c.x + d)]);
+        }
+        assert!(parts().is_empty(), "the PC is asked before the fingers are gone");
+        b.frame(vec![touch(2, gone, c.x + 90.0)]);
+        b.frame(vec![touch(1, gone, c.x - 90.0), first(c.x - 90.0, c.y, false), egui::Event::PointerGone]);
+        b.rest();
+        let (from, to) = b.app.part.of(end);
+        assert!((end / 3.4..end / 2.6).contains(&(to - from)) && ((from + to) / 2.0 - end / 2.0).abs() < 12.0, "three times as close, around the middle: {} to {}", from, to);
+        assert!(b.app.sheet.is_none(), "no line was pressed");
+        assert_eq!(lane(&mut b).y, c.y, "the page stood still");
+        assert_eq!(parts(), [(from, to)], "asked once for this part");
+        // one finger to the left: later. Hardly down, so the page does not move
+        b.frame(vec![go(c.x + 60.0, c.y), first(c.x + 60.0, c.y, true)]);
+        for n in 1..=4 {
+            b.frame(vec![go(c.x + 60.0 - 20.0 * n as f32, c.y + n as f32)]);
+        }
+        b.frame(vec![first(c.x - 20.0, c.y + 4.0, false)]);
+        b.rest();
+        let (later, _) = b.app.part.of(end);
+        assert!(later > from + 8.0 && b.app.sheet.is_none(), "{} -> {}", from, later);
+        assert_eq!((lane(&mut b).y, parts().len()), (c.y, 1));
+        // a press is still a press
+        b.press(c);
+        b.rest();
+        assert!(b.app.sheet == Some(Sheet::Role("p-1".into(), "coder".into())));
+        b.app.sheet = None;
+        b.rest();
+        // the whole run again
+        let at = b.controls().into_iter().find(|(n, _)| n == "Whole run").expect("the way back").1;
+        b.press(at);
+        b.rest();
+        assert!(!b.app.part.on() && parts() == [(0.0, 0.0)] && b.controls().iter().all(|(n, _)| n != "Whole run"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// everything a role did is one press away, not only the last pieces: each with its chat
+    #[test]
+    fn a_role_leads_to_everything_it_did() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-did-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "role").unwrap());
+        let at = b.controls().into_iter().find(|(n, _)| n == "Everything it did").expect("the way there").1;
+        b.press(at);
+        b.rest();
+        assert!(b.app.screen == Screen::Set("p:subs:coder".into(), "p-1".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// what the PC asks before it does something is asked here once, with the PC's own word for yes, and yes sends the same request
@@ -1513,7 +1591,7 @@ mod tests {
         assert_eq!(l, [json!({"sid": "s-1", "made": "w1", "at": 0})]);
         let _ = std::fs::remove_dir_all(&dir);
     }
-    ///. Two fingers, moving it, two taps, one tap; and a copy with more dots
+    /// Two fingers, moving it, two taps, one tap; and a copy with more dots
     /// is asked for as soon as it is looked at that closely
     #[test]
     fn a_picture_is_looked_at_closely() {

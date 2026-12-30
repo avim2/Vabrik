@@ -260,7 +260,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
 
     // ---- run_tests: the owner's command only, in the caller's folder, recorded on the board; the sign-off gate
     let r = be.run_tool(&pid, &sid, &json!({"tool": "run_tests"}));
-    t.check("run_tests: with no test command set, it says only the owner can set one", r["isError"] == json!(true) && str_of(&r, "text").contains("no test command"), r.to_string());
+    t.check("run_tests: with no tests found, it says so, and that only the owner can name a command", r["isError"] == json!(true) && str_of(&r, "text").contains("no tests that Vabrik knows of"), r.to_string());
     let set = be.project_tests_set(&pid, crate::os::CHECK, 5);
     t.check("run_tests: the owner sets the test command and its time limit", set.as_ref().map(|p| p["tests"]["cmd"] == json!(crate::os::CHECK) && p["tests"]["timeoutS"] == json!(5)).unwrap_or(false), format!("{:?}", set.map(|p| p["tests"].clone())));
     let bad = be.project_tests_set(&pid, "a\nb", 5);

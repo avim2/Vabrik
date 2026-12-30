@@ -116,6 +116,7 @@ export const SCHEMAS = {
   delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
   fan_out: { role: "string", tasks: "array", at_once: "number", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
   ask: { role: "string", question: "string", step: "number", board_id: "string", fresh: "boolean" },
+  team_wait: {},
   dispatch: { plan: "string", tasks: "array" },
   answer: { escalation: "string", answer: "string", tasks: "array" },
   escalate: { kind: "string", text: "string" },
@@ -139,9 +140,10 @@ const REQUIRED = { delegate: ["role", "task"], fan_out: ["role", "tasks"], ask: 
   board_get: ["id"], board_add: ["title"], board_update: ["id"], decision_log: ["decision", "reason"], propose_brief: ["text", "reason"], contract_set: ["role"],
   propose_rule: ["kind", "reason"], publish_page: ["title"], order_holdout: ["task"], holdout_accept: ["task", "reason"], holdout_hint: ["task", "hint"] };
 const DESCR = {
-  delegate: "Hand one task to a role from the project's roster (Vabrik runs it); returns its report.",
-  fan_out: "Run several copies of one roster role in parallel, one task each; returns every report. at_once: more side by side than the role is set to, only when the owner asked for many at once; they see a card first.",
+  delegate: "Hand one task to a role from the project's roster (Vabrik runs it). Returns its report, or, when the role takes longer, who is at work and who is free: go on then, and team_wait brings the report.",
+  fan_out: "Run several copies of one roster role in parallel, one task each. Returns every report, or, when they take longer, who is at work and who is free: go on then, and team_wait brings the reports. at_once: more side by side than the role is set to, only when the owner asked for many at once; they see a card first.",
   ask: "Ask a roster role a short question; it reads but changes nothing.",
+  team_wait: "Wait for the next report of the work you handed out. Returns at once when one is there already, or when the owner has written to you. Call it when nothing else can start now.",
   dispatch: "Hand your plan (and its steps) to the dispatcher; returns at its first escalation or its report.",
   answer: "Answer one of the dispatcher's escalations; returns at the next escalation or its report.",
   escalate: "Ask the architect to decide (plan-change, disagreement, other); returns its answer.",

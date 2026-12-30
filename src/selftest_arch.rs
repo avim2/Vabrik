@@ -259,7 +259,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
                 let allowed = after(&a0, "--allowedTools");
                 let mut got: Vec<&str> = allowed.split(',').collect();
                 got.sort();
-                let mut want: Vec<&str> = "mcp__vabrik__delegate,mcp__vabrik__fan_out,mcp__vabrik__ask,mcp__vabrik__inspect,mcp__vabrik__sign_off,mcp__vabrik__board_list,mcp__vabrik__board_get,mcp__vabrik__board_add,mcp__vabrik__board_update,mcp__vabrik__decision_log,mcp__vabrik__propose_brief,mcp__vabrik__contract_set,mcp__vabrik__run_tests,mcp__vabrik__propose_rule,mcp__vabrik__publish_page,mcp__vabrik__order_holdout,mcp__vabrik__holdout_accept,mcp__vabrik__holdout_hint".split(',').collect();
+                let mut want: Vec<&str> = "mcp__vabrik__delegate,mcp__vabrik__fan_out,mcp__vabrik__ask,mcp__vabrik__team_wait,mcp__vabrik__inspect,mcp__vabrik__sign_off,mcp__vabrik__board_list,mcp__vabrik__board_get,mcp__vabrik__board_add,mcp__vabrik__board_update,mcp__vabrik__decision_log,mcp__vabrik__propose_brief,mcp__vabrik__contract_set,mcp__vabrik__run_tests,mcp__vabrik__propose_rule,mcp__vabrik__publish_page,mcp__vabrik__order_holdout,mcp__vabrik__holdout_accept,mcp__vabrik__holdout_hint".split(',').collect();
                 let own: Vec<String> = crate::toolbox::way::names().iter().map(|n| format!("mcp__vabrik__{}", n)).collect();
                 want.extend(own.iter().map(|s| s.as_str()));
                 want.sort();
@@ -413,6 +413,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
 
     // ---- every piece of code is judged before it goes in
     super::judged_t::run(t, be, ev, cfg, repo.parent().unwrap(), log);
+    super::tested_t::run(t, be, ev, cfg, repo.parent().unwrap(), log);
 
     // ---- architect + dispatcher
     let up = be.project_update(&pid, &json!({"dispatcher": {"provider": "claude", "id": "claude-haiku-5-5", "thinking": "low"}}));

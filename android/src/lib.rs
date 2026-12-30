@@ -25,6 +25,7 @@ mod jvm;
 #[cfg(all(target_os = "android", feature = "lab"))]
 mod lab;
 mod net;
+mod part;
 mod platform;
 pub mod push;
 pub mod rich;

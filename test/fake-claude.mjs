@@ -348,6 +348,8 @@ async function play(lines) {
     } else if (cmd === "@refuse") { text.push("DECLINED: the fake model will not do this (test)."); }
     else if (cmd === "@verdict") verdict = rest.toUpperCase();
     else if (cmd === "@noverdict") verdict = "NONE";
+    // @then <order>: carried out with the next message, which Vabrik writes itself (its tests failed)
+    else if (cmd === "@then") appendFileSync(path.join(cfgDir, "fake-next.txt"), rest + "\n");
     // (the next message, as the real one says it a moment after its result; without the option it says none)
     else if (cmd === "@suggest") next = rest;
     else if (cmd === "@sleep") await new Promise((r) => setTimeout(r, Number(rest) || 1000));

@@ -668,6 +668,18 @@ What does not hold: any other program that runs as this Windows account can ask 
     owner's; no model has a tool for them. Tests: "judged: ..." in part `ARCH`.
     **Clearing copies** (`src/tidy.rs`): only a copy whose work is in the folder and wholly on its branch goes, never one that is waiting, rejected or at
     work, and only inside `state/worktrees`. The branch stays.
+42. **Tests run by themselves** (`src/tested.rs`, `src/finds.rs`; the owner, 29 Dec 2026). When a worker is done, Vabrik runs the project's tests on its files, in every
+    permission mode and without a card, before a judge looks at the piece; the merge queue runs them again on the merged result unless it has seen those very files.
+    This is code a model may have written, run as the owner with the network in reach: the owner decided it for every mode, and the page says it. What bounds it:
+    - Which command runs is never a model's word. It is the owner's own, or one of the fixed forms in `finds.rs`, chosen by which files lie in the folder. A model that
+      writes such a file decides what the tests do, not what is started. A folder whose name a shell could read as more than a name is left out.
+    - In a folder where Auto is not there (one that must stay on this PC, Windows' own folders, Vabrik's) nothing that was found runs: only the owner's own command does.
+    - Packages a website needs are fetched only where the chat that sent the piece out would not be asked about it (Auto and above, and never in a project that stays on this
+      PC). Elsewhere they are used if somebody has fetched them already.
+    - It runs with the clean environment (no keys, no sign-ins of Vabrik's), a time limit, and ends with Stop and with the app.
+    - It gives no right: what passes still goes to the judge, the queue and the owner's Apply. What was broken before a piece does not hold that piece up, and is said.
+    - What a run leaves behind in a worker's copy is removed from there and nowhere else, before the piece is written down.
+    The switch "Test by itself" is the owner's; no model has a tool for it. Tests: "tested: ..." in part `ARCH`, and the unit tests of both files.
 
 ## What needs no guarding
 
@@ -686,7 +698,8 @@ brings work of others (AMD's libraries and the small model with its engine among
 
 ## Known gaps (say so; do not claim more than this)
 
-- A project's test command is code a model may have written. It runs as the owner, with network access, in local-only projects too.
+- A project's tests are code a model may have written. They run as the owner, with network access and without a card (rule 42), in projects that stay on this PC
+  too; only in folders that must stay on this PC does nothing run but the owner's own command.
 - "Use this PC": what sends, buys or deletes is known by what a button is called, in English and German. A program in another language,
   or one whose words are read wrongly off its picture, may do such a thing in Auto without the extra question. The same holds for a button on a website. A picture without a word cannot be pressed at all.
 - What a cloud program finds by itself (a search that prints a secret) is scanned only after it was sent.

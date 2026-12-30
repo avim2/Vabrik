@@ -1516,7 +1516,7 @@ fn tool_icon(name: &str) -> char {
         "write" | "edit" => ic::EDIT,
         "grep" | "find" | "glob" | "search" | "research" => ic::SEARCH,
         "ls" => ic::FOLDER,
-        "delegate" | "fan_out" | "dispatch" => ic::PEOPLE,
+        "delegate" | "fan_out" | "team_wait" | "dispatch" => ic::PEOPLE,
         "ask" | "answer" | crate::question::NAME => ic::CHAT,
         "run_tests" => ic::CHECKLIST,
         "library" => ic::PLAYBOOK,

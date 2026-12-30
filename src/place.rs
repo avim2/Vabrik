@@ -291,12 +291,7 @@ impl Shared {
     fn chat_anew(&self, sid: &str, cwd: Option<&Path>) -> Result<(), String> {
         let row = self.chat_row(sid).ok_or("That chat is not there any more.")?;
         let f = PathBuf::from(str_of(&row, "file"));
-        {
-            let mut c = self.lock();
-            if let Some(lid) = c.by_sid.get(sid).copied() {
-                crate::core::close_live(&mut c, lid);
-            }
-        }
+        let _rests = self.chat_rests(sid);
         let mut l = crate::points::told_anew(crate::chats::lines(&f));
         let head = l.iter_mut().find(|o| o["type"] == json!("session")).ok_or("The chat could not be read.")?;
         if let Some(d) = cwd {

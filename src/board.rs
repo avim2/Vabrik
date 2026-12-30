@@ -398,7 +398,8 @@ impl Shared {
         };
         if sid.is_some() {
             // (the "seen" mark is saved with the record's next change)
-            let _ = std::fs::write(board_file(&self.cfg, pid), digest(&rec, since.max(1), false));
+            let team = sid.map(|s| self.team_line(pid, s)).unwrap_or_default();
+            let _ = std::fs::write(board_file(&self.cfg, pid), digest(&rec, since.max(1), false) + &team);
         }
         let _ = std::fs::write(disp_board_file(&self.cfg, pid), digest(&rec, 0, true));
     }

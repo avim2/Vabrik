@@ -40,10 +40,14 @@ pub(crate) mod conpty;
 mod term_t;
 #[path = "selftest_mid.rs"]
 mod mid_t;
+#[path = "selftest_abreast.rs"]
+mod abreast_t;
 #[path = "selftest_subs.rs"]
 mod subs_t;
 #[path = "selftest_judged.rs"]
 mod judged_t;
+#[path = "selftest_tested.rs"]
+mod tested_t;
 #[path = "selftest_back.rs"]
 mod back_t;
 #[path = "selftest_connect.rs"]
@@ -425,6 +429,18 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if std::env::var("QD_MID_REAL").is_ok() { mid_t::mid_real(&mut t, &llm, &base, &mut pids_started) } else { mid_t::mid_e2e(&mut t, &llm, &base, &mut pids_started) }));
         if res.is_err() {
             t.check("messages for a model at work end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("ABREAST") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| abreast_t::abreast_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a team side by side end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("REOPEN") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| abreast_t::reopen_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a team at work over a restart end-to-end ran without a panic", false, "panic");
         }
     }
     if want("SWARM") {

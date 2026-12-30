@@ -540,7 +540,56 @@ pub struct Lane {
     pub spans: Vec<usize>,
     /// for span culling: the latest end among spans[..=i]
     pub span_maxend: Vec<f64>,
+    /// from .. to: its turn was open, but it only waited for its team (the architect's lane), by time
+    pub waits: Vec<(f64, f64)>,
 }
+impl Lane {
+    /// a bar of this lane that lasts until `t1` (one still open: now), cut where its work turns into waiting for its team and back:
+    /// (from, to, at work itself)
+    pub fn parts(&self, s: &Span, t1: f64) -> Vec<(f64, f64, bool)> {
+        let (mut v, mut at) = (vec![], s.t0);
+        for &(a, b) in self.waits.iter().filter(|w| s.k == Bar::Work && w.0 < s.t1 && w.1 > s.t0) {
+            // (a wait that lasted until the model was built still lasts)
+            let b = if s.open && b >= s.t1 - 0.001 { t1 } else { b };
+            if a > at {
+                v.push((at, a, true));
+            }
+            v.push((a.max(at), b, false));
+            at = b;
+        }
+        if t1 > at || v.is_empty() {
+            v.push((at, t1.max(at), true));
+        }
+        v
+    }
+}
+impl Model {
+    /// the marks of a lane for a small screen that looks at `a` .. `b` seconds (b not after a: at the whole run): what stands out all of it
+    /// (the newest 200), of the small steps one for every stretch too narrow to tell two apart, a width to both sides too
+    pub fn few_marks(&self, l: &Lane, a: f64, b: f64) -> Vec<&Mark> {
+        const STEPS: f64 = 160.0;
+        let (a, b) = if b > a { (a, b) } else { (0.0, self.t_end) };
+        let wide = (b - a).max(0.001);
+        let big = |m: &Mark| m.k.weight() >= Mk::Pass.weight();
+        let mut left = l.marks.iter().filter(|&&i| big(&self.marks[i])).count();
+        let mut last = i64::MIN;
+        l.marks.iter().map(|&i| &self.marks[i]).filter(|m| {
+            if big(m) {
+                left -= 1;
+                return left < 200;
+            }
+            let at = ((m.t - a) / wide * STEPS).floor() as i64;
+            let new = m.t >= a - wide && m.t <= b + wide && at != last;
+            if new {
+                last = at;
+            }
+            new
+        }).collect()
+    }
+}
+/// nothing came from the architect for so many seconds while one of its team was at work: it only waited (a model that thinks or writes is
+/// quiet for a while too, but seldom so long)
+const QUIET: f64 = 20.0;
 #[derive(Clone, Debug)]
 pub struct Run {
     pub id: String,
@@ -637,6 +686,7 @@ pub fn build(events: &[Value], o: &BuildOpts) -> Model {
     // agents: role, model, interval
     struct Ag<'a> {
         id: &'a str,
+        run: &'a str,
         role: &'a str,
         model: &'a str,
         cloud: bool,
@@ -679,7 +729,7 @@ pub fn build(events: &[Value], o: &BuildOpts) -> Model {
             Some(&x) => x,
             None => {
                 let role = s_of(e, "r");
-                ags.push(Ag { id: a, role: if role.is_empty() { "agent" } else { role }, model: if a == "owner" { "" } else { s_of(e, "m") }, cloud: crate::projects::is_cloud_provider(s_of(e, "p")), sys: a == "owner" || a == "model" || a.starts_with("mq:"), first: t, last: t });
+                ags.push(Ag { id: a, run: s_of(e, "run"), role: if role.is_empty() { "agent" } else { role }, model: if a == "owner" { "" } else { s_of(e, "m") }, cloud: crate::projects::is_cloud_provider(s_of(e, "p")), sys: a == "owner" || a == "model" || a.starts_with("mq:"), first: t, last: t });
                 ag_ix.insert(a, ags.len() - 1);
                 ags.len() - 1
             }
@@ -776,6 +826,32 @@ pub fn build(events: &[Value], o: &BuildOpts) -> Model {
         ag.last = ag.last.max(s.t1);
         t_end = t_end.max(s.t1);
     }
+    // the architect's turn stays open while its team works on what it handed out: where it only waited
+    let mut waits: Vec<(usize, f64, f64)> = vec![];
+    for (ai, ag) in ags.iter().enumerate().filter(|(_, g)| runs.iter().any(|r| r.id == g.id)) {
+        let mut team: Vec<(f64, f64)> = vec![];
+        let mut all: Vec<(f64, f64)> = spans.iter().filter(|(x, s)| *x != ai && ags[*x].run == ag.id && !ags[*x].sys && matches!(s.k, Bar::Work | Bar::Queue)).map(|(_, s)| (s.t0, s.t1)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (a, b) in all {
+            match team.last_mut() {
+                Some(l) if a <= l.1 => l.1 = l.1.max(b),
+                _ => team.push((a, b)),
+            }
+        }
+        // (the marks are in time order)
+        let own: Vec<f64> = marks.iter().filter(|(x, _)| *x == ai).map(|(_, m)| m.t).collect();
+        for (_, s) in spans.iter().filter(|(x, s)| *x == ai && s.k == Bar::Work) {
+            let mut at = s.t0;
+            let inside = &own[own.partition_point(|t| *t < s.t0)..own.partition_point(|t| *t <= s.t1)];
+            for &t in inside.iter().chain([&s.t1]) {
+                if t - at >= QUIET {
+                    waits.extend(team.iter().map(|w| (ai, w.0.max(at), w.1.min(t))).filter(|w| w.2 - w.1 >= QUIET));
+                }
+                at = t;
+            }
+        }
+    }
+    waits.sort_by(|a, b| a.1.total_cmp(&b.1));
     // lanes: roles in order (architect, dispatcher, the roster by first appearance, model server, merge queue); within a
     // role the agents are packed into rows, so copies at once get rows and one after another share a row
     let mut roles: Vec<&str> = vec![];
@@ -846,6 +922,9 @@ pub fn build(events: &[Value], o: &BuildOpts) -> Model {
         if let Some(n) = events[s.ev].get("n").and_then(Value::as_u64) {
             model.span_by_n.entry(n).or_insert(i);
         }
+    }
+    for (ai, a, b) in waits {
+        lanes[lane_of[ai]].waits.push((a, b));
     }
     for l in &mut lanes {
         let mut mx = f64::MIN;
@@ -1028,6 +1107,37 @@ mod tests {
         assert_eq!(m.lanes.iter().filter(|l| l.role == "coder").count(), 1);
     }
 
+    /// Its bar was full for hours in which it only waited for its team
+    #[test]
+    fn waiting_for_the_team_is_no_work() {
+        let bar = |n: u64, at: u64, a: &str, ph: &str| {
+            let mut e = ev(n, at * 1000, a, if a == "s1" { "architect" } else { "coder" }, "work");
+            (e["ph"], e["id"]) = (json!(ph), json!("w"));
+            e
+        };
+        let tool = |n: u64, at: u64| ev(n, at * 1000, "s1", "architect", "tool");
+        // it thinks for 10 s, hands out at 10, the coder works from 12 to 100, it looks at the result at 101 and goes on alone until 160
+        let v = vec![bar(1, 0, "s1", "b"), tool(2, 10), bar(3, 12, "c1", "b"), bar(4, 100, "c1", "e"), tool(5, 101), bar(6, 160, "s1", "e")];
+        let m = build(&v, &BuildOpts { run: None, now_ms: 200_000, born_ms: 0 });
+        let l = m.lanes.iter().find(|l| l.role == "architect").unwrap();
+        assert_eq!(l.waits, [(12.0, 100.0)]);
+        let s = &m.spans[l.spans[0]];
+        assert_eq!(l.parts(s, s.t1), [(0.0, 12.0, true), (12.0, 100.0, false), (100.0, 160.0, true)]);
+        // the coder's own bar is work from end to end
+        let c = m.lanes.iter().find(|l| l.role == "coder").unwrap();
+        assert!(c.waits.is_empty() && c.parts(&m.spans[c.spans[0]], 100.0) == [(12.0, 100.0, true)]);
+        // it does something of its own every few seconds while the coder works: that is work
+        let mut w = v.clone();
+        w.splice(4..4, (2..10).map(|i| tool(20 + i, i * 10 + 5)));
+        w.sort_by_key(|e| e["at"].as_u64());
+        assert!(build(&w, &BuildOpts { run: None, now_ms: 200_000, born_ms: 0 }).lanes.iter().all(|l| l.waits.is_empty()));
+        // both still going on: the wait lasts until now, also when now has moved on since the lanes were built
+        let m = build(&v[..3], &BuildOpts { run: None, now_ms: 90_000, born_ms: 0 });
+        let l = m.lanes.iter().find(|l| l.role == "architect").unwrap();
+        let s = &m.spans[l.spans[0]];
+        assert!(s.open && l.parts(s, 95.0) == [(0.0, 12.0, true), (12.0, 95.0, false)], "{:?}", l.waits);
+    }
+
     #[test]
     fn copies_get_rows_and_approvals_hide_their_tool_call() {
         let mut v = vec![];
@@ -1051,6 +1161,26 @@ mod tests {
         assert_eq!(m.lanes.iter().filter(|l| l.role == "reader").count(), 3);
         assert_eq!(m.marks.len(), 1);
         assert_eq!(m.marks[0].k, Mk::Ask);
+    }
+
+    /// a phone gets no more dots than it can show, but every one that stands out, and more of them the closer it looks
+    #[test]
+    fn a_small_screen_gets_few_marks() {
+        let v: Vec<Value> = (0..10_000u64).map(|i| {
+            let mut e = ev(i + 1, 1000 + i * 1000, "sub-a", "coder", if i % 1000 == 7 { "deny" } else { "tool" });
+            e["d"] = json!({});
+            e
+        }).collect();
+        let m = build(&v, &BuildOpts { run: None, now_ms: 20_000_000, born_ms: 0 });
+        let few = |a, b| m.few_marks(&m.lanes[0], a, b);
+        let n = |v: &[&Mark], k| v.iter().filter(|m| m.k == k).count();
+        let all = few(0.0, 0.0);
+        assert_eq!(n(&all, Mk::Deny), 10);
+        assert!((150..=170).contains(&n(&all, Mk::Tool)), "{}", n(&all, Mk::Tool));
+        // 100 of the 10,000 seconds: every one of them, and as much to both sides
+        let near = few(5000.0, 5100.0);
+        assert_eq!((n(&near, Mk::Deny), n(&near, Mk::Tool)), (10, 300));
+        assert!(near.windows(2).all(|w| w[0].t < w[1].t));
     }
 
     #[test]

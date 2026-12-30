@@ -26,8 +26,15 @@ impl Shared {
     /// the turn is over and the work is not: an entry under Needs you
     pub(crate) fn halt_told(self: &Arc<Self>, lid: u64, sid: &str, why: &str) {
         let Some(LiveKind::Orch { pid }) = self.lock().lives.get(&lid).map(|l| l.kind.clone()) else { return };
-        self.halt_over(&pid, sid, "Something newer came up.");
-        self.new_escalation(&pid, None, sid, STOPPED, &format!("{}{}", LEAD, why), "vabrik", true, "none", None, None);
+        self.halt_put(&pid, sid, why);
+    }
+    pub(crate) fn halt_put(self: &Arc<Self>, pid: &str, sid: &str, why: &str) {
+        // (they know now: a report that comes with it does not end the next turn once more, abreast.rs)
+        for r in self.lock().projects.jobs.get_mut(sid).into_iter().flatten().filter_map(|j| j.res.as_mut()) {
+            r["stop"] = json!(false);
+        }
+        self.halt_over(pid, sid, "Something newer came up.");
+        self.new_escalation(pid, None, sid, STOPPED, &format!("{}{}", LEAD, why), "vabrik", true, "none", None, None);
     }
     /// the chat goes on: nothing waits any more
     pub(crate) fn halt_over(self: &Arc<Self>, pid: &str, sid: &str, say: &str) {

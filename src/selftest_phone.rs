@@ -434,6 +434,15 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
         format!("{} | {:?} | {}", v.map(|v| v.to_string().chars().take(900).collect::<String>()).unwrap_or_else(|e| e), no, one.to_string().chars().take(300).collect::<String>()),
     );
     let _ = s.call("unwatch", json!({}), 10000);
+    // everything one role did, each with its report and from there its chat
+    let of = |role: &str| s.call("set_page", json!({"page": format!("p:subs:{}", role), "pid": pid}), 10000).unwrap_or_default();
+    let (all, coders, none) = (s.call("set_page", json!({"page": "p:subs", "pid": pid}), 10000).unwrap_or_default().to_string(), of("coder"), of("nobody"));
+    let to = format!("p:sub:{}", str_of(&sub, "id"));
+    t.check(
+        "phone: a role's page leads to everything it did, and to nothing of the others",
+        coders["title"] == json!("What the coder did") && coders["items"].to_string().contains(&to) && all.contains(&to) && !none["items"].to_string().contains("p:sub:"),
+        format!("{} | {}", coders, none),
+    );
     // (a hidden project's work is as hidden as its chats)
     let _ = a.project_phone_set(&pid, false);
     let dark = [s.call("transcript", json!({"sid": wsid, "watch": false}), 10000), s.call("send", json!({"sid": wsid, "text": "hello"}), 10000)];
@@ -505,6 +514,14 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
     // ---------------------------------------------------------------- board and timeline
     let board = s.call("board", json!({"pid": pid}), 10000).unwrap_or(json!({}));
     let tline = s.call("timeline", json!({"pid": pid}), 10000).unwrap_or(json!({}));
+    let near = |a: f64, b: f64| s.call("timeline", json!({"pid": pid, "part": [a, b]}), 10000).unwrap_or(json!({}));
+    let (whole, end) = (near(0.0, 0.0), near(1e7, 1e7 + 60.0));
+    let n = |v: &Value| v["lanes"].as_array().into_iter().flatten().map(|l| l["spans"].as_array().map_or(0, Vec::len)).sum::<usize>();
+    t.check(
+        "phone: the timeline comes whole or a part of it, with the times in which somebody only waited for the team",
+        n(&whole) > 0 && n(&end) == 0 && whole["lanes"][0]["waits"].is_array() && end["lanes"].as_array().map(Vec::len) == whole["lanes"].as_array().map(Vec::len),
+        format!("{} {} {}", n(&whole), n(&end), whole["lanes"][0]["waits"]),
+    );
     let [early, past] = [1, 9999].map(|n| s.call("timeline", json!({"pid": pid, "nth": n}), 10000).unwrap_or(json!({})));
     t.check(
         "phone: the board (tasks and counts) and a timeline summary (lanes with bars and marks) of the latest run, and of an earlier one",

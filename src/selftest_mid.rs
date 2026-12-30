@@ -96,13 +96,13 @@ pub fn mid_real(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
 fn m(p: &str, id: &str) -> Value {
     json!({"provider": p, "id": id})
 }
-fn queue(be: &Backend, c: &str) -> Value {
+pub(super) fn queue(be: &Backend, c: &str) -> Value {
     be.chat_view(c).map(|v| v["queue"].clone()).unwrap_or_default()
 }
 fn first(q: &Value) -> String {
     str_of(&q["list"][0], "id").to_string()
 }
-fn hist(be: &Backend, c: &str) -> Vec<String> {
+pub(super) fn hist(be: &Backend, c: &str) -> Vec<String> {
     be.chat_history(c).map(|h| flat(&h)).unwrap_or_default()
 }
 /// the first line of everything the owner said, in order
@@ -113,7 +113,7 @@ fn asides(be: &Backend, c: &str) -> Vec<Value> {
     let h = be.chat_history(c).unwrap_or_default();
     h["history"].as_array().into_iter().flatten().filter(|m| m["role"] == json!("aside")).cloned().collect()
 }
-fn works(be: &Backend, c: &str) -> bool {
+pub(super) fn works(be: &Backend, c: &str) -> bool {
     crate::queue::at_work(&be.lock(), c)
 }
 fn on(be: &Backend, c: &str) -> bool {
@@ -327,11 +327,12 @@ fn team(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let began = wait_until(30000, || subs().iter().filter(|s| *s == "working").count() == 2);
     let _ = be.chat_send(&c, "Also water them\n@say WATER", &[]);
     let go = be.queue_now(&c, &first(&queue(be, &c)));
-    let done = rests(be, &c);
+    // (its turn is over then; the team brings its reports later: abreast.rs)
+    let done = wait_until(60000, || !works(be, &c) && queue(be, &c).is_null() && !crate::abreast::owes(&be.lock(), &c));
     let h = hist(be, &c).join("|");
     t.check(
         "a message meanwhile: an architect takes it in while its team works, and nobody of the team is stopped",
-        made.is_ok() && began && go.is_ok() && done && subs() == ["done", "done"] && said(be, &c) == ["Go", "Also water them"] && h.contains("BOTH") && h.contains("WATER"),
+        made.is_ok() && began && go.is_ok() && done && subs() == ["done", "done"] && said(be, &c).starts_with(&["Go".to_string(), "Also water them".to_string()]) && h.contains("BOTH") && h.contains("WATER"),
         format!("{:?} {} {:?} {} {:?} {}", made.err(), began, go.err(), done, subs(), h.chars().take(900).collect::<String>()),
     );
     let _ = be.session_delete(&c, true);

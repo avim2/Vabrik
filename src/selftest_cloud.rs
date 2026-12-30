@@ -356,7 +356,8 @@ pub fn cloud_team_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let s = last();
     let run = rec()["cloud"]["runs"][0].clone();
     let green = wait_until(20_000, || rec_stands(&rec()) == "ready");
-    let back = wait_until(20_000, || answered().contains("Done with"));
+    // (with the call, or later in a message of Vabrik's own: the architect goes on beside its team, abreast.rs)
+    let back = wait_until(20_000, || be.chat_history(&c).unwrap_or_default()["history"].as_array().into_iter().flatten().any(|e| matches!(str_of(e, "role"), "toolResult" | "user") && e.to_string().contains("Done with")));
     let brief = str_of(&run, "task").to_string();
     t.check(
         "cloud, the team: a task goes there with its brief, and nothing in it names a folder of this PC",

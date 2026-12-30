@@ -86,21 +86,19 @@ impl PhoneApp {
                 self.menu(ui)
             });
         }
-        // the palette behind the message box: brighter while a model works, and then it breathes slowly
+        // the palette behind the message box: brighter while a model works, and then its upper end breathes slowly
         let worker = paired && matches!(&self.screen, Screen::Session(sid) if self.is_worker(sid));
         if self.has_box() || worker {
             let works = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working);
             let lit = ctx.animate_bool_with_time(egui::Id::NULL.with("glow"), works, 0.9);
-            let wave = if works && look().shows_gradient() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                0.5 + 0.5 * (now * 1.5).cos() as f32
-            } else {
-                1.0
-            };
+            if works && look().shows_gradient() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            }
+            let wave = 0.5 - 0.5 * (now * 1.37).cos() as f32;
             let page = ui.available_rect_before_wrap();
             // (it goes on under the phone's own bar, at most 48 high, and rises with the keyboard without a jump)
             let foot = ctx.content_rect().bottom() - (bottom - 48.0).max(0.0);
-            glow(ui.painter(), page, foot, lit * (0.72 + 0.28 * wave));
+            glow(ui.painter(), page, foot, lit, lit * wave);
         }
         let side = ((ui.available_width() - 820.0) / 2.0).clamp(if wide { 24.0 } else { 16.0 }, 120.0);
         egui::Panel::top("top").frame(Frame::new().inner_margin(m(if wide { side } else { STEP }, top + 6.0, if wide { side } else { STEP }, 6.0))).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
@@ -122,6 +120,9 @@ impl PhoneApp {
             ui.scope_builder(page, |ui| {
                 ui.set_opacity(t);
                 let area = ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(matches!(self.screen, Screen::Session(_)));
+                // (two fingers on the timeline, or one that moves it sideways: the page stands still)
+                let still = matches!(self.screen, Screen::Timeline(_)) && (self.part_hold != views::Hold::None || ctx.input(|i| i.multi_touch().is_some()));
+                let area = if still { area.scroll_source(egui::containers::scroll_area::ScrollSource::NONE) } else { area };
                 let out = crate::flick::list(ui, "page", area, |ui| {
                     ui.add_space(GAP + (1.0 - t) * 10.0);
                     if std::mem::take(&mut self.at_top) {

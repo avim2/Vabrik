@@ -189,6 +189,10 @@ pub struct PhoneApp {
     timelines: HashMap<String, Value>,
     /// which run the timeline shows, counted from the first; 0: the latest
     nth: u64,
+    /// the part of that run it shows, when that was last changed by hand, and what the fingers on it are doing
+    part: crate::part::Part,
+    part_new: Option<f64>,
+    part_hold: views::Hold,
     pages: HashMap<String, Value>,
     works: HashMap<String, Value>,
     diffs: HashMap<String, Value>,
@@ -437,6 +441,9 @@ impl PhoneApp {
             boards: HashMap::new(),
             timelines: HashMap::new(),
             nth: 0,
+            part: Default::default(),
+            part_new: None,
+            part_hold: Default::default(),
             pages: HashMap::new(),
             works: HashMap::new(),
             diffs: HashMap::new(),
@@ -532,7 +539,7 @@ impl PhoneApp {
         if self.screen != s {
             let old = self.screen.clone();
             if matches!(s, Screen::Timeline(_)) {
-                self.nth = 0;
+                (self.nth, self.part, self.part_new) = (0, Default::default(), None);
             }
             self.turn(s);
             if old != Screen::Pair {
@@ -595,7 +602,7 @@ impl PhoneApp {
             Screen::Needs => ask("needs".into(), "needs", json!({})),
             Screen::Board(pid) => ask(format!("board:{}", pid), "board", json!({"pid": pid})),
             Screen::Timeline(pid) => {
-                ask(format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth}));
+                ask(format!("timeline:{}", pid), "timeline", self.timeline_ask(&pid));
                 // (a press on a lane shows what that one did)
                 if self.can("team") && !self.teams.contains_key(&pid) {
                     ask(format!("team:{}", pid), "team", json!({"pid": pid}));

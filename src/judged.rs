@@ -91,6 +91,7 @@ pub fn named(reviewer: &Value) -> Vec<String> {
 /// why a piece does not go into the folder by itself yet
 pub fn waits(rec: &Value, s: &Value) -> Option<String> {
     (wants(rec, s) && !approved(s)).then(|| match str_of(&s["judged"], "why") {
+        _ if crate::tested::red(s) => "its tests fail".to_string(),
         "" => "nobody has judged it yet".to_string(),
         w => format!("the judge came to no verdict: {}", w),
     })
@@ -107,7 +108,7 @@ pub fn missing(rec: &Value, tid: &str) -> Option<String> {
 /// the rejected piece that the next try of a task goes on from
 pub fn goes_on<'a>(rec: &'a Value, tid: &str) -> Option<&'a Value> {
     let s = rec["subs"].as_array()?.iter().rev().find(|s| s["board"] == json!(tid) && piece(s))?;
-    (crate::notes::rejected(s) && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()).then_some(s)
+    ((crate::notes::rejected(s) || crate::tested::red(s)) && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()).then_some(s)
 }
 /// Why an APPROVE does not count: somebody rejected this very work, and nothing of it changed since. A change is a piece that was finished
 /// later and goes on from it, belongs to the same task, or is named with it (in its own brief or in this review's)
@@ -272,6 +273,9 @@ impl Shared {
         let c = self.lock();
         let subs = c.projects.recs.get(pid)?["subs"].as_array()?;
         let s = subs.iter().find(|s| str_of(s, "id") == old)?;
+        if crate::tested::red(s) && !crate::notes::rejected(s) {
+            return Some(format!("\n\n(This goes on from work whose tests failed ({}): its files are in your folder already. Change what has to change and leave the rest as it is. The first thing that went wrong:\n{})", old, str_of(&s["tested"], "what")));
+        }
         let by = subs.iter().find(|x| x["id"] == s["rejected"]["by"])?;
         Some(format!(
             "\n\n(This goes on from work that was rejected ({}): its files are in your folder already. Change what has to change and leave the rest as it is. In your report, go through what was found, point by point, and say how each is fixed. If you are sure a point is wrong, prove it with a test. What the {} found:\n{})",
@@ -316,7 +320,8 @@ impl Shared {
     /// a finished piece goes to the judge; None: this one goes to none
     pub(crate) fn judge_piece(self: &Arc<Self>, sp: &SubSpec, s: &Value) -> Option<Value> {
         let rec = self.lock().projects.recs.get(&sp.pid).cloned()?;
-        if !wants(&rec, s) || self.stops_of(&sp.parent) != sp.stops {
+        // (what its tests say is wrong needs no judge to say it again: tested.rs)
+        if !wants(&rec, s) || crate::tested::red(s) || self.stops_of(&sp.parent) != sp.stops {
             return None;
         }
         let judge = judge_of(&rec, &s["model"])?.clone();
@@ -380,7 +385,7 @@ impl Shared {
 
     /// a finished piece that no call of the architect waits for: judged, and into the queue unless it was rejected
     pub(crate) fn take_in(self: &Arc<Self>, sp: &SubSpec, s: &Value) {
-        let out = self.judge_piece(sp, s).is_some_and(|j| !self.judged_say(&sp.pid, s, &j).1.is_empty());
+        let out = self.judge_piece(sp, s).is_some_and(|j| !self.judged_say(&sp.pid, s, &j).1.is_empty()) || crate::tested::red(s);
         self.after_try(&sp.pid, s);
         if !out {
             let _ = self.mq_enqueue(&sp.pid, &self.find_sub(str_of(s, "id")).map(|x| x.1).unwrap_or(s.clone()));

@@ -135,6 +135,10 @@ folded in beside the cloud ones. The owner is one person with several PCs and a 
 - Ctrl+wheel up/down, or Ctrl with + and -, zooms the UI in and out; the wheel held down scrolls. The list of shortcuts says it in the owner's words
 - A role keeps one conversation in each of the architect's chats: its next task has its earlier ones, and what it answered, in front of it (`src/keeps.rs`). Whoever judges the work of others starts fresh: a role whose name says so, every review, the hidden checks. A switch at each role changes it, and the architect can ask for an empty head (`fresh`)
 - A judge looks at every finished piece of code before it goes in, may test it in a copy of its own, and its no holds until the work changes (`src/judged.rs`)
+- An architect goes on beside its team (`src/abreast.rs`): a hand-out that takes longer comes back with who is at work and who is free, `team_wait` brings the next report, and what the person writes reaches it at once. A turn that ends leaves the team at work; the next report wakes the architect, also after a restart. An architect on this PC waits as before: it shares the graphics card with its team
+- A project's tests run by themselves in every permission mode; what fails goes back to whoever made it, up to three times, before a judge sees it (`src/tested.rs`). Vabrik finds how a project is tested (`src/finds.rs`); models write tests without asking, small and quick ones
+- The phone's timeline comes nearer with two fingers and moves with one (`android/src/part.rs`, `views.rs`); the PC sends only the part that is looked at, with the marks a small screen can show (`src/timeline.rs few_marks`). Where a model only waits for its team its bar is pale, here and at the PC
+- On the phone a role leads to everything it did (`src/phoneset.rs`, page `p:subs:<role>`), each piece with its report and its chat, also long after it is over
 - After five cards allowed by hand in a chat, a card offers to ask less there (Auto); it never does so by itself
 - Several helpers of one role stand under one row
 - Choosing a natural voice says what it takes from the models; it is suggested only for cards with room for both

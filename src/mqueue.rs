@@ -266,10 +266,10 @@ impl Shared {
         }
         self.mq_set(pid, qid, |i| i["state"] = json!("testing"));
         // the project's tests, with the same runner as run_tests
-        if let Some((cmd, secs)) = crate::testrun::test_conf(&rec) {
-            let res = crate::testrun::exec(&self.cfg, &cmd, &path, secs * 1000);
+        // (the owner's command, or the one that was found; not again on files it has seen: tested.rs)
+        if let Some(res) = self.merged_tests(pid, &sub, &path) {
             let pass = res["pass"] == json!(true);
-            let summary = json!({"pass": pass, "exit": res["exit"], "ms": res["ms"], "timedOut": res["timedOut"], "output": crate::testrun::cap_output(str_of(&res, "output")).chars().take(4000).collect::<String>()});
+            let summary = json!({"pass": pass, "exit": res["exit"], "ms": res["ms"], "timedOut": res["timedOut"], "before": res["before"], "output": crate::testrun::cap_output(str_of(&res, "output")).chars().take(4000).collect::<String>()});
             self.mq_set(pid, qid, |i| i["tests"] = summary);
             if !pass {
                 self.mq_drop_work(&folder, &path);

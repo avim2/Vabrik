@@ -301,10 +301,10 @@ impl App {
                 next
             }
             31 => {
-                wait!(says("The plan of the bakery") && ut_still("weave:0"), "UI: all weaves: the list has the one of a chat without a project");
+                let i = self.weaves.list.iter().flatten().position(|x| str_of(x, "title") == "The plan of the bakery").unwrap_or(0);
+                wait!(says("The plan of the bakery") && ut_still(&format!("weave:{}", i)), "UI: all weaves: the list has the one of a chat without a project");
                 whole(self, "UI: all weaves: the page is whole");
                 self.ut_shoot("weaves.png");
-                let i = self.weaves.list.iter().flatten().position(|x| str_of(x, "title") == "The plan of the bakery").unwrap_or(0);
                 self.ut_click(&format!("weave:{}", i), PointerButton::Primary);
                 next
             }

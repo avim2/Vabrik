@@ -241,6 +241,8 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Proj(Tab::Team), "addrole", "Some run in the cloud", "New: once a project may use the cloud, a role that writes with Claude also gets a number for there."),
 ]), ("2026-12-31 b", &[
     look(Go::Proj(Tab::Queue), "queue:judging|page", "Judged first", "New: a team's judge looks at each finished piece of code before it goes into the folder. Here you can switch it off."),
+]), ("2026-12-31 c", &[
+    look(Go::Proj(Tab::Team), "tests:section|page", "Tests by themselves", "New: Vabrik tests each finished piece and sends back what fails. Nothing to set up. Here you can switch it off."),
 ])];
 
 /// a card holds two short sentences, not more

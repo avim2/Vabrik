@@ -342,9 +342,10 @@ fn folded(ui: &mut Ui, lang: &str, code: &str, words: &[Vec<char>]) -> bool {
     if !ui.data(|d| d.get_temp::<bool>(egui::Id::new("fold-code"))).unwrap_or(false) || !words.is_empty() {
         return false;
     }
-    let id = ui.next_auto_id().with("code");
+    // (known by its first words, not by how many things stand above it: those change while the page fills, and a press would be lost)
+    let id = egui::Id::new(("code", lang, code.chars().take(120).collect::<String>()));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let b = super::theme::button(ui, true, if open { "Hide the code" } else { "Show the code" });
+    let b = ui.push_id(id, |ui| super::theme::button(ui, true, if open { "Hide the code" } else { "Show the code" })).inner;
     super::uitest::probe("code:show", &b);
     if b.clicked() {
         ui.data_mut(|d| d.insert_temp(id, !open));

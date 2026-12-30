@@ -70,7 +70,9 @@ fn of(be: &Backend, id: &str) -> Value {
 }
 /// waits for the page that is to be opened, goes through it, and waits for the end
 fn sign(be: &Backend, id: &str) -> Value {
-    wait_until(20000, || !of(be, id)["open"].is_null() || of(be, id)["busy"] != json!(true));
+    // (right after it was added nothing may have begun yet: then it is not over either)
+    let over = |v: &Value| v["busy"] != json!(true) && (!v["why"].is_null() || v["signed"] == json!(true));
+    wait_until(20000, || !of(be, id)["open"].is_null() || over(&of(be, id)));
     if let Some(u) = of(be, id)["open"].as_str() {
         browser(u);
     }

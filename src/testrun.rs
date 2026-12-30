@@ -48,6 +48,11 @@ pub fn exec(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64) -> Value {
 
 /// `exec` with extra environment variables (the hidden checks: the working copy on PYTHONPATH)
 pub fn exec_env(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &[(String, String)]) -> Value {
+    exec_until(cfg, cmd, cwd, timeout_ms, extra, &|| false)
+}
+
+/// the same, given up when `stop` says so
+pub fn exec_until(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &[(String, String)], stop: &dyn Fn() -> bool) -> Value {
     let started = now_ms();
     let mut c = crate::os::typed(cmd);
     c.current_dir(cwd);
@@ -85,13 +90,14 @@ pub fn exec_env(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &[(
         }
         s
     });
-    let mut timed_out = false;
+    let (mut timed_out, mut stopped) = (false, false);
     let code = loop {
         if let Ok(Some(st)) = child.try_wait() {
             break st.code();
         }
-        if now_ms() - started > timeout_ms {
-            timed_out = true;
+        stopped = stop();
+        if stopped || now_ms() - started > timeout_ms {
+            timed_out = !stopped;
             kill_tree(pid);
             let _ = child.wait();
             break None;
@@ -111,7 +117,11 @@ pub fn exec_env(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &[(
     if timed_out {
         text.push_str(&format!("\n[Vabrik stopped the test command after {} s: over the project's time limit]", timeout_ms / 1000));
     }
-    json!({"exit": code, "pass": !timed_out && code == Some(0), "timedOut": timed_out, "ms": now_ms() - started, "output": cap_output(text.trim_end())})
+    let mut r = json!({"exit": code, "pass": !timed_out && code == Some(0), "timedOut": timed_out, "ms": now_ms() - started, "output": cap_output(text.trim_end())});
+    if stopped {
+        r["stopped"] = json!(true);
+    }
+    r
 }
 
 /// when a task's report came in last (a test run before it does not count for that work)
@@ -182,7 +192,7 @@ impl Shared {
         let err = |t: String| json!({"text": t, "isError": true, "taskIds": []});
         let Some(rec) = self.lock().projects.recs.get(&ctx.pid).cloned() else { return err("The project is gone.".into()) };
         let Some((cmd, tmo)) = test_conf(&rec) else {
-            return err("This project has no test command. Only the owner can set one (project page, Team tab). If you may run commands, build and try your work with one instead; if not, say in your report that no tests could be run.".into());
+            return err("This project has no tests that Vabrik knows of yet. It finds them by itself once they lie where the language keeps them; only the owner can name another command (project page, Team tab). If you may run commands, build and try your work with one instead; if not, say in your report that no tests could be run.".into());
         };
         let folder = PathBuf::from(str_of(&rec, "folder"));
         let subs = rec["subs"].as_array().cloned().unwrap_or_default();
@@ -257,7 +267,7 @@ impl Shared {
             Some(t) => format!("Recorded on board task {}.", t),
             None => "Not recorded on a board task (name task or sub to test a task's work).".into(),
         };
-        let text = format!("{}\nCommand (the owner's): {}\nFolder: {}\n{}\n--- output ---\n{}", head, cmd, cwd.display(), rec_on, str_of(&run, "output"));
+        let text = format!("{}\nCommand ({}): {}\nFolder: {}\n{}\n--- output ---\n{}", head, if crate::tested::found(&rec) { "found by Vabrik" } else { "the owner's" }, cmd, cwd.display(), rec_on, str_of(&run, "output"));
         json!({"text": text, "isError": false, "taskIds": task.map(|t| vec![t]).unwrap_or_default(), "pass": pass})
     }
 

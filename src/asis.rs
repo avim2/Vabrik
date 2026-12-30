@@ -93,7 +93,8 @@ pub fn as_is(cfg: &Config, folder: &Path) -> Result<AsIs, String> {
     // (it says no when a file differs, which is what is looked for next)
     let _ = g(&["update-index", "-q", "--refresh"], b"");
     let known: HashSet<String> = g(&["ls-files", "-z"], b"")?.split(|b| *b == 0).filter_map(|b| std::str::from_utf8(b).ok()).map(String::from).collect();
-    let own: Vec<PathBuf> = [&cfg.state_dir, &cfg.sessions_dir, &cfg.logs_dir].iter().map(|p| normalize(p)).collect();
+    // (a worker's copy lies in one of Vabrik's own folders: there that one is no reason to leave a file out)
+    let own: Vec<PathBuf> = [&cfg.state_dir, &cfg.sessions_dir, &cfg.logs_dir].iter().map(|p| normalize(p)).filter(|o| !inside(&work, o)).collect();
     let mut args: Vec<String> = ["ls-files", "-z", "-o", "-m", "-d", "--exclude-standard"].map(String::from).into();
     args.extend(crate::points::NOT.lines().map(|x| format!("--exclude={}", x)));
     let list = g(&args.iter().map(String::as_str).collect::<Vec<_>>(), b"")?;

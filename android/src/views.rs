@@ -57,6 +57,41 @@ fn mark_col(k: &str) -> Option<Color32> {
         None
     }
 }
+/// what the fingers on the timeline are doing. It lasts until the last of them is gone: then none of it was a press on a line
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Hold {
+    #[default]
+    None,
+    Two,
+    Side,
+}
+/// the dots of a lane as they are drawn, from left to right: where, and the colour of one that stands out (None: a small step). `at`: what the
+/// lane has, as (where, colour). Dots that would lie on each other become one, and that is the strongest
+fn dots(mut at: Vec<(f32, Option<Color32>)>) -> Vec<(f32, Option<Color32>)> {
+    /// the middles of two large ones are at least so far apart; a small one from a large one; two small ones
+    const LARGE: f32 = 12.0;
+    const BESIDE: f32 = 7.5;
+    const SMALL_ONES: f32 = 5.0;
+    let rank = |c: Color32| if c == BAD() { 3 } else if c == WAIT() { 2 } else { 1 };
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut large: Vec<(f32, Color32)> = vec![];
+    for (x, c) in at.iter().filter_map(|(x, c)| Some((*x, (*c)?))) {
+        match large.last_mut() {
+            Some(l) if x - l.0 < LARGE => if rank(c) > rank(l.1) { l.1 = c },
+            _ => large.push((x, c)),
+        }
+    }
+    let mut v: Vec<(f32, Option<Color32>)> = vec![];
+    let mut last = f32::MIN;
+    for x in at.iter().filter(|d| d.1.is_none()).map(|d| d.0) {
+        if x - last >= SMALL_ONES && large.iter().all(|l| (l.0 - x).abs() >= BESIDE) {
+            v.push((x, None));
+            last = x;
+        }
+    }
+    v.extend(large.into_iter().map(|(x, c)| (x, Some(c))));
+    v
+}
 /// "31 tool calls", "2 tests passed"
 fn count_of(n: u64, k: &str) -> String {
     let k = match k {
@@ -67,6 +102,18 @@ fn count_of(n: u64, k: &str) -> String {
         k => k,
     };
     format!("{} {}", n, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// dots that lie on each other are one, the strongest; small steps keep clear of it and of each other
+    #[test]
+    fn dots_keep_clear_of_each_other() {
+        let _turn = crate::theme::turn();
+        let v = dots(vec![(100.0, Some(OK())), (104.0, Some(BAD())), (109.0, Some(WAIT())), (130.0, Some(OK())), (103.0, None), (120.0, None), (122.0, None), (125.5, None), (10.0, None), (12.0, None), (15.0, None)]);
+        assert_eq!(v, [(10.0, None), (15.0, None), (120.0, None), (100.0, Some(BAD())), (130.0, Some(OK()))]);
+    }
 }
 
 impl PhoneApp {
@@ -546,6 +593,55 @@ impl PhoneApp {
         }
     }
 
+    /// what the PC is asked for: which run, and the part of it that is looked at (it sends more of the dots there)
+    pub(super) fn timeline_ask(&self, pid: &str) -> Value {
+        let (a, b) = self.part.of(0.0);
+        json!({"pid": pid, "nth": self.nth, "part": [a, b]})
+    }
+    /// fingers on the bars, which are in `r`: two bring the run closer, one moves it sideways once it is closer
+    fn timeline_fingers(&mut self, ui: &Ui, pid: &str, r: Rect, end: f64) {
+        let now = self.now();
+        let was = self.part;
+        let (two, f, over, from, way, step, down) = ui.input(|i| {
+            let p = &i.pointer;
+            (i.multi_touch().map(|m| (m.center_pos, m.translation_delta.x)), i.zoom_delta(), p.hover_pos(), p.press_origin(), p.total_drag_delta(), p.delta().x, p.any_down())
+        });
+        let part_of = |x: f32| ((x - r.left()) / r.width()) as f64;
+        let here = |p: egui::Pos2| r.contains(p) && ui.clip_rect().contains(p);
+        if let Some((c, dx)) = two {
+            if self.part_hold == Hold::Two || here(c) {
+                self.part_hold = Hold::Two;
+                self.part.by(f as f64, part_of(c.x), end);
+                self.part.moved(-(dx / r.width()) as f64, end);
+            }
+        } else if self.part_hold == Hold::None && f != 1.0 && let Some(p) = over.filter(|p| here(*p)) {
+            // (Ctrl and the wheel, in the window on the PC)
+            self.part.by(f as f64, part_of(p.x), end);
+        } else if down && self.part.on() {
+            if self.part_hold == Hold::None && from.is_some_and(here) && way.is_some_and(|w| w.x.abs() > 8.0 && w.x.abs() > 1.3 * w.y.abs()) {
+                self.part_hold = Hold::Side;
+            }
+            if self.part_hold == Hold::Side {
+                self.part.moved(-(step / r.width()) as f64, end);
+            }
+        }
+        if !down && two.is_none() {
+            self.part_hold = Hold::None;
+        }
+        if self.part != was {
+            self.part_new = Some(now);
+            ui.ctx().request_repaint();
+        }
+        // it rests: the dots of this part
+        if let Some(t) = self.part_new {
+            if self.part_hold == Hold::None && now - t > 0.15 {
+                self.part_new = None;
+                self.net.call(&format!("timeline:{}", pid), "timeline", self.timeline_ask(pid));
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            }
+        }
+    }
     pub(super) fn timeline_page(&mut self, ui: &mut Ui, pid: &str) {
         let Some(t) = self.timelines.get(pid).cloned() else {
             self.loading(ui, &format!("timeline:{}", pid));
@@ -557,7 +653,12 @@ impl PhoneApp {
             return;
         }
         let tend = t["tEnd"].as_f64().unwrap_or(1.0).max(1.0);
-        let clock = |x: f64| if tend < 90.0 { format!("{:.0} s", x) } else { format!("{}:{:02}", (x / 60.0) as u64, (x % 60.0) as u64) };
+        self.part.keep(tend);
+        let (a, b) = self.part.of(tend);
+        let clock = |x: f64| {
+            let s = x.round() as u64;
+            if tend < 90.0 { format!("{} s", s) } else if tend < 3600.0 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+        };
         let runs = t["runs"].as_u64().unwrap_or(1);
         let nth = t["nth"].as_u64().unwrap_or(runs);
         ui.horizontal(|ui| {
@@ -574,17 +675,23 @@ impl PhoneApp {
                     if on && soft(ui, None, t, "", TEXT()).clicked() {
                         // (the latest one is followed: it may still grow, and a new one may come)
                         self.nth = if to >= runs { 0 } else { to };
-                        self.net.call(&format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth}));
+                        (self.part, self.part_new) = (Default::default(), None);
+                        self.net.call(&format!("timeline:{}", pid), "timeline", self.timeline_ask(pid));
                     }
                 }
             });
         }
         let roles = list(&self.teams.get(pid).cloned().unwrap_or(Value::Null)["roles"]);
-        let mut press = None;
-        Frame::new().fill(DESK()).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+        let (mut press, mut whole) = (None, false);
+        let held = self.part_hold != Hold::None;
+        let pale = over(DESK(), ACCENT2(), 0.35);
+        /// how high the times above the lines are
+        const TIMES: f32 = 30.0;
+        let bars = Frame::new().fill(DESK()).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             let w = ui.available_width();
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = HAIR;
+            let (times, _) = ui.allocate_exact_size(vec2(w, TIMES), Sense::hover());
             for l in &lanes {
                 let top = ui.cursor().top();
                 ui.horizontal(|ui| {
@@ -592,9 +699,13 @@ impl PhoneApp {
                     ui.add(egui::Label::new(RichText::new(s(l, "model")).font(sans(12.5)).color(if l["cloud"] == json!(true) { ACCENT() } else { MUTED() })).truncate());
                 });
                 let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-                let p = ui.painter();
+                // (a dot at the very edge is whole, a bar that goes on ends there)
+                let p = ui.painter().with_clip_rect(r.expand2(vec2(5.0, 0.0)).intersect(ui.clip_rect()));
+                let inside = p.with_clip_rect(r.intersect(ui.clip_rect()));
                 p.line_segment([r.left_center(), r.right_center()], Stroke::new(1.0, LINE()));
-                let x = |t: f64| r.left() + (t / tend).clamp(0.0, 1.0) as f32 * r.width();
+                // (far outside is as good as just outside)
+                let x = |t: f64| r.left() + ((t - a) / (b - a)).clamp(-0.2, 1.2) as f32 * r.width();
+                let waits = list(&l["waits"]);
                 for sp in list(&l["spans"]) {
                     let (t0, t1) = (sp[0].as_f64().unwrap_or(0.0), sp[1].as_f64().unwrap_or(0.0));
                     let col = match sp[2].as_str().unwrap_or("") {
@@ -605,18 +716,35 @@ impl PhoneApp {
                         "loaded" => over(DESK(), WARN(), 0.28),
                         _ => over(DESK(), OK(), 0.7),
                     };
-                    let rr = Rect::from_min_max(pos2(x(t0), r.top() + 4.0), pos2(x(t1).max(x(t0) + 2.0), r.bottom() - 4.0));
-                    p.rect_filled(rr, TIGHT, col);
+                    let bar = |t0: f64, t1: f64, col| {
+                        if t1 >= a && t0 <= b {
+                            inside.rect_filled(Rect::from_min_max(pos2(x(t0), r.top() + 4.0), pos2(x(t1).max(x(t0) + 2.0), r.bottom() - 4.0)), TIGHT, col);
+                        }
+                    };
+                    // the turn was open, but for a while this one only waited for its team: the whole turn pale, and on it what it did itself
+                    let quiet: Vec<(f64, f64)> = waits.iter().filter(|_| sp[2] == json!("work")).map(|q| (q[0].as_f64().unwrap_or(0.0).max(t0), q[1].as_f64().unwrap_or(0.0).min(t1))).filter(|q| q.1 > q.0).collect();
+                    if quiet.is_empty() {
+                        bar(t0, t1, col);
+                        continue;
+                    }
+                    bar(t0, t1, pale);
+                    let mut from = t0;
+                    for (q0, q1) in quiet.into_iter().chain([(t1, t1)]) {
+                        if q0 > from {
+                            bar(from, q0, col);
+                        }
+                        from = q1;
+                    }
                 }
-                for m in list(&l["marks"]) {
-                    let k = m[1].as_str().unwrap_or("");
-                    let col = mark_col(k).unwrap_or(TEXT());
-                    let c = pos2(x(m[0].as_f64().unwrap_or(0.0)), r.center().y);
-                    if k == "tool call" {
-                        p.circle_filled(c, 1.8, alpha(col, 0.8));
-                    } else {
-                        p.circle_filled(c, 5.0, DESK());
-                        p.circle_filled(c, 3.6, col);
+                let at = list(&l["marks"]).iter().map(|m| (m[0].as_f64().unwrap_or(0.0), m[1].as_str().unwrap_or(""))).filter(|m| m.0 >= a && m.0 <= b).map(|m| (x(m.0), mark_col(m.1))).collect();
+                for (x, col) in dots(at) {
+                    let c = pos2(x, r.center().y);
+                    match col {
+                        None => _ = p.circle_filled(c, 1.8, alpha(TEXT(), 0.8)),
+                        Some(col) => {
+                            p.circle_filled(c, 5.0, DESK());
+                            p.circle_filled(c, 3.6, col);
+                        }
                     }
                 }
                 // (a press on a lane: what this one did, and its chat)
@@ -624,27 +752,60 @@ impl PhoneApp {
                 if role.is_empty() || roles.iter().any(|r| s(r, "role") == role) {
                     let b = ui.interact(Rect::from_min_max(pos2(r.left(), top), r.max), egui::Id::unique(("lane", pid, role)), Sense::click());
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("What the {} did", s(l, "role"))));
-                    if b.clicked() {
+                    if b.clicked() && !held {
                         press = Some(role.to_string());
                     }
                 }
                 ui.add_space(TIGHT);
             }
-            let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-            for (k, a) in [(0.0, Align2::LEFT_CENTER), (0.5, Align2::CENTER_CENTER), (1.0, Align2::RIGHT_CENTER)] {
-                ui.painter().text(pos2(r.left() + r.width() * k as f32, r.center().y), a, clock(tend * k), sans(12.0), MUTED());
+            // the times stay in sight while the lines go by under them
+            let all = Rect::from_min_max(times.min, pos2(times.right(), ui.min_rect().bottom()));
+            let r = times.translate(vec2(0.0, (ui.clip_rect().top() - times.top()).clamp(0.0, (all.height() - TIMES).max(0.0))));
+            let ground = r.expand2(vec2(TIGHT, 0.0));
+            if r.top() > times.top() {
+                ui.painter().rect_filled(ground, 0.0, DESK());
+                // (a press here is none on the line below)
+                ui.interact(ground, egui::Id::unique(("times", pid)), Sense::click());
             }
-        });
+            let y = r.top() + 12.0;
+            for (k, side) in [(0.0, Align2::LEFT_CENTER), (0.5, Align2::CENTER_CENTER), (1.0, Align2::RIGHT_CENTER)] {
+                if k != 0.5 || !self.part.on() {
+                    ui.painter().text(pos2(r.left() + r.width() * k as f32, y), side, clock(a + (b - a) * k), sans(12.5), MUTED());
+                }
+            }
+            if self.part.on() {
+                let g = galley(ui.painter(), "Whole run", strong(13.5), TEXT(), 200.0);
+                let pill = Rect::from_center_size(pos2(r.center().x, y), vec2(g.size().x + 24.0, 24.0));
+                let k = ui.interact(pill.expand2(vec2(GAP, GAP)), egui::Id::unique(("whole", pid)), Sense::click());
+                ui.painter().rect_filled(pill, half(pill), if k.is_pointer_button_down_on() { BG3() } else { BG2() });
+                ui.painter().galley(pill.center() - g.size() / 2.0, g, TEXT());
+                k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Whole run"));
+                whole = k.clicked() && !held;
+                // where this part lies in the whole run
+                let (at, l) = (|t: f64| r.left() + (t / tend) as f32 * r.width(), r.bottom() - 2.0);
+                let line = |x0: f32, x1: f32, col| {
+                    let r = Rect::from_min_max(pos2(x0, l - 1.5), pos2(x1.max(x0 + 6.0), l + 1.5));
+                    ui.painter().rect_filled(r, half(r), col);
+                };
+                line(r.left(), r.right(), LINE());
+                line(at(a).min(r.right() - 6.0), at(b), ACCENT());
+            }
+            all
+        }).inner;
+        if whole {
+            (self.part, self.part_new) = (Default::default(), Some(self.now()));
+        }
+        self.timeline_fingers(ui, pid, bars, tend);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.y = HAIR;
-            for (c, n) in [(ACCENT2(), "working"), (WAIT(), "waiting for you"), (over(DESK(), MUTED(), 0.5), "queued"), (over(DESK(), WARN(), 0.8), "model swap"), (over(DESK(), WARN(), 0.28), "model loaded")] {
+            for (c, n) in [(ACCENT2(), "working"), (pale, "waiting for its team"), (WAIT(), "waiting for you"), (over(DESK(), MUTED(), 0.5), "queued"), (over(DESK(), WARN(), 0.8), "model swap"), (over(DESK(), WARN(), 0.28), "model loaded")] {
                 let g = galley(ui.painter(), n, sans(13.0), MUTED(), 200.0);
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 22.0), Sense::hover());
                 ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 6.0, r.center().y), vec2(12.0, 12.0)), TIGHT, c);
                 ui.painter().galley(pos2(r.left() + 17.0, r.center().y - g.size().y / 2.0), g, MUTED());
             }
         });
-        muted(ui, "Dots: tool calls, approvals, tests, merges. Press a line to see what that one did.", 13.0);
+        muted(ui, "Pinch to zoom, then drag sideways. Press a line to see what that one did. Dots: tool calls, approvals, tests, merges.", 13.0);
         ui.add_space(TIGHT);
         ui.horizontal_wrapped(|ui| {
             for c in list(&t["counts"]) {

@@ -185,34 +185,35 @@ impl LookUi {
         let id = self.pic(ui.ctx(), format!("desk {pal} {light} {tex} {size:?}"), || picture(&PALETTES[pal], tex, size, k, Some(light)));
         ui.painter().image(id, Rect::from_min_size(full.min, vec2(side, full.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, cut)), Color32::WHITE);
     }
-    /// the palette behind the message box, at the foot of the `sheet` (palette.rs, glow). It comes out more while a model `works`, and then breathes slowly
+    /// the palette behind the message box, at the foot of the `sheet` (palette.rs, glow). It comes out more while a model `works`, and then its upper end breathes slowly
     /// as long as somebody looks
     pub fn glow(&mut self, ui: &egui::Ui, sheet: Rect, works: bool) {
         if !self.look.shows_gradient() {
             return;
         }
         let lit = ui.ctx().animate_bool_with_time(egui::Id::NULL.with("glow"), works, pace() * 6.0);
-        let wave = if works && pace() > 0.0 && ui.input(|i| i.focused) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
-            breath(ui.ctx(), 4.2)
-        } else {
-            1.0
-        };
-        let lit = lit * (0.72 + 0.28 * wave);
+        // (while nobody looks it stands still, drawn out; it gets there and back without a jump)
+        let seen = ui.ctx().animate_bool_with_time(egui::Id::NULL.with("glow seen"), ui.input(|i| i.focused), pace() * 6.0);
+        if works && pace() > 0.0 && seen > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let rise = lit * (1.0 - seen * (1.0 - breath(ui.ctx(), 4.6)));
         let (pal, light, tex) = (self.look.palette, self.look.light, self.look.texture());
         // (wider in steps and cut to fit, as in `desk`)
         let wide = (sheet.width() / 256.0).ceil() * 256.0;
         let k = ui.ctx().pixels_per_point();
         let size = [(wide * k).round().max(1.0) as usize, (GLOW * k).round() as usize];
         let id = self.pic(ui.ctx(), format!("glow {pal} {light} {tex} {size:?}"), || glow(&PALETTES[pal], tex, size, k, light, BOX_HIGH));
-        let r = Rect::from_min_max(pos2(sheet.left(), sheet.bottom() - GLOW), sheet.max);
+        let [top, foot] = super::palette::glow_parts(sheet.left(), sheet.right(), sheet.bottom(), BOX_HIGH, rise, sheet.width() / wide);
         // uneven: it lies inside the sheet's own line, one point in
         let round = CornerRadius { sw: BOX as u8 - 1, se: BOX as u8 - 1, ..CornerRadius::ZERO };
         let p = ui.painter().with_clip_rect(sheet);
-        p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(sheet.width() / wide, 1.0))));
-        // (what is painted is the brightest it gets: at rest the sheet lies over it)
-        p.rect_filled(r, round, alpha(BG(), 0.38 * (1.0 - lit)));
-        super::uitest::probe_at("glow", r);
+        for ((r, of), round) in [(top, CornerRadius::ZERO), (foot, round)] {
+            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, of));
+            // (what is painted is the brightest it gets: at rest the sheet lies over it)
+            p.rect_filled(r, round, alpha(BG(), 0.38 * (1.0 - lit)));
+        }
+        super::uitest::probe_at("glow", top.0.union(foot.0));
     }
     /// the ground of the owner's own words, `wide` as the column: kept where a message finds it (`on_words`)
     pub fn words(&mut self, ui: &egui::Ui, wide: f32) {

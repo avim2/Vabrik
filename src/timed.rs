@@ -145,7 +145,7 @@ pub fn dress(text: &str, e: &mut Value) {
 }
 /// a message that nobody typed: who sent it, as the line above it says
 pub fn sent(text: &str) -> Option<String> {
-    marked(text).map(|x| format!("Sent by a schedule: {}", x.1)).or_else(|| crate::pause::marked(text).then(|| "Sent by Vabrik: the project goes on after its pause".into())).or_else(|| crate::pullfix::marked(text).map(|n| format!("Sent by Vabrik: pull request {} needs a repair", n))).or_else(|| crate::hooks::marked(text).map(|c| format!("Sent by Vabrik: your hook \"{}\" failed", c)))
+    marked(text).map(|x| format!("Sent by a schedule: {}", x.1)).or_else(|| crate::pause::marked(text).then(|| "Sent by Vabrik: the project goes on after its pause".into())).or_else(|| crate::abreast::marked(text).then(|| "Sent by Vabrik: what the team brings".into())).or_else(|| crate::pullfix::marked(text).map(|n| format!("Sent by Vabrik: pull request {} needs a repair", n))).or_else(|| crate::hooks::marked(text).map(|c| format!("Sent by Vabrik: your hook \"{}\" failed", c)))
 }
 /// is the newest message in this chat one of the clock's?
 pub(crate) fn by_the_clock(file: &Path) -> bool {
@@ -452,7 +452,7 @@ impl Shared {
             if i["waiting"]["failed"] == json!(true) {
                 return Some(("failed", str_of(&i["waiting"], "why").into()));
             }
-            (crate::queue::at_work(&c, sid) || i["waiting"].is_object() || queued, l.is_some_and(|l| !l.pending.is_empty()), l.and_then(|l| l.error.clone()))
+            (crate::queue::at_work(&c, sid) || crate::abreast::owes(&c, sid) || i["waiting"].is_object() || queued, l.is_some_and(|l| !l.pending.is_empty()), l.and_then(|l| l.error.clone()))
         };
         if busy {
             // (and a paused project's time does not count: timed_rested moves its beginning)

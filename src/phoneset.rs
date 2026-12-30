@@ -927,8 +927,9 @@ impl Shared {
                 }
                 l.push(pick("swarmStop", "Big rounds stop at", "When you ask for many at once, nothing new starts past this much of the week's limit.", json!(stop), steps.into_iter().map(|n| (json!(n), format!("{}%", n), String::new())).collect()));
                 l.push(head("Finished work"));
-                let t = crate::testrun::test_conf(rec);
-                l.push(words("test", "Test command", "Runs on finished work before you see it, without asking you. Empty: no tests.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
+                l.push(sw("testing", "Test by itself", &format!("On: Vabrik tests every finished piece, and what fails goes back to whoever made it. {} Off: only when a model asks for it.", crate::tested::state(rec)), crate::tested::on(rec)));
+                let t = crate::testrun::test_conf(rec).filter(|_| !crate::tested::found(rec));
+                l.push(words("test", "Your own test command", "Used in place of what Vabrik finds. Empty: Vabrik finds it in the folder.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
                 if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
                     l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
                 }
@@ -1206,8 +1207,10 @@ impl Shared {
                 l.push(words("playbook-save", "Save this project as a playbook", "Its name.", "", 60, 1));
                 "Playbooks".into()
             }
-            "subs" => {
-                for x in list(&rec["subs"]).iter().rev().take(60) {
+            // (all of them, or with a role's name behind it only that one's)
+            p if p == "subs" || p.starts_with("subs:") => {
+                let role = p.strip_prefix("subs:").unwrap_or("");
+                for x in list(&rec["subs"]).iter().rev().filter(|x| role.is_empty() || str_of(x, "role").eq_ignore_ascii_case(role)).take(if role.is_empty() { 60 } else { 200 }) {
                     let mut g = go(&format!("p:sub:{}", str_of(x, "id")), &one_line(str_of(x, "task"), 120), str_of(x, "status"));
                     g["say"] = json!([capital(str_of(x, "role")), crate::chats::short(str_of(x, "modelLabel")).to_string(), ago_of(&x["created"])].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
                     l.push(g);
@@ -1215,7 +1218,7 @@ impl Shared {
                 if l.is_empty() {
                     l.push(note("No helper has worked here yet."));
                 }
-                "What each helper did".into()
+                if role.is_empty() { "What each helper did".into() } else { format!("What the {} did", role) }
             }
             // one piece of work: what was asked, and what came back
             p if p.starts_with("sub:") => {
@@ -1279,9 +1282,10 @@ impl Shared {
             ("", "name") => ok(self.project_update(pid, &json!({"name": text()?}))),
             ("", "swarmStop") => ok(self.project_update(pid, &json!({"swarmStop": num(v).filter(|n| (5.0..=100.0).contains(n)).ok_or("Between 5 and 100.")? as u64}))),
             ("", "test") => {
-                let t = crate::testrun::test_conf(rec).map(|t| t.1).unwrap_or(0);
+                let t = crate::testrun::test_conf(rec).filter(|_| !crate::tested::found(rec)).map(|t| t.1).unwrap_or(0);
                 ok(self.project_tests_set(pid, &text()?, t))
             }
+            ("", "testing") => ok(self.project_testing(pid, on(v)?)),
             ("", "judging") => ok(self.project_judging(pid, on(v)?)),
             ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),

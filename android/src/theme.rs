@@ -519,13 +519,14 @@ pub const GLASS: f32 = 0.82;
 /// how much of the glow's foot is the message box's own place, in points
 const BOX_HIGH: f32 = 140.0;
 /// the palette behind the message box, over the whole width of the page and up from `foot` (where the keyboard begins, or the
-/// screen ends). `lit`: 0 at rest, 1 while a model works
-pub fn glow(p: &Painter, page: Rect, foot: f32, lit: f32) {
-    let r = Rect::from_min_max(egui::pos2(page.left(), foot - super::palette::GLOW), egui::pos2(page.right(), foot));
-    if let Some(t) = painted(p, "glow", r.size()) {
-        part(p, r, r, CornerRadius::ZERO, &t);
-        // (what is painted is the brightest it gets: at rest the page lies over it like a thin sheet)
-        p.rect_filled(r, 0.0, alpha(BG(), 0.38 * (1.0 - lit.clamp(0.0, 1.0))));
+/// screen ends). `lit`: 0 at rest, 1 while a model works; `rise`: how far its upper end is drawn out, 0 to 1
+pub fn glow(p: &Painter, page: Rect, foot: f32, lit: f32, rise: f32) {
+    if let Some(t) = painted(p, "glow", egui::vec2(page.width(), super::palette::GLOW)) {
+        for (r, of) in super::palette::glow_parts(page.left(), page.right(), foot, BOX_HIGH, rise, 1.0) {
+            p.add(egui::epaint::RectShape::filled(r, CornerRadius::ZERO, Color32::WHITE).with_texture(t.id(), of));
+            // (what is painted is the brightest it gets: at rest the page lies over it like a thin sheet)
+            p.rect_filled(r, 0.0, alpha(BG(), 0.38 * (1.0 - lit.clamp(0.0, 1.0))));
+        }
     }
 }
 /// under the owner's own words: the palette as if it hung behind the whole screen, so that a message changes its colour on its way

@@ -18,7 +18,7 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// one start of a chat's program at a time. Two at once, the window that opens a new chat and its first message, made two programs
 /// of one chat: the first got the message, and the second, which had not heard it, all that came after
-struct Opening<'a>(&'a (Mutex<HashSet<String>>, Condvar), String);
+pub(crate) struct Opening<'a>(&'a (Mutex<HashSet<String>>, Condvar), String);
 impl<'a> Opening<'a> {
     fn wait(all: &'a (Mutex<HashSet<String>>, Condvar), id: &str) -> Opening<'a> {
         let mut l = all.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -2349,6 +2349,16 @@ impl Shared {
         }
     }
 
+    /// For whoever changes a chat's file under it: its program ends, one that is just starting too, and as long as this is held no other one
+    /// starts. (One that had read the older file would answer from it, and write its next words behind it.)
+    pub(crate) fn chat_rests(&self, id: &str) -> Opening<'_> {
+        let turn = Opening::wait(&self.opening, id);
+        let mut c = self.lock();
+        if let Some(lid) = c.by_sid.get(id).copied() {
+            close_live(&mut c, lid);
+        }
+        turn
+    }
     pub(crate) fn need_live(&self, id: &str) -> Result<u64, String> {
         self.lock().by_sid.get(id).copied().ok_or_else(|| "session is not open".to_string())
     }
@@ -2496,15 +2506,20 @@ impl Shared {
         // (with a next message in the queue the chat is not at its end: nothing to tell the owner yet)
         let queued = who.as_ref().is_some_and(|(id, _)| c.index["chats"][id]["queue"].is_array());
         let go = who.as_ref().is_some_and(|(id, well)| crate::queue::goes_on(&mut c, id, *well && !aborted));
+        // (nor while its team works on: what they bring wakes it, abreast.rs)
+        // (a declined task is for the owner: then the chat waits for them)
+        let team = who.as_ref().is_some_and(|(id, well)| *well && !aborted && crate::abreast::owes(&c, id) && !c.projects.halts.contains_key(id));
+        // (what the architect asks the owner is heard also while its team works)
+        let on = go || team && !c.lives.get(&lid).is_some_and(|l| crate::atwork::question(&l.last_text).is_some());
         if let Some((id, well)) = who.as_ref().filter(|_| c.lives.get(&lid).is_some_and(|l| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. }))) {
-            if *well && !aborted && !go { self.suggest_open(id) } else { self.suggest_drop(id) }
+            if *well && !aborted && !on { self.suggest_open(id) } else { self.suggest_drop(id) }
         }
         // (a team's work that ended before it was done: halts.rs)
         let halt = who.as_ref().and_then(|(id, _)| c.projects.halts.remove(id)).or_else(|| {
             c.lives.get(&lid).filter(|l| matches!(l.kind, LiveKind::Orch { .. })).and_then(|l| l.error.as_deref()).map(|e| format!("The architect's model broke off: {}", crate::projects::one_line(e, 300)))
         });
-        let halt = halt.filter(|_| !go && !aborted);
-        let e = if go { None } else { crate::atwork::turn_over(&mut c, lid, aborted, halt.as_deref()) };
+        let halt = halt.filter(|_| !on && !aborted);
+        let e = if on { None } else { crate::atwork::turn_over(&mut c, lid, aborted, halt.as_deref()) };
         if e.is_some() {
             self.save_index(&c);
         }
@@ -2516,9 +2531,13 @@ impl Shared {
                 self.pass_done(&mut c, id);
             }
         }
+        let kind = c.lives.get(&lid).map(|l| l.kind.clone());
         drop(c);
         if let Some((id, well)) = &who {
-            self.chat_pull_turned(id, *well && !aborted);
+            self.chat_pull_turned(id, *well && !aborted && !team);
+            if let Some(LiveKind::Orch { pid }) = kind.filter(|_| team && !go) {
+                self.team_wakes(&pid, id);
+            }
             if let Some(why) = halt.as_deref().filter(|_| e.is_some()) {
                 self.halt_told(lid, id, why);
             }
@@ -2804,6 +2823,9 @@ impl Shared {
     pub fn session_delete(self: &Arc<Self>, id: &str, confirm: bool) -> Result<Value, String> {
         if !confirm {
             return Err("confirm required".into());
+        }
+        if crate::abreast::owes(&self.lock(), id) {
+            self.stop_subs_of(id);
         }
         let mut c = self.lock();
         if let Some(&lid) = c.by_sid.get(id) {

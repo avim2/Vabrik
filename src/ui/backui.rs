@@ -296,6 +296,10 @@ impl App {
                 self.back_may(sid, ev["undo"] != json!(true));
                 // (the chat is shorter, or longer again: it is read anew)
                 self.convs.remove(sid);
+                // (also when it is being read right now: that reading began before)
+                if self.opening.as_deref() == Some(sid) {
+                    self.opening = None;
+                }
                 if self.cur_session().as_deref() == Some(sid) {
                     let sid = sid.to_string();
                     self.select(&sid);

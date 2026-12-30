@@ -31,12 +31,12 @@ const MAX_ESC: usize = 500;
 /// the Vabrik tools each role gets (the extension registers these; Rust refuses any other)
 pub fn role_tools(role: &str) -> &'static [&'static str] {
     match role {
-        "architect" => &["dispatch", "answer", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
+        "architect" => &["dispatch", "answer", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
         "dispatcher" => &["delegate", "fan_out", "ask", "escalate", "inspect", "board_list", "board_get", "board_add", "board_update", "run_tests"],
         // a sub-agent (any roster role): only the owner's test command, in its own folder (testrun.rs). The tools of the
         // toolbox, which every chat has, are answered before a call comes here (core.rs, toolbox/way.rs)
         "sub" => &["run_tests"],
-        _ => &["delegate", "fan_out", "ask", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
+        _ => &["delegate", "fan_out", "ask", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"],
     }
 }
 
@@ -108,6 +108,8 @@ impl Shared {
             return err(text);
         }
         match tool {
+            // (one that goes on beside its team never comes here with it: abreast.rs)
+            crate::abreast::WAIT => ok("Nobody is at work for you: every report has come with its hand-out."),
             "inspect" => self.arch_inspect(ctx, p),
             "sign_off" => self.arch_sign_off(ctx, p),
             "dispatch" => self.arch_dispatch(ctx, p),
@@ -552,7 +554,8 @@ impl Shared {
                     if matches!(str_of(t, "status"), "done" | "queued" | "running") {
                         continue;
                     }
-                    if let Some(why) = crate::testrun::untested_why(t) {
+                    // (what was found runs by itself wherever there is code: only what fails is in the way)
+                    if let Some(why) = crate::testrun::untested_why(t).filter(|_| !crate::tested::found(&rec) || crate::tested::failed_last(t)) {
                         bad.push((id.clone(), why));
                     }
                 }
@@ -560,7 +563,8 @@ impl Shared {
             if ids.is_empty() {
                 // nothing on the board: the project's latest run counts
                 let last = rec["testRuns"].as_array().and_then(|a| a.last()).cloned();
-                if last.map(|r| r["pass"] != json!(true)).unwrap_or(true) {
+                let found = crate::tested::found(&rec);
+                if last.map(|r| r["pass"] != json!(true) && !(found && r["before"] == json!(true))).unwrap_or(!found) {
                     bad.push(("(project)".into(), "no passing run_tests on the project".into()));
                 }
             }

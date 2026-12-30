@@ -33,6 +33,11 @@ fn lines_of(f: &Path) -> Vec<Value> {
 fn prompts_have(fb: &Path, needle: &str) -> bool {
     std::fs::read_to_string(format!("{}.prompts", fb.join("fake-claude.jsonl").display())).unwrap_or_default().contains(needle)
 }
+/// ... in what a worker was asked: the architect's own messages name the tasks on the board too (abreast.rs)
+fn asked(fb: &Path, needle: &str) -> bool {
+    let all = std::fs::read_to_string(format!("{}.prompts", fb.join("fake-claude.jsonl").display())).unwrap_or_default();
+    all.lines().any(|l| l.contains(needle) && !l.contains("your team has something for you"))
+}
 fn wait_for(ms: u64, f: impl Fn() -> bool) -> bool {
     let end = now_ms() + ms;
     while now_ms() < end {
@@ -600,7 +605,8 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     let ctx = lead();
     let h = std::thread::spawn(move || be2.run_tool_as(&ctx, &json!({"tool": "delegate", "role": "coder", "task": "@say after-wake-marker"})));
     std::thread::sleep(Duration::from_millis(2500));
-    let held = !prompts_have(fb, "after-wake-marker") && be.runs_paused() && !h.is_finished();
+    let parts = (asked(fb, "after-wake-marker"), be.runs_paused(), h.is_finished());
+    let held = parts == (false, true, false);
     unsafe { std::env::set_var("QD_RESUME_SETTLE_MS", "200") };
     be.power_event("resume");
     let end = now_ms() + 60000;
@@ -611,8 +617,8 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     let lg = be.runs_log();
     t.check(
         "sleep: while Windows sleeps no sub-agent starts (paused); on wake the run continues and the task finishes",
-        held && prompts_have(fb, "after-wake-marker") && last_sub(be, pid, "coder")["status"] == json!("done") && lg.iter().any(|e| e["ev"] == json!("suspend")) && lg.iter().any(|e| e["ev"] == json!("continue")) && !be.runs_paused(),
-        format!("held {} paused {}", held, be.runs_paused()),
+        held && asked(fb, "after-wake-marker") && last_sub(be, pid, "coder")["status"] == json!("done") && lg.iter().any(|e| e["ev"] == json!("suspend")) && lg.iter().any(|e| e["ev"] == json!("continue")) && !be.runs_paused(),
+        format!("prompted, paused, finished: {:?}; paused now {} {}", parts, be.runs_paused(), last_sub(be, pid, "coder")),
     );
 
     // ================================================================ D. the morning summary; B. a board task's score

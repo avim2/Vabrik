@@ -1661,17 +1661,24 @@ impl App {
             }
         });
     }
-    /// the owner's test command (only the owner sets it; every role's run_tests runs exactly this) and the last runs
+    /// whether finished work is tested by itself, a command of the owner's own in place of the one that is found, and the last runs
     fn tests_section(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
-        let saved_cmd = p["tests"]["cmd"].as_str().unwrap_or("").to_string();
-        let saved_t = p["tests"]["timeoutS"].as_u64().unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S).to_string();
+        let (on, found) = (crate::tested::on(p), crate::tested::found(p));
+        let saved_cmd = if found { String::new() } else { p["tests"]["cmd"].as_str().unwrap_or("").to_string() };
+        let saved_t = p["tests"]["timeoutS"].as_u64().filter(|_| !found).unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S).to_string();
         let (mut cmd, mut tmo) = self.pj.tests_draft.get(&pid).cloned().unwrap_or((saved_cmd.clone(), saved_t.clone()));
         let mut save = false;
-        setting(ui, "Test command", "How finished work is checked before sign-off.", "Vabrik runs exactly this command when any role calls run_tests: in that role's own folder or copy, with a time limit, and records the result on the board task. Models cannot change it. With a test command set, the architect cannot sign off a task whose latest run failed or never ran without giving a reason, which you see.\n\nThe command runs code the models wrote, as you, with your files and the network in reach. \"Local models only\" keeps this project's text away from cloud models; it does not fence in what a test does.", |ui| {
+        setting(ui, "Tests", "Vabrik tests finished work by itself.", "On: every finished piece is tested, and what fails goes back to whoever made it before anybody else looks at it. The command is found in the project's folder, or is yours if you name one: models cannot change it. Off: tests run only when a model asks for them.\n\nTests are code the models wrote, and they run without asking in every permission mode, as you on this PC.", |ui| {
+        let b = toggle(ui, on, "Test by itself");
+        probe("tests:self", &b);
+        if b.clicked() {
+            let p2 = pid.clone();
+            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_testing(&p2, !on));
+        }
         let r = ui
             .horizontal_wrapped(|ui| {
-                let te = ui.add(TextEdit::singleline(&mut cmd).font(mono(12.5)).desired_width((ui.available_width() - 250.0).max(160.0)).hint_text("e.g. python test_slug.py   or   cargo test"));
+                let te = ui.add(TextEdit::singleline(&mut cmd).font(mono(12.5)).desired_width((ui.available_width() - 250.0).max(160.0)).hint_text("Your own command, in place of what is found"));
                 probe("tests:cmd", &te);
                 ui.label(RichText::new("seconds at most").font(sans(11.5)).color(MUTED()));
                 let tt = ui.add(fit_field_in(ui, &mut tmo, "86400", "", mono(12.5)));
@@ -1701,7 +1708,10 @@ impl App {
             self.pj.tests_draft.remove(&pid);
             self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_tests_set(&p2, &c2, t));
         }
-        if saved_cmd.is_empty() {
+        if on {
+            let r = ui.label(RichText::new(crate::tested::state(p)).font(sans(12.0)).color(MUTED()));
+            probe("tests:state", &r);
+        } else if saved_cmd.is_empty() {
             muted(ui, "None set: work can be signed off without a test run.", 12.0);
         }
         // the last runs on this project (any task)

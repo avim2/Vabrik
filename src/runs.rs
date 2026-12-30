@@ -458,11 +458,14 @@ impl Shared {
         });
         let me = self.clone();
         let (pid2, sub2) = (pid.to_string(), sub.clone());
+        // (its architect hears of it: abreast.rs)
+        let job = self.team_again(&spec);
         std::thread::spawn(move || {
             let fin = me.run_sub(spec.clone());
             me.sub_update(&pid2, &sub2, |x| x["resumedAs"] = fin["id"].clone());
             let _ = me.holdout_after_work("orchestrator", &pid2, &fin);
             me.take_in(&spec, &fin);
+            me.team_again_over(&spec, job, str_of(&fin, "id"));
             me.emit_projects();
         });
         self.runs_note(json!({"ev": "restart", "pid": pid, "sub": sub, "why": why, "patch": patch}));
@@ -474,6 +477,7 @@ impl Shared {
     pub fn runs_resume_on_open(self: &Arc<Self>) -> Value {
         let on = self.runs_settings()["resumeOnOpen"] != json!(false);
         let t0 = now_ms();
+        self.team_left();
         let items: Vec<(String, Value)> = {
             let c = self.lock();
             c.projects.recs.iter().flat_map(|(pid, r)| r["subs"].as_array().cloned().unwrap_or_default().into_iter().filter(|s| s["resumable"] == json!(true)).map(move |s| (pid.clone(), s))).collect()

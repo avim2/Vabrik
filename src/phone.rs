@@ -76,7 +76,7 @@ const SLOW_MAX: usize = 4;
 /// what is only there for a chat of the owner's, not for the work of a role or a subagent (its page is for reading)
 const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "suggest"];
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 20] = ["sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 21] = ["role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 21] = ["suggest", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -935,7 +935,8 @@ impl Shared {
                 if !self.phone_pid_visible(&pid) {
                     return Err(hidden);
                 }
-                self.phone_timeline(&pid, req["nth"].as_u64())
+                let part = req["part"].as_array().map(|p| (p.first().and_then(Value::as_f64).unwrap_or(0.0), p.get(1).and_then(Value::as_f64).unwrap_or(0.0)));
+                self.phone_timeline(&pid, req["nth"].as_u64(), part)
             }
             _ => Err("unknown request".into()),
         }
@@ -1090,7 +1091,9 @@ impl Shared {
         Ok(json!({"pid": pid, "name": rec["name"], "tasks": tasks, "counts": counts}))
     }
     /// a run's lanes, bars and marks (times in seconds from its start), small enough for a phone: the `nth` of them, or the latest
-    fn phone_timeline(&self, pid: &str, nth: Option<u64>) -> Result<Value, String> {
+    /// `part`: from .. to in seconds, what the phone looks at closely (0, 0: the whole run). A phone app from before 0.28.0 names none,
+    /// and draws every dot it gets as a large one: it gets the last ones only
+    fn phone_timeline(&self, pid: &str, nth: Option<u64>, part: Option<(f64, f64)>) -> Result<Value, String> {
         let tl = self.tl_read(pid)?;
         let evs = tl["events"].as_array().cloned().unwrap_or_default();
         let runs = crate::timeline::runs_of(&evs);
@@ -1098,14 +1101,19 @@ impl Shared {
         let run = nth.checked_sub(1).and_then(|i| runs.get(i)).map(|r| r.id.clone());
         let m = crate::timeline::build(&evs, &crate::timeline::BuildOpts { run: run.clone(), now_ms: now_ms(), born_ms: self.tl.born });
         let labels = self.labels();
+        // (a part of a long run: the bars that reach into it, and as much again on either side for the finger that moves on)
+        let (from, to) = part.filter(|p| p.1 > p.0).map_or((f64::MIN, f64::MAX), |(a, b)| (a - (b - a), b + (b - a)));
         let lanes: Vec<Value> = m
             .lanes
             .iter()
-            .take(16)
+            .take(if part.is_some() { 32 } else { 16 })
             .map(|l| {
-                let spans: Vec<Value> = l.spans.iter().rev().take(60).filter_map(|&i| m.spans.get(i)).map(|s| json!([s.t0, s.t1, format!("{:?}", s.k).to_lowercase(), s.open, cap(&s.label, 60)])).collect();
-                let marks: Vec<Value> = l.marks.iter().rev().take(80).filter_map(|&i| m.marks.get(i)).map(|k| json!([k.t, k.k.legend()])).collect();
-                json!({"role": l.role, "model": labels.get(&l.model).unwrap_or(&l.model), "cloud": l.cloud, "sys": l.sys, "spans": spans, "marks": marks})
+                let spans: Vec<Value> = l.spans.iter().rev().filter_map(|&i| m.spans.get(i)).filter(|s| s.t1 >= from && s.t0 <= to).take(if part.is_some() { 200 } else { 60 }).map(|s| json!([s.t0, s.t1, format!("{:?}", s.k).to_lowercase(), s.open, cap(&s.label, 60)])).collect();
+                let marks: Vec<Value> = match part {
+                    Some((a, b)) => m.few_marks(l, a, b).into_iter().map(|k| json!([(k.t * 100.0).round() / 100.0, k.k.legend()])).collect(),
+                    None => l.marks.iter().rev().take(80).filter_map(|&i| m.marks.get(i)).map(|k| json!([k.t, k.k.legend()])).collect(),
+                };
+                json!({"role": l.role, "model": labels.get(&l.model).unwrap_or(&l.model), "cloud": l.cloud, "sys": l.sys, "spans": spans, "marks": marks, "waits": l.waits})
             })
             .collect();
         let counts: Vec<Value> = m.kind_counts.iter().map(|(k, n)| json!([k.legend(), n])).collect();

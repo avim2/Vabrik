@@ -2,6 +2,33 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.5, 29 December 2026
+
+New
+- An architect goes on while its team works, and starts everybody who can start
+- It hears you at once, also while a role is at work, and nobody has to stop for that
+- When it ends its turn while the team works, the next report wakes it
+- After a restart too: what was cut off starts again, and its architect hears how it ended
+- A project's tests run by themselves on every finished piece, in every permission mode
+- What fails goes back to whoever made it, before the judge or you see it
+- Vabrik finds how a project is tested; your own command still wins if you set one
+- Workers write small, quick tests along with new code, without asking
+- "Test by itself" switches it off for a project, at the PC and on the phone
+- The phone's timeline: two fingers zoom in, one finger moves along
+- The timeline shows pale when a model only waits for its team
+- On the phone, a role leads to everything it did, each piece with its chat and its report
+
+Better
+- Nothing is tested twice on the same files
+- What was broken before a piece does not hold that piece up, and the architect is told
+- Tests go before the judge, so it no longer reads what does not even work
+- While a model works, the glow behind the message box breathes at its upper end
+- Dots that lie close together on the phone's timeline no longer cut up the bars
+
+Fixed
+- Undo always brings the whole chat back, also when you press it right away
+- A press on "Show the code" or on a weave is not lost while the page still fills
+
 ## 0.2.4, 29 December 2026
 
 New

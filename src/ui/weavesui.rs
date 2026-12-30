@@ -44,7 +44,9 @@ impl App {
             let under = if about.is_empty() { format!("From {}", from) } else { format!("From {}: {}", from, about) };
             let right = format!("{}{}", if new { "New  " } else { "" }, ago(x["updated"].as_u64().unwrap_or(0)));
             let c = if new { ACCENT() } else { MUTED() };
-            if item(ui, &format!("weave:{}", i), (if x["kind"] == json!("html") { ic::LOOK } else { ic::FILE }, c), str_of(x, "title"), &under, (&right, c), false).clicked() {
+            // (known by itself, not by its place in the list: a new one may come in above it while it is pressed)
+            let id = (str_of(x, "pid"), str_of(x, "sid"), str_of(x, "id"));
+            if ui.push_id(id, |ui| item(ui, &format!("weave:{}", i), (if x["kind"] == json!("html") { ic::LOOK } else { ic::FILE }, c), str_of(x, "title"), &under, (&right, c), false)).inner.clicked() {
                 self.weave_open(x);
             }
         }

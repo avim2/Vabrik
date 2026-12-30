@@ -382,6 +382,28 @@ fn back(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let u = be.point_undo(&c);
     t.check("going back: a side question asked after that message goes too, and comes back with Undo", sides == ["Early?", "Late?"] && left == ["Early?"] && beside(be) == sides, format!("{:?} {:?} {:?}", sides, left, beside(be)));
     t.check("going back: undone, everything is there again, the other's file too", u.is_ok() && work(&dir) == last && talk(be, &c) == full, format!("{:?} {:?}", u, talk(be, &c)));
+    // (the window opens the chat again at once: its program is just starting when Undo is pressed)
+    // (what counts is the moment after it has read the chat and before it has answered: so the whole of its start is gone through)
+    let _ = be.point_back(&c, at2, true, true);
+    let begun = std::time::Instant::now();
+    let _ = be.session_open(&c, None);
+    let takes = begun.elapsed().as_millis() as u64;
+    let _ = be.point_undo(&c);
+    let mut old = vec![];
+    for ms in std::iter::once(0).chain((8..=20).map(|n| takes * n / 20)) {
+        let _ = be.point_back(&c, at2, true, true);
+        let (b2, c2) = (be.clone(), c.clone());
+        let h = std::thread::spawn(move || b2.session_open(&c2, None).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let u = be.point_undo(&c);
+        let _ = h.join();
+        let _ = be.session_open(&c, None);
+        let now = talk(be, &c);
+        if u.is_err() || now != full {
+            old.push(format!("{} ms: {:?} {:?}", ms, u.err(), now));
+        }
+    }
+    t.check("going back: a program that is just starting never keeps the chat as it was before Undo", old.is_empty(), format!("its start took {} ms: {:?}", takes, old));
     let _ = be.point_back(&c, at2, true, true);
     let runs = lines(&ab.join("claude.jsonl")).len();
     turn(be, &c, "Now another way\n@say THIRD-DONE");

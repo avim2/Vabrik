@@ -297,9 +297,11 @@ impl PhoneApp {
         // (a chat's row lists only the last ones)
         if self.can("settings") {
             ui.add_space(GAP);
-            if soft(ui, None, "What each helper did", "", TEXT()).clicked() {
+            // (each with its chat and its report)
+            let own = self.can("role_work");
+            if soft(ui, None, if own { "Everything it did" } else { "What each helper did" }, "", TEXT()).clicked() {
                 self.sheet_off = true;
-                self.go(Screen::Set("p:subs".into(), pid.into()));
+                self.go(Screen::Set(if own { format!("p:subs:{}", role) } else { "p:subs".into() }, pid.into()));
             }
         }
     }

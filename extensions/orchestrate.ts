@@ -165,6 +165,15 @@ export default function (pi: any) {
     }),
   });
 
+  // (only for a company's model, which goes on beside its team: abreast.rs)
+  reg({
+    name: "team_wait",
+    label: "Wait for the team",
+    description: "Wait for the next report of the work you handed out. Returns at once when one is there already, or when the owner has written to you. Call it when nothing else can start now.",
+    promptSnippet: "Wait for the next report of your team",
+    parameters: Type.Object({}),
+  });
+
   reg({
     name: "dispatch",
     label: "Dispatch",

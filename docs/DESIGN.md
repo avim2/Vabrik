@@ -34,8 +34,8 @@ page in a light palette too.
 - What can be pressed looks like it. On the phone every chat in a list stands in a box of its own, see-through, so that the palette's picture goes on behind
   the list (28 Dec 2026), and the open one's is lit with the palette's pencil (the owner,
   26 Dec 2026: "not immediately obvious that all of the line items are interactive"). Lines with a picture in front (Search, a project) need none.
-- The palette comes up behind the message box like light from below, on every page that has one, brighter and slowly breathing while the chat's
-  model works; the owner's own messages stand on the palette's colours and change them on their way up. On the phone and at the PC (28 Dec 2026: the
+- The palette comes up behind the message box like light from below, on every page that has one, brighter while the chat's
+  model works, and then its upper end rises and sinks slowly (29 Dec 2026) and the light at its foot stands still; the owner's own messages stand on the palette's colours and change them on their way up. On the phone and at the PC (28 Dec 2026: the
   owner chose it out of three pictures). Above the box every quiet word must read on it in all palettes, light and dark: `unread` in `palette.rs`,
   asked by a test on both sides. At rest it costs nothing.
   Vabrik's own colours, and "gradient off", have none of it.

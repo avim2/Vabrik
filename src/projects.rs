@@ -18,8 +18,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// every Vabrik tool name (each role gets its own subset: arch.rs role_tools)
-pub const OD_TOOLS: [&str; 21] = [
-    "delegate", "fan_out", "ask", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint",
+pub const OD_TOOLS: [&str; 22] = [
+    "delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint",
 ];
 pub const PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 pub const CLOUD_PROVIDERS: [&str; 5] = ["claude", "gemini", "codex", "devin", "service"];
@@ -100,6 +100,8 @@ pub struct Projects {
     /// how often Stop was pressed in a chat since Vabrik began: what was handed out before the last one does not start any more,
     /// also where it has no record yet
     pub stops: HashMap<String, u64>,
+    /// chat -> what it handed out and has had no report of yet (abreast.rs)
+    pub jobs: HashMap<String, Vec<crate::abreast::Job>>,
     /// owner's notes and trust per model ("provider/id"), global (notes.rs)
     pub notes: BTreeMap<String, Value>,
 }
@@ -634,7 +636,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
             lab(&rec["dispatcher"])
         ),
         "dispatcher" => format!(
-            "## Your team (Vabrik roster)\nYou are the dispatcher of the project \"{}\" in {}. The architect ({}) writes the plan and decides; you run it. Hand work to the roles below with delegate(role, task, files?, step), fan_out(role, tasks[], step) and ask(role, question, step); step is the number of the plan step the work is for. Each role sees only the brief you give it. Call escalate(kind, text) when the plan has to change (kind plan-change), when roles disagree (disagreement), or when you are stuck; Vabrik also escalates for you at fixed moments (a step outside the plan, a rejected review, a third failed try, a refusal) and the architect's answer comes back as the tool result. You cannot sign off: when the plan is done, reply with a short summary of what was done, naming the sub-agent ids, and the architect decides.\n",
+            "## Your team (Vabrik roster)\nYou are the dispatcher of the project \"{}\" in {}. The architect ({}) writes the plan and decides; you run it. Hand work to the roles below with delegate(role, task, files?, step), fan_out(role, tasks[], step) and ask(role, question, step); step is the number of the plan step the work is for. Steps that do not need each other's result, and do not change the same files, start in the same message, as several calls. Each role sees only the brief you give it. Call escalate(kind, text) when the plan has to change (kind plan-change), when roles disagree (disagreement), or when you are stuck; Vabrik also escalates for you at fixed moments (a step outside the plan, a rejected review, a third failed try, a refusal) and the architect's answer comes back as the tool result. You cannot sign off: when the plan is done, reply with a short summary of what was done, naming the sub-agent ids, and the architect decides.\n",
             str_of(rec, "name"),
             str_of(rec, "folder"),
             lab(notes_arch(rec))
@@ -696,7 +698,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     } else {
         s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
     }
-    s.push_str("Tests: run_tests runs the owner's test command (set on the project page; nobody else can change it) in the project folder, or in a sub-agent's copy (sub) or a board task's (task), and records the result on the board task. When the project has a test command, sign_off is refused for a task whose latest run_tests (after its latest report) failed or never ran, unless you give untested_reason, which the owner sees. Never sign off on tests you only read or traced by hand.\n");
+    s.push_str(&crate::tested::told(rec));
     s.push_str(&crate::judged::told(rec));
     if me != "dispatcher" {
         s.push_str("Weaves (the owner's name for the pages you publish): when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
@@ -1383,7 +1385,8 @@ impl Shared {
     /// the architect's (or orchestrator's) and the dispatcher's child: Vabrik's tools for the role, the roster and
     /// notes files it re-reads each turn, gitguard; a Claude card gets the same through the adapter's settings
     pub(crate) fn lead_opts(&self, card: &Value, role: &str, roster: &Path, notes: &Path, kind: LiveKind) -> Result<SpawnOpts, String> {
-        let tools = crate::arch::role_tools(role);
+        let company = is_cloud_provider(str_of(card, "provider"));
+        let tools = &crate::abreast::tools(role, company)[..];
         // project memory (the owner's brief) in the standing prompt; the board digest with every request / prompt
         let pid = match &kind {
             LiveKind::Orch { pid } | LiveKind::Disp { pid, .. } | LiveKind::Sub { pid, .. } => pid.clone(),
@@ -1398,7 +1401,7 @@ impl Shared {
         let folder = self.lock().projects.recs.get(&pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
         let told = self.told(&kind, card, &folder);
         // the architect may run commands (each through the owner's card): what this PC can build with (kit.rs)
-        let told = if role == "dispatcher" { told } else { [crate::kit::told(), crate::made::told().to_string(), told].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
+        let told = if role == "dispatcher" { told } else { [crate::abreast::told(company, role == "architect").trim().to_string(), crate::kit::told(), crate::made::told().to_string(), told].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
         let with = |rules: String| [rules, told.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
         if str_of(card, "provider") == "gemini" {
             // a Gemini architect / dispatcher: its tools over MCP (gemini-rpc.mjs serves them; a workspace plugin in its
@@ -1557,6 +1560,7 @@ impl Shared {
         let (lids, any): (Vec<u64>, bool) = {
             let mut c = self.lock();
             *c.projects.stops.entry(parent_sid.into()).or_default() += 1;
+            c.projects.jobs.remove(parent_sid);
             let ids: Vec<String> = c
                 .projects
                 .recs
@@ -1644,8 +1648,9 @@ impl Shared {
         self.push_sessions();
         let res = match &disp {
             _ if own => self.subagents_run(&parent, &p),
-            Some(d) => self.run_tool_as(&crate::arch::ToolCtx::dispatcher(&pid, &parent, d), &p),
-            None => self.run_tool_as(&crate::arch::ToolCtx::lead(self, &pid, &parent), &p),
+            Some(d) => self.team_tool(crate::arch::ToolCtx::dispatcher(&pid, &parent, d), &p),
+            // (it may go on beside its team: abreast.rs)
+            None => self.team_tool(crate::arch::ToolCtx::lead(self, &pid, &parent), &p),
         };
         // (the project was paused meanwhile: the model hears of it when the project goes on)
         self.pause_holds(&pid, lid, req);
@@ -1924,12 +1929,13 @@ impl Shared {
                             ));
                         }
                     }
-                    // what the team's judge says about it (judged.rs)
-                    let mut out = false;
+                    // what its tests said (tested.rs), and what the team's judge says about it (judged.rs)
+                    let (t, mut out) = self.tested_say(o);
+                    text.push_str(&t);
                     if let Some(j) = &judges[i] {
                         let (t, rj) = self.judged_say(pid, o, j);
                         text.push_str(&t);
-                        out = !rj.is_empty();
+                        out |= !rj.is_empty();
                         rejects.extend(rj);
                     }
                     self.after_try(pid, o);
@@ -2313,6 +2319,7 @@ impl Shared {
         // the changes: committed on the sub's branch by Vabrik (never by the model), or found by the folder snapshot
         let mut changed: Vec<(String, String)> = vec![];
         if let Some((path, branch, base)) = &wt {
+            self.tests_tidy(&sp.pid, id, path);
             let hooks = self.cfg.state_dir.join("no-hooks");
             if gem {
                 let _ = git(&self.cfg, &["add", "-A", "--", ".", ":(exclude).agents/hooks.json"], path);
@@ -2429,13 +2436,10 @@ impl Shared {
         let kind = LiveKind::Sub { pid: sp.pid.clone(), sub: id.into(), parent: sp.parent.clone() };
         // the owner's project brief and the latest decisions reach every sub-agent in its standing prompt
         let memory = self.lock().projects.recs.get(&sp.pid).map(crate::board::sub_memory).unwrap_or_default();
-        let tests = self.lock().projects.recs.get(&sp.pid).and_then(crate::testrun::test_conf);
-        let tests_line = match tests {
+        let tests_line = match self.lock().projects.recs.get(&sp.pid) {
             // (the worker tests the whole, not each of its subagents a part of it)
-            _ if sp.kind == crate::subagents::NAME && sp.via.is_some() => String::new(),
-            Some((cmd, _)) => format!("\nTests: the owner's test command for this project is `{}`. Run it with your run_tests tool (Vabrik runs it in your folder; you cannot change it), before you report code work as done, and put its real result under Tests run. Never report tests as passing that you did not run.", cmd),
-            None if sp.kind == crate::subagents::NAME => String::new(),
-            None => "\nTests: this project has no test command yet (only the owner sets one); if you could not run tests, say so in your report.".into(),
+            Some(r) if sp.kind != crate::subagents::NAME => crate::tested::told_worker(r, perm != "read" && judges.is_none() && !node),
+            _ => String::new(),
         };
         // and what earlier work found out, as far as this model may have it
         let told = Some(self.told(&kind, card, &if node { self.lock().projects.recs.get(&sp.pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default() } else { cwd.to_path_buf() })).filter(|t| !t.is_empty()).map(|t| format!("\n\n{}", t)).unwrap_or_default();
@@ -2576,6 +2580,9 @@ impl Shared {
         let mut rx = rx;
         let mut asked = false;
         let mut first: Option<String> = None;
+        // (its tests run while it is still there: what fails goes back to it, tested.rs)
+        let tests = perm != "read" && judges.is_none() && !node && sp.kind != crate::subagents::NAME;
+        let (mut through, mut sent_back, mut said) = (false, 0, None::<String>);
         let (text, stop_reason, last) = loop {
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
@@ -2654,10 +2661,10 @@ impl Shared {
                 }
             }
             let last = list.iter().rev().find(|m| m["role"] == json!("assistant")).cloned().unwrap_or(json!({}));
-            let text: String = last["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == json!("text")).map(|b| str_of(b, "text").to_string()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let mut text: String = last["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == json!("text")).map(|b| str_of(b, "text").to_string()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let sr = str_of(&last, "stopReason").to_string();
             // the contract check: every required part present, else one reminder, else "incomplete" (the architect hears of it)
-            if !parts.is_empty() && !(sr == "error" && text.trim().is_empty()) && refusal_reason(&text, &sr).is_none() && blocked_reason(&text, &sr).is_none() {
+            if !through && !parts.is_empty() && !(sr == "error" && text.trim().is_empty()) && refusal_reason(&text, &sr).is_none() && blocked_reason(&text, &sr).is_none() {
                 let missing = crate::board::missing_parts(&text, &parts);
                 if !missing.is_empty() && !asked && !stop() {
                     asked = true;
@@ -2678,10 +2685,36 @@ impl Shared {
                 self.sub_update(&sp.pid, id, |s| s["contract"] = json!({"status": st, "missing": m2, "asked": asked}));
                 // the answer to the reminder is stored with the first report (nothing either said is lost)
                 if let Some(f) = first.take() {
-                    break (format!("{}\n\n(After Vabrik's reminder about the missing parts:)\n{}", f.trim_end(), text), sr, last);
+                    text = format!("{}\n\n(After Vabrik's reminder about the missing parts:)\n{}", f.trim_end(), text);
                 }
             }
-            break (text, sr, last);
+            through = true;
+            if (sr == "error" && text.trim().is_empty()) || refusal_reason(&text, &sr).is_some() || blocked_reason(&text, &sr).is_some() {
+                break (text, sr, last);
+            }
+            if tests && !stop() {
+                let t0 = now_ms();
+                let back = self.piece_tests(sp, id, cwd, sent_back, stop);
+                end += now_ms() - t0;
+                if let Some(b) = back.filter(|_| !stop()) {
+                    sent_back += 1;
+                    if said.is_none() {
+                        said = Some(text.clone());
+                    }
+                    let (tx2, rx2) = channel();
+                    if let Some(l) = self.lock().lives.get_mut(&lid) {
+                        l.settled.push(tx2);
+                    }
+                    rx = rx2;
+                    if self.request(lid, "prompt", json!({"message": b}), 15000).is_ok() {
+                        continue;
+                    }
+                }
+            }
+            break (match said.take().filter(|f| *f != text) {
+                Some(f) => format!("{}\n\n(After Vabrik had run the tests:)\n{}", f.trim_end(), text),
+                None => text,
+            }, sr, last);
         };
         close(self);
         drop(lease);

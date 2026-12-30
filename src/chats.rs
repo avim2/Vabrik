@@ -912,7 +912,7 @@ impl Shared {
         };
         // (what is named with @ goes along: shorts.rs)
         // (but not for what a model wrote for the clock, nor where a reviewer is quoted: timed.rs, pullfix.rs)
-        let named = if again || crate::timed::by_model(text) || crate::pullfix::marked(text).is_some() || crate::hooks::marked(text).is_some() { vec![] } else { self.short_along(id, text)? };
+        let named = if again || crate::timed::by_model(text) || crate::abreast::marked(text) || crate::pullfix::marked(text).is_some() || crate::hooks::marked(text).is_some() { vec![] } else { self.short_along(id, text)? };
         let all = [files, &named[..]].concat();
         let files = &all[..];
         if crate::timed::sent(text).is_none() {

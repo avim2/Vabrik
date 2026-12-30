@@ -29,8 +29,8 @@ const STARTERS: [(&str, &str); 3] = [
 const SEEDED: &str = ".seeded";
 const MAX_FILE: u64 = 256 * 1024;
 /// the only fields a playbook has (anything else in a file is ignored and named on import)
-pub const FIELDS: [&str; 21] = [
-    "format", "version", "name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "rules", "policies", "tests", "holdoutCmd", "queueMode", "judging", "notesRefs", "flow", "notes", "saved", "from", "withheld",
+pub const FIELDS: [&str; 22] = [
+    "format", "version", "name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "rules", "policies", "tests", "holdoutCmd", "queueMode", "judging", "testing", "notesRefs", "flow", "notes", "saved", "from", "withheld",
 ];
 pub(crate) const MODEL_PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 
@@ -242,6 +242,9 @@ pub fn normalize(v: &Value) -> Result<(Value, Vec<String>), String> {
     if v["judging"] == json!("off") {
         pb["judging"] = json!("off");
     }
+    if v["testing"] == json!("off") {
+        pb["testing"] = json!("off");
+    }
     if v["saved"].is_u64() {
         pb["saved"] = v["saved"].clone();
     }
@@ -383,7 +386,7 @@ pub fn from_project(rec: &Value, name: &str, description: &str, notes: &std::col
         "format": FORMAT, "version": VERSION, "name": name, "description": description,
         "architect": arch, "dispatcher": rec["dispatcher"], "boundary": rec["boundary"], "roster": roster, "contracts": contracts,
         "rules": rules, "policies": if rec["policies"].is_object() { rec["policies"].clone() } else { json!({}) },
-        "tests": if rec["tests"].is_object() { json!({"cmd": rec["tests"]["cmd"], "timeoutS": rec["tests"]["timeoutS"]}) } else { Value::Null },
+        "testing": if crate::tested::on(rec) { Value::Null } else { json!("off") }, "tests": if rec["tests"].is_object() && !crate::tested::found(rec) { json!({"cmd": rec["tests"]["cmd"], "timeoutS": rec["tests"]["timeoutS"]}) } else { Value::Null },
         "holdoutCmd": rec["holdoutCmd"], "queueMode": rec["queue"]["mode"], "judging": if crate::judged::on(rec) { Value::Null } else { json!("off") }, "notesRefs": refs,
         "flow": rec["playbook"]["flow"].as_array().cloned().unwrap_or_default(), "notes": "",
         "saved": now_ms(), "from": rec["name"],
@@ -708,6 +711,7 @@ impl Shared {
                 r["holdoutCmd"] = json!(h);
             }
             r["judging"] = pb["judging"].clone();
+            r["testing"] = pb["testing"].clone();
             if let Some(q) = &qmode {
                 if !r["queue"].is_object() {
                     r["queue"] = json!({"mode": "click", "items": []});

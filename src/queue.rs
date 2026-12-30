@@ -37,6 +37,10 @@ fn live<'a>(c: &'a Core, id: &str) -> Option<&'a crate::core::Live> {
 pub(crate) fn at_work(c: &Core, id: &str) -> bool {
     live(c, id).is_some_and(|l| l.streaming || !l.pending.is_empty()) || c.index["chats"][id]["waiting"]["going"] == json!(true)
 }
+/// what the owner wrote is on its way in, at the model's next step
+pub(crate) fn comes_in(c: &Core, id: &str) -> bool {
+    c.index["chats"][id]["queue"].as_array().is_some_and(|l| l.iter().any(|m| m["now"] == json!("in")))
+}
 /// the model takes a message in between two of its steps (one that runs on another PC by its maker's program does not)
 fn steers(c: &Core, id: &str) -> bool {
     live(c, id).is_some_and(|l| l.kind != LiveKind::Research && !(l.remote.is_some() && l.card_id.as_deref().is_some_and(crate::claude::is_cli_card)))

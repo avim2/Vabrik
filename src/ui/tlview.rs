@@ -311,12 +311,15 @@ fn draw_bar(p: &Painter, r: Rect, b: Bar, col: Color32, sys: bool, cloud: bool, 
         }
     }
 }
+/// how strong the parts of a bar are drawn in which its one only waited for its team (Lane::parts)
+const PALE: f32 = 0.35;
 fn bar_legend(p: &Painter, r: Rect, kind: u8) {
     match kind {
         0 => draw_bar(p, r, Bar::Work, OK(), false, false, 1.0),
         1 => draw_bar(p, r, Bar::Work, ACCENT(), false, true, 1.0),
         2 => draw_bar(p, r, Bar::Queue, MUTED(), false, false, 1.0),
         3 => draw_bar(p, r, Bar::Wait, WAIT(), false, false, 1.0),
+        5 => draw_bar(p, r, Bar::Work, ACCENT(), false, true, PALE),
         _ => draw_bar(p, r, Bar::Swap, WARN(), true, false, 1.0),
     }
 }
@@ -462,6 +465,8 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
                 Some(s) => (s.k, s.t0, if s.open { now_rel } else { s.t1 }, s.open, s.label.clone()),
                 None => (Bar::Work, t, t, false, String::new()),
             };
+            // (what of a turn was only waiting for the team)
+            let team: f64 = si.map(|i| &m.spans[i]).map_or(0.0, |s| m.lanes[s.lane].parts(s, t1).iter().filter(|p| !p.2).map(|p| p.1 - p.0).sum());
             let cloud = crate::projects::is_cloud_provider(str_of(e, "p"));
             det.bar = Some((b, cloud));
             let dur = ((t1 - t0) * 1000.0).max(0.0) as u64;
@@ -507,6 +512,9 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
                     }
                 }
                 Bar::Work => {
+                    if team > 0.0 {
+                        det.lines.push((format!("{} of it only waiting for its team.", secs((team * 1000.0) as u64)), TEXT()));
+                    }
                     if e["d"]["aborted"] == json!(true) {
                         det.lines.push(("The turn was stopped.".into(), WARN()));
                     }
@@ -970,10 +978,10 @@ impl App {
                     y += step;
                 }
                 y += 6.0;
-                if y < rail.bottom() - 36.0 - 5.0 * step {
+                if y < rail.bottom() - 36.0 - 6.0 * step {
                     p.text(Pos2::new(rail.left() + 14.0, y), Align2::LEFT_CENTER, "Bars", sans(10.0), MUTED());
                     y += step - 4.0;
-                    for (t, kind) in [("working", 0u8), ("thinking (cloud)", 1), ("queued for a model", 2), ("waiting for you", 3), ("model swap", 4)] {
+                    for (t, kind) in [("working", 0u8), ("thinking (cloud)", 1), ("waiting for its team", 5), ("queued for a model", 2), ("waiting for you", 3), ("model swap", 4)] {
                         bar_legend(&p, Rect::from_min_size(Pos2::new(rail.left() + 14.0, y - 5.0), Vec2::new(18.0, 10.0)), kind);
                         p.text(Pos2::new(rail.left() + 40.0, y), Align2::LEFT_CENTER, t, sans(11.5), TEXT());
                         y += step - 2.0;
@@ -1080,15 +1088,18 @@ impl App {
                         Bar::Wait => WAIT(),
                         _ => alpha(lane_color(l), if l.sys { 0.55 } else { 0.7 }),
                     };
-                    let (x0, x1) = (oax.x(s.t0), oax.x(t1).max(oax.x(s.t0) + 1.0));
-                    match &mut cur {
-                        Some((a, b, cc)) if *cc == c && x0 <= *b + 1.0 => *b = b.max(x1),
-                        _ => {
-                            if let Some((a, b, cc)) = cur.take() {
-                                ovp.rect_filled(Rect::from_min_max(Pos2::new(a, yy), Pos2::new(b, yy + bh)), SMALL, cc);
-                                prims += 1;
+                    for (t0, t1, own) in l.parts(s, t1) {
+                        let c = if own { c } else { alpha(lane_color(l), 0.7 * PALE) };
+                        let (x0, x1) = (oax.x(t0), oax.x(t1).max(oax.x(t0) + 1.0));
+                        match &mut cur {
+                            Some((a, b, cc)) if *cc == c && x0 <= *b + 1.0 => *b = b.max(x1),
+                            _ => {
+                                if let Some((a, b, cc)) = cur.take() {
+                                    ovp.rect_filled(Rect::from_min_max(Pos2::new(a, yy), Pos2::new(b, yy + bh)), SMALL, cc);
+                                    prims += 1;
+                                }
+                                cur = Some((x0, x1, c));
                             }
-                            cur = Some((x0, x1, c));
                         }
                     }
                     let _ = &cur;
@@ -1437,7 +1448,19 @@ impl App {
                     }
                     let r = Rect::from_min_max(Pos2::new(x0, by), Pos2::new(x1, by + bar_h));
                     let fade = if ghost && s.t0 > view.play_t { 0.35 } else { 1.0 };
-                    draw_bar(&bp, r, s.k, col, l.sys, l.cloud, fade);
+                    let parts = l.parts(s, t1);
+                    if parts.iter().all(|p| p.2) {
+                        draw_bar(&bp, r, s.k, col, l.sys, l.cloud, fade);
+                    } else {
+                        // the whole turn pale, and what it did itself on it
+                        draw_bar(&bp, r, s.k, col, l.sys, l.cloud, fade * PALE);
+                        probe_at("tl:pale", r);
+                        for (a, b, _) in parts.iter().filter(|p| p.2 && p.1 > ax.t0 && p.0 < ax.t1) {
+                            let q = Rect::from_min_max(Pos2::new(ax.x(*a), by), Pos2::new(ax.x(*b).max(ax.x(*a) + 1.5), by + bar_h));
+                            draw_bar(&bp, q, s.k, col, l.sys, l.cloud, fade);
+                            prims += 1;
+                        }
+                    }
                     prims += 1;
                     if ghost && s.t0 < view.play_t && t1 > view.play_t {
                         // the part after the playhead has not happened yet in the replay

@@ -267,6 +267,8 @@ mod waytest;
 mod pausetest;
 #[path = "judgetest.rs"]
 mod judgetest;
+#[path = "testedtest.rs"]
+mod testedtest;
 #[path = "modetest.rs"]
 mod modetest;
 #[path = "pushtest.rs"]
@@ -3410,6 +3412,11 @@ impl App {
             }
             pausetest::PAUSE_STAGE..=1979 => {
                 if let Some(s) = self.ut_pause(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            testedtest::TESTED_STAGE..=2049 => {
+                if let Some(s) = self.ut_tested(ctx, stage, el) {
                     next!(s);
                 }
             }

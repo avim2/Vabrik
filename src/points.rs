@@ -628,7 +628,7 @@ impl Shared {
         if !chat && !files {
             return Err("Choose what goes back.".into());
         }
-        let busy = |c: &mut crate::core::Core| c.live_by_sid(sid).is_some_and(|l| l.streaming) || c.index["chats"][sid]["waiting"].is_object();
+        let busy = |c: &mut crate::core::Core| crate::abreast::owes(c, sid) || c.live_by_sid(sid).is_some_and(|l| l.streaming) || c.index["chats"][sid]["waiting"].is_object();
         if busy(&mut self.lock()) {
             return Err("It is still at work. Stop it first.".into());
         }
@@ -654,12 +654,7 @@ impl Shared {
         }
         if chat {
             // the program behind the chat has it in its memory: it goes, and the next message starts another
-            {
-                let mut c = self.lock();
-                if let Some(lid) = c.by_sid.get(sid).copied() {
-                    crate::core::close_live(&mut c, lid);
-                }
-            }
+            let _rests = self.chat_rests(sid);
             let copy = self.cfg.state_dir.join("points").join("cut").join(format!("{}.jsonl", rand_hex(8)));
             std::fs::create_dir_all(copy.parent().unwrap()).map_err(|e| e.to_string())?;
             std::fs::copy(&file, &copy).map_err(|e| format!("The chat could not be kept: {}", e))?;
@@ -707,12 +702,7 @@ impl Shared {
                 return Err("The chat has gone on since then.".into());
             }
             let t = std::fs::read(cut).map_err(|e| format!("What was taken back is not there any more: {}", e))?;
-            {
-                let mut c = self.lock();
-                if let Some(lid) = c.by_sid.get(sid).copied() {
-                    crate::core::close_live(&mut c, lid);
-                }
-            }
+            let _rests = self.chat_rests(sid);
             whole(&file, &t).map_err(|e| e.to_string())?;
             let _ = std::fs::remove_file(cut);
             self.asides_return(sid, &u["asides"]);

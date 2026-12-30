@@ -490,6 +490,15 @@ fn printed(tex: &str, c: [f32; 3], w: usize, j: usize, ppp: f32, t: f32, ink: f3
 
 /// how high the palette comes up behind the message box, in points
 pub const GLOW: f32 = 330.0;
+/// how far its upper end rises while a model works, as a part of what stands above the message box. The light at its foot stays as it is
+const RISE: f32 = 0.45;
+/// where the picture goes, `foot` up from its lower edge: the place and the piece of the picture for the part behind the message box
+/// (`low` points, it never moves) and for the part above it, which `rise` (0 to 1) draws out upwards
+pub fn glow_parts(left: f32, right: f32, foot: f32, low: f32, rise: f32, wide: f32) -> [(egui::Rect, egui::Rect); 2] {
+    let (seam, cut) = (foot - low, 1.0 - low / GLOW);
+    let part = |a: f32, b: f32, u: f32, v: f32| (egui::Rect::from_min_max(egui::pos2(left, a), egui::pos2(right, b)), egui::Rect::from_min_max(egui::pos2(0.0, u), egui::pos2(wide, v)));
+    [part(seam - (GLOW - low) * (1.0 + RISE * rise.clamp(0.0, 1.0)), seam, 0.0, cut), part(seam, foot, cut, 1.0)]
+}
 /// the palette behind the message box: at its top it is the page's own ground, from there it rises like light from below.
 /// Above the box it stays where every quiet word reads on it; only in the lowest `low` points, where the box stands, does it come out
 pub fn glow(p: &Palette, tex: &str, size: [usize; 2], ppp: f32, light: bool, low: f32) -> egui::ColorImage {
