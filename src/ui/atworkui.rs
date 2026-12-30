@@ -71,7 +71,7 @@ pub fn news(r: &Value) -> Option<News> {
     let text = str_of(u, "text");
     Some(match str_of(u, "kind") {
         "question" => News { dot: if fresh { "waiting" } else { "idle" }, line: format!("Asks: {}", text), col: if fresh { WAIT() } else { MUTED() }, fresh },
-        "failed" => News { dot: "error", line: if text.is_empty() { "Failed".into() } else { format!("Failed: {}", text) }, col: BAD(), fresh },
+        "failed" => News { dot: "error", line: if u["early"] == json!(true) { format!("Stopped early: {}", text) } else if text.is_empty() { "Failed".into() } else { format!("Failed: {}", text) }, col: BAD(), fresh },
         _ => News { dot: "new", line: "New reply".into(), col: OK(), fresh },
     })
 }

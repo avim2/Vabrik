@@ -50,7 +50,7 @@ pub enum Item {
     /// a question of the model, and what the owner answered
     Asked { q: String, a: String },
     /// asked and answered beside the work. `then`: what becomes of the message ("in", "stop", "later", or nothing)
-    Aside { id: String, q: String, a: String, bad: bool, then: String },
+    Aside { id: String, q: String, a: String, bad: bool, then: String, side: crate::steps::Beside },
     /// the owner stopped the answer here
     Stopped,
     /// how many files the answer above changed. `at`: which message it answers
@@ -98,7 +98,6 @@ pub struct Talk {
     pub waiting: Option<Waiting>,
     /// messages that go when the model is done, and whether "now" means that it is stopped for them
     pub queue: Vec<Queued>,
-    pub queue_stops: bool,
     /// sent from here a moment ago, and not yet heard back from the PC
     pub sent: Option<(String, Vec<Att>)>,
     /// a likely next message, for the empty box; and whether the PC is still to be asked for one (src/suggest.rs)
@@ -135,9 +134,12 @@ pub struct Queued {
     pub files: Vec<Att>,
     /// it is on its way: nothing can be done with it any more
     pub now: bool,
+    /// sent now, it stops the model; else the model takes it in at its next step
+    pub stops: bool,
 }
 fn queued(v: &Value) -> Vec<Queued> {
-    v["list"].as_array().into_iter().flatten().map(|m| Queued { id: g(m, "id").into(), text: g(m, "text").into(), files: atts(m), now: m["now"] == json!(true) }).collect()
+    let all = g(v, "how") == "stop";
+    v["list"].as_array().into_iter().flatten().map(|m| Queued { id: g(m, "id").into(), text: g(m, "text").into(), files: atts(m), now: m["now"] == json!(true), stops: m["stop"].as_bool().unwrap_or(all) }).collect()
 }
 fn waiting(v: &Value) -> Option<Waiting> {
     v.is_object().then(|| Waiting { text: g(v, "text").into(), files: atts(v), why: g(v, "why").into(), failed: v["failed"] == json!(true) })
@@ -162,7 +164,6 @@ impl Talk {
             seq: v["seq"].as_u64().unwrap_or(0),
             waiting: waiting(&v["waiting"]),
             queue: queued(&v["queue"]),
-            queue_stops: g(&v["queue"], "how") == "stop",
             wants: v["streaming"] != json!(true) && !v["worker"].is_object(),
             worker: v["worker"].is_object().then(|| Worker { id: g(&v["worker"], "id").into(), status: g(&v["worker"], "status").into(), parent: g(&v["worker"], "parent").into() }),
             ..Default::default()
@@ -331,7 +332,7 @@ impl Talk {
     /// the answer finds the line that its question began
     fn aside(&mut self, v: &Value) {
         let bad = v["error"].is_string();
-        let new = Item::Aside { id: g(v, "id").into(), q: g(v, "q").into(), a: g(v, if bad { "error" } else { "a" }).into(), bad, then: g(v, "then").into() };
+        let new = Item::Aside { id: g(v, "id").into(), q: g(v, "q").into(), a: g(v, if bad { "error" } else { "a" }).into(), bad, then: g(v, "then").into(), side: crate::steps::beside(v) };
         match self.items.iter().rposition(|i| matches!(i, Item::Aside { id, .. } if id == g(v, "id"))) {
             Some(n) => self.items[n] = new,
             // (words that still come belong to the work: they go on under it as a piece of their own)
@@ -458,7 +459,6 @@ impl Talk {
             "suggest" => self.suggested(e),
             "queue" => {
                 self.queue = queued(&e["queue"]);
-                self.queue_stops = g(&e["queue"], "how") == "stop";
                 let there = |t: &str| self.queue.iter().any(|q| q.text.trim() == t.trim());
                 if self.sent.as_ref().is_some_and(|x| there(&x.0)) {
                     self.sent = None;
@@ -660,9 +660,10 @@ mod tests {
         // while the model works the next one stands in the queue, and the pale bubble goes
         t.sent = Some(("and the garden".into(), vec![]));
         t.on(&ev(0, "queue", json!({"queue": {"list": [{"id": "q1", "text": "and the garden", "files": [], "at": 5}], "how": "stop"}})));
-        assert!(t.sent.is_none() && t.queue_stops && t.queue.len() == 1 && !t.queue[0].now && t.queue[0].id == "q1");
+        // (an older Vabrik says it for the whole list, a newer one for each)
+        assert!(t.sent.is_none() && t.queue[0].stops && t.queue.len() == 1 && !t.queue[0].now && t.queue[0].id == "q1");
         t.on(&ev(0, "queue", json!({"queue": null})));
-        assert!(t.queue.is_empty() && !t.queue_stops && users(&t) == 1);
+        assert!(t.queue.is_empty() && users(&t) == 1);
         t.say("and a second", vec![]);
         // the link was gone: the PC's new picture has it, or does not
         let new = Talk::of(&json!({"sid": "s-1", "seq": 9, "history": [{"role": "user", "text": "make a page"}]})).after(Some(t));

@@ -64,6 +64,16 @@ impl Store {
         v["look"] = l.json();
         write(&f, &v);
     }
+    /// the menu stands beside the page where there is room for both; None: this device never had the room
+    pub fn columns(&self) -> Option<bool> {
+        read(&self.dir.join("settings.json"))?["columns"].as_bool()
+    }
+    pub fn set_columns(&self, on: bool) {
+        let f = self.dir.join("settings.json");
+        let mut v = read(&f).filter(Value::is_object).unwrap_or(json!({}));
+        v["columns"] = json!(on);
+        write(&f, &v);
+    }
     /// true the first time it is asked about `what`, and never again on this phone
     pub fn first(&self, what: &str) -> bool {
         let f = self.dir.join("settings.json");

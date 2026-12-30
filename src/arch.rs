@@ -78,6 +78,9 @@ fn ok(text: impl Into<String>) -> Value {
     json!({"text": text.into(), "isError": false, "taskIds": []})
 }
 fn norm_kind(k: &str) -> &'static str {
+    if k == crate::halts::STOPPED {
+        return crate::halts::STOPPED;
+    }
     let k = k.trim().to_lowercase().replace([' ', '_'], "-");
     KINDS.iter().find(|x| **x == k).copied().unwrap_or("other")
 }
@@ -171,7 +174,10 @@ impl Shared {
             }
             Ok(())
         });
-        self.emit(json!({"t": "notice", "sid": sid, "level": "warn", "text": format!("Escalation {} ({}{}) to the architect: {}", id, norm_kind(kind), if forced { ", forced by Vabrik" } else { "" }, one_line(text, 300))}));
+        // (that the work stopped, its chat says already)
+        if kind != crate::halts::STOPPED {
+            self.emit(json!({"t": "notice", "sid": sid, "level": "warn", "text": format!("Escalation {} ({}{}) to the architect: {}", id, norm_kind(kind), if forced { ", forced by Vabrik" } else { "" }, one_line(text, 300))}));
+        }
         self.push_sessions();
         id
     }
@@ -863,7 +869,8 @@ impl Shared {
         if e["kind"] == json!("done") {
             return Err("Only the architect signs work off as done: answer it in the architect's chat instead.".into());
         }
-        let run_id = e["run"].as_str().map(String::from).ok_or("That escalation belongs to no dispatcher run.")?;
+        // (no dispatcher waits for it: the architect gets it as the owner's message)
+        let Some(run_id) = e["run"].as_str().map(String::from) else { return self.halt_answer(pid, &e, &ans, by) };
         let run = rec["dispatches"].as_array().and_then(|a| a.iter().find(|d| d["id"] == json!(run_id))).cloned().ok_or("The dispatcher run is gone.")?;
         if !matches!(str_of(&run, "status"), "running" | "escalated" | "reported") {
             return Err(format!("The dispatcher run {} has ended ({}).", run_id, str_of(&run, "status")));
@@ -893,6 +900,15 @@ fn run_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
 }
 fn esc_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     r["escalations"].as_array_mut().and_then(|a| a.iter_mut().find(|e| e["id"] == json!(id)))
+}
+/// an answer, or none again when it could not be handed on
+pub(crate) fn esc_put(r: &mut Value, id: &str, answer: Value) -> Result<(), String> {
+    if answer.is_null() {
+        let e = esc_mut(r, id).ok_or("It is gone.")?;
+        (e["answer"], e["delivered"]) = (Value::Null, json!(false));
+        return Ok(());
+    }
+    esc_claim(r, id, answer)
 }
 /// write an escalation's answer if it has none yet; called with the project held, so of two answers one is refused
 fn esc_claim(r: &mut Value, id: &str, answer: Value) -> Result<(), String> {

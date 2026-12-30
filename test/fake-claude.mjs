@@ -22,6 +22,7 @@
 //                          or --setting-sources leaves "project" out)
 //   (a file fake-next.txt in CLAUDE_CONFIG_DIR: its lines are played with the next message, once)
 //   A Read of a path named in --disallowedTools as Read(./<rel>) is denied, as the real CLI denies it.
+//   @deaf                  what the owner writes meanwhile is taken in only after the last words, as a turn more
 //   @report                the reply carries every part of the brief's "REQUIRED REPORT PARTS:" line (Vabrik's
 //                          reminder about missing parts always gets them)
 // With --json-schema and --tools WebSearch it is the page finder (extensions\web-find.mjs): it plays <CLAUDE_CONFIG_DIR>\
@@ -163,8 +164,32 @@ const nid = (p) => p + "_" + (++n) + "_" + Math.random().toString(16).slice(2, 8
 
 // (one that is asked for the next message keeps its input open, as the real one does: it takes the first line)
 let closed = false;
+// with --replay-user-messages its input stays open too: a line that comes while it works is taken in between two steps (after
+// @deaf only with the next turn), and it says each message again when it has it, as the real one did on 29 Dec 2026
+const replays = argv.includes("--replay-user-messages"), later = [];
+let deaf = false, woke = () => {};
+const wordsOf = (m) => m.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+function takeIn(lines) {
+  if (deaf || !later.length) return false;
+  for (const m of later.splice(0)) {
+    out({ type: "user", message: m.message, uuid: m.uuid, isReplay: true, session_id: session, parent_tool_use_id: null });
+    if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG + ".prompts", JSON.stringify({ session, prompt: wordsOf(m), meanwhile: true, at: Date.now() }) + "\n");
+    lines.push(...wordsOf(m).split(/\r?\n/));
+  }
+  return true;
+}
 async function readStdin() {
   let s = "";
+  if (argv.includes("--replay-user-messages")) { // (not by its name: the page finder above asks before that has a value)
+    return new Promise((r) => {
+      let rest = "", first = true;
+      process.stdin.on("end", () => { closed = true; woke(); });
+      process.stdin.on("data", (d) => {
+        rest += d;
+        for (let i; (i = rest.indexOf("\n")) >= 0; rest = rest.slice(i + 1)) if (first) { first = false; r(rest.slice(0, i + 1)); } else { later.push(JSON.parse(rest.slice(0, i))); woke(); }
+      });
+    });
+  }
   if (argv.includes("--prompt-suggestions")) {
     process.stdin.on("end", () => { closed = true; });
     return new Promise((r) => process.stdin.on("data", (d) => { s += d; if (s.includes("\n")) r(s); }));
@@ -293,14 +318,29 @@ async function main() {
   // orders for a message that Vabrik writes itself, which cannot carry any: taken once
   const orders = path.join(cfgDir, "fake-next.txt");
   if (existsSync(orders)) { prompt += "\n" + readFileSync(orders, "utf8"); rmSync(orders); }
-  let text = [], think = [], verdict = null, next = null;
-  for (const raw of prompt.split(/\r?\n/)) {
-    const ln = raw.trim();
+  if (replays) out({ type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] }, uuid: randomUUID(), isReplay: true, session_id: session, parent_tool_use_id: null });
+  let lines = prompt.split(/\r?\n/);
+  for (;;) {
+    await play(lines);
+    if (!replays) break;
+    // (it ends when its input is closed; what came with its last words is a turn more)
+    while (!closed && !later.length) await new Promise((r) => { woke = r; });
+    lines = []; deaf = false;
+    if (!takeIn(lines)) break;
+  }
+  if (replays) process.exit(0);
+}
+async function play(lines) {
+  let text = [], think = [], verdict = null, next = null, at = 0;
+  do for (; at < lines.length; at++) {
+    takeIn(lines);
+    const ln = lines[at].trim();
     if (!ln.startsWith("@")) continue;
     const sp = ln.indexOf(" ");
     const cmd = sp < 0 ? ln : ln.slice(0, sp);
     const rest = sp < 0 ? "" : ln.slice(sp + 1).trim();
     if (cmd === "@say") text.push(rest);
+    else if (cmd === "@deaf") deaf = true;
     else if (cmd === "@think") think.push(rest);
     else if (cmd === "@fail") {
       out({ type: "result", subtype: "error_during_execution", is_error: true, result: "fake failure (test)", session_id: session });
@@ -389,7 +429,8 @@ async function main() {
       }
       text.push(log.join(" | "));
     }
-  }
+  } while (takeIn(lines));
+  const prompt = lines.join("\n");
   if (!text.length) text.push("Fake Claude reply.");
   const partsLine = prompt.split(/\r?\n/).find((l) => l.trim().startsWith("REQUIRED REPORT PARTS:"));
   if (partsLine && (/^\s*@report\b/m.test(prompt) || /is missing these required parts/.test(prompt))) {

@@ -45,6 +45,30 @@ fn edit_lines(input: &Value) -> Vec<(char, String)> {
     v
 }
 
+/// what kind of moment a dot on the timeline is; None = nothing that stands out
+fn mark_col(k: &str) -> Option<Color32> {
+    if k.contains("denied") || k.contains("failed") || k.contains("reject") {
+        Some(BAD())
+    } else if k.contains("approval (you)") {
+        Some(WAIT())
+    } else if k.contains("passed") || k.contains("merged") || k.contains("sign") || k.contains("approve") {
+        Some(OK())
+    } else {
+        None
+    }
+}
+/// "31 tool calls", "2 tests passed"
+fn count_of(n: u64, k: &str) -> String {
+    let k = match k {
+        "tool call" if n != 1 => "tool calls",
+        "sign-off" if n != 1 => "sign-offs",
+        "approval (you)" if n != 1 => "approvals (you)",
+        "approval (rule)" if n != 1 => "approvals (rule)",
+        k => k,
+    };
+    format!("{} {}", n, k)
+}
+
 impl PhoneApp {
     // ---------------------------------------------------------------- pairing
     pub(super) fn pair_page(&mut self, ui: &mut Ui) {
@@ -386,20 +410,32 @@ impl PhoneApp {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = GAP;
             ui.horizontal_wrapped(|ui| {
-                chip(ui, s(e, "kind"), Some(if matches!(s(e, "kind"), "refusal" | "disagreement" | "third-failure") { BAD() } else { WARN() }));
+                chip(ui, s(e, "kind"), Some(if matches!(s(e, "kind"), "refusal" | "disagreement" | "third-failure" | "stopped") { BAD() } else { WARN() }));
                 muted(ui, format!("{}{}", s(e, "projectName"), e["step"].as_u64().map(|x| format!(", step {}", x)).unwrap_or_default()), 14.0);
             });
             ui.add(egui::Label::new(RichText::new(one_line(s(e, "text"), 600)).font(sans(16.0)).color(TEXT())).wrap());
+            // (a team's work that ended before it was done: the answer is a message to the architect, and going on is one press)
+            let halt = s(e, "kind") == "stopped";
             if mine {
                 let t = self.esc_text.entry(eid.clone()).or_default();
                 let id = egui::Id::unique(("answer", &eid));
                 self.plat.text_field(ui, id, t, Kind::Message, |ui, t| {
-                    rich::edit(ui, t, sans(16.0), true, |e| e.id(id).hint_text("Your answer, in place of the architect's").desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(16, 12)))
+                    rich::edit(ui, t, sans(16.0), true, |e| e.id(id).hint_text(if halt { "What should happen now?" } else { "Your answer, in place of the architect's" }).desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(16, 12)))
                 });
-                let ok = !t.trim().is_empty() && !self.busy.contains(&eid);
-                if primary(ui, ok, "Send answer").clicked() {
+                let (some, free) = (!t.trim().is_empty(), !self.busy.contains(&eid));
+                let sid = s(e, "sid").to_string();
+                let (send, on, open) = buttons(ui, |ui| {
+                    let send = primary(ui, some && free, "Send answer").clicked();
+                    let on = halt && !some && button(ui, free, "Carry on").clicked();
+                    (send, on, halt && !sid.is_empty() && button(ui, true, "Open the chat").clicked())
+                });
+                if open {
+                    self.sheet = None;
+                    self.go(Screen::Session(sid));
+                }
+                if send || on {
                     // kept until the PC has it (on_reply): a failed send does not lose it
-                    let text = self.esc_text.get(&eid).cloned().unwrap_or_default();
+                    let text = if on { "Carry on.".to_string() } else { self.esc_text.get(&eid).cloned().unwrap_or_default() };
                     self.busy.insert(eid.clone());
                     self.net.call(&format!("act:{}", eid), "escalation_answer", json!({"pid": pid, "eid": eid, "text": text.trim()}));
                 }
@@ -434,16 +470,41 @@ impl PhoneApp {
                 x += w;
             }
         }
+        // what is at work comes first, what is done last; a press on a state shows only that one
+        const ORDER: [&str; 8] = ["running", "review", "blocked", "failed", "refused", "queued", "planned", "done"];
+        let here: Vec<&str> = ORDER.into_iter().filter(|st| tasks.iter().any(|t| s(t, "status") == *st)).collect();
+        if self.board_only.as_deref().is_some_and(|x| !here.contains(&x)) {
+            self.board_only = None;
+        }
+        ui.add_space(TIGHT);
         ui.horizontal_wrapped(|ui| {
-            for st in states {
-                if count(st) > 0 {
-                    chip(ui, &format!("{} {}", count(st), st), Some(status_color(st)));
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+            for st in &here {
+                let on = self.board_only.as_deref() == Some(*st);
+                let g = galley(ui.painter(), &format!("{} {}", count(st).max(1), st), strong(14.0), TEXT(), 160.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 38.0, 36.0), Sense::click());
+                let c = status_color(st);
+                ui.painter().rect_filled(r, half(r), if on { over(BG2(), c, 0.30) } else if resp.is_pointer_button_down_on() { LINE() } else { BG2() });
+                ui.painter().circle_filled(pos2(r.left() + 15.0, r.center().y), 4.0, c);
+                ui.painter().galley(pos2(r.left() + 25.0, r.center().y - g.size().y / 2.0), g, TEXT());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Only {}", st)));
+                if resp.clicked() {
+                    self.board_only = (!on).then(|| st.to_string());
                 }
             }
         });
         ui.add_space(TIGHT);
-        for t in &tasks {
+        let only = self.board_only.clone();
+        let mut l: Vec<&Value> = tasks.iter().filter(|t| only.as_deref().is_none_or(|x| s(t, "status") == x)).collect();
+        l.sort_by_key(|t| ORDER.iter().position(|x| *x == s(t, "status")).unwrap_or(ORDER.len()));
+        let mut head = "";
+        for t in l {
             let st = s(t, "status");
+            if st != head {
+                ui.add_space(TIGHT);
+                heading(ui, &capital(st));
+                head = st;
+            }
             let owner = match &t["owner"] {
                 Value::Object(o) => o.get("role").map(js).unwrap_or_default(),
                 x => js(x),
@@ -455,7 +516,12 @@ impl PhoneApp {
             let note = t["note"].as_str().filter(|n| !n.is_empty()).map(|n| rich::block(&p, &format!("Your note: {}", n), sans(14.0), ACCENT(), w - 32.0));
             let h = title.size().y + 50.0 + [&report, &note].into_iter().flatten().map(|l| l.size().y + 6.0).sum::<f32>();
             // a press on one: a note for whoever does it
-            let (r, resp) = row(ui, h, BG2());
+            let runs = st == "running";
+            let (r, resp) = row(ui, h, if runs { over(BG2(), ACCENT(), 0.08) } else { BG2() });
+            if runs && ui.is_rect_visible(r) {
+                let b = if STILL.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { chat::breath(ui) };
+                p.rect_stroke(r, BOX, Stroke::new(1.4, alpha(ACCENT(), 0.75 * b)), egui::StrokeKind::Inside);
+            }
             title.paint(&p, r.min + vec2(16.0, 13.0));
             let mut y = r.top() + 13.0 + title.size().y + 15.0;
             let c = status_color(st);
@@ -513,11 +579,14 @@ impl PhoneApp {
                 }
             });
         }
+        let roles = list(&self.teams.get(pid).cloned().unwrap_or(Value::Null)["roles"]);
+        let mut press = None;
         Frame::new().fill(DESK()).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             let w = ui.available_width();
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = HAIR;
             for l in &lanes {
+                let top = ui.cursor().top();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(s(l, "role")).font(strong(14.0)).color(TEXT()));
                     ui.add(egui::Label::new(RichText::new(s(l, "model")).font(sans(12.5)).color(if l["cloud"] == json!(true) { ACCENT() } else { MUTED() })).truncate());
@@ -541,21 +610,22 @@ impl PhoneApp {
                 }
                 for m in list(&l["marks"]) {
                     let k = m[1].as_str().unwrap_or("");
-                    let col = if k.contains("denied") || k.contains("failed") || k.contains("reject") {
-                        BAD()
-                    } else if k.contains("approval (you)") {
-                        WAIT()
-                    } else if k.contains("passed") || k.contains("merged") || k.contains("sign") || k.contains("approve") {
-                        OK()
-                    } else {
-                        TEXT()
-                    };
+                    let col = mark_col(k).unwrap_or(TEXT());
                     let c = pos2(x(m[0].as_f64().unwrap_or(0.0)), r.center().y);
                     if k == "tool call" {
                         p.circle_filled(c, 1.8, alpha(col, 0.8));
                     } else {
                         p.circle_filled(c, 5.0, DESK());
                         p.circle_filled(c, 3.6, col);
+                    }
+                }
+                // (a press on a lane: what this one did, and its chat)
+                let role = if s(l, "role") == "architect" { "" } else { s(l, "role") };
+                if role.is_empty() || roles.iter().any(|r| s(r, "role") == role) {
+                    let b = ui.interact(Rect::from_min_max(pos2(r.left(), top), r.max), egui::Id::unique(("lane", pid, role)), Sense::click());
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("What the {} did", s(l, "role"))));
+                    if b.clicked() {
+                        press = Some(role.to_string());
                     }
                 }
                 ui.add_space(TIGHT);
@@ -574,13 +644,17 @@ impl PhoneApp {
                 ui.painter().galley(pos2(r.left() + 17.0, r.center().y - g.size().y / 2.0), g, MUTED());
             }
         });
-        muted(ui, "Dots: tool calls, approvals, tests, merges.", 13.0);
+        muted(ui, "Dots: tool calls, approvals, tests, merges. Press a line to see what that one did.", 13.0);
         ui.add_space(TIGHT);
         ui.horizontal_wrapped(|ui| {
             for c in list(&t["counts"]) {
-                chip(ui, &format!("{} {}", c[1], c[0].as_str().unwrap_or("")), None);
+                let k = c[0].as_str().unwrap_or("");
+                chip(ui, &count_of(c[1].as_u64().unwrap_or(0), k), mark_col(k));
             }
         });
+        if let Some(role) = press {
+            self.open_sheet(Sheet::Role(pid.into(), role));
+        }
     }
 
     /// Android asks about notices only once, and a tap beside its question counts as no: here is the way back
@@ -594,7 +668,7 @@ impl PhoneApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Notifications are off").font(strong(16.0)).color(TEXT()));
-            muted(ui, "Notifications are off: while you use another app, you are not told about finished answers or questions.", 14.0);
+            muted(ui, "While you use another app, you are not told about finished answers or questions.", 14.0);
             ui.add_space(HAIR);
             buttons(ui, |ui| {
                 if fit(ui, true, Button::new(RichText::new("Turn on").font(strong(15.0)))).clicked() {

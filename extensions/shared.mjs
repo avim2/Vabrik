@@ -50,7 +50,7 @@ const LEVEL = (p) => (p === "architect" || p === "write" ? "write" : p === "run"
 /// `before` is what was said in this chat with other models (chats.rs): it goes in front of the message, through the same check
 export const job = (r) => {
   const l = (k) => (Array.isArray(r[k]) ? r[k] : []);
-  return { suggest: r.suggest === true, text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
+  return { qid: r.steer ? String(r.steer) : "", suggest: r.suggest === true, text: String(r.message ?? ""), files: l("files"), scan: l("scan"), may: l("may"), before: r.before ? String(r.before) + "\n\n---\n\n" : "" };
 };
 
 export const GIT_NO = "Blocked by Vabrik: git commits, pushes, branch changes and network commands are the owner's buttons in Vabrik, not a tool for models. Report what should be committed instead.";

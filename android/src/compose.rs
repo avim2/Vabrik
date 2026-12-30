@@ -447,7 +447,7 @@ impl PhoneApp {
     }
     fn queue_rows(&mut self, ui: &mut Ui, place: &str) {
         let Some(t) = self.tx.as_ref().filter(|t| place == format!("sid:{}", t.sid)) else { return };
-        let (l, stops, working, sid) = (t.queue.clone(), t.queue_stops, t.working, t.sid.clone());
+        let (l, working, sid) = (t.queue.clone(), t.working, t.sid.clone());
         if l.is_empty() {
             return;
         }
@@ -468,7 +468,7 @@ impl PhoneApp {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if q.now {
                     ui.add_space(STEP);
-                    muted(ui, if stops { "sent when the model has stopped" } else { "sent at the model's next step" }, 13.0);
+                    muted(ui, if q.stops { "sent when the model has stopped" } else { "sent at the model's next step" }, 13.0);
                 } else {
                     let b = quiet(ui, Ic::Close, 18.0, "Take it away");
                     self.spots.borrow_mut().insert(format!("queue away {}", n), b.rect);
@@ -483,7 +483,7 @@ impl PhoneApp {
                             act = Some((n, "edit"));
                         }
                     }
-                    let t = if !working { "Send" } else if stops { "Stop and send" } else { "Send now" };
+                    let t = if !working { "Send" } else if q.stops { "Stop and send" } else { "Send now" };
                     let g = galley(ui.painter(), t, sans(14.0), ACCENT2(), 120.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 44.0), Sense::click());
                     if resp.is_pointer_button_down_on() {
@@ -656,6 +656,7 @@ impl PhoneApp {
             Sheet::Chat(sid, title) => self.chat_sheet(ui, sid, title),
             Sheet::Subagents(sid) => self.subagents_sheet(ui, sid),
             Sheet::Pause(pid) => self.pause_sheet(ui, pid),
+            Sheet::Role(pid, role) => self.role_sheet(ui, pid, role),
             Sheet::Rename(sid) => {
                 if self.ask_line(ui, "Rename this chat", "Its new name", "Save", false) {
                     let t = std::mem::take(&mut self.field);
@@ -941,17 +942,17 @@ impl PhoneApp {
         // what its project has, one press away (on the project's own page it stands there already)
         if let Some(pid) = pid.filter(|_| !matches!(self.screen, Screen::Project(_))) {
             let info = self.project(&pid).unwrap_or(json!({}));
-            let new = |k: &str| info[k].as_u64().unwrap_or(0) > 0;
-            let mut l = vec![(Ic::Folder, "Project", false, Screen::Project(pid.clone()))];
+            let new = |k: &str| info[k].as_u64().unwrap_or(0);
+            let mut l = vec![(Ic::Folder, "Project", 0, Screen::Project(pid.clone()))];
             if self.can("pages") {
                 l.push((Ic::Page, "Weaves", new("newPages"), Screen::Pages(pid.clone())));
             }
             if self.can("work") {
                 l.push((Ic::Changes, "Changes", new("work"), Screen::Changes(pid.clone())));
             }
-            l.push((Ic::Board, "Board", false, Screen::Board(pid.clone())));
+            l.push((Ic::Board, "Board", 0, Screen::Board(pid.clone())));
             if self.can("team") {
-                l.push((Ic::Team, "Team", false, Screen::Team(pid)));
+                l.push((Ic::Team, "Team", 0, Screen::Team(pid)));
             }
             let w = (ui.available_width() - GAP * (l.len() - 1) as f32) / l.len() as f32;
             let to = ui.horizontal(|ui| {
@@ -1132,17 +1133,21 @@ fn word(ui: &mut Ui, ic: Ic, t: &str, end: Ic) -> egui::Response {
     resp
 }
 /// one of a few places side by side: its icon above its name, and a dot when something new is there
-fn tile(ui: &mut Ui, ic: Ic, t: &str, new: bool, w: f32) -> egui::Response {
+pub(super) fn tile(ui: &mut Ui, ic: Ic, t: &str, new: u64, w: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(r, BOX, if resp.is_pointer_button_down_on() { LINE() } else if resp.hovered() { over(BG3(), TEXT(), 0.05) } else { BG3() });
     let c = pos2(r.center().x, r.top() + 24.0);
-    icon(p, ic, c, 22.0, TEXT());
-    if new {
-        p.circle_filled(c + vec2(14.0, -9.0), 3.5, ACCENT());
+    icon(p, ic, c, 22.0, if new > 0 { ACCENT() } else { TEXT() });
+    // (how many are new)
+    if new > 0 {
+        let g = galley(p, &new.to_string(), strong(11.5), BG(), 40.0);
+        let b = Rect::from_center_size(c + vec2(17.0, -9.0), vec2((g.size().x + 9.0).max(17.0), 17.0));
+        p.rect_filled(b, half(b), ACCENT());
+        p.galley(b.center() - g.size() / 2.0, g, BG());
     }
     p.text(pos2(r.center().x, r.bottom() - 15.0), egui::Align2::CENTER_CENTER, t, sans(13.0), TEXT());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if new > 0 { format!("{}, {} new", t, new) } else { t.to_string() }));
     resp
 }
 /// a line of a sheet: an icon, a word, and a tick if it is the one

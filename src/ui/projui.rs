@@ -1273,7 +1273,7 @@ impl App {
             let open = e["answer"].is_null();
             let col = match str_of(e, "kind") {
                 "done" => OK(),
-                "refusal" | "disagreement" | "third-failure" | "incomplete-report" => BAD(),
+                "refusal" | "disagreement" | "third-failure" | "incomplete-report" | crate::halts::STOPPED => BAD(),
                 _ => WARN(),
             };
             let r = card().show(ui, |ui| {
@@ -1281,7 +1281,7 @@ impl App {
                 ui.horizontal(|ui| {
                     chip(ui, str_of(e, "kind"), Some(col));
                     ui.label(RichText::new(str_of(e, "id")).font(mono(11.5)).color(MUTED()));
-                    ui.label(RichText::new(format!("from the {}{}", if e["from"] == json!("dispatcher") { "dispatcher" } else { "dispatcher (forced by Vabrik)" }, e["step"].as_u64().map(|s| format!(", step {}", s)).unwrap_or_default())).font(sans(11.5)).color(MUTED()));
+                    ui.label(RichText::new(format!("from {}{}", if e["from"] == json!("dispatcher") { "the dispatcher" } else if e["run"].is_null() { "Vabrik" } else { "the dispatcher (forced by Vabrik)" }, e["step"].as_u64().map(|s| format!(", step {}", s)).unwrap_or_default())).font(sans(11.5)).color(MUTED()));
                     if let Some(rn) = e["run"].as_str() {
                         ui.label(RichText::new(rn).font(mono(11.0)).color(MUTED()));
                     }
@@ -1289,9 +1289,10 @@ impl App {
                 });
                 ui.add(egui::Label::new(RichText::new(one_line_ui(str_of(e, "text"), 600)).font(sans(12.5)).color(TEXT())).wrap());
                 if open {
-                    ui.label(RichText::new("Waiting for the architect's answer.").font(sans(12.0)).color(WARN()));
+                    ui.label(RichText::new(if e["kind"] == json!(crate::halts::STOPPED) { "Waiting for you: write to the architect how it goes on." } else { "Waiting for the architect's answer." }).font(sans(12.0)).color(WARN()));
                 } else {
-                    ui.add(egui::Label::new(RichText::new(format!("Architect: {}", str_of(&e["answer"], "text"))).font(sans(12.5)).color(OK())).wrap());
+                    let who = if e["kind"] == json!(crate::halts::STOPPED) { "Then" } else { "Architect" };
+                    ui.add(egui::Label::new(RichText::new(format!("{}: {}", who, str_of(&e["answer"], "text"))).font(sans(12.5)).color(OK())).wrap());
                 }
             });
             if i == 0 {

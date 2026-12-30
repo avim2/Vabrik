@@ -25,6 +25,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import { kill } from "./procs.mjs";
+import { makeSteer } from "./steer.mjs";
 
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -198,6 +199,11 @@ function boardText() {
 // ---------------------------------------------------------------- one turn = one CLI run
 let busy = false, child = null, aborted = false, thinking = conf.thinking || "high", lastTokens = 0;
 const queue = [];
+// what the owner writes while a turn runs (steer.mjs)
+let turn = null;
+const steer = makeSteer({ out, to: "claude", check: (j) => sendCheck("prompt", j.text, null, j.scan),
+  show: (m) => { if (turn) flush(turn); out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
+const settled = (ab) => { steer.close(); turn = null; out({ type: "agent_settled", aborted: ab }); };
 
 function binCommand(args) {
   const b = conf.bin;
@@ -237,7 +243,7 @@ async function runTurn({ text, files, scan, before, suggest }) {
   // nothing leaves before Vabrik's check (Vabrik logs the prompt, the files and the instructions when they changed)
   const ck = await sendCheck("prompt", sent, hash !== lastSystem ? sys : null, scan);
   if (!ck.allow || aborted) {
-    if (aborted) { out({ type: "agent_settled", aborted: true }); busy = false; }
+    if (aborted) { settled(true); busy = false; }
     else finishError(String(ck.reason || "Vabrik blocked this send."));
     const next = queue.shift();
     if (next !== undefined) runTurn(next);
@@ -263,10 +269,13 @@ async function runTurn({ text, files, scan, before, suggest }) {
   let input = words;
   // (Claude says what the next message could be only while its input stays open; seen with 2.1.358 on 28 Dec 2026)
   const next1 = suggest && !tight;
-  if (files.length || next1) {
+  // (... and only then does it take a message in between two steps: seen with 2.1.358 on 29 Dec 2026)
+  const talks = !!conf.steers;
+  if (files.length || next1 || talks) {
     try { input = JSON.stringify({ type: "user", message: { role: "user", content: [...files.map(block), { type: "text", text: words }] } }) + "\n"; }
     catch (e) { return ended("An attached file could not be read: " + e); }
     ta.push("--input-format", "stream-json");
+    if (talks) ta.push("--replay-user-messages");
   }
   const args = [...ta, "--mcp-config", mcpFile, "--effort", level, "--append-system-prompt-file", sysFile,
     ...(resume ? ["--resume", claudeSession] : ["--session-id", claudeSession])];
@@ -288,20 +297,30 @@ async function runTurn({ text, files, scan, before, suggest }) {
   let stderr = "";
   p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
   p.stdin.on("error", () => {}); // (a CLI that ends early closes its side while a big message is still on its way)
-  if (next1) p.stdin.write(input); else p.stdin.end(input);
-  const st = newTurnState();
+  if (next1 || talks) p.stdin.write(input); else p.stdin.end(input);
+  const st = turn = newTurnState();
   const rl = readline.createInterface({ input: p.stdout });
   let over; const answered = new Promise((r) => { over = r; });
   p.on("close", over);
+  if (talks) steer.open((m) => { p.stdin.write(JSON.stringify({ type: "user", uuid: m.id, message: { role: "user", content: [...m.job.files.map(block), { type: "text", text: m.job.text }] } }) + "\n"); });
+  const last1 = (e) => {
+    steer.close();
+    if (next1 && !st.stays && !e.is_error && !aborted) { st.over = true; over(); setTimeout(() => p.stdin.end(), 8000).unref(); } else p.stdin.end();
+  };
+  let quiet = null;
   rl.on("line", (ln) => {
     let e; try { e = JSON.parse(ln); } catch { return; }
+    clearTimeout(quiet);
     if (e.type === "prompt_suggestion") { st.said = true; p.stdin.end(); if (!p.quiet) out({ type: "od_suggest", text: String(e.suggestion ?? e.text ?? "") }); return; }
     if (st.over) return;
+    if (e.type === "user" && e.isReplay) { steer.here({ id: e.uuid, text: textOf(e.message?.content) }); return; }
     onEvent(st, e, p);
     // (a command left running in the background may bring the model back once more: then the run's own end is the end)
     if (e.type === "assistant" && (e.message?.content || []).some((b) => b.type === "tool_use" && b.input?.run_in_background)) st.stays = true;
-    if (e.type !== "result" || !next1) return;
-    if (!st.stays && !e.is_error && !aborted) { st.over = true; over(); setTimeout(() => p.stdin.end(), 8000).unref(); } else p.stdin.end();
+    if (e.type !== "result" || !(next1 || talks)) return;
+    // (a message that came with the last words is answered by the same run; one it says nothing about goes with the next turn)
+    if (steer.waits && !aborted) quiet = setTimeout(() => last1(e), 20000);
+    else last1(e);
   });
   await answered;
   if (st.over && p.exitCode === null) {
@@ -315,7 +334,8 @@ async function runTurn({ text, files, scan, before, suggest }) {
     const msg = (stderr.trim() || "Claude Code ended without a result").slice(-800);
     pushError(st, msg);
   }
-  out({ type: "agent_settled", aborted });
+  clearTimeout(quiet);
+  settled(aborted);
   busy = false;
   const next = queue.shift();
   if (next !== undefined) runTurn(next);
@@ -329,7 +349,7 @@ function ended(msg) {
 function finishError(msg) {
   const m = { role: "assistant", content: [], stopReason: "error", errorMessage: msg, provider: "claude", model: conf.model, usage: { input: 0, output: 0, totalTokens: 0 }, timestamp: Date.now() };
   out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m });
-  out({ type: "agent_settled", aborted: false });
+  settled(false);
   busy = false;
 }
 // (an error or a stop note carries no usage of its own: the turn's real usage comes from the CLI's result event)
@@ -401,7 +421,7 @@ async function compactNow(id, words) {
     await new Promise((r) => { p.on("close", r); p.on("error", r); });
   } catch (e) { stderr += e; }
   finally {
-    child = null; busy = false;
+    child = null; busy = false; steer.close();
     if (!done) {
       const why = aborted ? "stopped" : refused || String((end?.is_error && end.result) || stderr.trim() || "Claude's program did not sum it up.").slice(0, 400);
       out({ type: "compaction_end", reason: "manual", result: null, aborted, willRetry: false, errorMessage: why });
@@ -639,6 +659,7 @@ function onRequest(r) {
       return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: thinking, isStreaming: busy,
         model: { id: conf.model, provider: "claude", contextWindow: ctxWindow() } });
     case "prompt": {
+      if (busy && r.steer && conf.steers) { steer.add(job(r)); return reply(id, "prompt", { disposition: "steered" }); }
       if (busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
       runTurn(job(r));
@@ -654,10 +675,14 @@ function onRequest(r) {
     case "abort": {
       aborted = busy;
       queue.length = 0;
+      steer.close();
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
       if (child) kill(child.pid);
       return reply(id, "abort", {});
     }
+    case "clear_queue":
+      steer.close();
+      return reply(id, "clear_queue", {});
     case "compact":
       return void compactNow(id, r.customInstructions);
     case "aside":

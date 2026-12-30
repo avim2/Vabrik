@@ -95,6 +95,7 @@ impl App {
         };
         let text = match str_of(ev, "kind") {
             "question" => "asks you something",
+            "failed" if ev["early"] == json!(true) => "stopped before it was done",
             "failed" => "failed",
             _ => "is finished",
         };

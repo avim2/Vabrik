@@ -311,14 +311,15 @@ impl App {
                         put(vec![span(crate::safe(x).replace('\t', "    "), Style::fg(l.muted))]);
                     }
                 }
-                Item::Aside { q, a, bad, then, .. } => {
+                Item::Aside { q, a, bad, side, .. } => {
                     let bar = [span("┆ ", Style::fg(l.accent2))];
                     let mut put = |t: Line| {
                         let mut x = bar.to_vec();
                         x.extend(t);
                         out.extend(wrap(&x, w, &bar));
                     };
-                    put(vec![span(format!("You, side question: {}", one(q)), Style::fg(l.muted))]);
+                    let head = if side.moved { crate::steps::about(&one(q)) } else { format!("{}: {}", side.head, one(q)) };
+                    put(vec![span(head, Style::fg(l.muted))]);
                     if a.is_empty() {
                         put(vec![span(format!("{} Answering while the work goes on", turning(self.began)), Style::fg(l.blue))]);
                     } else {
@@ -326,11 +327,8 @@ impl App {
                             put(if *bad { vec![span(x.iter().map(|s| s.t.as_str()).collect::<String>(), Style::fg(l.red))] } else { x });
                         }
                     }
-                    match then.as_str() {
-                        "in" => put(vec![span("The model got your message at its next step.", Style::fg(l.muted))]),
-                        "later" => put(vec![span("Your message is sent when the model is done.", Style::fg(l.muted))]),
-                        "stop" => put(vec![span("This changes the task, so your message waits until the model is done. Esc stops the model and sends it now.", Style::fg(l.muted))]),
-                        _ => {}
+                    if !side.note.is_empty() && !a.is_empty() {
+                        put(vec![span(side.note.replace("Press \"Stop and send\" to send it now.", "Esc stops the model and sends it now."), Style::fg(l.muted))]);
                     }
                 }
                 Item::Changed { files, saved: true, .. } => out.push(vec![span(if *files == 1 { "Saved, 1 file changed".to_string() } else { format!("Saved, {} files changed", files) }, Style::fg(l.muted)), span("  /back goes back", Style::fg(l.line))]),

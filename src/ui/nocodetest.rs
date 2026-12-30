@@ -203,7 +203,8 @@ impl App {
                 next
             }
             17 => {
-                wait!(says("website for my bakery") && self.be.chat_history(&ps).is_ok_and(|h| h["streaming"] == json!(false)), "UI: no code: the wish is its first message");
+                // (the box glides down from the start page: looked at once it stands still)
+                wait!(says("website for my bakery") && self.be.chat_history(&ps).is_ok_and(|h| h["streaming"] == json!(false)) && ut_still("send"), "UI: no code: the wish is its first message");
                 whole(self, "UI: no code: the project's chat is whole");
                 self.ut_shoot("plain-wish.png");
                 self.start_page();

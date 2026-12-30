@@ -201,6 +201,24 @@ fn team(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, f: &Fake, sv: &str, 
         format!("{:?}", posts.iter().map(names).collect::<Vec<_>>()));
     let applied = be.sub_apply(str_of(&w, "id"));
     t.check("A role's subagents: Apply on the worker brings it into the project, and the subagent has nothing to apply", applied.is_ok() && dir.join("made.txt").is_file() && be.sub_apply(str_of(&h, "id")).is_err(), format!("{:?}", applied));
+    // what a worker's copy begins with: the folder as it is, also what nobody committed (asis.rs)
+    let git = |a: &[&str]| crate::chain::git(cfg, a, &dir).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
+    let _ = std::fs::write(dir.join("note.txt"), "The kettle is blue now.\n");
+    let _ = std::fs::write(dir.join(".env"), "NAME=made up\n");
+    let (head, index, n) = (git(&["rev-parse", "HEAD"]), git(&["diff", "--cached", "--name-only"]), f.posts().len());
+    let _ = tool_allowing(be, ev, ctx(), json!({"tool": "delegate", "role": "alone", "task": "@write made.txt = said anew"}));
+    let w = last_sub(be, &pid, "alone");
+    let at = |x: &str| std::path::Path::new(str_of(&w["worktree"], "path")).join(x);
+    let diff = be.sub_diff(str_of(&w, "id")).map(|d| str_of(&d, "diff").to_string()).unwrap_or_default();
+    let heard = f.posts()[n..].first().map(|q| q.body.to_string()).unwrap_or_default();
+    t.check("A worker's copy: it holds what the folder holds, also what nobody committed, and no file with keys",
+        w["status"] == json!("done") && std::fs::read_to_string(at("note.txt")).is_ok_and(|x| x.contains("blue")) && at("made.txt").is_file() && !at(".env").exists(), w.to_string());
+    t.check("A worker's copy: the worker is told so, and what is not in it", heard.contains("also what was not committed") && heard.contains(".env (it holds keys)"), heard.chars().take(1500).collect::<String>());
+    t.check("A worker's copy: its changes are its own alone", diff.contains("said anew") && !diff.contains("kettle") && w["changed"].as_array().is_some_and(|c| c.len() == 1), format!("{} {}", w["changed"], diff));
+    t.check("A worker's copy: the folder's own commits and list are as they were", git(&["rev-parse", "HEAD"]) == head && git(&["diff", "--cached", "--name-only"]) == index && dir.join(".env").is_file(), format!("{} {}", head, index));
+    let on = be.sub_apply(str_of(&w, "id"));
+    t.check("A worker's copy: a file that nobody committed can be changed and applied", on.is_ok() && std::fs::read_to_string(dir.join("made.txt")).is_ok_and(|x| x.contains("said anew")), format!("{:?}", on));
+    let _ = std::fs::remove_file(dir.join(".env"));
 
     // one that only reads cannot have a piece written, and a role without them has no such tool
     let before = proj(be, &pid)["subs"].as_array().map_or(0, |l| l.len());

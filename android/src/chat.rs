@@ -59,7 +59,7 @@ fn asked(ui: &mut Ui, q: &str, a: &str) {
     ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT(), 0.6));
 }
 /// asked and answered beside the work: behind a line of its own, so that it is no part of it
-fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str) {
+fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str, side: &crate::steps::Beside) {
     let run = matches!(then, "run" | "hook");
     let r = Frame::new().inner_margin(Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -79,8 +79,13 @@ fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str) {
             });
             return;
         }
-        muted(ui, "You, side question", 13.0);
-        Text::new(q, sans(16.0), TEXT()).show(ui, q);
+        if side.moved {
+            let t = crate::steps::about(q);
+            Text::new(&t, sans(13.0), MUTED()).show(ui, &t);
+        } else {
+            muted(ui, side.head, 13.0);
+            Text::new(q, sans(16.0), TEXT()).show(ui, q);
+        }
         if a.is_empty() {
             alive(ui, "Answering while the work goes on");
         } else if bad {
@@ -88,14 +93,8 @@ fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str) {
         } else {
             markdown(ui, a, TEXT());
         }
-        let t = match then {
-            "in" => "The model got your message at its next step.",
-            "later" => "Your message is sent when the model is done.",
-            "stop" => "This changes the task, so your message waits until the model is done. Press \"Stop and send\" to send it now.",
-            _ => "",
-        };
-        if !t.is_empty() {
-            muted(ui, t, 13.0);
+        if !side.note.is_empty() && !a.is_empty() {
+            Text::new(side.note, sans(13.0), MUTED()).show(ui, side.note);
         }
     }).response.rect;
     ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT2(), 0.6));
@@ -237,9 +236,9 @@ impl PhoneApp {
                     Text::new(text, sans(13.5), MUTED()).show(ui, text);
                 }
                 Item::Asked { q, a } => asked(ui, q, a),
-                Item::Aside { q, a, bad, then, .. } => {
+                Item::Aside { q, a, bad, then, side, .. } => {
                     let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
-                    aside(ui, &q, &a, bad, &then);
+                    aside(ui, &q, &a, bad, &then, &side);
                 }
                 Item::Changed { at, files, plus, minus, saved } => {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());

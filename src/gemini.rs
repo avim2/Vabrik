@@ -453,6 +453,38 @@ impl Shared {
             "log": logs.join("find.jsonl").to_string_lossy(), "model": CANARY_MODEL, "args": finder_args()}))
     }
 
+    /// a question on the side to a Gemini chat's own model (aside.rs): a run of its own, in an empty folder whose gate refuses every
+    /// tool, after the same check as every send. The folder goes with the answer
+    pub(crate) fn gemini_ask(self: &std::sync::Arc<Self>, lid: u64, card: &str, how: &str, text: &str) -> Result<String, String> {
+        self.gemini_ready()?;
+        let cfg = &self.cfg;
+        let k = self.card_for(&json!({"provider": "gemini", "id": card.split_once(':').map_or(card, |c| c.1)})).ok_or("This chat's model is not there any more.")?;
+        let ck = self.egress_check(lid, &json!({"kind": "prompt", "text": text, "system": how, "files": []}));
+        if ck["allow"] != json!(true) {
+            return Err(ck["reason"].as_str().unwrap_or("Vabrik blocked this send.").to_string());
+        }
+        let (model, level) = (str_of(&k["api"], "modelId"), crate::cards::fit_level(Some(&k), "low"));
+        let has = k["api"]["thinkingLevels"].as_array().is_some_and(|l| l.contains(&json!(level)));
+        let dir = overlay_root(cfg).join(format!("side-{}", rand_hex(5)));
+        let own = dir.join(".agents");
+        let r = (|| {
+            let gate = crate::projects::ext_dir(cfg).join("gemini-gate.mjs");
+            std::fs::create_dir_all(&own).map_err(|e| format!("Vabrik could not make a folder for the question: {}", e))?;
+            let conf = own.join("gate.json");
+            let put = |f: &Path, v: Value| std::fs::write(f, v.to_string()).map_err(|e| format!("Vabrik could not write {}: {}", f.display(), e));
+            put(&conf, json!({"denyAll": true}))?;
+            put(&hooks_file(&dir), hooks_json(&cfg.node, &gate, &conf))?;
+            let mut c = cli_command(cfg);
+            let model = if has { format!("{}-{}", model, level) } else { model.to_string() };
+            c.args(agy_args(&model, 100, None, &format!("{}\n\n---\n\n{}", how, text))).current_dir(&dir);
+            let (_, out) = run_with_timeout(c, 130_000)?;
+            let v = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).chain(serde_json::from_str(&out).ok()).find(|v| v["response"].is_string());
+            v.map(|v| str_of(&v, "response").trim().to_string()).filter(|t| !t.is_empty()).ok_or_else(|| "Gemini gave no answer.".to_string())
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+
     /// the adapter child for a Gemini card: node desk\extensions\gemini-rpc.mjs, its settings in OD_GEMINI_CONF. Uses the
     /// cached sign-in and canary only (gemini_ready ran before; this runs under Vabrik's lock).
     pub(crate) fn gemini_command(&self, card: &Value, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts) -> Result<(Command, PathBuf), String> {
@@ -518,7 +550,7 @@ impl Shared {
             "append": rc["append"], "model": model, "levels": card["api"]["thinkingLevels"], "thinking": crate::cards::fit_level(Some(card), thinking.unwrap_or("")), "label": card["label"], "perm": perm, "stateDir": cfg.state_dir.to_string_lossy(),
             "gateConf": conf_path.to_string_lossy(), "gateLog": gdir.join("logs").join(format!("{}.jsonl", rand_hex(6))).to_string_lossy(),
             "resultsDir": gdir.join("results").to_string_lossy(), "briefsDir": gdir.join("briefs").to_string_lossy(),
-            "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain,
+            "readRoots": read_roots, "writeRoot": if perm == "read" { Value::Null } else { json!(cwd) }, "mainFolder": rc["mainFolder"], "steers": matches!(opts.kind, crate::core::LiveKind::Plain | crate::core::LiveKind::Orch { .. }), "ownerChat": opts.kind == crate::core::LiveKind::Plain,
             "printTimeoutS": PRINT_TIMEOUT_S, "hookTimeoutS": HOOK_TIMEOUT_S});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(&run_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

@@ -39,21 +39,22 @@ pub fn question(text: &str) -> Option<String> {
     Some(one_line(q, 160))
 }
 
-/// a chat's turn is over: remember that the owner has not seen it. Returns what happened, for the notice outside the window
-pub fn turn_over(c: &mut Core, lid: u64, aborted: bool) -> Option<Value> {
+/// a chat's turn is over: remember that the owner has not seen it. `halt` = what ended a team's work before it was done (halts.rs).
+/// Returns what happened, for the notice outside the window
+pub fn turn_over(c: &mut Core, lid: u64, aborted: bool, halt: Option<&str>) -> Option<Value> {
     let l = c.lives.get(&lid)?;
     let id = l.id.clone().filter(|_| !l.kind.is_worker() && !aborted && !l.asked)?;
     // (a research answer ends with quotes from pages: a question mark there asks the owner nothing)
-    let kind = if l.kind == LiveKind::Research && l.error.is_none() { "done" } else { ending(l.error.is_some(), &l.last_text) };
+    let kind = if l.kind == LiveKind::Research && l.error.is_none() { "done" } else { ending(l.error.is_some() || halt.is_some(), &l.last_text) };
     let mut u = json!({"kind": kind, "at": now_ms()});
     match kind {
         "question" => u["text"] = json!(question(&l.last_text)),
-        "failed" => u["text"] = json!(l.error.as_deref().map(|e| one_line(e, 160))),
+        "failed" => (u["text"], u["early"]) = (json!(halt.or(l.error.as_deref()).map(|e| one_line(e, 160))), json!(halt.is_some())),
         _ => {}
     }
     let label = l.label.clone();
     c.index["unread"][&id] = u.clone();
-    Some(json!({"t": "turn_over", "sid": id, "kind": kind, "label": label}))
+    Some(json!({"t": "turn_over", "sid": id, "kind": kind, "label": label, "early": halt.is_some()}))
 }
 /// the same for a chain (chain.rs): it ended, or its plan failed
 pub fn chain_over(c: &mut Core, id: &str, state: &str, error: Option<&str>) -> Option<Value> {

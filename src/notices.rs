@@ -526,7 +526,12 @@ impl Shared {
                 let (eid, pid) = (str_of(e, "id"), str_of(e, "pid"));
                 let mut b = json!({"k": "escalation", "eid": eid, "pid": pid});
                 if self.phone_open(pid).is_ok() {
-                    (b["who"], b["what"]) = (json!(one_line(str_of(e, "projectName"), 80)), json!(one_line(str_of(e, "text"), 80)));
+                    let t = str_of(e, "text");
+                    let (stopped, t) = t.strip_prefix(crate::halts::LEAD).filter(|_| e["kind"] == json!(crate::halts::STOPPED)).map_or((false, t), |t| (true, t));
+                    (b["who"], b["what"]) = (json!(one_line(str_of(e, "projectName"), 80)), json!(one_line(t, 80)));
+                    if stopped {
+                        b["kind"] = e["kind"].clone();
+                    }
                 }
                 (About::Question(eid.into()), b)
             })

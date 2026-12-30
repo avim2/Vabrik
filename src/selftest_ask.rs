@@ -149,23 +149,25 @@ pub fn asks(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
         on.is_ok() && busy && a && still && l.len() == 1 && l[0]["a"] == json!("Half of it is done.") && q["list"].as_array().is_none_or(Vec::is_empty) && args.len() == 1 && args[0].contains("claude-sonnet-5-5") && args[0].contains(r#""--tools","""#),
         format!("{:?} {} {} {} {:?} {} {:?}", on.err(), busy, a, still, l, q, args.iter().map(|a| a.chars().take(400).collect::<String>()).collect::<Vec<_>>()),
     );
-    let _ = be.chat_send(&c, "And do it shorter\n@say CHANGE\n@say I would do it shorter.", &[]);
+    let _ = be.chat_send(&c, "And do it shorter later\n@say LATER\n@say I will do it shorter then.", &[]);
     let b = wait_until(20000, || asides(be, &c).len() == 2);
     let l = asides(be, &c);
     let q = be.chat_view(&c).unwrap_or_default()["queue"].clone();
     t.check(
-        "beside the work: what would change the work waits for the owner's word, and the answer says so",
-        b && l[1]["then"] == json!("stop") && q["list"].as_array().is_some_and(|l| l.len() == 1),
+        "beside the work: what can wait stays in the queue, and the answer says so",
+        b && l[1]["then"] == json!("later") && l[1]["qid"] == q["list"][0]["id"] && q["list"].as_array().is_some_and(|l| l.len() == 1),
         format!("{} {:?} {}", b, l, q),
     );
     if let Some(id) = q["list"][0]["id"].as_str() {
         let _ = be.queue_take(&c, id);
     }
+    let l = asides(be, &c);
+    t.check("beside the work: a message that is taken back leaves its answer, which says so", l.len() == 2 && l[1]["off"].is_u64(), format!("{:?}", l));
     let _ = be.aside_set(false);
     let end = ev.wait(30000, |v| v["sid"] == json!(c) && v["t"] == json!("working") && v["on"] == json!(false)).is_some();
     let h = be.chat_history(&c).map(|h| flat(&h)).unwrap_or_default();
     let whole = h.iter().filter(|x| *x == "A WORK").count() == 1 && !h.iter().any(|x| x.starts_with("U ") && x.contains("How far"));
-    t.check("beside the work: the work itself never hears of it and ends as it would have", end && whole, format!("{} {:?}", end, h));
+    t.check("beside the work: the work itself is not disturbed by it and ends as it would have", end && whole, format!("{} {:?}", end, h));
     let _ = ev.since(k);
     let idle = be.aside(&c, "", None);
     t.check("beside the work: when nothing works there is nothing to ask on the side, and it says so", idle.is_err(), format!("{:?}", idle));

@@ -156,6 +156,12 @@ async function main() {
   const roots = (conf.readRoots || []).filter(Boolean);
   const files = (conf.readFiles || []).filter(Boolean).map(norm);
   const hd = conf.holdoutDir ? real(conf.holdoutDir) : "";
+  // The owner wrote while the model works: its program takes no message in the middle of a turn, but it reads why a step was not
+  // done. So the next step is held back once, with the owner's words; when it comes again it is judged like any other
+  if (conf.steers === true) {
+    const l = (await post("/owner", {}, 5000))?.said;
+    if (Array.isArray(l) && l.length) return deny("this step was not done yet, because the owner wrote to you meanwhile. That is no refusal. The owner's message:\n\n" + l.join("\n\n") + "\n\nTake it into account and go on with the work. If this step is still needed, call it again.");
+  }
   const hidden = (abs) => segs(abs).some((s) => s === ".agents" || s === ".git" || s === "holdouts") || isSecret(abs) || (!!hd && near(hd, abs));
   // Vabrik's own tools (architect / dispatcher), served by the adapter's MCP server: allowed by exact name; Vabrik
   // checks the role again when the call arrives

@@ -203,6 +203,8 @@ pub enum Ic {
     Close,
     File,
     Menu,
+    /// the menu beside the page
+    Side,
     Dots,
     Search,
     Down,
@@ -331,6 +333,10 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
         Ic::Menu => {
             path(&[(4.0, 8.5), (20.0, 8.5)], false);
             path(&[(4.0, 15.5), (14.5, 15.5)], false);
+        }
+        Ic::Side => {
+            bx(3.5, 4.5, 20.5, 19.5, 3.0);
+            path(&[(9.8, 4.5), (9.8, 19.5)], false);
         }
         Ic::Dots => {
             for x in [6.0, 12.0, 18.0] {

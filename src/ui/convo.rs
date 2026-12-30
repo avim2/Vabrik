@@ -77,7 +77,7 @@ pub enum Kind {
     Notice { level: String, title: Option<String>, text: String },
     Approval(Approval),
     /// asked and answered on the side while the model worked (src\aside.rs)
-    Aside { id: String, q: String, a: Option<String>, error: Option<String>, then: String },
+    Aside { id: String, q: String, a: Option<String>, error: Option<String>, then: String, side: steps::Beside },
 }
 
 #[derive(Clone)]
@@ -203,7 +203,7 @@ impl Conv {
     /// the answer finds the line its question began
     fn push_aside(&mut self, v: &Value, now: bool) {
         let text = |k: &str| v[k].as_str().map(String::from);
-        let k = Kind::Aside { id: str_of(v, "id").into(), q: str_of(v, "q").into(), a: text("a"), error: text("error"), then: str_of(v, "then").into() };
+        let k = Kind::Aside { id: str_of(v, "id").into(), q: str_of(v, "q").into(), a: text("a"), error: text("error"), then: str_of(v, "then").into(), side: steps::beside(v) };
         let there = self.items.iter().rposition(|i| matches!(&i.kind, Kind::Aside { id, .. } if id == str_of(v, "id")));
         match there {
             Some(i) => self.items[i].kind = k,
@@ -1341,7 +1341,7 @@ fn fold(ui: &mut Ui, id: Id, force: bool, f: Fold, body: impl FnOnce(&mut Ui)) {
 
 /// a question on the side and its answer: beside a line of its own, so that it is no part of the work
 fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
-    let Kind::Aside { id, q, a, error, then } = &it.kind else { return };
+    let Kind::Aside { id, q, a, error, then, side } = &it.kind else { return };
     if matches!(then.as_str(), "run" | "hook") {
         return render_run(ui, rc, it.uid, id, q, a.as_deref(), if then == "run" { "You ran" } else { "Your hook failed" });
     }
@@ -1352,13 +1352,15 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = TIGHT;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = TIGHT;
-                ui.label(RichText::new("You, side question").font(din(12.5)).color(ACCENT()));
-            });
-            let mut job = hl_job(q, sans(14.0), TEXT(), &words);
-            job.wrap.max_width = ui.available_width();
-            ui.add(egui::Label::new(job));
+            // (the message itself stands in the queue, or in the chat where the model got it)
+            if side.moved {
+                muted(ui, steps::about(q), 12.5);
+            } else {
+                ui.label(RichText::new(side.head).font(din(12.5)).color(ACCENT()));
+                let mut job = hl_job(q, sans(14.0), TEXT(), &words);
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job));
+            }
             match (a, error) {
                 (Some(a), _) => md(ui, a, &words),
                 (_, Some(e)) => {
@@ -1368,14 +1370,8 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
                     work_line(ui, "Answering while the work goes on", 0, None, true);
                 }
             }
-            let t = match then.as_str() {
-                "in" => "The model got your message at its next step.",
-                "later" => "Your message is sent when the model is done.",
-                "stop" => "This changes the task, so your message waits until the model is done. Press \"Stop and send\" to send it now.",
-                _ => "",
-            };
-            if !t.is_empty() {
-                muted(ui, t, 12.0);
+            if a.is_some() && !side.note.is_empty() {
+                muted(ui, side.note, 12.0);
             }
         })
         .response;

@@ -216,6 +216,9 @@ mod tests {
         let of = |e: Value| away(&e).unwrap();
         assert_eq!(of(json!({"ev": "escalation", "escalation": {"id": "e-1", "text": " "}})), ("A chat".to_string(), "waits for your answer".to_string()));
         assert_eq!(of(json!({"ev": "escalation", "escalation": {"id": "e-1", "projectName": "Bees", "text": "Which?"}})), ("Bees".to_string(), "asks: Which?".to_string()));
+        for text in ["The work stopped before it was done. The coder declined a task.", "The coder declined a task."] {
+            assert_eq!(of(json!({"ev": "escalation", "escalation": {"id": "e-1", "projectName": "Bees", "kind": "stopped", "text": text}})), ("Bees".to_string(), "stopped early: The coder declined a task.".to_string()));
+        }
         assert_eq!(of(json!({"ev": "card", "card": {"reqId": "r-1"}})).1, "waits for your yes or no");
         assert_eq!(of(json!({"ev": "card", "card": {"reqId": "r-1", "tool": "bash", "what": "dir"}})).1, "wants to run dir");
     }

@@ -71,7 +71,7 @@ page in a light palette too.
   begins with the last choice. A message whose model is not loaded yet stands in the chat and says what it waits for.
 - A message for a chat that is at work goes into its queue (`src/queue.rs`; `composer.rs queue_rows`, on the phone `compose.rs queue_rows`):
   one row each above the box, with one button in words ("Send now", "Stop and send", or "Send" when nothing works), a pencil and a cross.
-  The button says what really happens: a model on this PC takes the message in at its next step, any other one has to be stopped for it.
+  The button says what really happens: the model takes the message in at its next step; only with a file Gemini and Devin have to be stopped for it.
 - A command, in a card or in an opened step, has the colours of its language (`code_block_in`, `ink.rs`); so has a file that was read.
 - Where a model is signed out, "Sign in" stands beside the words that say so, on whatever page (`theme::notice`, `theme::sign_in`). It opens the
   maker's own program (`src/signin.rs`); when the owner comes back to the window, Vabrik looks again by itself.
@@ -87,8 +87,9 @@ page in a light palette too.
 - The owner's message is a bubble (on the palette's colours; `PAPER2`, the palette's paper, with Vabrik's own) as wide as its words, its pictures above the text as pictures. An answer has no box.
 - What a model did between two answers is one quiet line in plain words (`steps::say`) that opens to everything. Errors, cards and
   whatever waits for the owner are never folded.
-- An answer beside the work ("You, side question", `render_aside`) stands behind a line of its own, so that it is no part of what the model does. Under it one quiet
-  sentence says what becomes of the message.
+- An answer beside the work (`render_aside`; its words `steps::beside`, the same on every device) stands behind a line of its own, so that it is no part of what the
+  model does. Under it one quiet sentence says what became of the message. A message that waits, or that the model has, stands there and not here a second time: the
+  answer only names it ("About your message ...").
 - `/` in an empty box shows the commands above it (`slashui.rs`, on the phone `ask.rs`): name, what it takes, what it does; one line each. Everything a command does
   can also be reached with the mouse.
 - The meter in the bar opens the panel at the right (`roomui.rs`): what fills the context, when room is made, "Compact now". A narrow window lays it over the chat.

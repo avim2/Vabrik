@@ -146,7 +146,9 @@ impl Fake {
             ev("", &piece(call("subagents", one.to_string()), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
         } else if let Some(p) = say.split("@write ").nth(1).filter(|_| after == 0).and_then(|p| p.split_whitespace().next()) {
-            let a = json!({"path": p, "content": "made by a subagent\n"}).to_string();
+            // ("@write name = text": that text)
+            let own = say.split("@write ").nth(1).and_then(|x| x.lines().next()).and_then(|x| x.split_once(" = ")).map(|x| format!("{}\n", x.1));
+            let a = json!({"path": p, "content": own.unwrap_or("made by a subagent\n".into())}).to_string();
             ev("", &piece(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "write", "arguments": a}}]}), Value::Null))?;
             ev("", &piece(json!({}), json!("tool_calls")))?;
         // ("@refuse-by deep-1 ...": only that model declines)

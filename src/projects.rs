@@ -95,6 +95,8 @@ pub struct Projects {
     pub sub_lids: HashMap<String, u64>,
     /// sub ids the owner stopped (checked before and while they run)
     pub cancel: HashSet<String>,
+    /// chat -> what ended the work it had handed out, until its turn is over (halts.rs)
+    pub halts: HashMap<String, String>,
     /// how often Stop was pressed in a chat since Vabrik began: what was handed out before the last one does not start any more,
     /// also where it has no record yet
     pub stops: HashMap<String, u64>,
@@ -697,7 +699,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     if me != "dispatcher" {
         s.push_str("Weaves (the owner's name for the pages you publish): when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
     }
-    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch: to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
+    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder, which begins with what the folder holds then, committed or not; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch: to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
     s
 }
 
@@ -715,13 +717,14 @@ pub fn sub_rules(role: &str, job: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn brief(project: &str, role: &str, task: &str, files: &[String], kind: &str, perm: &str, copy: Option<(&Path, &Path, &str)>) -> String {
+pub(crate) fn brief(project: &str, role: &str, task: &str, files: &[String], kind: &str, perm: &str, copy: Option<(&Path, &Path, &str, &str)>) -> String {
     let mut b = String::new();
-    if let Some((main, cwd, branch)) = copy {
+    if let Some((main, cwd, branch, note)) = copy {
         b.push_str(&format!(
-            "Your working folder is {}: your own copy of the project on the branch {}. The project folder {} is not yours to change: wherever this brief names a path in it, use the same path relative to your working folder.\n\n",
+            "Your working folder is {}: your own copy of the project on the branch {}. {}The project folder {} is not yours to change: wherever this brief names a path in it, use the same path relative to your working folder.\n\n",
             cwd.display(),
             branch,
+            note,
             main.display()
         ));
     }
@@ -1472,6 +1475,7 @@ impl Shared {
             (pid.clone(), l.card_id.clone().unwrap_or_default(), l.id.clone().unwrap_or_default())
         };
         let folder = self.lock().projects.recs.get(&pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
+        self.halt_over(&pid, &sid, "The work went on.");
         // every architect turn reads its state from the board: the digest of this turn (changes since its last one)
         self.write_memory_file(&pid);
         self.write_board_digest(&pid, Some(&sid));
@@ -2077,6 +2081,7 @@ impl Shared {
                 "text": format!("Stop: the role \"{}\" ({}) declined a task. Vabrik will not hand that task to another role or model; you decide what happens next. Task: {} Reason: {}",
                     str_of(&x, "role"), str_of(&x, "modelLabel"), one_line(str_of(&x, "task"), 200), str_of(&x, "reason"))}));
             self.emit(json!({"t": "refusal", "pid": sp.pid, "refusal": x}));
+            self.halted(&sp.parent, format!("The {} ({}) declined a task: {}", str_of(&x, "role"), str_of(&x, "modelLabel"), one_line(str_of(&x, "reason"), 300)));
             }
         }
         self.lock().projects.sub_lids.remove(&id);
@@ -2192,9 +2197,22 @@ impl Shared {
         let mut wt: Option<(PathBuf, String, String)> = None;
         let cwd = if writer && is_git {
             // a retry of a bounced merge-queue item starts from the applied state the queue built (mqueue.rs)
+            let (mut left, mut out) = (vec![], 0);
             let base = match sp.base.as_deref().filter(|b| git(&self.cfg, &["cat-file", "-e", &format!("{}^{{commit}}", b)], &folder).is_ok()) {
                 Some(b) => b.to_string(),
-                None => String::from_utf8_lossy(&git(&self.cfg, &["rev-parse", "HEAD"], &folder)?).trim().to_string(),
+                // what the folder holds now, committed or not (asis.rs); another PC gets only what was committed
+                None => match if node { Err(String::new()) } else { crate::asis::as_is(&self.cfg, &folder) } {
+                    Ok(a) => {
+                        (left, out) = (a.left, a.out);
+                        a.commit
+                    }
+                    Err(e) => {
+                        if !e.is_empty() {
+                            self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("{} works on a copy of the last commit: what is not committed could not be taken over ({}).", role_name, one_line(&e, 160))}));
+                        }
+                        String::from_utf8_lossy(&git(&self.cfg, &["rev-parse", "HEAD"], &folder)?).trim().to_string()
+                    }
+                },
             };
             let path = self.cfg.state_dir.join("worktrees").join(&sp.pid).join(id);
             let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -2205,7 +2223,7 @@ impl Shared {
                 git(&self.cfg, &["read-tree", "-u", "--reset", f], &path).map_err(|e| format!("its files from before could not be taken over: {}", e))?;
             }
             wt = Some((path.clone(), branch.clone(), base.clone()));
-            let wv = json!({"path": path.to_string_lossy(), "branch": branch, "base": base});
+            let wv = json!({"path": path.to_string_lossy(), "branch": branch, "base": base, "left": left, "out": out});
             self.sub_update(&sp.pid, id, |s| s["worktree"] = wv);
             path
         } else if writer {
@@ -2323,21 +2341,25 @@ impl Shared {
         self.write_policy_file(&sp.pid);
         let pol = crate::policies::file_value(&self.cfg, &sp.pid, "gitCommit") == json!(true);
         // a writer in its own worktree: the main folder and its branch (for the brief and the guard)
-        let copy: Option<(PathBuf, String)> = {
+        let copy: Option<(PathBuf, String, String)> = {
             let c = self.lock();
             c.projects.recs.get(&sp.pid).and_then(|r| {
                 // (a worker's subagent: the worker's copy)
                 let of = sp.via.as_deref().filter(|_| sp.kind == crate::subagents::NAME).unwrap_or(id);
                 let s = r["subs"].as_array()?.iter().find(|s| s["id"] == json!(of))?;
                 if s["worktree"].is_object() {
-                    Some((PathBuf::from(str_of(r, "folder")), str_of(&s["worktree"], "branch").to_string()))
+                    let w = &s["worktree"];
+                    let left: Vec<String> = w["left"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                    // (one that goes on from another state is told nothing about it)
+                    let note = if w["left"].is_array() && sp.base.is_none() { crate::asis::say(&left, w["out"].as_u64().unwrap_or(0) as usize) } else { String::new() };
+                    Some((PathBuf::from(str_of(r, "folder")), str_of(w, "branch").to_string(), note))
                 } else {
                     None
                 }
             })
         };
         let mut env: Vec<(String, String)> = match &copy {
-            Some((m, _)) => vec![("OD_MAIN_FOLDER".into(), m.to_string_lossy().into_owned())],
+            Some((m, ..)) => vec![("OD_MAIN_FOLDER".into(), m.to_string_lossy().into_owned())],
             None => vec![],
         };
         // Vabrik's holdout checks are out of every model's reach (gitguard.ts blocks the folder)
@@ -2371,11 +2393,11 @@ impl Shared {
             SpawnOpts { kind, ..Default::default() }
         } else if matches!(str_of(card, "provider"), "claude" | "codex" | "devin") {
             // a Claude, Codex or Devin sub-agent: the tools for its permission, in its folder or worktree (claude.rs, codex.rs, devin.rs)
-            let main = copy.as_ref().map(|(m, _)| m.as_path());
+            let main = copy.as_ref().map(|(m, ..)| m.as_path());
             SpawnOpts { card: Some(card.clone()), session_dir: Some(sess), claude: Some(crate::claude::role_conf(perm, crate::arch::role_tools("sub"), &rules, None, None, main)), kind, ..Default::default() }
         } else if str_of(card, "provider") == "gemini" {
             // a Gemini sub-agent: the Antigravity CLI behind Vabrik's gate hook (gemini.rs)
-            let main = copy.as_ref().map(|(m, _)| m.as_path());
+            let main = copy.as_ref().map(|(m, ..)| m.as_path());
             SpawnOpts { card: Some(card.clone()), session_dir: Some(sess), claude: Some(crate::gemini::role_conf(perm, &rules, main)), kind, ..Default::default() }
         } else {
             SpawnOpts {
@@ -2456,7 +2478,7 @@ impl Shared {
             }
         }
         // a role on another PC works in its own copy there: the brief names no path of this PC
-        let mut message = brief(&rec_name, &role_name, &task, &sp.files, &sp.kind, perm, if node { None } else { copy.as_ref().map(|(m, b)| (m.as_path(), cwd, b.as_str())) });
+        let mut message = brief(&rec_name, &role_name, &task, &sp.files, &sp.kind, perm, if node { None } else { copy.as_ref().map(|(m, b, note)| (m.as_path(), cwd, b.as_str(), note.as_str())) });
         // the task's definition of done and the role's contract (required report parts) go into the brief
         let block = crate::board::contract_block(&sp.done, sp.contract.as_ref());
         if !block.is_empty() {

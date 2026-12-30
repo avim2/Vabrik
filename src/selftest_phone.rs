@@ -1053,7 +1053,7 @@ fn queued(t: &mut T, a: &Backend, s: &PhoneSession, hidden: &str) {
     let users = l.iter().filter(|x| x.starts_with("U ")).count();
     t.check(
         "phone chats: a message for a chat at work stands in its queue, live and loaded; it is taken back with its words or sent at once, and not in a chat this device cannot see",
-        one.as_ref().is_ok_and(|v| v["disposition"] == json!("queued")) && two.is_ok() && str_of(&ev["list"][0], "text").starts_with("One more") && v["list"].as_array().is_some_and(|l| l.len() == 2) && v["how"] == json!("stop")
+        one.as_ref().is_ok_and(|v| v["disposition"] == json!("queued")) && two.is_ok() && str_of(&ev["list"][0], "text").starts_with("One more") && v["list"].as_array().is_some_and(|l| l.len() == 2) && v["how"] == json!("in") && v["list"][0]["stop"] == json!(false)
             && back.as_ref().is_ok_and(|b| b["text"] == json!("Not this")) && theirs.is_err() && wrong.is_err() && go.is_ok() && done && users == 2,
         format!("{:?} {:?} ev {} v {} back {:?} theirs {:?} wrong {:?} go {:?} {} {:?}", one, two.err(), ev, v, back, theirs, wrong, go.err(), done, l),
     );

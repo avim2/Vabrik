@@ -264,6 +264,10 @@ impl Shared {
         let ran = self.lock().index["chats"][id]["ran"].clone();
         let l: Vec<String> = ran.as_array().into_iter().flatten().map(|r| format!("The owner ran this in the folder:\n{}It said:\n{}", barred(str_of(r, "cmd")), barred(if str_of(r, "out").trim().is_empty() { "(nothing)" } else { str_of(r, "out") }))).collect();
         let mut l = l;
+        l.extend(crate::aside::told_of(&self.lock().index["chats"][id]["asides"], text).into_iter().map(|(what, q, a)| {
+            let q = if q.is_empty() { String::new() } else { format!("{}The answer was:\n", barred(&q)) };
+            format!("{}\n{}{}", what, q, barred(&a))
+        }));
         // the skills that are named in it (a word with a $ that is none stays what it is)
         let named = atnames::names(text, '$');
         if !named.is_empty() {
@@ -279,7 +283,10 @@ impl Shared {
         }
         Ok((!l.is_empty()).then(|| front(&l.join("\n"))))
     }
-    pub(crate) fn short_told(&self, id: &str) {
+    /// `from`: when it was put together
+    pub(crate) fn short_told(&self, id: &str, from: u64) {
+        let said = crate::aside::told(&mut self.lock(), id, from);
+        said.iter().for_each(|a| self.aside_say(id, a));
         if self.lock().index["chats"][id]["ran"].is_array() {
             self.chat_put(id, |r| r["ran"] = Value::Null);
         }

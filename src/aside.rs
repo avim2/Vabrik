@@ -3,11 +3,13 @@
 // time, apart from its work: it gets what happened in the chat so far, what runs now, and the owner's words, has no tools, and
 // answers in a few lines. The work goes on undisturbed.
 //   written while it works   the message stands in the queue as always (queue.rs) and is answered at once. The answer says first what
-//                            becomes of the message: only asked (it is settled and leaves the queue), changes the work (a model on this
-//                            PC takes it in at its next step), or something for later (it stays, and goes when this is done)
+//                            becomes of the message: only asked (it is settled and leaves the queue), changes the work (the model takes
+//                            it in at its next step), or something for later (it stays, and goes when this is done)
 //   /btw                     only the answer; the model at work never hears of it
+// The model at work hears of the first kind with the owner's next message: what was asked and answered goes in front of it, unseen
+// (shorts.rs).
 // It goes to the chat's own model and to no other, through the same check before anything leaves this PC (egress.rs). What was asked
-// and answered is kept with the chat's record, not in its file: the model does not read it, the owner does.
+// and answered is kept with the chat's record, not in its file. "got", "off", "told": what became of the message since then.
 use crate::core::{truthy, Live, LiveKind, Shared};
 use crate::projects::one_line;
 use crate::util::*;
@@ -56,6 +58,43 @@ fn parts(t: &str) -> (Then, String) {
             (Then::Later, t.into())
         }
     }
+}
+/// the message that an answer was about is with the model now ("got"), or the owner took it back ("off"). What to show anew
+pub(crate) fn became(c: &mut crate::core::Core, id: &str, qid: &str, what: &str) -> Option<Value> {
+    let l = c.index.get_mut("chats")?.get_mut(id)?.get_mut("asides")?.as_array_mut()?;
+    let a = l.iter_mut().rev().find(|a| !qid.is_empty() && str_of(a, "qid") == qid)?;
+    a[what] = json!(now_ms());
+    Some(a.clone())
+}
+/// of what was said on the side, what the model has not heard of yet: (what it is, the owner's words, the answer). An answer about
+/// the very message it goes in front of does not say that one again
+fn news(a: &Value) -> bool {
+    a["a"].is_string() && a["told"].is_null() && a["btw"].is_null() && a["off"].is_null() && a["qid"].is_string()
+}
+pub(crate) fn told_of(l: &Value, message: &str) -> Vec<(&'static str, String, String)> {
+    let l: Vec<&Value> = l.as_array().into_iter().flatten().filter(|a| news(a)).collect();
+    l[l.len().saturating_sub(8)..]
+        .iter()
+        .map(|a| {
+            let same = str_of(a, "q").trim() == message.trim();
+            let what = if same {
+                "The message below was answered at once, beside the work, by the same model asked a second time without tools. It said:"
+            } else {
+                "While the work went on, the owner asked this, and the same model, asked a second time without tools, answered beside the work. The owner has read it:"
+            };
+            (what, if same { String::new() } else { cut(str_of(a, "q"), 1500) }, cut(str_of(a, "a"), 1500))
+        })
+        .collect()
+}
+/// ... and that it has heard of it now, with a message that was put together at `from`
+pub(crate) fn told(c: &mut crate::core::Core, id: &str, from: u64) -> Vec<Value> {
+    let Some(l) = c.index.get_mut("chats").and_then(|c| c.get_mut(id)).and_then(|c| c.get_mut("asides")).and_then(|l| l.as_array_mut()) else { return vec![] };
+    let l = l.iter_mut().filter(|a| news(a) && a["at"].as_u64().is_some_and(|t| t <= from));
+    l.map(|a| {
+        a["told"] = json!(true);
+        a.clone()
+    })
+    .collect()
 }
 fn cut(t: &str, n: usize) -> String {
     let t = t.trim();
@@ -194,7 +233,6 @@ impl Shared {
         let card = l.card_id.clone().unwrap_or_default();
         match crate::chats::provider(Some(&card)) {
             _ if l.kind == LiveKind::Research || l.remote.is_some() => Err("This chat cannot answer side questions. Your message is sent when the model is done.".into()),
-            "gemini" => Err("Gemini's program cannot answer side questions. Your message is sent when the model is done.".into()),
             p => Ok((lid, p.to_string(), card)),
         }
     }
@@ -231,7 +269,8 @@ impl Shared {
         if k.as_ref().is_some_and(crate::pictures::draws) {
             return Err("A picture model answers no questions.".into());
         }
-        let window = self.lock().lives.get(&lid).map_or(131_072, |l| l.ctx_window);
+        // (Gemini's program takes the words as an argument, which has room for less)
+        let window = if maker == "gemini" { 10_000 } else { self.lock().lives.get(&lid).map_or(131_072, |l| l.ctx_window) };
         let text = self.aside_text(id, words, window);
         let t = if maker == "local" {
             let k = k.ok_or("This chat's model is not there any more.")?;
@@ -239,6 +278,8 @@ impl Shared {
             ask_server(&base, &model, HOW, &text, 500, Duration::from_secs(300))?
         } else if maker == crate::service::PROVIDER {
             self.service_ask(lid, card.split_once(':').map_or("", |c| c.1), HOW, &text)?
+        } else if maker == "gemini" {
+            self.gemini_ask(lid, &card, HOW, &text)?
         } else {
             let r = self.request(lid, "aside", json!({"system": HOW, "text": text}), 180_000)?;
             r["data"]["text"].as_str().unwrap_or("").to_string()
@@ -259,8 +300,11 @@ impl Shared {
     pub fn aside(self: &Arc<Self>, id: &str, words: &str, qid: Option<&str>) -> Result<Value, String> {
         self.aside_can(id)?;
         let words = if words.trim().is_empty() { "How far are you?" } else { words.trim() }.to_string();
-        let a = json!({"id": format!("a{}", rand_hex(6)), "q": words, "at": now_ms()});
-        if qid.is_none() {
+        let mut a = json!({"id": format!("a{}", rand_hex(6)), "q": words, "at": now_ms()});
+        if let Some(q) = qid {
+            a["qid"] = json!(q);
+        } else {
+            a["btw"] = json!(true);
             self.aside_say(id, &a);
         }
         let (me, id, qid, mut a) = (self.clone(), id.to_string(), qid.map(String::from), a.clone());
@@ -288,12 +332,19 @@ impl Shared {
                             let _ = me.queue_take(&id, q);
                         }
                         (Some(q), Then::Change) => {
-                            // a model on this PC takes it in at its next step. The others would have to be stopped: that is the owner's to say
-                            let steers = me.lock().by_sid.get(&id).is_some() && me.aside_can(&id).is_ok_and(|x| !crate::projects::is_cli_provider(&x.1));
-                            if steers {
-                                let _ = me.queue_now(&id, q);
-                            }
+                            // the model takes it in at its next step, with the answer it was given already. Where its program cannot do that,
+                            // it would have to be stopped: that is the owner's to say
+                            let steers = {
+                                let c = me.lock();
+                                let m = c.index["chats"][&id]["queue"].as_array().and_then(|l| l.iter().find(|m| m["id"] == json!(q)).cloned());
+                                m.is_some_and(|m| crate::queue::goes_in(&c, &id, &m))
+                            };
                             a["then"] = json!(if steers { "in" } else { "stop" });
+                            if steers {
+                                me.aside_keep(&id, &a);
+                                let _ = me.queue_now(&id, q);
+                                return;
+                            }
                         }
                         (Some(_), Then::Later) => a["then"] = json!("later"),
                         _ => {}

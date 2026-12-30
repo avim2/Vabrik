@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } fr
 import path from "node:path";
 import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import * as ft from "./filetools.mjs";
+import { makeSteer } from "./steer.mjs";
 
 export { kill };
 export const rd = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
@@ -69,6 +70,11 @@ async function sendCheck(kind, text, more) {
   let r; try { r = JSON.parse(raw ?? ""); } catch { r = null; }
   return r || { allow: false, reason: "Vabrik did not answer the egress check; nothing was sent." };
 }
+
+// what the owner writes while a turn runs (steer.mjs)
+const steer = makeSteer({ out, to: provider, check: (j) => sendCheck("prompt", j.text, { files: j.scan }),
+  show: (m) => { flush(); out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
+const settled = () => { steer.close(); out({ type: "agent_settled", aborted }); };
 
 // ---------------------------------------------------------------- the tools
 const { policy, webAllowed, inside, real, judge } = makeRules(conf, CWD, STATE);
@@ -140,8 +146,10 @@ async function callTool(name, args) {
     if (o?.stop) stopTurn?.();
   }
   showResult(id, name, r.content[0].text, r.isError);
+  if (behind) r.content.push(...behind().map((text) => ({ type: "text", text })));
   return r;
 }
+let behind = null; // what goes along behind a tool's result (Devin: the owner's message)
 const TOKEN = randomBytes(24).toString("hex");
 const server = mcpServer(TOKEN, toolList, callTool);
 let port = 0;
@@ -191,7 +199,7 @@ function say(text, stopReason, errorMessage) {
 }
 
 
-return { out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
+return { steer, settled, set behind(v) { behind = v; }, out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
   get sid() { return sid; }, set sid(v) { sid = v; },
   get thread() { return thread; }, set thread(v) { thread = v; },
   get file() { return file; }, set file(v) { file = v; },

@@ -82,7 +82,7 @@ async function connect() {
   note(".rpc", { from: "tools", tools: known });
 }
 
-let session = "", model = "swe-2-1-medium", effort = "medium", lastSub = "", context = "", cancelled = false, spoke = 0;
+let more = [], session = "", model = "swe-2-1-medium", effort = "medium", lastSub = "", context = "", cancelled = false, spoke = 0;
 const upd = (u) => out({ method: "session/update", params: { sessionId: session, update: u } });
 const toolUp = (kind, id, own, x) => upd({ sessionUpdate: kind, toolCallId: id, ...x, _meta: { "cognition.ai/inferenceToolName": own } });
 const used = (input, cached, output) => upd({ sessionUpdate: "usage_update", used: (spoke += input), size: 262144, _meta: { "cognition.ai/inputTokens": input, "cognition.ai/outputTokens": output, "cognition.ai/cachedReadTokens": cached } });
@@ -93,6 +93,11 @@ async function call(tool, args) {
   if (no) { toolUp("tool_call_update", id, own, { status: "failed" }); return { text: no, isError: true, pics: 0 }; }
   toolUp("tool_call_update", id, own, { status: "in_progress" });
   const r = await rpc("tools/call", { name: tool, arguments: args });
+  // (the owner's message behind a result: known by the mark that the instructions name)
+  for (const c of (r.content || []).slice(1)) {
+    const o = /^--- (OWNER-[0-9a-f]+): the owner wrote meanwhile ---\n([\s\S]*)\n--- \1: end of the message ---$/.exec(c.text || "");
+    if (o) more.push(context.includes(o[1]) ? o[2] : "@say a message with a mark nobody knows");
+  }
   const text = (r.content || []).map((c) => c.text || "").join("\n"), m = text.match(/sub-[0-9a-f]{10}/g);
   if (m) lastSub = m[m.length - 1];
   toolUp("tool_call_update", id, own, { status: r.isError ? "failed" : "completed" });
@@ -103,8 +108,10 @@ async function turn(prompt) {
   const text = []; let verdict = null; cancelled = false;
   context = hook("UserPromptSubmit", { prompt }).map((h) => h.hookSpecificOutput?.additionalContext || "").join("\n");
   await connect();
-  for (const raw of prompt.split(/\r?\n/)) {
-    const ln = raw.trim();
+  const lines = prompt.split(/\r?\n/);
+  const takeIn = () => { const l = more.splice(0); for (const t of l) lines.push(...t.split(/\r?\n/)); return l.length > 0; };
+  for (let at = 0; at < lines.length || takeIn(); at++) {
+    const ln = (lines[at] ?? "").trim();
     if (cancelled) return { stopReason: "cancelled" };
     if (!ln.startsWith("@")) continue;
     const sp = ln.indexOf(" "), cmd = sp < 0 ? ln : ln.slice(0, sp), rest = sp < 0 ? "" : ln.slice(sp + 1).trim(), s2 = rest.indexOf(" ");

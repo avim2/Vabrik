@@ -47,6 +47,7 @@
    No model can switch it on, change it, or hand a declined task on by itself, and a maker's own fallback stays off. Never where work stays
    on this PC (`pass_list`): not in a private folder, nor in a chat that names one, and a checker with hidden checks is replaced by nobody. Without the
    list, or when all of it declined, only the owner gives the task to another model, by hand, with the refusal in view. Tests: "Declined: ..." in part `SUBS`.
+   Work that ends with a no is told to the owner on every device ("stopped", `src/halts.rs`); "Carry on" there is a message to the architect and lifts no refusal: the declined task is handed to nobody again.
    A worker that says something is missing ("BLOCKED:", such as an empty folder) declined nothing: the model that gave it the task hears what is missing and
    may hand it out again. Words that refuse stay a refusal behind that word too, and so does a stop by the maker (`blocked_reason`, with its tests).
 4. **`git push` is the owner's button**, in the window or on their phone, or their switch: a project can open pull requests by itself, repair
@@ -62,6 +63,7 @@
    push, with the place it would go to; a pull request of it is refused, and a phone cannot open it at all. A pull request holds only one finished piece of work, on a branch of its own made from what the host has. Automatic
    ones need a sign-off and passing tests, stop at anything that looks like a secret or changes what the host runs by itself,
    and never exist for a confidential or local-only project. Nothing is closed or force-pushed by the app, and merging is the owner's press or the last step of that switch. In a git project a model that writes works on its own branch in its own copy of the folder;
+   the copy begins with what the folder holds then, committed or not (`src/asis.rs`), without files that hold keys by their name, and what is not committed goes to no other PC, no cloud and no pull request;
    in a folder without git, one writer at a time.
 5. **Never allowed automatically**, whatever rule the owner made: git and gh commands, network tools and addresses, deleting outside
    the role's own copy, any path outside its folder, the `.git` and `.agents` folders, and any card that carries a warning.
@@ -362,7 +364,13 @@ offered and never closed (`GUARDS`); no part of a program that has a window open
 Vabrik's changes to Windows' settings would stay in another app's private copy, nothing is switched. Tests have a branch of the registry and folders of their own.
 
 A question beside the work (`src/aside.rs`) goes to the chat's own model and to nobody else, through the same check of place and secrets as a message; it has no
-tool, and what it says changes nothing. Whatever would change the work of a model that has to be stopped for it waits for the owner's press.
+tool, and what it says changes nothing. Whatever would change the work of a model that has to be stopped for it waits for the owner's press. What was answered goes
+along with the owner's next message, marked as Vabrik's words; `/btw` never does. Gemini answers in an empty folder whose gate refuses every tool.
+
+What the owner writes while a model works (`src/queue.rs`, `extensions/steer.mjs`) goes through the same check as every message before it leaves; one that is held
+back stands in the queue again. Claude's and Codex's own programs take it in. For Gemini its gate gives the words as the answer to the next step, which is done after
+that. Devin gets them behind the result of its next tool, under a mark made anew at every start and named only in its instructions, so that a file or a page cannot
+pass for the owner. Test: part `MID`.
 
 19. **Paid services** (`src/service.rs`, `src/ui/serviceui.rs`) are off until the owner adds one with a key of their own, at the PC.
     - **The key** is typed by the owner, locked for this Windows account (`app\state\service\keys.dat`, as the key of rule 16), and in no

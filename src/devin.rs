@@ -284,7 +284,7 @@ impl Shared {
         let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": bin.to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.devin_home.to_string_lossy(),
             "levels": LEVELS, "bash": if bash.is_file() { json!(bash.to_string_lossy()) } else { Value::Null }, "cwd": cwd,
             "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(), "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"],
-            "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400), "mainFolder": rc["mainFolder"], "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(),
+            "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": rc["odTools"], "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400), "mainFolder": rc["mainFolder"], "steers": matches!(opts.kind, crate::core::LiveKind::Plain | crate::core::LiveKind::Orch { .. }), "ownerChat": opts.kind == crate::core::LiveKind::Plain, "stateDir": cfg.state_dir.to_string_lossy(),
             "model": card["api"]["modelId"], "uids": card["uids"], "label": card["label"], "contextWindow": card["api"]["contextWindow"], "thinking": thinking.unwrap_or(str_of(&card["api"], "effortDefault")), "perm": rc["perm"]});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

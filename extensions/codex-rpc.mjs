@@ -32,7 +32,7 @@ function childEnv() {
   return env;
 }
 const V = serveAll({ conf, provider: "codex", childEnv });
-const { out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
+const { steer, settled, out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
 
 // ---------------------------------------------------------------- the CLI
 const toml = (s) => JSON.stringify(String(s)); // a JSON string is a TOML basic string
@@ -138,7 +138,7 @@ async function runTurn({ text, files, scan, before }) {
   for (const pid of running) kill(pid);
   running.clear();
   if (cx) { const c = cx; cx = null; kill(c.pid); await c.done; }
-  out({ type: "agent_settled", aborted: V.aborted });
+  settled();
   V.busy = false;
   const next = queue.shift();
   if (next !== undefined) runTurn(next);
@@ -164,6 +164,8 @@ async function turn(text, files, scan, before) {
       case "item/reasoning/summaryPartAdded": if (V.cur?.think) delta("think", "\n\n"); return;
       case "item/started": case "item/completed":
         if (it.type === "mcpToolCall") { if (it.server !== "vabrik") strange("server " + it.server); return; }
+        // (what the owner wrote meanwhile stands in its conversation: seen with 0.180 on 29 Dec 2026, also while the last answer comes)
+        if (it.type === "userMessage" && steer.here({ text: (it.content || []).map((c) => c.text || "").join("\n") })) return;
         if (it.type === "webSearch" && webAllowed()) {
           if (m === "item/completed" && !webSeen.has(it.id)) { webSeen.add(it.id); out({ type: "od_egress", kind: "web-search", bytes: Buffer.byteLength(String(it.query || "")), text: String(it.query || ""), files: [] }); }
           return;
@@ -217,11 +219,13 @@ async function turn(text, files, scan, before) {
   if (V.aborted) return;
   lastSystem = hash;
   // (pictures go along by their place on this PC; it takes no other file with a message)
-  const pictures = files.filter((f) => f.mime.startsWith("image/")).map((f) => ({ type: "localImage", path: f.path }));
+  const pics = (l) => l.filter((f) => f.mime.startsWith("image/")).map((f) => ({ type: "localImage", path: f.path }));
   const effort = (conf.levels || []).includes(thinking) ? thinking : "medium";
-  const t = await cx.request("turn/start", { threadId: V.thread, input: [{ type: "text", text: sent, text_elements: [] }, ...pictures], effort, summary: "auto" });
+  const t = await cx.request("turn/start", { threadId: V.thread, input: [{ type: "text", text: sent, text_elements: [] }, ...pics(files)], effort, summary: "auto" });
   turnId = t.turn?.id || "";
+  steer.open((m) => cx.request("turn/steer", { threadId: V.thread, expectedTurnId: turnId, input: [{ type: "text", text: m.job.text, text_elements: [] }, ...pics(m.job.files)] }));
   const r = await finished;
+  steer.close();
   flush();
   usage(base, total);
   if (V.aborted) return;
@@ -255,6 +259,7 @@ function onRequest(r) {
     case "get_state":
       return reply(id, "get_state", { sessionId: V.sid, sessionFile: V.file, thinkingLevel: thinking, isStreaming: V.busy, model: { id: conf.model, provider: "codex", contextWindow: ctxWindow } });
     case "prompt": {
+      if (V.busy && r.steer) { steer.add(job(r)); return reply(id, "prompt", { disposition: "steered" }); }
       if (V.busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
       runTurn(job(r));
@@ -266,11 +271,13 @@ function onRequest(r) {
     case "abort": {
       V.aborted = V.busy;
       queue.length = 0;
+      steer.close();
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
       for (const pid of running) kill(pid);
       if (cx) kill(cx.pid);
       return reply(id, "abort", {});
     }
+    case "clear_queue": steer.close(); return reply(id, "clear_queue", {});
     case "aside": return void aside(id, r);
     case "compact": return reply(id, "compact", null, "Codex manages its own context (it compacts by itself).");
     default: return reply(id, r.type, null, "unsupported by the Codex adapter: " + r.type);

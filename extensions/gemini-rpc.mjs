@@ -21,6 +21,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { job, makeToolbox, odToolList } from "./shared.mjs";
 import { kill, word } from "./procs.mjs";
+import { makeSteer } from "./steer.mjs";
 
 const conf = JSON.parse(process.env.OD_GEMINI_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -172,6 +173,8 @@ const server = createServer((req, res) => {
       if (!a || (Array.isArray(a) && !a.length)) { res.writeHead(202).end(); return; }
       return send(a);
     }
+    // what the owner wrote since the last step: the gate gives it to the model in place of this step (gemini-gate.mjs)
+    if (req.url === "/owner") return send({ said: mail.splice(0).filter((m) => steer.here(m)).map((m) => m.job.text) });
     if (req.url === "/event") { try { if (!b.mcp) showTool(b); } catch {} return send({ ok: true }); }
     if (req.url === "/approve") {
       // Vabrik's Allow/Deny card, as for any role
@@ -230,6 +233,11 @@ function hookIsOurs() {
 // ---------------------------------------------------------------- one turn = one CLI run
 let busy = false, child = null, aborted = false, thinking = conf.thinking || "high", lastTokens = 0;
 const queue = [];
+// what the owner writes while a turn runs (steer.mjs); mail: checked, and for the next step
+let mail = [];
+const steer = makeSteer({ out, to: "gemini", check: (j) => (j.files.length || j.may.length ? { allow: false, reason: "files" } : sendCheck("prompt", j.text, j.scan)),
+  show: (m) => { out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
+const settled = () => { steer.close(); out({ type: "agent_settled", aborted }); };
 function binCommand(args) {
   const b = conf.bin;
   if (/\.(mjs|js)$/i.test(b)) return [conf.node || process.execPath, [b, ...args]];
@@ -262,7 +270,7 @@ async function runTurn({ text, scan, may: files, before }) {
   const ck = await sendCheck("prompt", sent, scan);
   if (!ck.allow || aborted) {
     if (!aborted) assistant("", null, String(ck.reason || "Vabrik blocked this send."));
-    out({ type: "agent_settled", aborted }); busy = false;
+    settled(); busy = false;
     const next = queue.shift(); if (next !== undefined) runTurn(next);
     return;
   }
@@ -278,12 +286,12 @@ async function runTurn({ text, scan, may: files, before }) {
     writeFileSync(briefFile, sent);
     prompt = "Your full instructions are in the file " + briefFile + ". Read that file with your file-reading tool first, then do exactly what it says.";
   }
-  const done = (msg) => { if (msg) assistant("", null, msg); out({ type: "agent_settled", aborted }); busy = false; const next = queue.shift(); if (next !== undefined) runTurn(next); };
+  const done = (msg) => { if (msg) assistant("", null, msg); settled(); busy = false; const next = queue.shift(); if (next !== undefined) runTurn(next); };
   if (!(await lockFolder())) return done("");
   if (!hookIsOurs()) { unlockFolder(); return done("Vabrik's gate hook is missing or changed in " + path.join(CWD, ".agents", "hooks.json") + ": the turn was not run."); }
   const gate = { denyAll: false, cwd: CWD, readRoots: conf.readRoots || [CWD], readFiles: [...(briefFile ? [briefFile] : []), ...may], writeRoot: conf.writeRoot || null, perm: conf.perm || "read",
     mainFolder: conf.mainFolder || null, log: conf.gateLog, port, token: TOKEN, stateDir: STATE, resultsDir: conf.resultsDir, hookTimeoutS: conf.hookTimeoutS || 1200, owner: process.pid,
-    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true };
+    mcpTools: [...OD, ...box.names], holdoutDir: conf.holdoutDir || null, web: !!policy()?.webCloud?.[LEVEL(conf.perm)], gitCommit: !!policy()?.gitCommit, ownerChat: conf.ownerChat === true, steers: conf.steers === true };
   try { writeFileSync(conf.gateConf, JSON.stringify(gate)); } catch (e) { unlockFolder(); return done("Vabrik could not write the gate's settings: " + e); }
   const args = ["--model", (conf.levels || []).includes(thinking) ? conf.model + "-" + thinking : conf.model, "--print-timeout", (conf.printTimeoutS || 1800) + "s", "--output-format", "json", ...(conf.addDirs || []).flatMap((d) => ["--add-dir", d]), ...(conversation ? ["--resume", conversation] : []), "-p", prompt];
   const [cmd, argv] = binCommand(args);
@@ -293,10 +301,13 @@ async function runTurn({ text, scan, may: files, before }) {
   try { p = spawn(cmd, argv, { cwd: CWD, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
   catch (e) { unlockFolder(); return done("The Antigravity CLI did not start: " + e); }
   child = p;
+  mail = [];
+  steer.open((m) => { mail.push(m); });
   let stdout = "", stderr = "";
   p.stdout.on("data", (d) => { if (stdout.length < 4e6) stdout += d; });
   p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
   const code = await new Promise((r) => p.on("close", r));
+  steer.close();
   child = null;
   unlockFolder();
   if (briefFile) { try { unlinkSync(briefFile); } catch {} }
@@ -337,6 +348,7 @@ function onRequest(r) {
     case "get_state":
       return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: thinking, isStreaming: busy, model: { id: conf.model, provider: "gemini", contextWindow: CTX_WINDOW } });
     case "prompt": {
+      if (busy && r.steer) { steer.add(job(r)); return reply(id, "prompt", { disposition: "steered" }); }
       if (busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
       runTurn(job(r));
@@ -349,10 +361,12 @@ function onRequest(r) {
     case "abort": {
       aborted = busy;
       queue.length = 0;
+      steer.close();
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
       if (child) kill(child.pid);
       return reply(id, "abort", {});
     }
+    case "clear_queue": steer.close(); return reply(id, "clear_queue", {});
     case "compact": return reply(id, "compact", null, "The Antigravity CLI manages its own context.");
     default: return reply(id, r.type, null, "unsupported by the Gemini adapter: " + r.type);
   }

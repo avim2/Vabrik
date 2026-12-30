@@ -371,6 +371,48 @@ pub fn say_up_to(l: &[Did], live: bool, most: usize) -> String {
     out
 }
 /// one thing of the opened list: "Read cart.html"
+/// What the owner wrote while the model worked, and its answer beside the work (src/aside.rs), the same on every device. Each
+/// message stands in one place: in the queue while it waits, in the chat where the model got it, and here only when the answer
+/// settled it. `moved`: it stands elsewhere, so here is only which one the answer is about
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Beside {
+    pub head: &'static str,
+    pub moved: bool,
+    pub note: &'static str,
+}
+pub fn beside(v: &Value) -> Beside {
+    let has = |k: &str| v.get(k).is_some_and(|x| !x.is_null());
+    let then = v.get("then").and_then(Value::as_str).unwrap_or("");
+    let b = |head, moved, note| Beside { head, moved, note };
+    let waits = |old: bool| match then {
+        "in" if old => "The model got your message at its next step.",
+        "in" => "Your message reaches the model at its next step.",
+        "later" => "Your message is sent when the model is done.",
+        "stop" => "This changes the task, so your message waits until the model is done. Press \"Stop and send\" to send it now.",
+        _ => "",
+    };
+    if has("btw") {
+        return b("You, side question", false, "The model at work does not hear of this.");
+    }
+    // (from before 0.2.3 nothing says which message it was)
+    if !has("qid") {
+        return b("You, side question", false, waits(true));
+    }
+    let note = match (then, has("off"), has("got")) {
+        ("", ..) if has("told") => "Answered here, so it was not sent again. The model heard of it with your next message.",
+        ("", ..) => "Answered here, so it is not sent again. The model hears of it with your next message.",
+        (_, true, _) => "You took this message back.",
+        (_, _, true) => "The model has your message.",
+        _ => waits(false),
+    };
+    b("You, while it worked", !then.is_empty(), note)
+}
+/// the line over an answer whose message stands elsewhere
+pub fn about(q: &str) -> String {
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = q.chars().take(70).collect();
+    format!("About your message \"{}{}\"", short.trim_end(), if short.len() < q.len() { "..." } else { "" })
+}
 pub fn one(d: &Did) -> String {
     let w = over(kind(&d.tool), &[d]);
     match kind(&d.tool) {
@@ -395,6 +437,27 @@ mod tests {
         Did::of(tool, &args)
     }
 
+    #[test]
+    fn a_message_beside_the_work_stands_in_one_place() {
+        let b = |v: Value| beside(&v);
+        let asked = serde_json::json!({"qid": "q1", "q": "How far?", "a": "Half."});
+        assert!(!b(asked.clone()).moved && b(asked).note.starts_with("Answered here, so it is not sent again."));
+        assert!(b(serde_json::json!({"qid": "q1", "a": "Half.", "told": true})).note.contains("heard of it"));
+        // it stands above the box, or in the chat
+        for (v, note) in [
+            (serde_json::json!({"qid": "q1", "then": "in"}), "Your message reaches the model at its next step."),
+            (serde_json::json!({"qid": "q1", "then": "in", "got": 5, "told": true}), "The model has your message."),
+            (serde_json::json!({"qid": "q1", "then": "later"}), "Your message is sent when the model is done."),
+            (serde_json::json!({"qid": "q1", "then": "later", "off": 5}), "You took this message back."),
+        ] {
+            assert_eq!((b(v.clone()).moved, b(v).note), (true, note));
+        }
+        assert!(b(serde_json::json!({"btw": true, "a": "x"})).note.contains("does not hear"));
+        // one from an older version: which message it was is not known, so its words stay
+        assert_eq!(b(serde_json::json!({"then": "in"})), Beside { head: "You, side question", moved: false, note: "The model got your message at its next step." });
+        assert_eq!(about("Make it\n blue"), "About your message \"Make it blue\"");
+        assert!(about(&"long words ".repeat(20)).ends_with("...\""));
+    }
     #[test]
     fn work_in_plain_words() {
         let l = [

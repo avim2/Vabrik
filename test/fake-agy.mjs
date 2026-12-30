@@ -71,12 +71,16 @@ function hooks() {
     return list;
   } catch { return []; }
 }
+const heard = [];
 function gate(name, args) {
   let a = { ...args };
   for (const h of hooks()) {
     const r = spawnSync(h.command, { shell: true, input: JSON.stringify({ toolCall: { name, args: a }, cwd: process.cwd() }), encoding: "utf8", timeout: (h.timeout || 60) * 1000, windowsHide: true });
     let d; try { d = JSON.parse(String(r.stdout || "").trim()); } catch { d = null; }
     if (!d) continue; // (the real CLI fails OPEN when a hook gives no answer; Vabrik's gate always answers)
+    // (the owner wrote meanwhile: heard, and the step done again)
+    const o = d.decision === "deny" && /The owner's message:\n\n([\s\S]*)\n\nTake it into account/.exec(d.reason || "");
+    if (o) { heard.push(o[1]); return gate(name, args); }
     if (d.decision === "deny") return { allow: false, reason: d.reason || "denied" };
     if (d.overwrite && typeof d.overwrite === "object") a = { ...a, ...d.overwrite };
   }
@@ -147,6 +151,8 @@ async function runLines(text, depth) {
     const cmd = sp < 0 ? ln : ln.slice(0, sp);
     const rest = sp < 0 ? "" : ln.slice(sp + 1).trim();
     if (cmd === "@say") said.push(rest);
+    else if (cmd === "@sleep") await new Promise((r) => setTimeout(r, Number(rest) || 1000));
+    else if (cmd === "@hold") for (let i = 0; i < 1200 && !existsSync(rest); i++) await new Promise((r) => setTimeout(r, 100));
     else if (cmd === "@read") said.push("read: " + readTool(rest).trim());
     else if (cmd === "@write") {
       tools++;
@@ -204,7 +210,8 @@ if (brief) {
   // the gate canary: read the named file and answer with what the tool returned
   const p = prompt.match(/read the file (\S+)/i)[1].replace(/[.,]$/, "");
   said.push(readTool(p));
-} else await runLines(prompt, 0);
+} else await runLines(prompt.split("# The owner's message now\n").pop(), 0); // (a question on the side comes with the whole chat, whose orders are done already)
+while (heard.length) await runLines(heard.shift(), 0);
 if (!said.length) said.push("Fake Gemini reply.");
 const response = said.join("\n");
 const usage = { input_tokens: 300, output_tokens: 40, thinking_tokens: 10, cache_read_tokens: 100, total_tokens: 450 };

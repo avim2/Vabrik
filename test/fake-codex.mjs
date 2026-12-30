@@ -70,7 +70,7 @@ async function rpc(method, params) {
   return j.result;
 }
 
-let thread = null, turnId = "", steers = [], busy = false, lastSub = "";
+let thread = null, turnId = "", steers = [], busy = false, lastSub = "", more = [];
 const total = { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
 const say = (method, params) => out({ method, params: { threadId: thread, turnId, ...params } });
 const start = (item) => say("item/started", { item, startedAtMs: now() });
@@ -103,9 +103,12 @@ async function findPages(q, start) {
 }
 let begun = null;
 async function turn(prompt) {
-  const text = []; let verdict = null;
-  for (const raw of prompt.split(/\r?\n/)) {
-    const ln = raw.trim();
+  const text = [], lines = prompt.split(/\r?\n/); let verdict = null;
+  // (what was steered in: Vabrik's own hint is no order)
+  const takeIn = () => { const l = more.splice(0); for (const t of l) lines.push(...t.split(/\r?\n/)); return l.length > 0; };
+  for (let at = 0; at < lines.length || takeIn(); at++) {
+    takeIn();
+    const ln = (lines[at] ?? "").trim();
     if (!ln.startsWith("@")) continue;
     const sp = ln.indexOf(" "), cmd = sp < 0 ? ln : ln.slice(0, sp), rest = sp < 0 ? "" : ln.slice(sp + 1).trim(), s2 = rest.indexOf(" ");
     const one = s2 < 0 ? rest : rest.slice(0, s2), two = s2 < 0 ? "" : rest.slice(s2 + 1);
@@ -178,8 +181,15 @@ function answer(m, p) {
       return { thread: threadObj(p.cwd), model: p.model, modelProvider: "openai", serviceTier: null, disabledPluginIds: [], cwd: p.cwd, instructionSources: Number(conf.project_doc_max_bytes) > 0 && existsSync(f) ? [f] : [],
         approvalPolicy: mark("loose") ? "on-request" : p.approvalPolicy, approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, reasoningEffort: null };
     }
-    case "turn/start": turnId = randomUUID(); steers = []; return { turn: turnObj("inProgress") };
-    case "turn/steer": steers.push(p.input.map((i) => i.text).join(" ")); return { turnId };
+    case "turn/start": turnId = randomUUID(); steers = []; more = []; return { turn: turnObj("inProgress") };
+    case "turn/steer": {
+      if (!busy || p.expectedTurnId !== turnId) return null;
+      const t = p.input.map((i) => i.text || "").join(" "), item = { type: "userMessage", id: nid("user"), content: p.input };
+      steers.push(t);
+      if (!t.startsWith("(Vabrik:")) more.push(t);
+      start(item); done(item);
+      return { turnId };
+    }
     default: return null;
   }
 }

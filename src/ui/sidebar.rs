@@ -296,7 +296,7 @@ impl App {
         let (t, c) = match &news {
             _ if waiting => ("for you".to_string(), WAIT()),
             Some(n) if n.fresh && n.dot == "waiting" => ("asks you".to_string(), WAIT()),
-            Some(n) if n.dot == "error" => ("failed".to_string(), BAD()),
+            Some(n) if n.dot == "error" => (if n.line.starts_with("Stopped early") { "stopped early" } else { "failed" }.to_string(), BAD()),
             _ if status == "working" => ("at work".to_string(), ACCENT()),
             _ if status == "queued" => ("in line".to_string(), MUTED()),
             _ => (ago(r["updated"].as_f64().unwrap_or(0.0) as u64), alpha(MUTED(), 0.85)),

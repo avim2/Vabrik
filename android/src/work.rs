@@ -265,6 +265,15 @@ impl PhoneApp {
         let Some(t) = self.teams.get(pid).cloned() else {
             return self.loading(ui, &format!("team:{}", pid));
         };
+        // who works with whom, and who is at work; below it who each of them is, to change it
+        if !list(&t["roles"]).is_empty() {
+            let chats = self.sessions.get(pid).map(|v| list(&v["list"])).unwrap_or_default();
+            if let Some(to) = self.team_plan(ui, &crew::seats(&t, &chats)) {
+                self.team_go(pid, to);
+            }
+            ui.add_space(EDGE);
+            heading(ui, "Their models");
+        }
         let mut l = vec![("".to_string(), "Architect".to_string(), t["architect"].clone())];
         for r in list(&t["roles"]) {
             l.push((s(&r, "role").into(), capital(s(&r, "role")), r));

@@ -26,6 +26,7 @@ mod gitbash;
 mod google;
 mod handover;
 mod hooks;
+mod halts;
 mod holdout;
 mod install;
 mod kit;
@@ -109,6 +110,7 @@ mod store;
 mod subagents;
 mod web;
 mod swarm;
+mod asis;
 mod ask;
 mod boxpc;
 #[allow(dead_code)]

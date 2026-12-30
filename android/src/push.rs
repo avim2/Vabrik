@@ -386,7 +386,7 @@ pub fn came(book: &Book, n: &str, c: &str, now: u64) -> Option<Came> {
         "answered" => json!({"ev": "answered", "sid": m["sid"], "about": m["about"], "failed": m["failed"]}),
         "card" => json!({"ev": "card", "card": {"reqId": m["reqId"], "sid": m["sid"], "projectName": m["who"], "tool": m["tool"], "what": m["what"]}}),
         "hidden_card" => json!({"ev": "hidden_card"}),
-        "escalation" => json!({"ev": "escalation", "escalation": {"id": m["eid"], "projectName": m["who"], "text": m["what"]}}),
+        "escalation" => json!({"ev": "escalation", "escalation": {"id": m["eid"], "projectName": m["who"], "text": m["what"], "kind": m["kind"]}}),
         "done" => return over(book, pc, &m, id),
         "test" => return book.first(pc, id).then(|| Came::Show(format!("{}|test:", pc), "Notifications work".into(), "This is a test from your PC.".into())),
         _ => return None,

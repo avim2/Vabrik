@@ -31,8 +31,15 @@ enum Press {
     /// a line is taken away with what it is about: its key, its name
     Drop(String, String),
 }
+/// what stands right above and right below a line: lines that follow each other are one box in parts
+type Near = [bool; 2];
+/// a kind of item that is drawn as a line
+fn is_line(x: Option<&Value>) -> bool {
+    x.is_some_and(|x| matches!(s(x, "k"), "switch" | "pick" | "words" | "go" | "line"))
+}
 /// one line of a page: its name, what it means below, and what stands at its end. `flat`: it stands in a box already
-fn set_row(ui: &mut Ui, t: &str, say: &str, end: End, flat: bool, more: f32) -> egui::Response {
+fn set_row(ui: &mut Ui, t: &str, say: &str, end: End, flat: bool, more: f32, near: Near) -> egui::Response {
+    ui.spacing_mut().item_spacing.y = if flat { TIGHT } else if near[1] { HAIR } else { GAP };
     let press = !matches!(end, End::Word(_));
     let edge = if flat { 0.0 } else { STEP };
     let w = ui.available_width() - edge * 2.0;
@@ -49,7 +56,8 @@ fn set_row(ui: &mut Ui, t: &str, say: &str, end: End, flat: bool, more: f32) -> 
     let words = a.size().y + b.as_ref().map_or(0.0, |b| b.size().y + HAIR);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), (words + if flat { GAP } else { 26.0 }).max(if flat { 26.0 } else { 52.0 })), if press { Sense::click() } else { Sense::hover() });
     if !flat {
-        p.rect_filled(r, BOX, if resp.is_pointer_button_down_on() { over(BG2(), TEXT(), 0.07) } else { BG2() });
+        let (a, b) = (if near[0] { TIGHT } else { BOX } as u8, if near[1] { TIGHT } else { BOX } as u8);
+        p.rect_filled(r, CornerRadius { nw: a, ne: a, sw: b, se: b }, if resp.is_pointer_button_down_on() { over(BG2(), TEXT(), 0.07) } else { BG2() });
     }
     let mut y = r.center().y - words / 2.0;
     a.paint(&p, pos2(r.left() + edge, y));
@@ -204,6 +212,7 @@ impl PhoneApp {
         while i < items.len() {
             let x = &items[i];
             let (t, say, key) = (s(x, "t"), s(x, "say"), s(x, "key"));
+            let near = [i > 0 && is_line(items.get(i - 1)), is_line(items.get(i + 1))];
             match s(x, "k") {
                 "head" => {
                     ui.add_space(GAP);
@@ -216,14 +225,14 @@ impl PhoneApp {
                 "switch" => {
                     let on = x["on"] == json!(true);
                     let busy = s(x, "busy");
-                    let r = set_row(ui, t, if busy.is_empty() { say } else { busy }, End::Switch(on), flat, 0.0);
+                    let r = set_row(ui, t, if busy.is_empty() { say } else { busy }, End::Switch(on), flat, 0.0, near);
                     if r.clicked() && busy.is_empty() {
                         *out = Some(Press::Do(key.into(), json!(!on)));
                     }
                 }
                 "pick" => {
                     let now = list(&x["options"]).into_iter().find(|o| o["v"] == x["value"]).map(|o| s(&o, "t").to_string()).unwrap_or_default();
-                    if set_row(ui, t, say, End::Choice(&now), flat, 0.0).clicked() {
+                    if set_row(ui, t, say, End::Choice(&now), flat, 0.0, near).clicked() {
                         *out = Some(Press::Pick(key.into()));
                     }
                 }
@@ -231,12 +240,12 @@ impl PhoneApp {
                     let v = one_line(s(x, "value"), 90);
                     // (a line that is itself what can be changed says it once)
                     let under = if x["row"] == json!(true) { "" } else if v.is_empty() { say } else { v.as_str() };
-                    if set_row(ui, t, under, End::Next(""), flat, 0.0).clicked() {
+                    if set_row(ui, t, under, End::Next(""), flat, 0.0, near).clicked() {
                         *out = Some(Press::Words(key.into()));
                     }
                 }
                 "go" => {
-                    let r = set_row(ui, t, say, End::Next(s(x, "end")), flat, 0.0);
+                    let r = set_row(ui, t, say, End::Next(s(x, "end")), flat, 0.0, near);
                     if x["drop"].is_string() && (r.long_touched() || r.secondary_clicked()) {
                         *out = Some(Press::Drop(s(x, "drop").into(), t.into()));
                     } else if r.clicked() {
@@ -249,14 +258,26 @@ impl PhoneApp {
                         // (as wide as its word, at the end of the line)
                         let word = s(a, "t");
                         let bw = galley(ui.painter(), if a["sure"] == json!(true) { "Tap again" } else { word }, strong(15.0), TEXT(), 200.0).size().x.max(galley(ui.painter(), word, strong(15.0), TEXT(), 200.0).size().x) + EDGE * 2.0;
-                        let r = set_row(ui, t, say, End::Word(s(x, "end")), flat, bw + GAP).rect;
+                        let r = set_row(ui, t, say, End::Word(s(x, "end")), flat, bw + GAP, near).rect;
                         let at = Rect::from_min_max(pos2(r.right() - bw - if flat { 0.0 } else { GAP }, r.center().y - 21.0), pos2(r.right() - if flat { 0.0 } else { GAP }, r.center().y + 21.0));
                         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::right_to_left(egui::Align::Center)));
                         if self.set_button(&mut inner, s(a, "key"), word, a["sure"] == json!(true), true) {
                             *out = Some(Press::Do(s(a, "key").into(), Value::Null));
                         }
                     } else {
-                        set_row(ui, t, say, End::Word(s(x, "end")), flat, 0.0);
+                        let r = set_row(ui, t, say, End::Word(s(x, "end")), flat, 0.0, near).rect;
+                        // how full it is
+                        if let Some(n) = x["full"].as_f64() {
+                            let edge = if flat { 0.0 } else { STEP };
+                            let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+                            let b = Rect::from_min_max(pos2(r.left() + edge, at.top()), pos2(r.right() - edge, at.top() + 4.0));
+                            ui.painter().rect_filled(b, 2.0, over(BG3(), TEXT(), 0.12));
+                            if n > 0.0 {
+                                let w = (b.width() * n.min(1.0) as f32).max(4.0);
+                                ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(w, 4.0)), 2.0, if n > 0.9 { BAD() } else if n > 0.7 { WARN() } else { ACCENT() });
+                            }
+                            ui.add_space(TIGHT);
+                        }
                     }
                 }
                 "card" => {
@@ -310,7 +331,7 @@ impl PhoneApp {
         if page.is_empty() {
             let l = look();
             let name = format!("{}, {}", PALETTES[l.palette].name, if l.light { "light" } else { "dark" });
-            if set_row(ui, "Colours", "", End::Next(&name), false, 0.0).clicked() {
+            if set_row(ui, "Colours", "", End::Next(&name), false, 0.0, [false; 2]).clicked() {
                 return self.go(Screen::Colours);
             }
         }
@@ -319,7 +340,13 @@ impl PhoneApp {
         if page.is_empty() {
             ui.add_space(GAP);
             heading(ui, &capital(&format!("this {}", self.plat.this())));
-            if set_row(ui, "Connection and notifications", "", End::Next(""), false, 0.0).clicked() {
+            if let Some(on) = self.columns {
+                let say = "With a wide screen, such as a phone folded open, the menu stands beside the page. Off: one page fills the whole screen.";
+                if set_row(ui, "Two columns", say, End::Switch(on), false, 0.0, [false, true]).clicked() {
+                    self.columns(!on);
+                }
+            }
+            if set_row(ui, "Connection and notifications", "", End::Next(""), false, 0.0, [self.columns.is_some(), false]).clicked() {
                 return self.go(Screen::Pc);
             }
         }
@@ -440,7 +467,7 @@ impl PhoneApp {
         if let Some(i) = segments(ui, now.light as usize, &["Dark", "Light"]) {
             next.light = i == 1;
         }
-        if now.palette != 0 && set_row(ui, "Show the picture", "Shows the theme's picture behind the lists, the message box and your messages. Off: plain colours.", End::Switch(now.gradient), false, 0.0).clicked() {
+        if now.palette != 0 && set_row(ui, "Show the picture", "Shows the theme's picture behind the lists, the message box and your messages. Off: plain colours.", End::Switch(now.gradient), false, 0.0, [false; 2]).clicked() {
             next.gradient = !now.gradient;
         }
         let of = |i: usize| (i, if i == 0 { "" } else { now.tex.unwrap_or(PALETTES[i].tex) }, PALETTES[i].name.to_string());

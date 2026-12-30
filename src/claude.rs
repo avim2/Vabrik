@@ -318,7 +318,7 @@ impl Shared {
             "args": args, "cwd": cwd, "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(),
             "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": od, "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400),
             "mainFolder": rc["mainFolder"], "stateDir": cfg.state_dir.to_string_lossy(), "model": model, "label": card["label"],
-            "contextWindow": card["api"]["contextWindow"], "cap": card["cap"], "thinking": thinking.unwrap_or("high"), "perm": rc["perm"], "ownerChat": opts.kind == crate::core::LiveKind::Plain});
+            "contextWindow": card["api"]["contextWindow"], "cap": card["cap"], "thinking": thinking.unwrap_or("high"), "perm": rc["perm"], "steers": matches!(opts.kind, crate::core::LiveKind::Plain | crate::core::LiveKind::Orch { .. }), "ownerChat": opts.kind == crate::core::LiveKind::Plain});
         let mut cmd = Command::new(&cfg.node);
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         apply_clean_env(&mut cmd, cfg);

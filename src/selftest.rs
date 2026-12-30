@@ -38,6 +38,8 @@ mod ask_t;
 pub(crate) mod conpty;
 #[path = "selftest_term.rs"]
 mod term_t;
+#[path = "selftest_mid.rs"]
+mod mid_t;
 #[path = "selftest_subs.rs"]
 mod subs_t;
 #[path = "selftest_back.rs"]
@@ -414,6 +416,13 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if std::env::var("QD_PAUSE_REAL").is_ok() { pause_t::pause_real(&mut t, &llm, &base, &mut pids_started) } else { pause_t::pause_e2e(&mut t, &llm, &base, &mut pids_started) }));
         if res.is_err() {
             t.check("a paused project end-to-end ran without a panic", false, "panic");
+        }
+    }
+    // what the owner writes while a model works, with every maker
+    if want("MID") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if std::env::var("QD_MID_REAL").is_ok() { mid_t::mid_real(&mut t, &llm, &base, &mut pids_started) } else { mid_t::mid_e2e(&mut t, &llm, &base, &mut pids_started) }));
+        if res.is_err() {
+            t.check("messages for a model at work end-to-end ran without a panic", false, "panic");
         }
     }
     if want("SWARM") {

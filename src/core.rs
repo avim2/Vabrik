@@ -1743,6 +1743,7 @@ impl Shared {
             // one &mut Core, so a live child and the project records can be used together (approval rules)
             let c: &mut Core = &mut guard;
             let mut tps_set = None;
+            let mut held_back = None;
             if matches!(typ.as_str(), "agent_start" | "agent_settled" | "tool_execution_start" | "extension_ui_request") {
                 tl_ag = c.lives.get(&lid).and_then(|l| crate::timeline::agent_of(c, &l.kind, l.card_id.as_deref(), l.id.as_deref()));
             }
@@ -1772,6 +1773,7 @@ impl Shared {
                 // how full the owner's subscription is, as Claude's program said with an answer (plans.rs)
                 // the next message, as Claude's own program expects it (suggest.rs)
                 "od_suggest" => suggest = l.id.clone().map(|id| (id, str_of(&ev, "text").to_string())),
+                "od_steer" => held_back = Some(str_of(&ev, "qid").to_string()),
                 "od_plan" => plan = Some((ev["info"].clone(), l.id.clone().filter(|_| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })))),
                 "response" => {
                     if let Some(tx) = l.reqs.remove(str_of(&ev, "id")) {
@@ -2128,10 +2130,27 @@ impl Shared {
             // one of the queue that was to go in at the next step is in (queue.rs)
             let user = out.iter().find(|e| e["t"] == json!("user")).map(|e| str_of(e, "text").to_string());
             if let (Some(t), Some(s)) = (user, sid.as_str()) {
-                if crate::queue::arrived(c, s, &t) {
+                if let Some((q, from)) = crate::queue::arrived(c, s, &t, ev["message"]["qid"].as_str()) {
                     out.insert(0, json!({"t": "queue", "sid": s, "queue": crate::queue::view(&self.cfg, c, s)}));
+                    let mut said = crate::aside::told(c, s, from);
+                    if from > 0 && c.index["chats"][s]["ran"].is_array() {
+                        c.index["chats"][s]["ran"] = Value::Null;
+                    }
+                    if let Some(a) = crate::aside::became(c, s, &q, "got") {
+                        said.retain(|x| x["id"] != a["id"]);
+                        said.push(a);
+                    }
+                    out.extend(said.into_iter().map(|mut a| {
+                        a["t"] = json!("aside");
+                        a["sid"] = json!(s);
+                        a
+                    }));
                     self.save_index(c);
                 }
+            }
+            if let Some(s) = sid.as_str().filter(|s| held_back.is_some_and(|q| crate::queue::held(c, s, &q))) {
+                out.push(json!({"t": "queue", "sid": s, "queue": crate::queue::view(&self.cfg, c, s)}));
+                self.save_index(c);
             }
             // (... or it is one that another model declined: the chat has it already, so a line says who took it over)
             if let (Some(s), Some(e)) = (sid.as_str(), out.iter_mut().find(|e| e["t"] == json!("user"))) {
@@ -2480,7 +2499,12 @@ impl Shared {
         if let Some((id, well)) = who.as_ref().filter(|_| c.lives.get(&lid).is_some_and(|l| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. }))) {
             if *well && !aborted && !go { self.suggest_open(id) } else { self.suggest_drop(id) }
         }
-        let e = if go { None } else { crate::atwork::turn_over(&mut c, lid, aborted) };
+        // (a team's work that ended before it was done: halts.rs)
+        let halt = who.as_ref().and_then(|(id, _)| c.projects.halts.remove(id)).or_else(|| {
+            c.lives.get(&lid).filter(|l| matches!(l.kind, LiveKind::Orch { .. })).and_then(|l| l.error.as_deref()).map(|e| format!("The architect's model broke off: {}", crate::projects::one_line(e, 300)))
+        });
+        let halt = halt.filter(|_| !go && !aborted);
+        let e = if go { None } else { crate::atwork::turn_over(&mut c, lid, aborted, halt.as_deref()) };
         if e.is_some() {
             self.save_index(&c);
         }
@@ -2495,6 +2519,9 @@ impl Shared {
         drop(c);
         if let Some((id, well)) = &who {
             self.chat_pull_turned(id, *well && !aborted);
+            if let Some(why) = halt.as_deref().filter(|_| e.is_some()) {
+                self.halt_told(lid, id, why);
+            }
         }
         if let Some((id, _)) = who.filter(|_| queued) {
             let me = self.clone();
@@ -2539,14 +2566,25 @@ impl Shared {
             l.ask = Some(ask.unwrap_or_else(|| (text.to_string(), files.to_vec())));
             l.streaming
         };
+        let mut steer = None;
         if streaming {
             extra["streamingBehavior"] = json!("steer");
+            // (the makers' programs: extensions/steer.mjs)
+            let c = self.lock();
+            steer = crate::queue::going_in(&c, id, text);
+            if steer.is_some() && c.lives.get(&lid).and_then(|l| l.card_id.as_deref()).is_some_and(crate::claude::is_cli_card) {
+                extra["steer"] = json!(steer);
+            }
         }
         if let Some(r) = research {
             extra["research"] = r;
         }
         // what the owner ran here since the last message (shorts.rs)
-        let head = self.short_head(id, text)?;
+        let from = now_ms();
+        let mut head = self.short_head(id, text)?;
+        if let Some(q) = steer.as_deref().filter(|_| head.is_some()) {
+            head = head.filter(|_| crate::queue::carries(&mut self.lock(), id, q, from));
+        }
         // (and of the owner's commands that run when a chat begins: hooks.rs)
         if let Some(h) = if streaming0 { None } else { self.hooks_first(id) } {
             extra["message"] = json!(format!("{}{}", crate::shorts::front(&h), str_of(&extra, "message")));
@@ -2572,8 +2610,8 @@ impl Shared {
         // (the chat's program reads it before it answers: mind.rs)
         self.mind_now(id);
         let r = self.request(lid, "prompt", extra, 15000)?;
-        if head.is_some() {
-            self.short_told(id);
+        if head.is_some() && steer.is_none() {
+            self.short_told(id, from);
         }
         if !streaming0 && self.lock().index["chats"][id]["note"].is_string() {
             self.chat_put(id, |r| r["note"] = Value::Null);

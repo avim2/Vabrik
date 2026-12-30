@@ -1060,7 +1060,7 @@ impl Shared {
             }
             for e in r["escalations"].as_array().cloned().unwrap_or_default() {
                 if e["answer"].is_null() {
-                    out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "kind": e["kind"], "text": cap(str_of(&e, "text"), TEXT_CAP), "from": e["from"],
+                    out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": cap(str_of(&e, "text"), TEXT_CAP), "from": e["from"],
                         "run": e["run"], "step": e["step"], "at": e["at"], "ownerMay": e["kind"] != json!("done")}));
                 }
             }

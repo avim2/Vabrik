@@ -2,6 +2,28 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.2.3, 29 December 2026
+
+New
+- Claude, Codex, Gemini and Devin take in what you write while they work, at the next step
+- Nothing is stopped for it, also not an architect's team
+- A project's page on the phone shows the whole team; its lines light up while it works
+- A press there opens the chat of that model, a long press what the role did and its model
+- A phone folded open shows the menu beside the page, and folding it keeps what you wrote
+- "Two columns" in the phone's settings or its menu; off, one page fills the screen
+
+Better
+- The board on the phone puts what runs first, and a press on a state shows only that one
+- Everything a project has stands on its page as tiles, with how much is new
+- A press on a line of the phone's timeline shows what that model did, and opens its chat
+- The phone's settings stand together in groups, and a bar shows how full each plan is
+- A worker's own copy begins with all that is in the folder, also what is not committed yet
+- When a team's work stops early, every device says so with the reason, under Needs you
+- "Carry on" there is one press; what you write goes to the architect
+- A message you send while a model works is shown once, with what became of it
+- What was answered beside the work goes along with your next message; /btw does not
+- Gemini answers beside the work too
+
 ## 0.2.2, 29 December 2026
 
 New

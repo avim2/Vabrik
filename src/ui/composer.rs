@@ -29,7 +29,7 @@ impl App {
         let Some(sid) = self.cur_session() else { return };
         let Some(c) = self.convs.get(&sid) else { return };
         let team = self.sessions.iter().find(|r| r["id"] == json!(sid)).is_some_and(|r| r["subs"].as_array().into_iter().flatten().any(|s| matches!(str_of(s, "status"), "working" | "queued")));
-        let (l, how, working) = (c.queue["list"].as_array().cloned().unwrap_or_default(), str_of(&c.queue, "how") == "stop", c.working);
+        let (l, working) = (c.queue["list"].as_array().cloned().unwrap_or_default(), c.working);
         if l.is_empty() {
             return;
         }
@@ -46,7 +46,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("queue-scroll").max_height(4.0 * 34.0).min_scrolled_height(4.0 * 34.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = HAIR;
             for (n, m) in l.iter().enumerate() {
-                let going = m["now"] == json!(true);
+                let (going, how) = (m["now"] == json!(true), m["stop"] == json!(true));
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, SMALL, BG2());
                 let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("queue", n)).max_rect(rect.shrink2(egui::vec2(GAP, 0.0))).layout(Layout::right_to_left(Align::Center)));
@@ -104,7 +104,7 @@ impl App {
     /// who gets the message
     fn msg_hint(&self) -> String {
         if !self.cur_is_chain() && self.cur_session().is_some() && self.conv().is_some_and(|c| c.working) {
-            return "Write the next message. It is sent when the model is done".into();
+            return "Write to it while it works".into();
         }
         if self.draws() {
             return "What should be in the picture?".into();

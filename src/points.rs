@@ -35,7 +35,7 @@ const WAIT: Duration = Duration::from_secs(20);
 const SHOWN: usize = 400_000;
 
 /// filled by programs, not by people
-const NOT: &str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n.gradle/\n.vs/\n.next/\n.cache/\ntarget/debug/\ntarget/release/\n*.pyc\n~$*\n";
+pub(crate) const NOT: &str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n.gradle/\n.vs/\n.next/\n.cache/\ntarget/debug/\ntarget/release/\n*.pyc\n~$*\n";
 
 /// one folder's points
 struct Store {
@@ -50,8 +50,22 @@ fn turn_of(dir: &Path) -> Arc<Mutex<()>> {
     static ALL: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(dir.to_path_buf()).or_default().clone()
 }
+/// is every folder on the way to this file a real one?
+pub(crate) fn straight(work: &Path, rel: &str, known: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(up) = Path::new(rel).parent() else { return false };
+    let mut at = work.to_path_buf();
+    for c in up.components() {
+        let std::path::Component::Normal(n) = c else { return false };
+        at.push(n);
+        let ok = *known.entry(at.clone()).or_insert_with(|| std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()));
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
 /// a name with letters and numbers only
-fn name_of(folder: &Path) -> String {
+pub(crate) fn name_of(folder: &Path) -> String {
     use sha2::Digest;
     let p = normalize(folder).to_string_lossy().into_owned();
     // (two spellings of one folder are one folder on Windows, and two on Linux)
@@ -150,19 +164,8 @@ impl Store {
     fn text(&self, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&self.run(args, &[], b"", false)?).trim().to_string())
     }
-    /// is every folder on the way to this file a real one?
     fn straight(&self, rel: &str, known: &mut HashMap<PathBuf, bool>) -> bool {
-        let Some(up) = Path::new(rel).parent() else { return false };
-        let mut at = self.work.clone();
-        for c in up.components() {
-            let std::path::Component::Normal(n) = c else { return false };
-            at.push(n);
-            let ok = *known.entry(at.clone()).or_insert_with(|| std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()));
-            if !ok {
-                return false;
-            }
-        }
-        true
+        straight(&self.work, rel, known)
     }
     /// may this file be written? Not when a link stands on its way (git would write through a junction of Windows, into somebody else's
     /// folder), and not when a folder stands in its place (git would delete that with all that is in it)

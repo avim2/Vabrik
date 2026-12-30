@@ -9,7 +9,7 @@ pub fn list(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
 /// "2 min", "yesterday": short, for the end of a row
-fn when(ms: u64) -> String {
+pub(super) fn when(ms: u64) -> String {
     let d = now_ms().saturating_sub(ms) / 1000;
     match d {
         0..=59 => "now".into(),
@@ -19,6 +19,11 @@ fn when(ms: u64) -> String {
         172800..=2591999 => format!("{} days", d / 86400),
         _ => format!("{} mo", d / 2592000),
     }
+}
+/// the menu stands beside the page: on a tablet, in a window, and on a phone that is folded open. A phone on its side is as
+/// wide as one of those, but too low: there the page needs all of it, unless it is very wide
+fn two_columns(w: f32, h: f32) -> bool {
+    w >= 860.0 || w >= 600.0 && h >= 560.0
 }
 /// how a chat stands: the dot's name, and what is worth saying about it
 fn state(x: &Value) -> (&'static str, Option<(String, Color32)>) {
@@ -32,7 +37,7 @@ fn state(x: &Value) -> (&'static str, Option<(String, Color32)>) {
         }
         ("working" | "running", _) => ("working", Some(("Working".into(), ACCENT()))),
         (_, "question") if fresh => ("waiting", Some((format!("Asks: {}", s(new, "text")), WAIT()))),
-        (_, "failed") if fresh => ("failed", Some((format!("Failed: {}", s(new, "text")), BAD()))),
+        (_, "failed") if fresh => ("failed", Some((format!("{}: {}", if new["early"] == json!(true) { "Stopped early" } else { "Failed" }, s(new, "text")), BAD()))),
         (_, "done") if fresh => ("new", None),
         _ => ("", None),
     }
@@ -57,9 +62,16 @@ impl PhoneApp {
             egui::Panel::right("cut right").exact_size(right / ppp).resizable(false).frame(Frame::new().fill(BG())).show_separator_line(false).show(ui, |_| {});
         }
         let m = |l: f32, t: f32, r: f32, b: f32| Margin { left: l as i8, top: t.min(120.0) as i8, right: r as i8, bottom: b.min(120.0) as i8 };
-        let wide = ui.available_width() >= 860.0;
-        if wide != self.wide {
-            self.wide = wide;
+        let room = ui.available_width();
+        let wide = two_columns(room, ctx.content_rect().height());
+        self.wide = wide;
+        // (from the first time there was room, Settings has the choice, also while the phone is folded shut)
+        if wide && self.columns.is_none() {
+            self.columns(true);
+        }
+        let wide = wide && self.columns != Some(false);
+        if wide != self.beside {
+            self.beside = wide;
             self.load();
         }
         // the keyboard is taller than a margin can say: an empty panel takes its place
@@ -67,7 +79,7 @@ impl PhoneApp {
         egui::Panel::bottom("system").exact_size(bottom).frame(Frame::new()).show_separator_line(false).show(ui, |_| {});
         let paired = self.pc.is_some() && self.compare.is_none();
         if wide && paired {
-            egui::Panel::left("side").exact_size(300.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(DESK()).inner_margin(m(16.0, 12.0, 16.0, 8.0))).show(ui, |ui| {
+            egui::Panel::left("side").exact_size((room * 0.38).clamp(236.0, 300.0)).resizable(false).show_separator_line(false).frame(Frame::new().fill(DESK()).inner_margin(m(16.0, 12.0, 16.0, 8.0))).show(ui, |ui| {
                 let under = ui.max_rect().expand2(vec2(16.0, 12.0));
                 let p = ui.painter().with_clip_rect(ui.ctx().content_rect());
                 picture(&p, under, 0.0, true);
@@ -183,7 +195,7 @@ impl PhoneApp {
                 if key(ui, Ic::Back, "Back").clicked() {
                     self.go_back();
                 }
-            } else if paired && !self.wide {
+            } else if paired && !self.beside {
                 let r = key(ui, Ic::Menu, "Menu");
                 if self.needs_count() > 0 && self.screen != Screen::Home {
                     ui.painter().circle_filled(r.rect.center() + vec2(15.0, -15.0), 5.0, WAIT());
@@ -196,7 +208,7 @@ impl PhoneApp {
                 }
             } else {
                 // no icon: the title begins where the words of the page begin
-                words = Some(ui.cursor().left() + if self.wide { 0.0 } else { TIGHT });
+                words = Some(ui.cursor().left() + if self.beside { 0.0 } else { TIGHT });
                 ui.allocate_exact_size(vec2(0.0, 44.0), Sense::hover());
             }
             let title = self.title();
@@ -369,7 +381,7 @@ impl PhoneApp {
         });
     }
     fn drawer_layer(&mut self, ctx: &egui::Context, top: f32, bottom: f32) {
-        if self.wide {
+        if self.beside {
             self.drawer = false;
         }
         let t = ctx.animate_bool_with_time_and_easing(egui::Id::NULL.with("drawer"), self.drawer, 0.18, egui::emath::easing::cubic_out);
@@ -397,6 +409,11 @@ impl PhoneApp {
         });
     }
 
+    /// the menu beside the page, or one page over the whole screen: kept on this device
+    pub(super) fn columns(&mut self, on: bool) {
+        self.columns = Some(on);
+        self.store.set_columns(on);
+    }
     // ---------------------------------------------------------------- the menu
     fn menu(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = HAIR;
@@ -404,6 +421,14 @@ impl PhoneApp {
             let (r, _) = ui.allocate_exact_size(vec2(28.0, 40.0), Sense::hover());
             logo(ui.painter(), r.center(), 28.0);
             ui.label(RichText::new("Vabrik").font(display(18.5)).color(TEXT()));
+            // with room for both: beside the page, or the page alone
+            if self.wide {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if key(ui, Ic::Side, if self.beside { "One page" } else { "Two columns" }).clicked() {
+                        self.columns(!self.beside);
+                    }
+                });
+            }
         });
         ui.add_space(GAP);
         // the one thing to do here
@@ -557,7 +582,7 @@ impl PhoneApp {
         let chats = self.chats();
         // the words stand lower the less there is to see
         let room = ui.clip_rect().height();
-        let beside = self.wide;
+        let beside = self.beside;
         let shown = if beside { 0 } else { chats.len().min(6) };
         let waits = (cards.len() + escs.len()).min(2) as f32;
         // its colours first: flatter where there is little room (the keyboard, a card), never gone
@@ -741,7 +766,6 @@ impl PhoneApp {
         let info = self.project(pid).unwrap_or(json!({}));
         let sess = self.sessions.get(pid).map(|v| list(&v["list"]));
         let n = |k: &str| info[k].as_u64().unwrap_or(0);
-        let some = |x: u64| if x > 0 { x.to_string() } else { String::new() };
         if let Some(who) = info["away"].as_str() {
             chip(ui, &format!("runs in the cloud: {}", who), Some(WARN()));
             muted(ui, "Tasks of this project may leave your PC. You can change that at the PC: the project, Files, Git.", 13.0);
@@ -760,35 +784,53 @@ impl PhoneApp {
             }
             ui.add_space(GAP);
         }
-        // everything the project has, each as wide as its word
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-            let mut b = vec![(Ic::Board, "Board", String::new(), TEXT(), Screen::Board(pid.into()))];
-            if self.can("work") {
-                b.insert(0, (Ic::Changes, "Changes", some(n("work")), if n("work") > 0 { ACCENT() } else { TEXT() }, Screen::Changes(pid.into())));
-            }
-            if self.can("pages") {
-                b.insert(0, (Ic::Page, "Weaves", if n("newPages") > 0 { format!("{} new", n("newPages")) } else { String::new() }, if n("newPages") > 0 { ACCENT() } else { TEXT() }, Screen::Pages(pid.into())));
-            }
-            if self.can("team") {
-                b.push((Ic::Team, "Team", String::new(), TEXT(), Screen::Team(pid.into())));
-            }
-            b.push((Ic::Timeline, "Timeline", String::new(), TEXT(), Screen::Timeline(pid.into())));
-            if self.can("settings") {
-                b.push((Ic::Gear, "Settings", String::new(), TEXT(), Screen::Set("p:".into(), pid.into())));
-            }
-            for (ic, t, more, c, sc) in b {
-                if soft(ui, Some(ic), t, &more, c).clicked() {
-                    self.go(sc);
+        // everything the project has, as tiles of one size (None: it rests)
+        let mut b: Vec<(Ic, &str, u64, Option<Screen>)> = vec![];
+        if self.can("pages") {
+            b.push((Ic::Page, "Weaves", n("newPages"), Some(Screen::Pages(pid.into()))));
+        }
+        if self.can("work") {
+            b.push((Ic::Changes, "Changes", n("work"), Some(Screen::Changes(pid.into()))));
+        }
+        b.push((Ic::Board, "Board", 0, Some(Screen::Board(pid.into()))));
+        if self.can("team") {
+            b.push((Ic::Team, "Team", 0, Some(Screen::Team(pid.into()))));
+        }
+        b.push((Ic::Timeline, "Timeline", 0, Some(Screen::Timeline(pid.into()))));
+        if self.can("settings") {
+            b.push((Ic::Gear, "Settings", 0, Some(Screen::Set("p:".into(), pid.into()))));
+        }
+        if self.can("pause") && rests.is_none() && info["id"].is_string() {
+            b.push((Ic::Pause, "Pause", 0, None));
+        }
+        let all = ui.available_width().min(crew::MOST);
+        let cols = if all < 560.0 { 4 } else { b.len() };
+        let w = (all - GAP * (cols - 1) as f32) / cols as f32;
+        for l in b.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for (ic, t, new, to) in l {
+                    if compose::tile(ui, *ic, t, *new, w).clicked() {
+                        match to {
+                            Some(to) => self.go(to.clone()),
+                            None => self.open_sheet(Sheet::Pause(pid.into())),
+                        }
+                    }
                 }
+            });
+            ui.add_space(GAP - ui.spacing().item_spacing.y);
+        }
+        // the whole team, with who is at work right now
+        if let Some(team) = self.teams.get(pid).cloned().filter(|_| self.can("team")) {
+            ui.add_space(STEP);
+            let l = crew::seats(&team, sess.as_deref().unwrap_or(&[]));
+            if let Some(to) = self.team_plan(ui, &l) {
+                self.team_go(pid, to);
             }
-            if self.can("pause") && rests.is_none() && info["id"].is_string() && soft(ui, Some(Ic::Pause), "Pause", "", TEXT()).clicked() {
-                self.open_sheet(Sheet::Pause(pid.into()));
-            }
-        });
-        // who is at work right now
+        }
+        // (a PC from before says only who is at work)
         let busy: Vec<Value> = sess.iter().flatten().flat_map(|x| list(&x["subs"])).filter(|x| matches!(s(x, "status"), "working" | "running" | "waiting" | "queued")).take(5).collect();
-        if !busy.is_empty() {
+        if !busy.is_empty() && !self.can("team") {
             ui.add_space(GAP);
             match self.crew(ui, short_model(info["architect"].as_str().unwrap_or("not set")), &busy) {
                 Some(0) => {

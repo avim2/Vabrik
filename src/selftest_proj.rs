@@ -426,6 +426,25 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     t.check("declined task comes back as a stop", ok && txt.contains("DECLINED the task") && txt.contains("STOP."), &txt);
     t.check("refusal recorded on the project", pr["refused"].as_array().map(|a| a.len() == 1 && a[0]["role"] == json!("reader")).unwrap_or(false), pr["refused"].to_string());
     t.check("refusal shown to the owner", ev.since(m).iter().any(|v| v["t"] == json!("notice") && v["sid"] == json!(sid) && str_of(v, "text").contains("declined a task")), "");
+    // the run ended there, before its work was done: the owner hears of it wherever they are, and an answer goes on (halts.rs)
+    let halt = || proj(be, &pid)["escalations"].as_array().and_then(|a| a.iter().rev().find(|e| e["kind"] == json!(crate::halts::STOPPED)).cloned()).unwrap_or(Value::Null);
+    crate::selftest::wait_until(4000, || halt().is_object());
+    let h = halt();
+    let row = || be.list_sessions().into_iter().find(|r| r["id"] == json!(sid)).unwrap_or_default();
+    // (events are in the log only once somebody waited for one)
+    let over = ev.wait(5000, |v| v["t"] == json!("turn_over") && v["sid"] == json!(sid) && v["early"] == json!(true)).unwrap_or_default();
+    t.check("a run that ends early: an entry under Needs you with the reason, for every device, and the chat's row says so",
+        h["answer"].is_null() && h["sid"] == json!(sid) && str_of(&h, "text").contains("declined a task") && be.phone_open_escalations().iter().any(|e| e["id"] == h["id"])
+            && over["early"] == json!(true) && row()["unread"]["early"] == json!(true) && str_of(&row()["unread"], "text").contains("declined a task"),
+        format!("{} {} {}", h, over, row()["unread"]));
+    let m = ev.mark();
+    let r = be.esc_answer_by_owner(&pid, str_of(&h, "id"), "Leave that one out and carry on.", "a test phone");
+    let done = ev.wait(30000, |v| v["t"] == json!("turn_over") && v["sid"] == json!(sid));
+    let said = be.chat_history(&sid).unwrap_or_default()["history"].as_array().is_some_and(|l| l.iter().any(|v| v["role"] == json!("user") && v.to_string().contains("Leave that one out and carry on.")));
+    t.check("a run that ends early: the owner's answer goes to the architect as a message, and the work goes on", r.is_ok() && done.is_some() && said && halt()["answer"]["text"] == json!("Leave that one out and carry on.") && row()["unread"]["early"] != json!(true),
+        format!("{:?} {} {} {}", r, done.is_some(), said, halt()["answer"]));
+    let k = |r: &Value| r["escalations"].as_array().map_or(0, |a| a.iter().filter(|e| e["kind"] == json!(crate::halts::STOPPED)).count());
+    t.check("a run that ends early: one that ended well tells nothing of the kind", k(&proj(be, &pid)) == 1, k(&proj(be, &pid)).to_string());
     let n_subs = pr["subs"].as_array().map(|a| a.len()).unwrap_or(0);
     let (_, evs) = turn(be, ev, &sid, "TOOLREDELEGATE try another", 120000);
     let txt = tool_text(&evs, "delegate");

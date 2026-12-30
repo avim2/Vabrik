@@ -301,7 +301,9 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     );
     t.check("a chat opens the files that were attached to it without a card; a file of another chat asks", cards(&evs2) == 0 && cards(&evs3) == 1 && cards(&evs) == 0, format!("{} {}", cards(&evs2), cards(&evs3)));
     let args = runs_log(&ab.join("claude.jsonl")).last().map(|r| r["argv"].to_string()).unwrap_or_default();
-    t.check("Claude: a message of words alone still goes as plain text", !args.contains("--input-format"), args);
+    let p = log("claude.jsonl.prompts").last().cloned().unwrap_or_default();
+    let words = str_of(&p, "prompt").contains("@readask") && p["blocks"].as_array().is_none_or(|b| b.is_empty());
+    t.check("Claude: a message of words alone has no file in it, and its input stays open for what the owner writes meanwhile", words && args.contains("\"--replay-user-messages\""), format!("{} {}", p, args));
     // a secret in an attached text stops the send like one in the message
     let key = format!("ghp_{}", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5");
     // (in a text, which stands in the message, and in a PDF, which goes as it is)

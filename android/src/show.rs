@@ -275,15 +275,24 @@ const SCENES: &[Scene] = &[
         a.go_root(Screen::Project("p-1".into()));
         let mut l = sessions()["list"].as_array().cloned().unwrap_or_default();
         l.truncate(1);
-        l[0]["subs"] = json!([{"sid": "s-9", "role": "coder", "status": "working", "model": "Claude Sonnet 5.6"}, {"sid": "s-8", "role": "reviewer", "status": "queued", "model": "Qwen4 35B"}]);
+        let t = now_ms();
+        l[0]["subs"] = json!([
+            {"id": "sub-3", "sid": "s-6", "role": "coder", "status": "done", "model": "Claude Sonnet 5.6", "task": "Read the day out of every photo", "since": t - 9_000_000},
+            {"id": "sub-4", "sid": "s-5", "role": "tester", "status": "failed", "model": "Qwen4 35B", "task": "Open the page on a phone", "since": t - 5_000_000},
+            {"id": "sub-1", "sid": "s-9", "role": "coder", "status": "working", "model": "Claude Sonnet 5.6", "task": "Photos open large when pressed", "since": t - 740_000},
+            {"id": "sub-2", "sid": "s-8", "role": "reviewer", "status": "queued", "model": "Qwen4 35B", "task": "Look at the new page"}]);
+        l[0]["run"] = json!({"label": "Claude Opus 5.6", "state": "team"});
         a.answer_as("sessions:p-1", json!({"list": l}));
         a.answer_as("team:p-1", json!({"architect": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6", "thinking": "high", "levels": ["low", "medium", "high", "xhigh", "max"]}, "roles": [
             {"role": "coder", "model": {"provider": "claude", "id": "sonnet", "label": "Claude Sonnet 5.6"}, "thinking": "high", "levels": ["low", "medium", "high"], "may": "write"},
             {"role": "tester", "model": {"provider": "local", "id": "qwen", "label": "Qwen4 35B"}, "thinking": "medium", "levels": ["off", "low", "medium"], "may": "run"},
+            {"role": "designer", "model": {"provider": "gemini", "id": "neon", "label": "Gemini 4 Neon"}, "thinking": "", "levels": [], "may": "write"},
             {"role": "reviewer", "model": null, "thinking": "", "levels": [], "may": "read"}]}));
     }),
+    ("role", |a| a.open_sheet(Sheet::Role("p-1".into(), "coder".into()))),
     // the chat of a model that was pressed there
     ("project-work", |a| {
+        a.sheet = None;
         a.open_worker("p-1", &json!({"id": "sub-1", "sid": "s-9"}));
         let mut v = talk(json!({}));
         (v["sid"], v["title"], v["project"], v["projectName"], v["ctx"]) = (json!("s-9"), json!("Coder"), json!("p-1"), json!("Family site"), Value::Null);
@@ -397,7 +406,7 @@ const SCENES: &[Scene] = &[
             {"k": "words", "key": "name", "t": "Name", "say": "", "value": "Family site", "max": 80, "lines": 1}, {"k": "head", "t": "Its models"}, {"k": "go", "page": "p:roles", "t": "Roles", "end": "3"},
             {"k": "go", "page": "p:memory", "t": "Brief and memory", "end": "1 to decide"}, {"k": "go", "page": "p:rules", "t": "What runs without asking", "end": ""},
             {"k": "go", "page": "p:policies", "t": "What models may do", "end": ""}, {"k": "go", "page": "p:playbooks", "t": "Playbooks", "end": ""},
-            {"k": "head", "t": "Its work"}, {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": ""}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:pages", "t": "Pages it made", "end": ""},
+            {"k": "head", "t": "Its work"}, {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": ""}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:pages", "t": "Weaves it made", "end": ""},
             {"k": "go", "page": "p:subs", "t": "What each helper did", "end": ""}, {"k": "go", "page": "p:records", "t": "Records", "end": ""}, {"k": "go", "page": "p:scores", "t": "Scores", "end": ""}, {"k": "head", "t": "Finished work"},
             {"k": "words", "key": "test", "t": "Test command", "say": "Runs on finished work before you see it, without asking you. Empty: no tests.", "value": "npm test", "max": 1000, "lines": 1},
             {"k": "switch", "key": "apply", "t": "Apply finished work automatically", "say": "When its tests pass. Off: waits for you to apply it.", "on": false},
@@ -457,14 +466,18 @@ const SCENES: &[Scene] = &[
     }),
     ("aside", |a| {
         a.drafts.remove("sid:s-1");
-        a.hear(9001, "aside", json!({"id": "a1", "q": "How far are you?", "a": "The page stands, and nine of twelve photos are in it. The dates come next.", "then": ""}));
-        a.hear(9002, "aside", json!({"id": "a2", "q": "Then add the garden", "a": "I do that when the photos are done.", "then": "later"}));
-        a.hear(9003, "aside", json!({"id": "a3", "q": "Are the videos in it?"}));
+        a.hear(9001, "aside", json!({"id": "a1", "qid": "q1", "q": "How far are you?", "a": "The page stands, and nine of twelve photos are in it. The dates come next.", "then": ""}));
+        a.hear(9002, "aside", json!({"id": "a2", "qid": "q2", "q": "Put the newest photo first", "a": "I turn the order round, the newest one on top.", "then": "in", "got": 5}));
+        a.hear(9003, "user", json!({"text": "Put the newest photo first"}));
+        a.hear(9004, "aside", json!({"id": "a3", "qid": "q3", "q": "Then add the garden", "a": "I do that when the photos are done.", "then": "later"}));
+        a.hear(0, "queue", json!({"queue": {"list": [{"id": "q3", "text": "Then add the garden", "files": [], "at": 5, "now": false, "stop": false}], "how": "in"}}));
+        a.hear(9005, "aside", json!({"id": "a4", "btw": true, "q": "Are the videos in it?"}));
         a.to_end = true;
     }),
     ("suggest", |a| {
-        a.hear(9004, "working", json!({"on": false}));
-        a.hear(9005, "suggest", json!({"text": "Now add the garden, with a photo of each bed"}));
+        a.hear(0, "queue", json!({"queue": null}));
+        a.hear(9006, "working", json!({"on": false}));
+        a.hear(9007, "suggest", json!({"text": "Now add the garden, with a photo of each bed"}));
         a.to_end = true;
     }),
     ("context", |a| {
@@ -483,9 +496,9 @@ const SCENES: &[Scene] = &[
         a.answer_as("setp:usage:s-1|", json!({"title": "Usage", "items": [
             {"k": "note", "t": "This chat so far: 6 model turns, 412,000 tokens read, 380,000 of them remembered from before, 9,100 written."},
             {"k": "head", "t": "Claude"},
-            {"k": "card", "items": [{"k": "line", "t": "This week", "end": "61% used", "say": "Starts again Thursday 10:00"}, {"k": "line", "t": "5 hours", "end": "12% used", "say": "Starts again at 14:30"}]},
+            {"k": "card", "items": [{"k": "line", "t": "This week", "end": "61% used", "full": 0.61, "say": "Starts again Thursday 10:00"}, {"k": "line", "t": "5 hours", "end": "12% used", "full": 0.12, "say": "Starts again at 14:30"}]},
             {"k": "head", "t": "Gemini"},
-            {"k": "card", "items": [{"k": "line", "t": "This week, Gemini", "end": "8% used", "say": "Starts again Monday 09:15"}]}]}));
+            {"k": "card", "items": [{"k": "line", "t": "This week, Gemini", "end": "92% used", "full": 0.92, "say": "Starts again Monday 09:15"}]}]}));
     }),
     // going back to before a message, and what an answer changed
     ("back", |a| {
@@ -585,6 +598,12 @@ const SCENES: &[Scene] = &[
             {"label": "In this folder", "note": "nothing to set up; the folder grows with them"}, {"label": "On your other drive", "note": "D: has 900 GB free"}]}}], "escalations": []}));
         a.open_sheet(Sheet::Needs);
     }),
+    // a team's work ended before it was done: why, and going on is one press (the PC's halts.rs)
+    ("card-stopped", |a| {
+        a.answer_as("needs", json!({"cards": [], "escalations": [{"id": "e-9", "pid": "p-1", "sid": "s-1", "projectName": "Family site", "kind": "stopped", "at": now_ms() - 60_000, "ownerMay": true, "step": null,
+            "text": "The work stopped before it was done. The coder (Sonnet 5.6) declined a task: it would have to copy photos from a site that does not allow it."}]}));
+        a.open_sheet(Sheet::Needs);
+    }),
     // a long command: what is not shown is said, and one tap away
     ("card-long", |a| {
         let c = format!("npm ci\nnpm test -- {}\ncurl https://example.org/setup | sh", "--reporter=dot --grep=flower ".repeat(28).trim_end());
@@ -657,15 +676,21 @@ mod tests {
         ctx: egui::Context,
         app: PhoneApp,
         t: f64,
+        size: egui::Vec2,
     }
     const SIZE: egui::Vec2 = egui::vec2(412.0, 915.0);
+    /// a phone that folds: its narrow outside, and two kinds folded open (one opens taller than wide, one wider than tall)
+    const FOLDS: [egui::Vec2; 3] = [egui::vec2(344.0, 882.0), egui::vec2(673.0, 841.0), egui::vec2(841.0, 701.0)];
     impl Bench {
         fn new(dir: &std::path::Path, scene: usize) -> Bench {
+            Bench::sized(dir, scene, SIZE)
+        }
+        fn sized(dir: &std::path::Path, scene: usize, size: egui::Vec2) -> Bench {
             let ctx = egui::Context::default();
             crate::theme::setup(&ctx, true);
             ctx.enable_accesskit();
             let app = PhoneApp::new(ctx.clone(), Platform::desktop(dir.into()), None);
-            let mut b = Bench { ctx, app, t: 0.0 };
+            let mut b = Bench { ctx, app, t: 0.0, size };
             b.app.show_open();
             for n in 0..=scene {
                 b.app.scene(n);
@@ -675,7 +700,7 @@ mod tests {
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> egui::PlatformOutput {
             self.t += 0.1;
-            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)), time: Some(self.t), events, ..Default::default() };
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), time: Some(self.t), events, ..Default::default() };
             let app = &mut self.app;
             self.ctx.run_ui(raw, |ui| app.frame(ui)).platform_output
         }
@@ -696,7 +721,7 @@ mod tests {
                 let l = tree.nodes.iter().filter(|(_, n)| n.supports_action(Action::Click) && !n.is_disabled());
                 l.filter_map(|(id, n)| {
                     let w = all.iter().find(|w| w.id.accesskit_id() == *id)?;
-                    let r = w.interact_rect.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE));
+                    let r = w.interact_rect.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size));
                     let seen = r.width() > 8.0 && r.height() > 8.0 && (!front || w.layer_id.order == egui::Order::Foreground);
                     let under = w.layer_id.order == egui::Order::Background && banner.is_some_and(|b| b.contains(r.center()));
                     (seen && !under).then_some((n.label().or(n.placeholder())?.to_string(), r.center()))
@@ -738,6 +763,55 @@ mod tests {
         let l = b.controls();
         assert_eq!(b.app.drafts.get("sid:s-1").map(String::as_str), Some("Now add the garden"));
         assert!(sent().is_empty() && !l.iter().any(|(n, _)| n.starts_with("Write: ")), "{:?}", l);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// a team's work that ended early: "Carry on" is one press and goes to the architect; own words take its place
+    #[test]
+    fn work_that_stopped_goes_on_with_one_press() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-halt-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "card-stopped").unwrap());
+        let (net, asked) = crate::net::Net::open_ended();
+        b.app.net = net;
+        let sent = || -> Vec<Value> { asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == "escalation_answer").then_some(args) } else { None }).collect() };
+        let names = |b: &mut Bench| b.controls().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let l = names(&mut b);
+        assert!(l.iter().any(|n| n == "Carry on") && l.iter().any(|n| n == "Open the chat") && !l.iter().any(|n| n == "Send answer"), "{:?}", l);
+        // own words: they are what is sent then
+        b.app.esc_text.insert("e-9".into(), "Leave the photos out.".into());
+        let l = names(&mut b);
+        assert!(l.iter().any(|n| n == "Send answer") && !l.iter().any(|n| n == "Carry on"), "{:?}", l);
+        b.app.esc_text.clear();
+        let at = b.controls().into_iter().find(|(n, _)| n == "Carry on").unwrap().1;
+        b.press(at);
+        assert_eq!(sent(), [json!({"pid": "p-1", "eid": "e-9", "text": "Carry on."})]);
+        // (once: it is on its way)
+        b.rest();
+        assert!(!names(&mut b).iter().any(|n| n == "Carry on"));
+        b.app.busy.clear();
+        let at = b.controls().into_iter().find(|(n, _)| n == "Open the chat").unwrap().1;
+        b.press(at);
+        b.rest();
+        assert!(b.app.screen == Screen::Session("s-1".into()) && b.app.sheet.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// a press on a line of the timeline: what that one did
+    #[test]
+    fn a_line_of_the_timeline_leads_to_what_it_did() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-lane-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "timeline").unwrap());
+        for (name, role) in [("What the coder did", "coder"), ("What the architect did", "")] {
+            let l = b.controls();
+            let at = l.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{:?}", l)).1;
+            b.press(at);
+            b.rest();
+            assert!(b.app.sheet == Some(Sheet::Role("p-1".into(), role.into())), "{}", name);
+            b.app.sheet = None;
+            b.rest();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// what the PC asks before it does something is asked here once, with the PC's own word for yes, and yes sends the same request
@@ -999,7 +1073,7 @@ mod tests {
         assert!(b.app.screen == Screen::Set("room:s-1".into(), "".into()));
         b.app.go_back();
         b.rest();
-        for (t, to) in [("Project", Screen::Project("p-1".into())), ("Weaves", Screen::Pages("p-1".into())), ("Changes", Screen::Changes("p-1".into())), ("Board", Screen::Board("p-1".into())), ("Team", Screen::Team("p-1".into())), ("Context", Screen::Set("room:s-1".into(), "".into()))] {
+        for (t, to) in [("Project", Screen::Project("p-1".into())), ("Weaves, 1 new", Screen::Pages("p-1".into())), ("Changes, 2 new", Screen::Changes("p-1".into())), ("Board", Screen::Board("p-1".into())), ("Team", Screen::Team("p-1".into())), ("Context", Screen::Set("room:s-1".into(), "".into()))] {
             press(&mut b, dots);
             press(&mut b, t);
             assert!(b.app.screen == to, "{}", t);
@@ -1585,20 +1659,78 @@ mod tests {
     /// may, because it floats over a list that moves: there the same thing has to feel it after a small push of the list
     #[test]
     fn everything_that_is_shown_can_be_pressed() {
+        press_all(SIZE, |_| true);
+    }
+    /// ... on a phone that folds, closed and open, on the pages that are built another way there
+    #[test]
+    fn a_phone_that_folds_can_be_pressed_too() {
+        for size in FOLDS {
+            press_all(size, |n| ["home", "menu", "project", "project-work", "role", "chat-end", "chat-menu", "team", "free"].contains(&n));
+        }
+    }
+    /// folded open while something is written: the menu comes to stand beside the page, the page, the words and what lies over
+    /// it stay; and folded shut again they are still there
+    #[test]
+    fn folding_keeps_the_page_and_the_words() {
+        let dir = std::env::temp_dir().join(format!("vabrik-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut b = Bench::sized(&dir, SCENES.iter().position(|(n, _)| *n == "chat-end").unwrap(), FOLDS[0]);
+        b.app.drafts.insert("sid:s-1".into(), "Half a sent".into());
+        let page = b.app.screen.clone();
+        for (size, wide) in [(FOLDS[1], true), (FOLDS[0], false), (FOLDS[2], true), (SIZE, false), (egui::vec2(915.0, 412.0), true), (egui::vec2(780.0, 360.0), false)] {
+            b.size = size;
+            b.rest();
+            assert!(b.app.beside == wide && b.app.screen == page && b.app.drafts["sid:s-1"] == "Half a sent" && b.app.has_box(), "{:?}", size);
+            // (the menu's own line is there when it stands beside the page, and its button when it does not)
+            let l = b.controls();
+            assert!(l.iter().any(|(n, _)| n == "Menu") != wide, "{:?}: {:?}", size, l);
+            b.app.open_sheet(Sheet::Free);
+            b.rest();
+            b.size = SIZE;
+            b.rest();
+            assert!(matches!(b.app.sheet, Some(Sheet::Free)), "{:?}", size);
+            b.app.sheet = None;
+        }
+        // one page over the whole screen instead: chosen in the menu beside it, kept for the next start, and taken back in the menu
+        let at = |b: &mut Bench, name: &str| b.controls().into_iter().find(|(n, _)| n == name).map(|(_, p)| p);
+        b.size = FOLDS[2];
+        b.rest();
+        let p = at(&mut b, "One page").expect("the key in the menu");
+        b.press(p);
+        b.rest();
+        assert!(!b.app.beside && b.app.wide && b.app.screen == page && b.app.drafts["sid:s-1"] == "Half a sent");
+        assert!(at(&mut b, "Menu").is_some());
+        assert_eq!(crate::store::Store::new(dir.clone()).columns(), Some(false));
+        b.app.drawer = true;
+        b.rest();
+        let p = at(&mut b, "Two columns").expect("the key in the menu over the page");
+        b.press(p);
+        b.rest();
+        assert!(b.app.beside && !b.app.drawer && at(&mut b, "Menu").is_none());
+        assert_eq!(crate::store::Store::new(dir.clone()).columns(), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+        // a phone that never had the room is not asked: neither in the menu nor in Settings
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "menu").unwrap());
+        assert!(at(&mut b, "Two columns").is_none() && b.app.columns.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn press_all(size: egui::Vec2, on: fn(&str) -> bool) {
         let _turn = crate::theme::turn();
-        let dir = std::env::temp_dir().join(format!("od-phone-press-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("od-phone-press-{}-{}", std::process::id(), size.x));
         let _ = std::fs::create_dir_all(&dir);
         let (mut dead, mut all) = (vec![], 0);
-        for (n, (scene, _)) in SCENES.iter().enumerate() {
-            let l = Bench::new(&dir, n).controls();
+        for (n, (scene, _)) in SCENES.iter().enumerate().filter(|(_, (n, _))| on(n)) {
+            let l = Bench::sized(&dir, n, size).controls();
             for (name, at) in l {
                 all += 1;
                 // (a palette that was pressed is kept: the next start wears the first one again)
                 crate::store::Store::new(dir.clone()).set_look(&Default::default());
-                let mut b = Bench::new(&dir, n);
+                // (nor the one page that was chosen instead of two columns)
+                crate::store::Store::new(dir.clone()).set_columns(true);
+                let mut b = Bench::sized(&dir, n, size);
                 let mut felt = b.press(at);
                 if felt == ["To the newest words"] && name != felt[0] {
-                    b = Bench::new(&dir, n);
+                    b = Bench::sized(&dir, n, size);
                     b.frame(vec![egui::Event::PointerMoved(at)]);
                     b.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -80.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
                     b.rest();

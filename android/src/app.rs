@@ -29,6 +29,8 @@ pub mod fit;
 use fit::AppFit;
 #[path = "compose.rs"]
 mod compose;
+#[path = "crew.rs"]
+mod crew;
 #[path = "work.rs"]
 mod work;
 #[path = "pics.rs"]
@@ -112,6 +114,8 @@ enum Sheet {
     Subagents(String),
     /// the two ways to let a project's team rest
     Pause(String),
+    /// what a role of a project's team does and did ("": the architect)
+    Role(String, String),
     NewProject,
     /// a yes is wanted first: what is asked, the request, its answer's name, and what the button for yes says ("": just yes)
     Ask(String, String, Value, String, String),
@@ -141,8 +145,12 @@ pub struct PhoneApp {
     /// every PC this device may control (`pc` is the open one)
     pcs: Vec<PcPin>,
     name_edit: String,
-    /// there is room for the lists beside the page (a PC's window, a tablet)
+    /// there is room for the lists beside the page (a PC's window, a tablet, a phone that is folded open)
     wide: bool,
+    /// they stand there: the owner may want one page over the whole screen instead
+    beside: bool,
+    /// what the owner chose for that; None: this device never had the room
+    columns: Option<bool>,
     conn: Conn,
     screen: Screen,
     back: Vec<Screen>,
@@ -157,6 +165,8 @@ pub struct PhoneApp {
     /// how close the open picture is looked at (compose.rs)
     /// chats that are the work of a role: known before the PC has answered, so that no box to write in comes and goes
     workers: std::collections::HashSet<String>,
+    /// the board shows only the tasks of one state
+    board_only: Option<String>,
     near: compose::Near,
     /// in the sheet of the models: the maker whose whole list stands there ("": the favorites)
     maker: String,
@@ -330,9 +340,12 @@ fn notice(e: &Value) -> Option<(String, String)> {
         "hidden_card" => Some(("A project".into(), "that is only shown on the PC waits for you there".into())),
         "escalation" => {
             let x = &e["escalation"];
-            let what = one_line(s(x, "text"), 90);
+            let t = s(x, "text");
+            // (a team's work that ended before it was done asks nothing: the PC's halts.rs)
+            let (does, t) = if s(x, "kind") == "stopped" { ("stopped early", t.strip_prefix("The work stopped before it was done. ").unwrap_or(t)) } else { ("asks", t) };
+            let what = one_line(t, 90);
             // (of a folder that stays on the PC there are no words)
-            let text = if what.is_empty() { "waits for your answer".into() } else { format!("asks: {}", what) };
+            let text = if what.is_empty() { "waits for your answer".into() } else { format!("{}: {}", does, what) };
             Some((if s(x, "projectName").is_empty() { "A chat" } else { s(x, "projectName") }.into(), text))
         }
         _ => None,
@@ -367,6 +380,7 @@ impl PhoneApp {
     pub fn new(ctx: egui::Context, plat: Platform, shots: Option<Shots>) -> PhoneApp {
         plat.look_for_motion();
         let store = Store::new(plat.data.clone());
+        let columns = store.columns();
         let keys = store.keys();
         let pc = store.pc();
         crate::theme::wear(&ctx, store.look());
@@ -396,6 +410,8 @@ impl PhoneApp {
             pcs,
             name_edit,
             wide: false,
+            beside: false,
+            columns,
             conn: Conn::Connecting,
             screen,
             back: vec![],
@@ -405,6 +421,7 @@ impl PhoneApp {
             signs: None,
             sheet_off: false,
             workers: Default::default(),
+            board_only: None,
             near: Default::default(),
             maker: String::new(),
             pair_addr,
@@ -577,11 +594,21 @@ impl PhoneApp {
             }
             Screen::Needs => ask("needs".into(), "needs", json!({})),
             Screen::Board(pid) => ask(format!("board:{}", pid), "board", json!({"pid": pid})),
-            Screen::Timeline(pid) => ask(format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth})),
+            Screen::Timeline(pid) => {
+                ask(format!("timeline:{}", pid), "timeline", json!({"pid": pid, "nth": self.nth}));
+                // (a press on a lane shows what that one did)
+                if self.can("team") && !self.teams.contains_key(&pid) {
+                    ask(format!("team:{}", pid), "team", json!({"pid": pid}));
+                    ask(format!("sessions:{}", pid), "sessions", json!({"pid": pid}));
+                }
+            }
             Screen::Pages(pid) => ask(format!("pages:{}", pid), "pages", json!({"pid": pid})),
             Screen::Changes(pid) => ask(format!("work:{}", pid), "work", json!({"pid": pid})),
             Screen::Change(pid, id) => ask(format!("diff:{}|{}", pid, id), "work_diff", json!({"pid": pid, "id": id})),
-            Screen::Team(pid) => ask(format!("team:{}", pid), "team", json!({"pid": pid})),
+            Screen::Team(pid) => {
+                ask(format!("team:{}", pid), "team", json!({"pid": pid}));
+                ask(format!("sessions:{}", pid), "sessions", json!({"pid": pid}));
+            }
             Screen::Plan(id) => ask(format!("plan:{}", id), "plan", json!({"id": id})),
             Screen::Set(page, pid) => {
                 self.set_asked = self.now();
@@ -593,7 +620,7 @@ impl PhoneApp {
             self.files_ask(&p);
         }
         // the lists beside the page
-        if self.wide && !matches!(self.screen, Screen::Home | Screen::Chats) {
+        if self.beside && !matches!(self.screen, Screen::Home | Screen::Chats) {
             self.lists();
         }
         if !matches!(self.screen, Screen::Session(_)) {

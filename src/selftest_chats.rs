@@ -136,7 +136,7 @@ fn queue(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config) {
     let answers = l.iter().filter(|x| x.starts_with("A ")).cloned().collect::<Vec<_>>().join("|");
     t.check(
         "queue: what is sent while a model works stands in sight and on the disk, and goes in order, each as a turn of its own",
-        w && a.as_ref().is_ok_and(|r| r["disposition"] == json!("queued")) && b.is_ok() && texts(&v) == ["Second", "Third"] && v["how"] == json!("stop") && disk && done && said(&c) == ["Long one", "Second", "Third"] && l.len() == 6 && answers.find("ONE") < answers.find("TWO") && answers.find("TWO") < answers.find("THREE") && q(&c).is_null(),
+        w && a.as_ref().is_ok_and(|r| r["disposition"] == json!("queued")) && b.is_ok() && texts(&v) == ["Second", "Third"] && v["how"] == json!("in") && disk && done && said(&c) == ["Long one", "Second", "Third"] && l.len() == 6 && answers.find("ONE") < answers.find("TWO") && answers.find("TWO") < answers.find("THREE") && q(&c).is_null(),
         format!("{} {:?} {:?} {} disk {} done {} {:?}", w, a, b.err(), v, disk, done, l),
     );
     // (events are only in the log once somebody waited for one)
@@ -165,20 +165,25 @@ fn queue(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config) {
         format!("{:?} {} {} said {} {:?} {:?} {:?} {} {:?}", stop.err(), calm, v, n, back, twice, go.err(), done, s),
     );
 
-    // "Stop and send": the turn is stopped, this one goes first, the other one after it
-    let _ = be.chat_send(&c, "Long three\n@sleep 15000\n@say NEVER", &[]);
-    on(ev, &c);
+    // "Stop and send", for what the maker's program cannot take in between two steps (Gemini's and Devin's: a file): the turn is
+    // stopped, this one goes first, the other one after it. (What goes in: selftest_mid.rs)
+    let g = be.chat_new(None, None, Some(&gemini()), None, None).unwrap_or_default();
+    let file = crate::attach::take_text(cfg, "The herbs: basil, mint, thyme.").map(|a| str_of(&a, "id").to_string());
+    let _ = be.chat_send(&g, "Long three\n@sleep 15000\n@say NEVER", &[]);
+    on(ev, &g);
     let t0 = now_ms();
-    let _ = be.chat_send(&c, "Later\n@say SIX", &[]);
-    let _ = be.chat_send(&c, "Now\n@say FIVE", &[]);
-    let go = be.queue_now(&c, &id(&q(&c), 1));
-    let done = rest(&c, 8);
-    let s = said(&c);
+    let _ = be.chat_send(&g, "Later\n@say SIX", &[]);
+    let _ = be.chat_send(&g, "Now\n@say FIVE", &[file.clone().unwrap_or_default()]);
+    let v = q(&g);
+    let go = be.queue_now(&g, &id(&v, 1));
+    let done = rest(&g, 3);
+    let s = said(&g);
     t.check(
-        "queue: one can go at once: what works is stopped for it, and the rest follows",
-        go.is_ok() && done && s.ends_with(&["Long three".into(), "Now".into(), "Later".into()]) && now_ms() - t0 < 14000 && q(&c).is_null(),
-        format!("{:?} {} {:?} {} ms", go.err(), done, s, now_ms() - t0),
+        "queue: one with a file can go at once to Gemini: what works is stopped for it, and the rest follows",
+        file.is_ok() && v["list"][0]["stop"] == json!(false) && v["list"][1]["stop"] == json!(true) && go.is_ok() && done && s == ["Long three", "Now", "Later"] && now_ms() - t0 < 14000 && q(&g).is_null(),
+        format!("{:?} {} {:?} {} {:?} {} ms", file, v, go.err(), done, s, now_ms() - t0),
     );
+    let _ = be.session_delete(&g, true);
 
     // a model on this PC takes it in at its next step, without being stopped
     let l = be.chat_new(None, None, Some(&json!({"provider": "local", "id": "fake-endpoint"})), None, Some(crate::freedom::Freedom::Manual)).unwrap_or_default();

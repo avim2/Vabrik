@@ -172,7 +172,11 @@ impl Shared {
         for p in v["list"].as_array().into_iter().flatten() {
             l.push(head(str_of(p, "name")));
             let rows: Vec<Value> = p["rows"].as_array().into_iter().flatten().map(|r| {
-                line(str_of(r, "t"), format!("{} used", crate::plans::percent(r["used"].as_f64().unwrap_or(0.0))), r["when"].as_str().map(|w| format!("Starts again {}", w)).unwrap_or_default())
+                let n = r["used"].as_f64().unwrap_or(0.0);
+                let mut x = line(str_of(r, "t"), format!("{} used", crate::plans::percent(n)), r["when"].as_str().map(|w| format!("Starts again {}", w)).unwrap_or_default());
+                // (a bar below it, as on the PC)
+                x["full"] = json!((n / 100.0).clamp(0.0, 1.0));
+                x
             }).collect();
             if !rows.is_empty() {
                 l.push(card(rows));

@@ -181,14 +181,17 @@ impl App {
                 let l = self.asides();
                 wait!(l.len() == 2 && !l[1].1.is_empty(), "UI: beside the work: a message that can wait");
                 let there = self.conv().is_some_and(|c| c.queue["list"].as_array().is_some_and(|l| l.len() == 1));
-                self.ut_check("UI: beside the work: a message that can wait stays over the box, and it says so", l[1].2 == "later" && there, format!("{:?}", l));
+                self.ut_check("UI: beside the work: a message that can wait stays over the box, and it says so", l[1].2 == "later" && there && says("Your message is sent when the model is done."), format!("{:?}", l));
+                // (its words stand in the queue; the answer only names it)
+                let n = cleantest::words(ctx).iter().filter(|w| w.trim() == "SIDELATER and then the garden page").count();
+                self.ut_check("UI: beside the work: the message itself stands there once", n == 1 && says("About your message"), format!("{} {:?}", n, cleantest::words(ctx)));
                 whole(self, "UI: beside the work: the chat is whole");
                 self.ut_shoot("aside.png");
                 self.ut_click("queue:away:0", PointerButton::Primary);
                 next
             }
             17 => {
-                wait!(self.conv().is_some_and(|c| c.queue["list"].as_array().is_none_or(Vec::is_empty)), "UI: beside the work: the message goes away again");
+                wait!(self.conv().is_some_and(|c| c.queue["list"].as_array().is_none_or(Vec::is_empty)) && says("You took this message back."), "UI: beside the work: the message goes away again, and its answer says so");
                 write(self, "/btw SIDEASK and now?");
                 self.ut_key(Key::Enter, Modifiers::NONE);
                 next
