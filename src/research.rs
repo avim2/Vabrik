@@ -272,7 +272,7 @@ impl Shared {
         let keys: serde_json::Map<String, Value> = on.iter().filter(|s| keys[**s].is_string()).map(|s| (s.to_string(), keys[*s].clone())).collect();
         let sampling = [&card["research"]["sampling"], &card["api"]["samplingParams"]].into_iter().find(|s| s.is_object()).cloned().unwrap_or(json!({}));
         let steps = DEPTHS.iter().find(|d| set["depth"] == json!(d.0)).map(|d| d.2).unwrap_or(10);
-        json!({"base": base, "model": card["api"]["modelId"], "contextWindow": card["api"]["contextWindow"], "sampling": sampling, "sources": on, "keys": keys, "library": library, "maxSteps": steps, "plan": plan, "planOff": off})
+        json!({"base": base, "model": card["api"]["modelId"], "contextWindow": card["api"]["contextWindow"], "sampling": sampling, "quiet": crate::cards::without_thinking(card), "sources": on, "keys": keys, "library": library, "maxSteps": steps, "plan": plan, "planOff": off})
     }
 
     // ---------------------------------------------------------------- the offline library's reader

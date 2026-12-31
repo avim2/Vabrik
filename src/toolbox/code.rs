@@ -563,6 +563,42 @@ pub(super) fn floor(s: &str, mut i: usize) -> usize {
 }
 const LANGS: &str = "Rust, Python, JavaScript, TypeScript, C, C++, C#, Java, Kotlin, Go, PHP, Ruby, Lua, GDScript, SQL, CSS, and the scripts and styles of pages";
 
+/// for scout.rs: what a file is for, as its first lines say, and the names in it with the lines they stand on
+pub(super) struct Sketch {
+    pub says: String,
+    pub names: Vec<(String, u32, u32)>,
+}
+/// ... of every file of code and every text with headings, in the order given (the number is the file's place in `look`)
+pub(super) fn sketches(look: &[&Found], here: &Here) -> Result<Vec<(usize, Sketch)>, String> {
+    let paper = |f: &Found| ["md", "markdown"].contains(&ending(&f.path).as_str());
+    let l: Vec<&Found> = look.iter().copied().filter(|f| lang(f).is_some() || paper(f)).collect();
+    let at: Vec<usize> = (0..look.len()).filter(|i| lang(look[*i]).is_some() || paper(look[*i])).collect();
+    let (got, _) = each(&l, here, |f, s| {
+        let bare = |l: &str| l.trim().trim_start_matches(['/', '!', '#', '*', '"', '-', ';', '<', ' ']).trim_end_matches(['*', '/', '"', '>', ' ']).to_string();
+        let mut names: Vec<(String, u32, u32)> = vec![];
+        let mut add = |n: String, a: u32, b: u32| {
+            if n.len() > 1 && names.len() < 400 && !names.iter().any(|x| x.0 == n) {
+                names.push((n, a, b));
+            }
+        };
+        let says = match lang(f) {
+            Some(l) => {
+                let p = defs::parse(&s, l);
+                let deep = |d: &Def| std::iter::successors(d.up, |u| p.defs[*u].up).take(4).count();
+                p.defs.iter().filter(|d| deep(d) < 3 && !matches!(d.kind, "rule" | "at-rule" | "declaration" | "namespace")).for_each(|d| add(one_line(&d.name, 40), d.line as u32, d.end as u32));
+                let note = |l: &&str| ["//", "#", "/*", "*", "\"\"\"", "--", "<!--", ";"].iter().any(|c| l.trim_start().starts_with(c)) && !l.trim_start().starts_with("#!");
+                s.lines().take(8).filter(note).map(bare).collect::<Vec<_>>().join(" ")
+            }
+            None => {
+                let heads: Vec<(u32, &str)> = s.lines().enumerate().filter(|(_, l)| l.starts_with('#')).map(|(i, l)| (i as u32 + 1, l)).collect();
+                heads.iter().enumerate().skip(1).take(60).for_each(|(i, (n, l))| add(one_line(&bare(l), 50), *n, heads.get(i + 1).map_or(n + 60, |x| x.0 - 1)));
+                s.lines().filter(|l| !l.trim().is_empty()).take(2).map(bare).collect::<Vec<_>>().join(" ")
+            }
+        };
+        Sketch { says: one_line(&says, 260), names }
+    })?;
+    Ok(got.into_iter().map(|(i, s)| (at[i], s)).collect())
+}
 fn map(look: &[&Found], here: &Here) -> Result<String, String> {
     let code: Vec<&Found> = look.iter().copied().filter(|f| lang(f).is_some()).collect();
     if code.is_empty() {

@@ -132,7 +132,7 @@ impl App {
         match commands::known(&name.to_lowercase()).map(|c| c.name) {
             Some("model") => {
                 let now = self.chosen();
-                let l = self.pick.cat["list"].as_array().cloned().unwrap_or_default();
+                let l = crate::ladder::with(&self.pick.cat);
                 l.iter()
                     .filter(|r| q.split_whitespace().all(|w| format!("{} {} {}", str_of(r, "label"), str_of(r, "id"), str_of(r, "group")).to_lowercase().contains(w)))
                     .filter(|r| r["ready"] == json!(true))
@@ -519,7 +519,7 @@ impl App {
             "new" => self.start_page(),
             "model" if rest.is_empty() => self.pick.open = Some(Fly::Model),
             "model" => {
-                let m = self.pick.cat["list"].as_array().and_then(|l| commands::model_like(l, rest)).cloned();
+                let m = commands::model_like(&crate::ladder::with(&self.pick.cat), rest).cloned();
                 match m {
                     Some(m) if m["ready"] == json!(true) => {
                         self.choose(str_of(&m, "provider"), str_of(&m, "id"));

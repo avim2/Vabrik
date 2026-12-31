@@ -735,6 +735,13 @@ impl Shared {
             }
             "catalog" => {
                 let mut v = self.chat_catalogue();
+                // (an app that does not know "Vabrik chooses" gets the model that would begin)
+                if req["choose"] != json!(true) {
+                    v.as_object_mut().map(|o| o.remove("choose"));
+                    if crate::ladder::is(&v["last"]) {
+                        v["last"] = self.chat_first(&self.chats_folder()).map(|(m, t)| json!({"provider": m["provider"], "id": m["id"], "thinking": t})).unwrap_or_default();
+                    }
+                }
                 // (an app from before the full lists has no arrow to put them behind: it gets the favorites, and the last one used)
                 if req["all"] != json!(true) {
                     let last = v["last"].clone();

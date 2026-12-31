@@ -292,6 +292,14 @@ impl Shared {
         });
         self.emit(json!({"t": "plans"}));
     }
+    /// the sign-in may be another account's now: how full the other one's plan was says nothing about it
+    pub(crate) fn plans_new(&self, maker: &str) {
+        self.plans_change(|v| {
+            if v[maker].is_object() {
+                v[maker] = json!({"asked": 0});
+            }
+        });
+    }
     /// ask the makers whose last look is older than `ms`, all at once, and wait for them
     pub fn plans_look(self: &Arc<Self>, ms: u64) -> Value {
         // (and their lists of models, when those are old: models.rs)

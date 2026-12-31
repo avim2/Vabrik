@@ -153,5 +153,37 @@ pub(super) fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path,
     let j = last_sub(be, &pid, "judge");
     let ran = runs_log(log).into_iter().skip(n0).find(|r| str_of(r, "cwd").contains(str_of(&j, "id"))).unwrap_or_default();
     t.check("judged: a judge that is set to reading only gets the copy, and no commands", proj(be, &pid)["roster"][1]["tries"] == json!(false) && ran["argv"].is_array() && !ran["argv"].to_string().contains("Read,Glob,Grep,Edit"), ran.to_string());
-    let _: Value = proj(be, &pid);
+
+    // ---- a task that was tried in vain and then done stands as done
+    // (the judge would find the wrong heron and the doubtful reed from above in every copy)
+    let _ = (std::fs::remove_file(dir.join("heron.rs")), std::fs::remove_file(dir.join("reed.rs")));
+    let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@say BLOCKED: the fern is not in this folder"}));
+    let bid = str_of(&last_sub(be, &pid, "coder"), "board").to_string();
+    let how = || proj(be, &pid)["board"].as_array().into_iter().flatten().find(|t| t["id"] == json!(bid)).map(|t| str_of(t, "status").to_string()).unwrap_or_default();
+    let first = how();
+    let _ = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "board_id": bid, "task": "@write fern.rs // green"}));
+    t.check("judged: a task that failed once and was then done does not stand on the board as failed", str_of(&r, "text").contains("something is missing") && first == "failed" && !["failed", "running", "planned"].contains(&how().as_str()), format!("{} {}", first, how()));
+
+    // ---- finished work that waits for Apply: its role goes on from it, another role's task begins with the folder
+    let _ = be.project_queue_mode(&pid, "click");
+    let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@write lily.rs // white"}));
+    let a = last_sub(be, &pid, "coder");
+    let (aid, bid) = (str_of(&a, "id").to_string(), str_of(&a, "board").to_string());
+    let waits = wait_until(30000, || queued(&aid).is_some_and(|i| i["state"] == json!("ready"))) && !dir.join("lily.rs").exists();
+    let r2 = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "board_id": bid, "task": "@write leaf.rs // round"}));
+    let b = last_sub(be, &pid, "coder");
+    let (b_id, wt) = (str_of(&b, "id").to_string(), std::path::PathBuf::from(str_of(&b["worktree"], "path")));
+    t.check("judged: a role that goes on with its task has its own work from before, though nobody has applied it", waits && b["after"] == json!(aid) && wt.join("lily.rs").is_file() && wt.join("leaf.rs").is_file() && prompts().contains(&format!("finished work of your role that is not in the project's folder yet ({})", aid)), b.to_string());
+    t.check("judged: the architect is told that the next piece begins with it", str_of(&r, "text").contains(&format!("next with board_id {} begins with these files", bid)), str_of(&r, "text"));
+    let gone = wait_until(20000, || sub_by(be, &pid, &aid)["worktree"]["discarded"] == json!(true));
+    let ready = wait_until(30000, || queued(&b_id).is_some_and(|i| i["state"] == json!("ready")));
+    let done = be.sub_apply(&b_id);
+    let both = wait_until(20000, || dir.join("lily.rs").is_file() && dir.join("leaf.rs").is_file());
+    t.check("judged: approved, the newer one holds all of it: the older one no longer waits for Apply, and one Apply brings both", gone && ready && both && queued(&aid).is_none_or(|i| i["state"] == json!("discarded")), format!("{} {} {} {:?} {}", gone, ready, both, done.err(), str_of(&r2, "text")));
+    let _ = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "task": "@write sedge.rs // sharp"}));
+    let a = last_sub(be, &pid, "coder");
+    let (aid, bid) = (str_of(&a, "id").to_string(), str_of(&a, "board").to_string());
+    let _ = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "board_id": bid, "task": "@write rush.rs // WRONG"}));
+    let b = last_sub(be, &pid, "coder");
+    t.check("judged: a newer one that is rejected does not take the good one away", b["after"] == json!(aid) && b["rejected"].is_object() && sub_by(be, &pid, &aid)["worktree"]["discarded"] != json!(true) && queued(&aid).is_some_and(|i| i["state"] != json!("discarded")), b.to_string());
 }

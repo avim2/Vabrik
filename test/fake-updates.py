@@ -13,6 +13,8 @@ FIX = {"checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "diskGb": 931, "
        "local": [{"key": "aaaa000011112222", "file": "models\\one\\one-Q4.gguf", "cards": ["fake-a"], "names": ["Glimmer 1.5", "Glimmer 1.5, four sessions"], "makes": "", "size": 15686273440, "shared": 1664293760, "stays": False, "there": True},
                  {"key": "bbbb000011112222", "file": "models\\three\\three.gguf", "cards": ["fake-endpoint"], "names": ["Fake model"], "makes": "", "size": 5 * GB, "shared": 0, "stays": False, "there": True},
                  {"key": "cccc000011112222", "file": "models\\old\\old-ngram.gguf", "cards": [], "names": ["old-ngram"], "makes": "", "size": 21760487616, "shared": 0, "stays": False, "there": True, "loose": True}],
+       "sets": [{"id": "fake-a", "label": "Glimmer 1.5", "by": "usual", "says": "temperature 1, top p 0.95, top k 20, min p 0", "maker": "temperature 0.6, top p 0.95, top k 64, min p 0", "offer": True, "research": False, "speed": {"can": True, "status": "", "why": "", "text": "", "speed": ""}, "values": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}},
+                {"id": "fake-endpoint", "label": "Fake model", "by": "usual", "says": "temperature 1, top p 0.95, top k 20, min p 0", "maker": "", "offer": False, "research": True, "values": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}}],
        "engines": {"scanned": True, "none": ["Processor only"], "options": [{"build": "llama.cpp-cuda-b100", "name": "NVIDIA CUDA, b100"}, {"build": "llama.cpp-cuda-b90", "name": "NVIDIA CUDA, b90"}, {"build": "llama.cpp-vulkan-b200", "name": "Vulkan, b200"}],
                    "cards": [eng("one", "Glimmer 1.5", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100"), eng("two", "Qwen4", "llama.cpp-cuda-b100", "NVIDIA CUDA, b100")]},
        "newModels": [{"provider": "claude", "id": "claude-opus-9-1", "label": "Claude Opus 9.1", "status": "offered"}, {"provider": "claude", "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "status": "offered"}],
@@ -38,6 +40,13 @@ a = sys.argv[1:]
 if a[0] == "view": print(json.dumps(rd())); sys.exit(0)
 note({"args": a, "watch": os.environ.get("UPD_WATCH"), "cards": os.environ.get("UPD_CARDS"), "keys": [k for k in os.environ if "TOKEN" in k.upper() or "KEY" in k.upper()]})
 v = rd(); x = a[1] if len(a) > 1 else ""
+if a[0] == "settings":
+    # one short answer, and nothing else goes on (updates\\maker.py)
+    r = next((s for s in v["sets"] if s["id"] == x), None); w = a[2] if len(a) > 2 else ""; n = {k: float(z) for k, z in (q.split("=", 1) for q in a[3:])}
+    bad = "there is no chat model by that name in your list" if not r else "its maker names no settings, neither in its file nor on its page" if w == "maker" and not r["maker"] else "temperature goes from 0 to 2" if n.get("temperature", 0) > 2 else ""
+    if bad: print(json.dumps({"error": bad})); sys.exit(0)
+    new = {"maker": {"temperature": 0.6, "top_p": 0.95, "top_k": 64, "min_p": 0.0}, "usual": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}}.get(w) or dict({"top_p": 0.95, "top_k": 20, "min_p": 0.0}, **n)
+    r.update(by={"own": "hand"}.get(w, w), values=new, offer=False, says=", ".join("%s %g" % (k.replace("_", " "), q) for k, q in new.items())); wr(v); print(json.dumps({"ok": True})); sys.exit(0)
 def forever(text, pct=37.5):
     fd = os.dup(0); nul = os.open(os.devnull, os.O_RDONLY); os.dup2(nul, 0)
     c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); note({"child": c.pid})
@@ -62,8 +71,8 @@ elif a[0] == "suggest":
 elif a[0] == "setup":
     # the first one runs until it is stopped, the second has to wait, and goes on when asked
     if x: o = json.loads(x); v["setups"] = v.get("setups", 0) + 1; v["setup"]["run"] = r = {"engine": o["engine"], "models": o["models"], "library": o.get("library", []), "at": NOW, "step": "measure", "done": False, "build": "llama.cpp-vulkan-b200", "results": {o["models"][0]: {"done": True, "ok": True, "measured": {"python_tps": 71.4, "prose_tps": 44.0, "prompt_reading_tps": 2100.0}, "ctx": 65536}}}
-    else: r = v["setup"]["run"]; o = r; r.update(why="", stopped=False)
-    if x and v["setups"] == 2: r["why"] = "a model is running"; wr(v); say("state"); say("wait", text=r["why"]); say("done", did=True); sys.exit(0)
+    else: r = v["setup"]["run"]; o = r; r.update(why="", stopped=False, card=False)
+    if x and v["setups"] == 2: r.update(why="another program is running a model on this PC (llama-server.exe, since 10:33)", card=True); wr(v); say("state"); say("wait", text=r["why"]); say("done", did=True); sys.exit(0)
     wr(v); say("state"); say("progress", text="Spark-4B: measuring its speed", pct=42)
     if v["setups"] == 1: forever("Spark-4B: measuring its speed", 42)
     time.sleep(4)
@@ -141,6 +150,10 @@ elif a[0] == "engine":
     if a[2].endswith("b90"): t.update(status="bad", why="%s does not work on %s: the model did not start. It stays on %s." % (c["label"], n, c["name"]))
     else: t.update(status="ready", lines=["%s: writes code at 143 tokens/s, text at 64, reads at 890, 19.0 GB on the graphics card, 2.1 GB of main memory" % c["name"], "%s: writes code at 71 tokens/s, text at 40, reads at 610, 18.2 GB on the graphics card, 2.0 GB of main memory" % n], verdict="%s writes 48%% slower and reads 31%% slower." % n, dropped=["GGML_CUDA_DISABLE_GRAPHS"], back=[])
     wr(v); say("state"); say("done", did=True)
+elif a[0] == "tune":
+    # a faster way of guessing ahead is found and put on the card (updates\\tune.py)
+    r = next(s for s in v["sets"] if s["id"] == x); say("progress", text="%s: finding its fastest settings (3)" % r["label"], pct=None); time.sleep(1.5); n = len(v["history"]) + 1; t = "thinking 128 -> 147, code 154 -> 161 tokens per second"
+    r["speed"].update(status="done", speed="thinking 147, code 161, text 102", text="Before and now: %s." % t, n=n); v["history"].append({"n": n, "at": NOW, "what": "tune", "kind": "card", "text": "%s is faster from its next start: %s." % (r["label"], t)}); wr(v); say("state"); say("done", did=True)
 elif a[0] == "engine-keep": next(c for c in v["engines"]["cards"] if c["id"] == x)["try"] = None; wr(v); say("done", did=True)
 elif a[0] == "engine-use":
     c = next(c for c in v["engines"]["cards"] if c["id"] == x); t = c["try"]; n = len(v["history"]) + 1

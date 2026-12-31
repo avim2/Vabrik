@@ -148,12 +148,13 @@ def act(U, cmd, a, given=None):
 
 def run(U):
     """go on with the setup, and keep the reason when it cannot: the page shows it, also after a restart. What only has to wait is tried again by itself
-    after half an hour (after five minutes when the PC was offline); what did not work waits for the owner"""
+    after half an hour (after five minutes when the PC was offline); what did not work waits for the owner. `card`: the graphics card was taken, and
+    Vabrik goes on with a setup of the owner's as soon as it is free (src\\updates.rs)"""
     st = U.st(); R = st["setup"].get("run"); hold = st.setdefault("hold", {})
     if not R or R.get("done"): raise U.Fail("there is no setup to go on with")
-    hold.pop("setup", None); R.update(why="", stopped=False)
+    hold.pop("setup", None); R.update(why="", stopped=False, card=False)
     try: go(U)
-    except U.Wait as e: R["why"] = str(e); hold["setup"] = int((time.time() + (300 if str(e) == U.OFF else 1800)) * 1000); U.save(); raise
+    except U.Wait as e: R.update(why=str(e), card=isinstance(e, U.Busy)); hold["setup"] = int((time.time() + (300 if str(e) == U.OFF else 1800)) * 1000); U.save(); raise
     except U.Fail as e: R.update(why=str(e), stopped=not R["done"]); U.save(); raise
     except Exception as e: R.update(why="unexpected: " + repr(e)[:200], stopped=True); U.save(); raise
 

@@ -14,6 +14,7 @@
 //   @runtests [json]       Vabrik's run_tests tool
 //   @call <tool> <json>    a Vabrik tool ($SUB = the last sub-agent id seen in a tool result)
 //   @refuse                reply "DECLINED: ..."  @fail          an error result (exit 1)
+//   @model <part> <order>  the order only when this model's name has that part in it
 //   @verdict APPROVE|REJECT  the reply's last line (a review brief gets APPROVE unless @verdict or @noverdict says otherwise)
 //   @arch <json>           dispatch(json), then answer every escalation with "go on" and sign off at the report
 //   @arch-nosign <json>    dispatch(json) and stop at the dispatcher's report (no sign-off)
@@ -52,7 +53,8 @@ if (argv.includes("--help")) { console.log("  --prompt-suggestions [value]   (te
 if (argv.includes("--version")) { console.log("2.1.353 (Claude Code) [Vabrik test fake]"); process.exit(0); }
 if (argv[0] === "auth" && argv[1] === "status") {
   const ok = !!cfgDir && existsSync(path.join(cfgDir, "fake-signed-in"));
-  console.log(JSON.stringify(ok ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "test" } : { loggedIn: false }));
+  const email = ok ? readFileSync(path.join(cfgDir, "fake-signed-in"), "utf8").trim() : "";
+  console.log(JSON.stringify(ok ? { loggedIn: true, authMethod: "claude.ai", ...(email.includes("@") ? { email } : {}), subscriptionType: "test" } : { loggedIn: false }));
   process.exit(ok ? 0 : 1);
 }
 // the chat of such a session is fetched (--teleport) and written into a file by "/export <name>", as the real program did on 29 Dec 2026. What else is typed there goes into fake-teleport.log
@@ -334,8 +336,11 @@ async function play(lines) {
   let text = [], think = [], verdict = null, next = null, at = 0;
   do for (; at < lines.length; at++) {
     takeIn(lines);
-    const ln = lines[at].trim();
+    let ln = lines[at].trim();
     if (!ln.startsWith("@")) continue;
+    // @model <part of a name> <order>: only that model does it (one that took a piece over: stepup.rs)
+    const only = /^@model (\S+) (.*)$/.exec(ln);
+    if (only) { if (!model.includes(only[1])) continue; ln = only[2]; }
     const sp = ln.indexOf(" ");
     const cmd = sp < 0 ? ln : ln.slice(0, sp);
     const rest = sp < 0 ? "" : ln.slice(sp + 1).trim();
@@ -446,6 +451,11 @@ async function play(lines) {
     if (bad.length) { text.push("1. " + bad.join(", ") + ": it is wrong.\n" + "It says so in its first line. ".repeat(60) + "\nLAST-POINT: the loop never ends."); verdict = "REJECT"; }
     else if (has("WONT").length) { text = ["DECLINED: I do not judge this."]; verdict = "NONE"; }
     else if (has("MAYBE").length) verdict = "NONE"; // (the piece from before is in the folder by then)
+  }
+  // (two works on the same piece that it compares: twomakers.rs)
+  if (/^Two makers built the same piece/m.test(prompt)) {
+    const [, one, two] = /Work 1:\n([^]*?)\nWork 2:\n([^]*?)\nCompare them/.exec(prompt) || [, "", ""];
+    text.push("I read both.\nALSO: it says who drew it\n**BETTER: " + (two.includes("FINEST") && !one.includes("FINEST") ? 2 : 1) + "**");
   }
   if (!verdict && /VERDICT: APPROVE or VERDICT: REJECT/.test(prompt)) verdict = "APPROVE";
   if (verdict && verdict !== "NONE") text.push("VERDICT: " + verdict);

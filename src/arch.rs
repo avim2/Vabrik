@@ -356,6 +356,10 @@ impl Shared {
                 }
             }
         }
+        // (the plan is read by another maker's model first: second.rs)
+        if let Err(t) = self.second_look(ctx, &plan, &tasks, None) {
+            return ok(t);
+        }
         let run_id = format!("d-{}", rand_hex(3));
         let disp = match self.disp_start(ctx, &rec, &run_id, &plan) {
             Ok(d) => d,

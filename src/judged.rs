@@ -70,9 +70,13 @@ fn paths(s: &Value) -> Vec<&str> {
 fn is_test(path: &str) -> bool {
     path.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "test" | "tests" | "testing" | "spec" | "specs" | "smoke" | "e2e" | "fixture" | "fixtures" | "snapshot" | "snapshots" | "golden" | "expected"))
 }
-/// a finished piece of a worker's code: what this is about
+/// a finished piece of a worker that changed files
+fn made(s: &Value) -> bool {
+    s["status"] == json!("done") && !s["lost"].is_object() && matches!(str_of(s, "kind"), "delegate" | "fan_out") && !judges(str_of(s, "role")) && !paths(s).is_empty()
+}
+/// ... and code: what this is about
 fn piece(s: &Value) -> bool {
-    s["status"] == json!("done") && matches!(str_of(s, "kind"), "delegate" | "fan_out") && !judges(str_of(s, "role")) && paths(s).into_iter().any(is_code)
+    made(s) && paths(s).into_iter().any(is_code)
 }
 /// does somebody judge this piece in this project?
 pub fn wants(rec: &Value, s: &Value) -> bool {
@@ -105,10 +109,16 @@ pub fn missing(rec: &Value, tid: &str) -> Option<String> {
     let id = str_of(s, "id");
     Some(if crate::notes::rejected(s) || s["judged"]["verdict"] == json!("REJECT") { format!("its last change ({}) was rejected", id) } else { format!("nobody has judged its last change ({})", id) })
 }
-/// the rejected piece that the next try of a task goes on from
-pub fn goes_on<'a>(rec: &'a Value, tid: &str) -> Option<&'a Value> {
-    let s = rec["subs"].as_array()?.iter().rev().find(|s| s["board"] == json!(tid) && piece(s))?;
-    ((crate::notes::rejected(s) || crate::tested::red(s)) && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()).then_some(s)
+fn bad(s: &Value) -> bool {
+    crate::notes::rejected(s) || crate::tested::red(s)
+}
+/// The piece that the next one for a task goes on from: a rejected one, whoever did it, and a good one of the same role that is not in the
+/// project's folder yet (without it that role would stand before a folder in which its own work is missing). Good work that the merge queue
+/// sent back does not fit the folder as it is now: that task begins with the folder's newer state (projects.rs run_sub_inner)
+pub fn goes_on<'a>(rec: &'a Value, tid: &str, role: &str) -> Option<&'a Value> {
+    let s = rec["subs"].as_array()?.iter().rev().find(|s| s["board"] == json!(tid) && made(s))?;
+    let back = || rec["queue"]["items"].as_array().is_some_and(|l| l.iter().any(|i| i["sub"] == s["id"] && i["state"] == json!("bounced")));
+    ((bad(s) || (s["role"] == json!(role) && !back())) && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()).then_some(s)
 }
 /// Why an APPROVE does not count: somebody rejected this very work, and nothing of it changed since. A change is a piece that was finished
 /// later and goes on from it, belongs to the same task, or is named with it (in its own brief or in this review's)
@@ -276,6 +286,9 @@ impl Shared {
         if crate::tested::red(s) && !crate::notes::rejected(s) {
             return Some(format!("\n\n(This goes on from work whose tests failed ({}): its files are in your folder already. Change what has to change and leave the rest as it is. The first thing that went wrong:\n{})", old, str_of(&s["tested"], "what")));
         }
+        if !crate::notes::rejected(s) {
+            return Some(format!("\n\n(This goes on from finished work of your role that is not in the project's folder yet ({}): its files are in your folder already. Change what has to change and leave the rest as it is.)", old));
+        }
         let by = subs.iter().find(|x| x["id"] == s["rejected"]["by"])?;
         Some(format!(
             "\n\n(This goes on from work that was rejected ({}): its files are in your folder already. Change what has to change and leave the rest as it is. In your report, go through what was found, point by point, and say how each is fixed. If you are sure a point is wrong, prove it with a test. What the {} found:\n{})",
@@ -313,6 +326,7 @@ impl Shared {
         };
         for s in l {
             let _ = self.mq_enqueue(pid, &s);
+            self.after_try(pid, &s);
         }
         self.mq_auto_next(pid);
     }
@@ -330,7 +344,7 @@ impl Shared {
         let diff = self.sub_diff(&id).map(|d| str_of(&d, "diff").to_string()).unwrap_or_default();
         let task = brief(&rec, s, &diff);
         let fin = self.run_sub(SubSpec { role: judge, task, files: vec![], kind: "ask".into(), board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, after: None, folder: None, fresh: true, passed: vec![],
-            cloud: None, look: s["worktree"]["branch"].as_str().filter(|b| !b.is_empty()).map(String::from), of: Some(id.clone()), ..sp.clone() });
+            cloud: None, look: s["worktree"]["branch"].as_str().filter(|b| !b.is_empty()).map(String::from), of: Some(id.clone()), stepped: Value::Null, pair: Value::Null, ..sp.clone() });
         // (the app is closing: it goes to a judge when it is open again)
         if self.quitting.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -405,10 +419,15 @@ impl Shared {
             });
         }
     }
-    /// a piece that went on from a rejected one holds all of it: the old copy goes
+    /// a piece that went on from another one holds all of it: the old copy goes. (Good work stays until the new one is as good)
     pub(crate) fn after_try(self: &Arc<Self>, pid: &str, s: &Value) {
         if let Some(old) = s["after"].as_str().filter(|_| s["status"] == json!("done") && s["worktree"].is_object()) {
-            if self.find_sub(old).is_ok_and(|(p, o)| p == pid && o["worktree"].is_object() && !o["applied"].is_object() && o["worktree"]["discarded"] != json!(true)) {
+            let good = || {
+                let c = self.lock();
+                let Some(r) = c.projects.recs.get(pid) else { return false };
+                r["subs"].as_array().into_iter().flatten().find(|x| x["id"] == s["id"]).is_some_and(|x| !bad(x) && waits(r, x).is_none())
+            };
+            if self.find_sub(old).is_ok_and(|(p, o)| p == pid && o["worktree"].is_object() && !o["applied"].is_object() && o["worktree"]["discarded"] != json!(true) && (bad(&o) || good())) {
                 let _ = self.sub_discard(old);
             }
         }
@@ -498,9 +517,25 @@ mod tests {
         r["subs"].as_array_mut().unwrap().push(work("sub-00000000ab", "t-1", "b.rs"));
         assert!(missing(&r, "t-1").unwrap().contains("nobody has judged its last change (sub-00000000ab)"));
         r["subs"][1]["rejected"] = json!({"by": "x"});
-        assert!(missing(&r, "t-1").unwrap().contains("was rejected") && goes_on(&r, "t-1").is_some());
+        assert!(missing(&r, "t-1").unwrap().contains("was rejected") && goes_on(&r, "t-1", "coder").is_some() && goes_on(&r, "t-1", "painter").is_some());
         r["subs"][1]["applied"] = json!({"at": 1});
-        assert!(goes_on(&r, "t-1").is_none());
+        assert!(goes_on(&r, "t-1", "coder").is_none());
+        // good work that is not in the folder yet: only its own role goes on from it
+        let o = r["subs"][1].as_object_mut().unwrap();
+        (o.remove("applied"), o.remove("rejected"));
+        let role = str_of(&r["subs"][1], "role").to_string();
+        assert!(goes_on(&r, "t-1", &role).is_some_and(|s| str_of(s, "id") == "sub-00000000ab") && goes_on(&r, "t-1", "painter").is_none() && goes_on(&r, "t-2", &role).is_none());
+        // ... unless the merge queue sent it back: it does not fit the folder any more
+        r["queue"] = json!({"items": [{"sub": "sub-00000000ab", "state": "bounced"}]});
+        assert!(goes_on(&r, "t-1", &role).is_none());
+        r["subs"][1]["rejected"] = json!({"by": "x"});
+        assert!(goes_on(&r, "t-1", &role).is_some());
+        r["subs"][1].as_object_mut().unwrap().remove("rejected");
+        r["queue"]["items"][0]["state"] = json!("ready");
+        assert!(goes_on(&r, "t-1", &role).is_some());
+        r["subs"][1]["worktree"]["discarded"] = json!(true);
+        assert!(goes_on(&r, "t-1", &role).is_none());
+        r["subs"][1]["worktree"]["discarded"] = json!(false);
         assert_eq!(unused(&r), ["judge", "second judge"]);
     }
     #[test]

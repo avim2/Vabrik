@@ -88,7 +88,8 @@ fn pieces(rec: &Value) -> Vec<(&Value, Option<&Value>)> {
         .into_iter()
         .flatten()
         .rev()
-        .filter(|s| s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && s["status"] == json!("done"))
+        // (of two makers only the one whose work was taken: twomakers.rs)
+        .filter(|s| s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && s["status"] == json!("done") && !s["lost"].is_object())
         .map(|s| (s, items.and_then(|a| a.iter().rev().find(|i| i["sub"] == s["id"] && i["state"] != json!("discarded")))))
         .collect()
 }

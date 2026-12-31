@@ -9,9 +9,9 @@ use crate::util::*;
 use serde_json::{json, Value};
 use std::path::Path;
 
-const SCRIPT: &str = if cfg!(windows) { "run_tests.cmd" } else { "run_tests.sh" };
+pub(super) const SCRIPT: &str = if cfg!(windows) { "run_tests.cmd" } else { "run_tests.sh" };
 
-fn script(count: &Path) -> String {
+pub(super) fn script(count: &Path) -> String {
     if cfg!(windows) {
         format!("@echo off\r\nsetlocal\r\necho x>> \"{}\"\r\necho x> left-by-tests.txt\r\nset bad=0\r\nfor /f \"delims=\" %%f in ('findstr /s /m /c:\"BROKEN\" *.rs') do (echo test %%~nxf ... FAILED& set bad=1)\r\nif %bad%==0 echo all fine\r\nexit /b %bad%\r\n", count.display())
     } else {
@@ -120,4 +120,55 @@ pub(super) fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path,
     let (text, i) = give(ev, "@write reed.rs // BROKEN", None);
     applied(&i);
     t.check("tested: switched off, nothing runs by itself, and what was found is forgotten", off.is_ok_and(|p| p["testing"] == json!("off") && p["tests"].is_null()) && i["tested"].is_null() && !text.contains("(Tests:") && runs() == r0, format!("{} {} runs", text, runs() - r0));
+    // (nothing is broken from before)
+    for f in ["old.rs", "reed.rs"] {
+        std::fs::write(dir.join(f), "// whole\n").ok();
+    }
+    let _ = git(&["add", "-A"]);
+    let _ = git(&["commit", "-q", "-m", "whole"]);
+    stepping(t, be, ev, &pid, &give, &applied, &judges);
+}
+/// what keeps failing goes to a stronger model (stepup.rs)
+#[allow(clippy::type_complexity)]
+fn stepping(t: &mut T, be: &Backend, ev: &mut Ev, pid: &str, give: &dyn Fn(&mut Ev, &str, Option<&str>) -> (String, Value), applied: &dyn Fn(&Value) -> bool, judges: &dyn Fn() -> usize) {
+    let coders = || proj(be, pid)["subs"].as_array().into_iter().flatten().filter(|s| s["role"] == json!("coder")).cloned().collect::<Vec<_>>();
+    // ---- off, as in every team that was put together by hand
+    let _ = be.project_testing(pid, true);
+    let none = crate::stepup::on(&proj(be, pid));
+    let n0 = coders().len();
+    let (text, a) = give(ev, "@write crane.rs // BROKEN\n@model opus @write crane.rs // white", None);
+    t.check("stepup: a team put together by hand has it off, and nobody takes over", !none && coders().len() == n0 + 1 && a["tested"]["state"] == json!("fail") && a["stepped"].is_null() && !text.contains("Stepped up"), format!("{} {}", none, text));
+    // ---- its tests keep failing: the stronger one goes on from its files
+    let on = be.project_stepup(pid, true);
+    let (n0, j0, m) = (coders().len(), judges(), ev.mark());
+    let (text, b) = give(ev, "@write otter.rs // BROKEN\n@write bank2.rs // mud\n@model opus-5-6 @write otter.rs // sleek", None);
+    let l = coders()[n0..].to_vec();
+    let told = ev.since(m).iter().any(|e| e["t"] == json!("notice") && str_of(e, "text").starts_with("Stepped up: ") && str_of(e, "text").contains("takes over"));
+    let inn = applied(&b);
+    t.check(
+        "stepup: tests that keep failing bring in the stronger model of the same maker, once, and its work goes in",
+        on.is_ok() && l.len() == 2 && l[0]["tested"]["state"] == json!("fail") && b["id"] == l[1]["id"] && b["model"]["id"] == json!("claude-opus-5-6") && b["after"] == l[0]["id"] && b["board"] == l[0]["board"] && b["tested"]["state"] == json!("pass") && inn && judges() == j0 + 1,
+        format!("{} pieces, {} {} {} in {} judges {}", l.len(), b["model"], b["tested"], b["stepped"], inn, judges() - j0),
+    );
+    t.check("stepup: the chat and the architect hear who took over and why", told && text.contains("(Stepped up: the tests of Claude Sonnet 5.5's work kept failing") && text.contains("takes over"), text.clone());
+    // ---- it cannot do it either: nobody comes after it
+    let n0 = coders().len();
+    let (text, c) = give(ev, "@write stork.rs // BROKEN", None);
+    t.check("stepup: once for a piece: when that one fails too, the architect decides", coders().len() == n0 + 2 && c["tested"]["state"] == json!("fail") && text.contains("still FAIL"), format!("{} {}", coders().len() - n0, text));
+    // ---- a refusal is no failure
+    let n0 = coders().len();
+    let (text, d) = give(ev, "Draw a swan\n@refuse", None);
+    t.check("stepup: a task that was declined goes to nobody else", coders().len() == n0 + 1 && d["status"] == json!("refused") && !text.contains("Stepped up"), format!("{} {}", d["status"], text));
+    // ---- rejected twice
+    let _ = be.project_testing(pid, false);
+    let n0 = coders().len();
+    let (_, e) = give(ev, "@write goose.rs // WRONG", None);
+    let one = coders().len() - n0;
+    let (text, f) = give(ev, "@write goose.rs // WRONG again\n@model opus-5-6 @write goose.rs // grey", Some(str_of(&e, "board")));
+    let inn = applied(&f);
+    t.check(
+        "stepup: the first rejection is the architect's, after the second a stronger one takes over and hears what the judge found",
+        one == 1 && coders().len() == n0 + 3 && f["model"]["id"] == json!("claude-opus-5-6") && f["judged"]["verdict"] == json!("APPROVE") && inn && text.contains("was rejected twice"),
+        format!("{} then {} {} {} in {} {}", one, coders().len() - n0, f["model"], f["judged"], inn, text),
+    );
 }

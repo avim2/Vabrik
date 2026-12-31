@@ -13,6 +13,7 @@ use crate::arch::ToolCtx;
 use crate::core::{LiveKind, Shared};
 use crate::freedom::Freedom;
 use crate::keeps::judges;
+use crate::ladder::weight;
 use crate::notes::mkey;
 use crate::projects::{is_cloud_provider, mref_of, one_line, provider_name};
 use crate::util::*;
@@ -94,14 +95,6 @@ pub fn on(rec: &Value) -> bool {
 pub fn by_hand(r: &Value) -> bool {
     r["by"] != json!("auto")
 }
-/// what a model can do and costs beside the others of its maker: 1 a lighter one, 2 the usual one, 3 the strongest. Only what is known: a new name counts as the usual one
-fn weight(id: &str) -> u8 {
-    match id {
-        "claude-haiku-5-5" | "gpt-6-luna" => 1,
-        "claude-mythos-5-2" | "claude-opus-5-6" | "claude-opus-5-5" | "gpt-6.3-astra" => 3,
-        _ => 2,
-    }
-}
 const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// not more than the aim allows. "": as much as it allows
 fn held(aim: Aim, want: &str) -> &'static str {
@@ -109,7 +102,7 @@ fn held(aim: Aim, want: &str) -> &'static str {
     let most = at(aim.effort()).unwrap_or(4);
     LEVELS[at(want).unwrap_or(most).min(most)]
 }
-/// the models that its roles may have, in the order of the menus: of the companies that this project may use, signed in, and nothing that costs by use or runs elsewhere
+/// the models that its roles may have, in the order of the menus: of the companies that this project may use, signed in and in the person's plan, and nothing that costs by use or runs elsewhere
 pub fn models(rec: &Value, rows: &[Value]) -> Vec<Value> {
     let cloud = rec["boundary"]["mode"] == json!("cloud-ok");
     let may = |p: &str| match p {
@@ -118,10 +111,10 @@ pub fn models(rec: &Value, rows: &[Value]) -> Vec<Value> {
         _ if rec["egressOff"][p] == json!(true) => false,
         _ => cloud && is_cloud_provider(p) && rec["boundary"]["providers"].as_array().is_some_and(|a| a.contains(&json!(p))),
     };
-    rows.iter().filter(|r| may(str_of(r, "provider")) && r["enabled"] == json!(true) && (r["provider"] == json!("local") || r["signin"] == json!("signed-in"))).cloned().collect()
+    rows.iter().filter(|r| may(str_of(r, "provider")) && r["enabled"] == json!(true) && crate::barred::open(r) && (r["provider"] == json!("local") || r["signin"] == json!("signed-in"))).cloned().collect()
 }
 /// the model for a role whose architect named none
-fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, role: &Value) -> Option<Value> {
+pub(crate) fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, role: &Value) -> Option<Value> {
     let lead = &rec["architect"];
     let (home, lead_id) = mref_of(lead);
     // (models of this PC take turns on one graphics card: a second one would only be loaded and unloaded)
@@ -364,7 +357,7 @@ fn odd(cmd: &str) -> Option<&'static str> {
 }
 
 impl Shared {
-    fn team_rows(&self) -> Vec<Value> {
+    pub(crate) fn team_rows(&self) -> Vec<Value> {
         let mut l = self.catalogue();
         self.models_mark(&mut l);
         l

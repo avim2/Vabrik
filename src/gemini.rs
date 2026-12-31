@@ -338,7 +338,7 @@ fn run_with_timeout(mut cmd: Command, ms: u64) -> Result<(Option<i32>, String), 
 }
 
 /// the sign-in check (`agy login --status`, sends no prompt): only the exit code counts; its text names the Google
-/// account and is never kept or shown
+/// account and is never kept or shown. What is kept is a mark that tells whether it is still the same one (models.rs mark_of)
 pub fn check_status(cfg: &Config) -> Value {
     if !cfg.gemini_now().is_file() {
         return json!({"state": "missing", "text": NOT_HERE, "at": now_ms()});
@@ -346,7 +346,10 @@ pub fn check_status(cfg: &Config) -> Value {
     let mut c = cli_command(cfg);
     c.args(["login", "--status"]).current_dir(&cfg.state_dir);
     match run_with_timeout(c, 20000) {
-        Ok((Some(0), _)) => json!({"state": "signed-in", "text": "Gemini: signed in (Antigravity CLI)", "at": now_ms()}),
+        Ok((Some(0), out)) => {
+            let who = out.split_whitespace().find(|w| w.contains('@')).unwrap_or("");
+            json!({"state": "signed-in", "text": "Gemini: signed in (Antigravity CLI)", "account": crate::models::mark_of(&[who]), "at": now_ms()})
+        }
         Ok(_) => json!({"state": "not-signed-in", "text": NOT_SIGNED_IN, "at": now_ms()}),
         Err(e) => json!({"state": "error", "text": format!("Gemini: the sign-in check failed ({})", e), "at": now_ms()}),
     }
@@ -370,7 +373,8 @@ impl Shared {
     }
     /// run the sign-in check now (the canary runs again too at the next Gemini role) and tell the window
     pub fn gemini_check(&self) -> Value {
-        let v = check_status(&self.cfg);
+        let mut v = check_status(&self.cfg);
+        self.account_out("gemini", &mut v);
         *self.gemini.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
         *self.gemini_canary.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let cat = self.catalogue();

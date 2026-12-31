@@ -190,6 +190,10 @@ impl PhoneApp {
         let c = self.catalog.as_ref()?;
         let l = c["list"].as_array()?;
         let last = &c["last"];
+        // ("Vabrik chooses": with the first message)
+        if c["choose"].is_object() && s(last, "id") == s(&c["choose"], "id") && s(last, "provider") == s(&c["choose"], "provider") {
+            return Some(self.as_pick(&c["choose"], None));
+        }
         let m = l.iter().find(|m| s(m, "id") == s(last, "id") && s(m, "provider") == s(last, "provider")).or_else(|| l.iter().find(|m| m["ready"] == json!(true) && m["draws"] != json!(true)))?;
         let mut p = self.as_pick(m, None);
         if let Some(t) = last["thinking"].as_str().filter(|t| p.levels.iter().any(|x| x == t)) {
@@ -376,7 +380,7 @@ impl PhoneApp {
                         }).inner;
                         self.spots.borrow_mut().insert("model".into(), r.rect);
                         if r.clicked() {
-                            self.net.call("catalog", "catalog", json!({"all": true}));
+                            self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                             self.open_sheet(Sheet::Model(None));
                         }
                         // how much it asks: only its name, so that the model beside it keeps its room
@@ -797,6 +801,13 @@ impl PhoneApp {
             Some(c) => {
                 // (one that makes pictures answers in chats of its own, not in a project)
                 let l: Vec<Value> = c["list"].as_array().into_iter().flatten().filter(|m| !team || m["draws"] != json!(true)).cloned().collect();
+                let left = &c["choose"];
+                let on = now.as_ref().is_some_and(|p| p.model.provider == s(left, "provider"));
+                if left.is_object() && role.is_none() && one_of(ui, on, true, s(left, "label"), s(left, "say")) {
+                    let q = self.as_pick(left, now.as_ref());
+                    self.choose(q, None);
+                    self.sheet_off = true;
+                }
                 let mine = |m: &Value| now.as_ref().is_some_and(|p| p.model.id == s(m, "id") && p.model.provider == s(m, "provider"));
                 let press = match menu(ui, &l, &self.maker, mine) {
                     Some(Press::Open(g)) => {

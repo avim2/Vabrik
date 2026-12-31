@@ -95,12 +95,7 @@ impl Shared {
         let Some((_, name)) = MAKERS.iter().find(|m| m.0 == prov) else { return Err(format!("Vabrik knows these: {}.", MAKERS.map(|m| m.0).join(", "))) };
         let here = signin::here(&self.cfg, prov);
         let signed = || {
-            let v = match prov {
-                "claude" => self.claude_check(),
-                "codex" => self.codex_check(),
-                "devin" => self.devin_check(),
-                _ => self.gemini_check(),
-            };
+            let v = self.maker_signed(prov);
             v["state"] == json!("signed-in")
         };
         match what {

@@ -21,7 +21,7 @@ pub struct NotesUi {
     edit: Option<(String, String)>,
     fresh: bool,
     /// the line (or "all") whose Delete was pressed once
-    drop: String,
+    pub(super) drop: String,
     more: bool,
     error: String,
     /// the folder of the chat or project that was open
@@ -33,6 +33,7 @@ pub struct NotesUi {
 fn from(e: &Value) -> String {
     let mut o = match (str_of(e, "by"), e["from"].as_str().filter(|t| !t.is_empty())) {
         ("owner", _) => "You wrote it".to_string(),
+        (_, Some(t)) if e["area"].is_string() => format!("Learned in \"{}\", {}", t, super::tasteui::standing(e)),
         (_, Some(t)) => format!("Kept by {} in \"{}\"", str_of(e, "model"), t),
         _ => format!("Kept by {}", str_of(e, "model")),
     };
@@ -80,7 +81,7 @@ impl App {
             }
         }
     }
-    fn notes_do(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<(), String> + Send + 'static) {
+    pub(super) fn notes_do(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<(), String> + Send + 'static) {
         self.op(Op::Notes, move |be| f(be).map(|_| json!({})));
     }
     pub(super) fn notes_page(&mut self, ui: &mut Ui) {
@@ -239,13 +240,15 @@ impl App {
             });
         });
         ui.add_space(TIGHT);
-        let l = v["list"].as_array().cloned().unwrap_or_default();
+        let l: Vec<Value> = v["list"].as_array().into_iter().flatten().filter(|e| e["area"].is_null()).cloned().collect();
         let some = if self.notes.more { l.len() } else { 12 };
         for e in l.iter().take(some) {
             self.notes_line(ui, e);
         }
         if l.is_empty() {
             muted(ui, "Nothing yet.", 13.0);
+            ui.add_space(PAD);
+            self.notes_taste(ui, &v);
             return;
         }
         ui.add_space(TIGHT);
@@ -267,8 +270,9 @@ impl App {
             }
         });
         ui.add_space(PAD);
+        self.notes_taste(ui, &v);
     }
-    fn notes_line(&mut self, ui: &mut Ui, e: &Value) {
+    pub(super) fn notes_line(&mut self, ui: &mut Ui, e: &Value) {
         let id = str_of(e, "id").to_string();
         if let Some((_, mut t)) = self.notes.edit.clone().filter(|x| x.0 == id) {
             ui.horizontal(|ui| {

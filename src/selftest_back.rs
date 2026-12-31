@@ -464,7 +464,7 @@ fn back(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
 }
 /// does Vabrik's own git hold what the folder's .gitignore names?
 /// the prompt and the standing words of the last turn the stand-in for Claude had
-fn last_told(ab: &Path) -> (String, String) {
+pub(super) fn last_told(ab: &Path) -> (String, String) {
     let v = lines(&ab.join("claude.jsonl.prompts")).last().cloned().unwrap_or_default();
     (str_of(&v, "prompt").into(), str_of(&v, "system").into())
 }

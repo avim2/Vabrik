@@ -790,6 +790,10 @@ impl Shared {
 
     /// what one model of the menu can take (chats.rs)
     pub fn attach_can_model(&self, m: &Value) -> Can {
+        if crate::ladder::is(m) {
+            let c = self.chosen_for(None, &self.chats_folder(), crate::ladder::Work::Words).ok();
+            return can(c.and_then(|c| self.card_for(&c.model)).as_ref(), true);
+        }
         can(self.card_for(m).as_ref(), true)
     }
     /// what the model that answers in this chat can take: a session, a project (its architect), or a new session (None)

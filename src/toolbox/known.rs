@@ -424,6 +424,15 @@ fn by_line(t: &Talk, fact: &str, rel: &str, f: &File, kept: String, cut: bool) -
 pub(super) fn agree_with_user(here: &Here, fact: &str, words: &str) -> Result<String, String> {
     proof(here, Path::new(""), fact, "user", words).map(|p| str_of(&p.value, "words").to_string())
 }
+/// (for taste.rs) the user's own words in this chat, as they stand there: whether they say the same is judged there
+pub(super) fn said_by_user(here: &Here, words: &str) -> Result<String, String> {
+    if !here.owner_talks {
+        return Err("what stands here as the user's words comes from another model".into());
+    }
+    let said = here.chat.as_deref().map(crate::listen::users_words).unwrap_or_default();
+    let line = said.iter().rev().find_map(|m| stands(&sentences(m), words)).ok_or("the user did not write these words in this chat. Copy them exactly")?;
+    Ok(part(line, words).0)
+}
 fn proof(here: &Here, folder: &Path, fact: &str, kind: &str, words: &str) -> Result<Proof, String> {
     if kind.is_empty() || kind == "none" {
         return Err("no proof was given".into());

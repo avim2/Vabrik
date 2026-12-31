@@ -262,7 +262,7 @@ impl PhoneApp {
             g.paint(&p, pos2(b.left() + EDGE, b.center().y - g.size().y / 2.0));
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Change the model, {}", say)));
             if resp.clicked() {
-                self.net.call("catalog", "catalog", json!({"all": true}));
+                self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                 self.open_sheet(Sheet::Model(Some((pid.into(), role.into()))));
                 return;
             }

@@ -3,7 +3,7 @@ import hashlib, http.server, importlib.util, io, json, os, re, shutil, socket, s
 HERE = os.path.dirname(os.path.abspath(__file__)); NODE = os.path.join(os.path.dirname(os.path.dirname(HERE)), r"runtime\node"); REALLAB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lab")
 R = tempfile.mkdtemp(prefix="updtest-"); J = lambda *a: os.path.join(R, *a); bad = []; n = [0]
 def ok(name, c, d=""):
-    n[0] += 1; print(("ok   " if c else "FAIL ") + name + ("" if c else "   " + str(d)[:400]))
+    n[0] += 1; print(("ok   " if c else "FAIL ") + name + ("" if c else "   " + (str(d) if len(str(d)) < 1600 else str(d)[:400] + " ... " + str(d)[-1100:])))
     if not c: bad.append(name)
 def put(p, t):
     os.makedirs(os.path.dirname(J(p)), exist_ok=True)

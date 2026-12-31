@@ -75,6 +75,10 @@ pub enum Kind {
     User(String),
     Asst(Vec<Part>),
     Notice { level: String, title: Option<String>, text: String },
+    /// which model Vabrik chose for the message above, and why (ladder.rs)
+    Chose(String),
+    /// what was kept in mind of the owner's taste, or learned about it (toolbox\taste.rs)
+    Taste { text: String, lines: Vec<Value>, learned: bool, project: bool },
     Approval(Approval),
     /// asked and answered on the side while the model worked (src\aside.rs)
     Aside { id: String, q: String, a: Option<String>, error: Option<String>, then: String, side: steps::Beside },
@@ -163,6 +167,10 @@ pub enum Action {
     Open { rel: String },
     /// take back what the model just kept: a rule of the project, or a line about the owner (ruledui.rs)
     Unkeep { tool: String, rule: bool, id: String },
+    /// another model than the one that Vabrik chose
+    Models,
+    /// a press beside the line about the owner's taste (tasteui.rs)
+    Taste(super::tasteui::Do),
     /// the Team page of the chat's project, and the last change there taken back (autoui.rs)
     Team,
     Unteam { id: String },
@@ -217,6 +225,10 @@ impl Conv {
                 self.push(k);
             }
         }
+    }
+    fn push_taste(&mut self, v: &Value, now: bool) {
+        let k = Kind::Taste { text: str_of(v, "text").into(), lines: v["taste"].as_array().cloned().unwrap_or_default(), learned: v["learned"] == json!(true), project: v["project"] == json!(true) };
+        if now { self.push_now(k); } else { self.push(k); }
     }
     pub(super) fn notice(&mut self, level: &str, title: Option<String>, text: String) {
         self.push_now(Kind::Notice { level: level.into(), title, text });
@@ -427,6 +439,10 @@ impl Conv {
                     self.ctx = Some((t, w));
                 }
             }
+            "notice" if ev["taste"].is_array() => self.push_taste(ev, true),
+            "notice" if ev["chose"].is_object() => {
+                self.push_now(Kind::Chose(str_of(ev, "text").into()));
+            }
             "notice" => {
                 let lv = match ev["level"].as_str() {
                     Some("warning") => "warn".to_string(),
@@ -492,6 +508,10 @@ impl Conv {
                     self.push_user(h);
                 }
                 "aside" => self.push_aside(h, false),
+                "notice" if h["taste"].is_array() => self.push_taste(h, false),
+                "notice" if h["chose"].is_object() => {
+                    self.push(Kind::Chose(str_of(h, "text").into()));
+                }
                 "notice" => self.notice(str_of(h, "level"), None, str_of(h, "text").to_string()),
                 "assistant" => {
                     let mut parts = vec![];
@@ -765,6 +785,8 @@ enum Block<'a> {
     /// older messages are being summed up
     Room,
     Aside(&'a Item),
+    /// which of the owner's tastes the model was told, or what was learned
+    Taste(&'a Item),
     /// the files that the answer above changed
     Changed(&'a Value),
     /// another model answers from here on
@@ -893,6 +915,7 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
             // (a new page has its card)
             Kind::Notice { level, title: None, text } if level == "info" && text.starts_with("New weave: ") => {}
             Kind::Aside { .. } => out.push(Block::Aside(it)),
+            Kind::Taste { .. } | Kind::Chose(_) => out.push(Block::Taste(it)),
             Kind::Notice { level, title, text } => out.push(Block::Notice(it, level, title.as_deref(), text)),
             Kind::Approval(a) if a.answer.is_some() && a.tool == crate::question::NAME => {}
             Kind::Approval(a) if a.answer.is_some() => step(&mut out, Step::Card(it, a)),
@@ -961,6 +984,7 @@ impl Block<'_> {
                 }
                 (11, it.uid, 0)
             }
+            Block::Taste(it) => (13, it.uid, 0),
             Block::Changed(c) => {
                 (c["files"].as_u64(), c["plus"].as_u64(), c["minus"].as_u64()).hash(&mut h);
                 (12, c["at"].as_u64().unwrap_or(0), 0)
@@ -1070,6 +1094,16 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
             work_line(ui, "Thinking", 0, None, true);
         }
         Block::Aside(it) => flash_frame(ui, rc, it.uid, None, |ui, rc| render_aside(ui, rc, it)),
+        Block::Taste(it) => {
+            if let Kind::Chose(text) = &it.kind {
+                if super::pickui::chose_line(ui, text) {
+                    rc.actions.push(Action::Models);
+                }
+            }
+            if let Kind::Taste { text, lines, learned, project } = &it.kind {
+                super::tasteui::line(ui, rc, it.uid, text, lines, *learned, *project);
+            }
+        }
         Block::Room => {
             work_line(ui, "Summing up older messages to make room", 0, None, true);
         }

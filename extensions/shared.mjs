@@ -113,7 +113,7 @@ export const denied = (choice) => (typeof choice === "string" && choice.startsWi
 
 // ---------------------------------------------------------------- Vabrik's own tools (each role gets its subset: arch.rs role_tools)
 export const SCHEMAS = {
-  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
+  delegate: { role: "string", task: "string", files: "array", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean", matters: "boolean" },
   fan_out: { role: "string", tasks: "array", at_once: "number", step: "number", board_id: "string", done: "string", fresh: "boolean", cloud: "boolean" },
   ask: { role: "string", question: "string", step: "number", board_id: "string", fresh: "boolean" },
   team_wait: {},

@@ -634,6 +634,10 @@ struct Task {
     team: Value,
     /// "quick", "good", "best": the architect sets up the team itself (autoteam.rs); the answer names the team that it made
     auto: String,
+    /// the companies that may take part beside the one of the model that is asked (each on the owner's sign-in)
+    makers: Vec<String>,
+    /// finished work goes into the folder by itself
+    apply: bool,
     /// how long it may take
     minutes: u64,
 }
@@ -658,13 +662,13 @@ pub fn try_real(args: &[String]) -> i32 {
             println!("the file with the tasks must be a list: [{{\"folder\", \"question\", \"without\", \"project\"}}]");
             return 2;
         };
-        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0), kit: v["kit"] == json!(true), free: str_of(v, "free").into(), screen: str_of(v, "screen").into(), minutes: v["minutes"].as_u64().unwrap_or(15), team: v["team"].clone(), auto: str_of(v, "auto").into() }).collect()
+        l.iter().map(|v| Task { folder: str_of(v, "folder").into(), ask: str_of(v, "question").into(), without: v["without"].as_array().into_iter().flatten().map(js_string).collect(), project: str_of(v, "project").into(), apply: v["apply"] == json!(true), subs: v["subagents"].clone(), then: str_of(v, "then").into(), stop: v["stop"].as_u64().unwrap_or(0), kit: v["kit"] == json!(true), free: str_of(v, "free").into(), screen: str_of(v, "screen").into(), makers: v["makers"].as_array().into_iter().flatten().map(js_string).collect(), minutes: v["minutes"].as_u64().unwrap_or(15), team: v["team"].clone(), auto: str_of(v, "auto").into() }).collect()
     } else {
         let [_, folder, ask, rest @ ..] = args else {
             println!("{}", USAGE);
             return 2;
         };
-        vec![Task { folder: folder.into(), ask: ask.clone(), without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0, kit: false, free: String::new(), screen: String::new(), team: Value::Null, auto: String::new(), minutes: 15 }]
+        vec![Task { folder: folder.into(), ask: ask.clone(), apply: false, without: rest.windows(2).filter(|w| w[0] == "--without").map(|w| w[1].clone()).collect(), project: if rest.iter().any(|w| w == "--project") { "it".into() } else { String::new() }, subs: Value::Null, then: String::new(), stop: 0, kit: false, free: String::new(), screen: String::new(), team: Value::Null, auto: String::new(), makers: vec![], minutes: 15 }]
     };
     let names = crate::toolbox::way::names();
     if let Some(x) = tasks.iter().flat_map(|k| &k.without).find(|w| *w != "all" && !names.contains(&w.as_str())) {
@@ -720,6 +724,10 @@ pub fn try_real(args: &[String]) -> i32 {
         Some(_) => str_of(&be.gemini_check(), "state").to_string(),
     };
     eprintln!("{}: {}", model, state);
+    for m in ["claude", "codex", "gemini"].into_iter().filter(|m| who != Some(*m) && tasks.iter().any(|k| k.makers.iter().any(|x| x == m))) {
+        let s = match m { "claude" => be.claude_check(), "codex" => be.codex_check(), _ => be.gemini_check() };
+        eprintln!("{}: {}", m, str_of(&s, "state"));
+    }
     let mut code = 1;
     if state == "ready" || state == "signed-in" {
         code = 0;
@@ -739,7 +747,12 @@ pub fn try_real(args: &[String]) -> i32 {
     }
     be.shutdown();
     std::thread::sleep(Duration::from_secs(2));
-    let _ = std::fs::remove_dir_all(&base);
+    // (QD_TRY_KEEP: what was made stays, so that a person can look at it)
+    if std::env::var_os("QD_TRY_KEEP").is_some() {
+        println!("kept: {}", base.display());
+    } else {
+        let _ = std::fs::remove_dir_all(&base);
+    }
     code
 }
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -792,7 +805,7 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
         let pid = match old {
             Some(p) => p,
             None => {
-                let may = who.map(|p| json!({"mode": "cloud-ok", "providers": [p]}));
+                let may = who.map(|p| json!({"mode": "cloud-ok", "providers": std::iter::once(p).chain(k.makers.iter().map(String::as_str).filter(|m| *m != p)).collect::<Vec<_>>()}));
                 let p = be.project_create(&format!("Task {}", n), &ws.to_string_lossy(), &json!({"provider": who.unwrap_or("local"), "id": model}), may.as_ref())?;
                 let pid = str_of(&p, "id").to_string();
                 if let Some(team) = k.team.as_array() {
@@ -800,6 +813,9 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
                 }
                 if !k.auto.is_empty() {
                     be.project_auto(&pid, Some(true), Some(&k.auto))?;
+                }
+                if k.apply {
+                    be.project_queue_mode(&pid, "auto")?;
                 }
                 if !k.project.is_empty() {
                     projects.insert(k.project.clone(), pid.clone());
@@ -894,7 +910,9 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
     // what each role made: every branch but the first, against it
     let git = |a: &[&str]| crate::chain::git(&be.cfg, a, &ws).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let work: Vec<Value> = if k.team.is_array() || !k.auto.is_empty() { git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines().map(|b| json!({"branch": b, "is": git(&["log", "-1", "--format=%an: %s", b]).trim(), "diff": git(&["diff", "main", b]).chars().take(4000).collect::<String>()})).collect() } else { vec![] };
-    let made = projects.get(&k.project).filter(|_| !k.auto.is_empty()).and_then(|p| be.project_get(p).ok()).map(|p| json!({"roster": p["roster"], "tests": p["tests"], "auto": p["auto"], "runs": p["testRuns"]})).unwrap_or(Value::Null);
+    let made = projects.get(&k.project).filter(|_| !k.auto.is_empty()).and_then(|p| be.project_get(p).ok()).map(|p| json!({"roster": p["roster"], "tests": p["tests"], "auto": p["auto"], "runs": p["testRuns"], "looks": p["looks"], "board": p["board"].as_array().into_iter().flatten().map(|t| json!({"id": t["id"], "title": t["title"], "status": t["status"]})).collect::<Vec<_>>(),
+        "subs": p["subs"].as_array().into_iter().flatten().map(|s| json!({"id": s["id"], "role": s["role"], "model": s["modelLabel"], "effort": s["thinking"], "status": s["status"], "board": s["board"], "pair": s["pair"], "lost": s["lost"], "stepped": s["stepped"], "tested": s["tested"]["state"], "judged": s["judged"]["verdict"],
+            "secs": s["ended"].as_u64().zip(s["started"].as_u64()).map(|(e, b)| e.saturating_sub(b) / 1000), "report": str_of(s, "report").chars().take(1500).collect::<String>()})).collect::<Vec<_>>()})).unwrap_or(Value::Null);
     let _ = be.session_delete(&sid, true);
     // (stop: it was done; length: the answer or the context was full; timeout: after a quarter of an hour)
     let ended = if ok { said.last().map(|m| str_of(m, "stopReason").to_string()).unwrap_or_else(|| "no answer".into()) } else { "timeout".into() };

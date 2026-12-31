@@ -70,6 +70,8 @@ struct Known {
     gone: bool,
 }
 static KNOWN: RwLock<Vec<Known>> = RwLock::new(Vec::new());
+/// the makers whose sign-in is another account's since the last list: that list says nothing about this one
+static OTHER: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
 static ASKING: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
 static WRITING: Mutex<()> = Mutex::new(());
 
@@ -99,6 +101,19 @@ pub fn once(provider: &str, id: &str) -> Option<&'static str> {
 /// the efforts the maker's program names for it; None: it was never on a list
 pub fn levels(provider: &str, id: &str) -> Option<Vec<&'static str>> {
     KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.maker == provider && k.id == id).map(|k| k.levels.clone())
+}
+/// does the maker's own program name it for the account that is signed in? None: there is no list of this account yet
+pub fn listed(provider: &str, id: &str) -> Option<bool> {
+    if OTHER.read().unwrap_or_else(|e| e.into_inner()).contains(&provider) {
+        return None;
+    }
+    let k = KNOWN.read().unwrap_or_else(|e| e.into_inner());
+    let l: Vec<&Known> = k.iter().filter(|k| k.maker == provider).collect();
+    (!l.is_empty()).then(|| l.iter().any(|k| k.id == id && !k.gone))
+}
+/// an account as a mark that says nothing about it: only that it is the same one or another. "": the maker's program names none
+pub fn mark_of(parts: &[&str]) -> String {
+    if parts.iter().all(|p| p.trim().is_empty()) { String::new() } else { crate::egress::sha256_hex(format!("vabrik account\n{}", parts.join("\n")).as_bytes()).chars().take(16).collect() }
 }
 fn seen(provider: &str, id: &str) -> u64 {
     KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.maker == provider && k.id == id).map(|k| k.seen).unwrap_or(0)
@@ -206,9 +221,11 @@ pub fn of_gemini(text: &str) -> Vec<Model> {
     }
     out
 }
-fn ask(cfg: &Config, who: &str) -> Result<Vec<Model>, String> {
+/// its list, and the mark of the account it is for where only this way tells it (Codex)
+fn ask(cfg: &Config, who: &str) -> Result<(Vec<Model>, String), String> {
     let home = cfg.state_dir.join("plans");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let mut mark = String::new();
     let l = match who {
         "claude" => {
             let mut c = crate::claude::cli_command(cfg);
@@ -224,10 +241,24 @@ fn ask(cfg: &Config, who: &str) -> Result<Vec<Model>, String> {
             let mut c = crate::codex::cli_command(cfg);
             c.args(crate::codex::codex_args()).arg("app-server").current_dir(&home);
             let hello = json!({"clientInfo": {"name": "vabrik", "title": "Vabrik", "version": "1.0.0"}, "capabilities": null});
-            let l = [json!({"id": 1, "method": "initialize", "params": hello}), json!({"method": "initialized"}), json!({"id": 2, "method": "model/list", "params": {"limit": 100, "includeHidden": false}})];
-            of_codex(&crate::plans::talk(c, &l, 20_000, |v| {
-                (v["id"] == json!(2) && v["method"].is_null()).then(|| if v["result"]["data"].is_array() { Ok(v["result"]["data"].clone()) } else { Err("its program does not tell".into()) })
-            })?)
+            let l = [json!({"id": 1, "method": "initialize", "params": hello}), json!({"method": "initialized"}), json!({"id": 3, "method": "account/read", "params": {}}), json!({"id": 2, "method": "model/list", "params": {"limit": 100, "includeHidden": false}})];
+            // (both answers, in whichever order they come)
+            let had = Mutex::new((None::<String>, None::<Value>));
+            let (m, data) = crate::plans::talk(c, &l, 20_000, move |v| {
+                let mut h = had.lock().unwrap_or_else(|e| e.into_inner());
+                if v["method"].is_null() && v["id"] == json!(3) {
+                    let a = &v["result"]["account"];
+                    // (one without an address could be anybody's)
+                    h.0 = Some(if str_of(a, "email").is_empty() { String::new() } else { mark_of(&[str_of(a, "email"), str_of(a, "planType")]) });
+                }
+                if v["method"].is_null() && v["id"] == json!(2) {
+                    h.1 = Some(v["result"]["data"].clone());
+                }
+                let (m, d) = (h.0.clone()?, h.1.clone()?);
+                Some(if d.is_array() { Ok((m, d)) } else { Err("its program does not tell".into()) })
+            })?;
+            mark = m;
+            of_codex(&data)
         }
         _ => {
             let mut c = crate::gemini::cli_command(cfg);
@@ -235,7 +266,7 @@ fn ask(cfg: &Config, who: &str) -> Result<Vec<Model>, String> {
             of_gemini(&crate::claude::run_with_timeout(c, 40_000).map_err(|_| "no answer")?.1)
         }
     };
-    if l.is_empty() { Err("its program named no model".into()) } else { Ok(l) }
+    if l.is_empty() { Err("its program named no model".into()) } else { Ok((l, mark)) }
 }
 
 fn file(cfg: &Config) -> PathBuf {
@@ -261,11 +292,13 @@ fn learn(v: &Value) {
         }
     }
     *KNOWN.write().unwrap_or_else(|e| e.into_inner()) = out;
+    *OTHER.write().unwrap_or_else(|e| e.into_inner()) = crate::plans::MAKERS.into_iter().filter(|w| v[*w]["other"] == json!(true)).collect();
 }
 /// the list of one maker as it is now, on top of what was known: what is new has its day, what is no longer there stays known by name
 fn merged(old: &Value, l: &[Model], now: u64) -> Value {
     let had = old["list"].as_array().cloned().unwrap_or_default();
-    let first = had.is_empty();
+    // (what another account has more is not new, it is only this one's)
+    let first = had.is_empty() || old["other"] == json!(true);
     let mut out: Vec<Value> = l
         .iter()
         .map(|m| {
@@ -278,7 +311,11 @@ fn merged(old: &Value, l: &[Model], now: u64) -> Value {
         h["gone"] = json!(true);
         out.push(h);
     }
-    json!({"asked": now, "list": out})
+    let mut v = json!({"asked": now, "list": out});
+    if old["account"].is_string() {
+        v["account"] = old["account"].clone();
+    }
+    v
 }
 
 impl Shared {
@@ -295,11 +332,61 @@ impl Shared {
                 continue;
             }
             match ask(&self.cfg, who) {
-                Ok(l) => self.models_put(who, &l),
+                Ok((l, mark)) => {
+                    self.account_is(who, &mark);
+                    self.models_put(who, &l);
+                }
                 // (not again at the next press; the last list stays)
                 Err(_) => self.models_change(|v| v[who]["asked"] = json!(now_ms())),
             }
         }
+    }
+    /// the sign-in may be another account's now: its own list is asked for next, and what was found out about the other one's models counts no more
+    fn account_new(&self, who: &str) {
+        let Some(who) = maker(who) else { return };
+        self.models_change(|v| {
+            if !v[who].is_object() {
+                v[who] = json!({});
+            }
+            (v[who]["asked"], v[who]["other"]) = (json!(0), json!(true));
+        });
+        crate::barred::forget(&self.cfg, who, None);
+    }
+    /// the mark of the account out of what a sign-in check found: nobody else gets to see it
+    pub(crate) fn account_out(&self, who: &str, v: &mut Value) {
+        if let Some(m) = v.as_object_mut().and_then(|o| o.remove("account")) {
+            self.account_is(who, m.as_str().unwrap_or(""));
+        }
+    }
+    /// which account it is now (mark_of)
+    pub(crate) fn account_is(&self, who: &str, mark: &str) {
+        if mark.is_empty() || read_json(&file(&self.cfg)).is_some_and(|v| str_of(&v[who], "account") == mark) {
+            return;
+        }
+        self.account_new(who);
+        self.models_change(|v| v[who]["account"] = json!(mark));
+    }
+    /// the person comes back from a maker's sign-in: is it signed in, and with its own list of models and its own plan
+    pub(crate) fn maker_signed(self: &Arc<Self>, who: &str) -> Value {
+        let st = match who {
+            "claude" => self.claude_check(),
+            "codex" => self.codex_check(),
+            "devin" => return self.devin_check(),
+            _ => self.gemini_check(),
+        };
+        if st["state"] == json!("signed-in") {
+            self.account_new(who);
+            self.plans_new(who);
+            // (a test looks by itself, when it wants to)
+            if !self.cfg.test_mode {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    me.models_look(OLD_MS);
+                    me.plans_look(OLD_MS);
+                });
+            }
+        }
+        st
     }
     /// asks a maker's program again whether it is there and signed in
     pub(crate) fn maker_check(&self, who: &str) {
@@ -327,12 +414,16 @@ impl Shared {
     }
     pub(crate) fn models_put(self: &Arc<Self>, who: &str, l: &[Model]) {
         let Some(who) = maker(who) else { return };
-        let mut other = false;
+        let (mut other, mut come) = (false, vec![]);
         self.models_change(|v| {
             let new = merged(&v[who], l, now_ms());
+            // (on the list now and not before: the plan may have got it)
+            let had = |id: &str| v[who]["list"].as_array().into_iter().flatten().any(|h| str_of(h, "id") == id && h["gone"] != json!(true));
+            come = l.iter().map(|m| m.id.clone()).filter(|id| !had(id)).collect();
             other = new["list"] != v[who]["list"];
             v[who] = new;
         });
+        crate::barred::forget(&self.cfg, who, Some(&come));
         if other {
             self.emit(json!({"t": "catalogue", "list": self.catalogue()}));
         }
@@ -359,7 +450,12 @@ impl Shared {
                 let r = &mut rows[*i];
                 let k = crate::notes::mkey(r);
                 let p = str_of(r, "provider").to_string();
-                let first = if own { crate::updates::chosen(&p).iter().any(|c| c.0 == names[n].0) } else { p == "devin" || at.len() <= MANY };
+                // (one that Vabrik came with and that this account's own list does not name stands behind the arrow only)
+                let mine = if own { listed(&p, &names[n].0) } else { None };
+                let first = if own { mine != Some(false) && crate::updates::chosen(&p).iter().any(|c| c.0 == names[n].0) } else { p == "devin" || at.len() <= MANY };
+                if mine == Some(false) && !on(&k, "add") {
+                    r["listed"] = json!(false);
+                }
                 r["nth"] = json!(if own { nth[n] } else { n });
                 r["fav"] = json!(if first { !on(&k, "drop") } else { on(&k, "add") });
                 if names[n].1 > 0 && now.saturating_sub(names[n].1) < NEW_MS {

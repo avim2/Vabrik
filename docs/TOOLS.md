@@ -96,6 +96,26 @@ A made-up folder of 5,000 texts, 65 MB: the first answer took 1.6 s in an optimi
 (PDF, Word) take longer the first time: after 30 s it answers with what it has and says how many it did not look at yet.
 Not measured: earlier chats of real length, languages other than English.
 
+## scout (`src/toolbox/scout.rs`), 30 Dec 2026
+
+A model on this PC looks through a folder for a company's model and names the lines that answer its question. It first gets the list of all files, each with what
+it is for and the names in it, and says which ones to look into; then it reads those (whole when they are small, else the parts that fit) and names places. When
+that brings nothing, it looks once more in other files. Vabrik takes the lines out of the files itself, so what comes back is what stands there. Not found is said as such.
+
+Measured with Qwen4-35B-A3B on a desktop card, with questions in other words than the files use, on this repo (22 questions) and on the source of egui (10). "Found": the
+place we knew beforehand is among what came back.
+
+| Way | Found | What the asking model reads |
+|---|---|---|
+| the words of the question alone choose what the scout reads (first 16 questions) | 10 of 16 | about 2,300 tokens |
+| the list of files first (the same 16, a first version written in Python) | 15 of 16 | about 2,300 tokens |
+| the same in Vabrik, with the second look (all 32, half of them never used before) | 26 of 32 | about 1,700 tokens |
+
+The scout looks through about 126,000 tokens for a question and takes about half a minute. In two of the six misses it named another place that answers as well. So it is
+offered as the first one to ask, not as the last word: its text says that it can miss a place. It takes a model that is loaded and has nothing to do, or loads one when the
+graphics card is free and lets it go after five minutes; it never waits for one or takes its place.
+Not measured: smaller models, folders of thousands of files, documents (it reads text files only), what a whole task costs with and without it.
+
 ## subagents (`src/subagents.rs`), 27 Dec 2026
 
 Offered only while the owner has chosen a model for them in this chat, and run by the chat itself, not on a thread of the toolbox. One call has up to 12 briefs. Four of a
@@ -119,6 +139,11 @@ to go on. Claude's, Codex's and Devin's own question tools stay switched off: th
 Keeps one thing about the owner for every later chat. Offered only in a chat the owner speaks in, while "Models may add to it" is on and the chat is not
 ticked as "Don't remember". It needs the words of the owner in this chat that say so, copied: they are compared with what was really written, and the note
 has to agree with them. The line must begin with "The user". What is told in a chat is at most 2,400 letters, those of use last first.
+
+With `area` (30 Dec 2026) it is a taste: what the owner liked or did not like in what was made for them (`src/toolbox/taste.rs`). The line may then use other words than
+theirs ("too cramped": likes roomy pages), but not say the opposite. The same taste said again is one more sign for the same line, said otherwise it takes its place. A chat
+is told only the lines that fit what is asked: at most 6, 600 letters, chosen with its first message and added to when something of another kind comes up.
+While the owner has their taste switched off, the tool has no `area` and does not speak of it, and a note that is a taste is turned down.
 
 ## project_rule (`src/toolbox/ruled.rs`), 28 Dec 2026
 

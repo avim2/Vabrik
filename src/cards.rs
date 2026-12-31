@@ -261,6 +261,28 @@ pub fn card_view(c: &Value) -> Value {
 pub fn default_level_map() -> Value {
     json!({"off": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": null})
 }
+/// whether "Off" is said in two words: the level, and enable_thinking = false. The engine takes thinking for switched on when nobody
+/// says so, and the templates of some models (Qwen4) turn down a message with "off" in one and "on" in the other. A template that knows
+/// only one of the two does not mind the other
+pub fn off_in_two_words(c: &Value) -> bool {
+    let a = &c["api"];
+    a["thinkingSwitch"] == json!(true) || a["thinkingLevels"].as_array().is_some_and(|l| l.contains(&json!("off"))) && sent_as(c, "off").as_deref() == Some("off")
+}
+/// what a template is told for an answer without thinking; None for a model that always thinks
+pub fn without_thinking(c: &Value) -> Option<Value> {
+    if off_in_two_words(c) {
+        return Some(json!({"enable_thinking": false, "reasoning_effort": "off"}));
+    }
+    c["api"]["thinkingLevels"].as_array().filter(|l| l.contains(&json!("off")))?;
+    sent_as(c, "off").map(|v| json!({"reasoning_effort": v}))
+}
+/// an error of a model's server in words: a template that turned a message down says why, inside a page of its own source. None: the text
+/// is something else
+pub fn said_no(text: &str) -> Option<String> {
+    let why = text.split("Jinja Exception: ").nth(1)?;
+    let why = why.split(['"', '\\', '\n']).next()?.trim().trim_end_matches('.');
+    (!why.is_empty()).then(|| format!("This model turned the message down: {}. Try another thinking level, next to the model's name.", why))
+}
 /// what this PC sends the card's model for a level (cloud models and models on other PCs: the level itself)
 fn sent_as(c: &Value, level: &str) -> Option<String> {
     if !c["server"].is_object() && !c["endpoint"].is_object() {
@@ -468,5 +490,16 @@ mod tests {
         assert_eq!(fit_level(Some(&o), "off"), "high");
         assert_eq!((crate::claude::levels("claude-opus-4-6"), crate::claude::levels("claude-haiku-4-5-20251001")), (vec!["low", "medium", "high", "max"], vec![]));
         assert_eq!(levels_of(Some(&json!({"server": {}, "api": {"reasoning": false}}))), ["off"]);
+        // "Off" in two words where a model has it and is told "off"; not for one that always thinks, or that calls it something else
+        assert!(off_in_two_words(&q) && !off_in_two_words(&g) && !off_in_two_words(&o));
+        assert_eq!((without_thinking(&q), without_thinking(&g)), (Some(json!({"enable_thinking": false, "reasoning_effort": "off"})), None));
+        let n = c(json!(["off", "low"]), json!({"off": "none", "low": "low"}));
+        assert_eq!((off_in_two_words(&n), without_thinking(&n)), (false, Some(json!({"reasoning_effort": "none"}))));
+    }
+    #[test]
+    fn a_template_that_says_no_is_put_in_words() {
+        let raw = r#"500: {"code":500,"message":"\n------------\nWhile executing CallExpression at line 106, column 28 in source:\n...== 'off' -%}\n^\nError: Jinja Exception: Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.","type":"server_error"}"#;
+        assert_eq!(said_no(raw).unwrap(), "This model turned the message down: Conflicting thinking settings: enable_thinking=true with reasoning_effort=off. Try another thinking level, next to the model's name.");
+        assert_eq!((said_no("500: out of memory"), said_no("Jinja Exception: ")), (None, None));
     }
 }

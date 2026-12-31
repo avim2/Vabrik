@@ -225,6 +225,8 @@ impl App {
                 Ok(()) => {}
                 Err(e) => self.toast = Some((e, self.now() + 6.0)),
             },
+            convo::Action::Taste(d) => self.taste_do(sid, d),
+            convo::Action::Models => self.models_open(),
             convo::Action::Team => self.team_act(sid, None),
             convo::Action::Unteam { id } => self.team_act(sid, Some(id)),
             convo::Action::Unplan { id } => {
@@ -331,7 +333,7 @@ impl App {
             heading(ui, "Nothing waits for you");
         }
         let mut go: Option<(String, Go)> = None;
-        let projects: Vec<Value> = self.pj.projects.clone();
+        let projects = self.pj.projects.clone();
         for p in &projects {
             let pid = str_of(p, "id").to_string();
             let need = self.needs_you(p);

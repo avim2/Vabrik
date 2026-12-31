@@ -705,7 +705,7 @@ impl PhoneApp {
                     self.files_back();
                     self.net.call("needs", "needs", json!({}));
                     if self.can("chats") {
-                        self.net.call("catalog", "catalog", json!({"all": true}));
+                        self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                     }
                 }
             }

@@ -109,7 +109,7 @@ impl App {
         if self.draws() {
             return if self.films() { "What should happen in the clip?" } else { "What should be in the picture?" }.into();
         }
-        if let Some(p) = self.cur_proj().and_then(|p| self.proj(&p).cloned()) {
+        if let Some(p) = self.cur_proj().and_then(|p| self.proj_rc(&p)) {
             return format!("Tell the architect of {} what you want", str_of(&p, "name"));
         }
         if let Some(r) = self.cur_row().filter(|_| !self.cur_is_chain()) {
@@ -118,7 +118,7 @@ impl App {
             }
             return if r["projectName"].is_string() { "Message the architect".into() } else { "Reply".into() };
         }
-        if let Some(p) = self.aim().and_then(|p| self.proj(&p).cloned()) {
+        if let Some(p) = self.aim().and_then(|p| self.proj_rc(&p)) {
             if self.cloud_aim().is_some() {
                 return format!("Tell Claude what to do with {} in the cloud", str_of(&p, "name"));
             }

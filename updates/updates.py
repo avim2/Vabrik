@@ -46,7 +46,7 @@ DAY = 86400
 
 DEFAULTS = {
     "check": True, "autoOwn": True, "everyHours": 24, "when": "away", "awayMinutes": 20,
-    "autoEngine": True, "autoCli": True, "autoMine": True, "autoNew": True, "anyLicence": False, "pictures": True, "onMetered": False,
+    "autoEngine": True, "autoCli": True, "autoMine": True, "autoNew": True, "autoTune": True, "anyLicence": False, "pictures": True, "onMetered": False,
     "engineKind": "", "settleDays": 2, "maxFileGb": 45, "monthlyGb": 150, "keepFreeGb": 50, "newPerWeek": 1,
     # model makers whose files are fetched without asking; anything else is only listed
     "publishers": ["ISTA-DASLab", "ukisai", "ggml-org", "unsloth", "Xylolabs", "meta-models", "Qwen", "mistralai", "nvidia", "google", "deepseek-ai", "thinkingmachines", "openai", "microsoft", "ibm-granite", "zai-org"],
@@ -113,6 +113,7 @@ def paid():
 class Wait(Exception): "not now: the reason is shown, and it is tried again later"
 class Offline(Wait): "the same, and it is not the site's fault"
 class NoTrust(Wait): "the certificate of the site was not accepted"
+class Busy(Wait): "the same: the graphics card is taken, and a setup goes on as soon as it is free"
 class Fail(Exception): "did not work: the reason is shown"
 
 
@@ -832,14 +833,17 @@ def busy(programs, image=None):
     """a model server among the programs that run: llama.cpp's or the one that makes pictures (a test names its own)"""
     return any(l.lower().startswith('"%s"' % x) for l in programs.splitlines() for x in ([image.lower()] if image else [SERVER, sysdep.exe("sd-server")]))
 def quiet():
-    """nothing else uses the card"""
-    if busy(sysdep.running(), TEST and os.environ.get("UPD_IMAGE")): raise Wait("a model is running")
+    """nothing else uses the card. Vabrik's own models are asked about before this starts, so what runs here belongs to another program: its name is said"""
+    own = TEST and os.environ.get("UPD_IMAGE"); l = sysdep.running()
+    if busy(l, own):
+        n = next(x for x in ([own] if own else [SERVER, sysdep.exe("sd-server")]) if busy(l, x)); t = ps("(Get-Process -Name '%s' -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1).StartTime.ToString('HH:mm')" % os.path.splitext(n)[0], 20) if os.name == "nt" and re.fullmatch(r"[\w.-]+", n) else ""
+        raise Busy("another program is running a model on this PC (%s%s)" % (n, ", since " + t if re.fullmatch(r"\d\d:\d\d", t) else ""))
     # a PC whose labs share the card has a switch for it (qwen-mode.ps1); any other PC has none and needs none
-    if os.path.exists(os.path.join(LLM, "qwen-mode.ps1")) and not os.path.exists(os.path.join(LLM, "state", "qwen-mode.on")): raise Wait("model mode is off: the graphics card is kept for other work")
+    if os.path.exists(os.path.join(LLM, "qwen-mode.ps1")) and not os.path.exists(os.path.join(LLM, "state", "qwen-mode.on")): raise Busy("model mode is off: the graphics card is kept for other work")
     c = hw.card(pc())
     if kind() == "cpu" or not c: return
     q, _ = lab(); v = q.vram_mib()[0]
-    if v > max(1800, c["gb"] * 1024 * 0.2): raise Wait("something else is using the graphics card (%.1f GB)" % (v / 1024))
+    if v > max(1800, c["gb"] * 1024 * 0.2): raise Busy("something else is using the graphics card (%.1f GB)" % (v / 1024))
 WORDS = ["PELICAN-42", "GRANITE-17", "MARIGOLD-88"]
 def sane(cfg, nothink):
     """three code words spread over a long prompt, repeated back in order, plus an exact copy: catches wrong output that speed tests do not"""
@@ -1076,10 +1080,9 @@ def trial_model(i, full=True):
     cid = f.setdefault("card", slug("try-" + f["name"])[:38].strip("-")); f["status"] = "testing"; f["why"] = ""; done = f.setdefault("phases", []); save()
     cal = os.path.join(LLM, "lab", "calibrate"); rep = os.path.join(cal, cid, "report.json"); eng = f.setdefault("engine", (engines_here() or [""])[0])
     if not eng: raise Fail("there is no engine on this PC yet")
-    args = [sys.executable, os.path.join(cal, "calibrate.py"), absp(f["model"]), "--id", cid, "--label", f["name"][:60], "--build", eng] + {"split": ["--offload"], "ram": ["--cpu"]}.get(f.get("how"), [])
+    args = [sys.executable, os.path.join(cal, "calibrate.py"), absp(f["model"]), "--id", cid, "--label", f["name"][:60], "--build", eng, "--no-guess"] + {"split": ["--offload"], "ram": ["--cpu"]}.get(f.get("how"), [])
     if hw.vram_limit(pc()): args += ["--vram-limit", str(hw.vram_limit(pc()) + (1100 if f.get("how") == "split" else 0))]
     args += ["--max-context", str(hw.context_for(pc(), kind()))]
-    if f.get("draft"): args += ["--draft-model", absp(f["draft"])]
     if "pin" not in f or not done: f["pin"] = pin(eng); save()
     if f["pin"] is None: f["note"] = "This PC has several graphics cards and the engine does not say which is the biggest, so it may use all of them."
     one = f["pin"] or {}           # (every test server is started below calibrate.py, which hands its own environment on)
@@ -1101,6 +1104,10 @@ def trial_model(i, full=True):
         if ph == "fit" and eyes.on(f.get("eyes")): eyes.make_room(sys.modules[__name__], f, rep, lambda: cali("fit", "finding how much context fits with its picture part on the processor"))
         done.append(ph); save()
     R = rd(rep, {}); sp = R["speed"]; nt = R["probe"].get("nothink") or {}; whole = lambda x: extra + eyes.args(f.get("eyes")) + x + ["-np", "1"]; cfg = {"build": eng, "model": f["model"], "args": whole(sp["final_args"]), "env": dict(sp["env"], **one)}
+    if "tune" not in done:          # how far ahead it guesses, and with what (tune.py): the biggest part of its speed. A model that will not be tuned works all the same
+        import tune
+        try: left = tune.of_new(sys.modules[__name__], i, f, R, cfg, nt); wr(rep, R); cfg["args"] = whole(sp["final_args"]); done.append("tune"); save(); tune.clear(sys.modules[__name__], left)
+        except Fail as x: log("not tuned: %s" % x); st().setdefault("tunes", {})[cid] = {"status": "bad", "build": eng, "why": str(x)}; done.append("tune"); save()
     if "sanity" not in done:
         say("progress", text=f["name"] + ": checking its answers on a long prompt", pct=None); b = sane(cfg, nt)
         if b:                       # large prompt batches gave wrong output on AMD cards with some models: try the small size before giving up
@@ -1159,7 +1166,7 @@ def add_model(i, quiet_=False):
     if not c: raise Fail("its card is missing")
     if f.get("pin"): c["server"]["env"] = dict(c["server"].get("env") or {}, **f["pin"])          # it stays on the graphics card it was measured on
     c["label"] = f["name"][:60]; c["server"]["model"] = rel(c["server"]["model"]); c["server"]["args"] = [rel(x) if os.path.isabs(x) else x for x in c["server"]["args"]]
-    old = rd(dst, None)
+    old = rd(dst, None); import maker; maker.put(sys.modules[__name__], c, c["server"]["model"], i if "/" in i and not i.startswith("file:") else "", f.get("bases") or [], old)
     if isinstance(old, dict) and isinstance(old.get("server"), dict) and old.get("id") == c["id"] and pick_of(old) and not f.get("was"): c["server"] = old["server"]        # the owner picked its engine: a new test does not undo that
     if f.get("was"): st()["picks"].pop(c["id"], None)          # (a new setup does: it is what the owner chose last)
     c["description"] = ("%s Test suite: %d of %d right." % (f["verdict"], f["suite"]["passed"], f["suite"]["n"]) if (f.get("suite") or {}).get("n") else "Set up for this PC on %s. %s" % (time.strftime("%Y-%m-%d"), f.get("verdict") or "")).strip(); wr(dst, c); f["status"] = "added"; f["incard"] = True; save()
@@ -1242,6 +1249,9 @@ def step(allow):
             if (m.get("eyes") or {}).get("status") in ("downloaded", "testing") and go("eyes:" + k, eyes.trial, sys.modules[__name__], k): return True
         for i, f in sorted(st()["finds"].items(), key=lambda x: -x[1].get("score", 0)):
             if f["status"] in ("downloaded", "testing") and go("find:" + i, trial_model, i): return True
+        import tune
+        for i in tune.due(sys.modules[__name__]) if s["autoTune"] else []:
+            if go("tune:" + i, tune.of_card, sys.modules[__name__], i, False): return True
     if "download" in allow:
         for k in kinds:
             if s["autoEngine"] and eng(k).get("status") == "available" and go("engine" + (k and ":" + k), get_engine, k): return True
@@ -1256,12 +1266,13 @@ def step(allow):
 def failed(key, why):
     if key.split(":")[0] == "engine": eng(key[7:]).update(status="failed", why=why)
     elif key.startswith("try:"): (st()["tries"].get(key[4:]) or {}).update(status="bad", why=why[:1].upper() + why[1:] + ".")
+    elif key.startswith("tune:"): (st().get("tunes") or {}).get(key[5:], {}).update(status="bad", why=why)
     elif key.startswith("mine:"): st()["mine"][key[5:]].update(status="failed", why=why)
     elif key.startswith("eyes:"): (st()["mine"][key[5:]].get("eyes") or {}).update(status="failed", why=why[:1].upper() + why[1:] + ".")
     elif key.startswith("find:"): st()["finds"][key[5:]].update(status="failed", why=why)
     note("failed", "%s: %s" % ({"engine": "Engine", "claude": "Claude Code", "pi": "Pi"}.get(key, "Engine (%s)" % hw.KINDS[key[7:]]["short"] if key.startswith("engine:") else key.split(":", 1)[-1].split("/")[-1]), why))
 def view():
-    v = copy.deepcopy(st()); [v.pop(k, None) for k in ("files", "tries", "picks")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb(MODELS)); v["diskGb"] = round(disk_gb(MODELS)); import away; away.mark(sys.modules[__name__], (v.get("own") or {}).get("look") or {}); v["local"] = away.rows(sys.modules[__name__]); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
+    v = copy.deepcopy(st()); [v.pop(k, None) for k in ("files", "tries", "picks", "tunes")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb(MODELS)); v["diskGb"] = round(disk_gb(MODELS)); import away; away.mark(sys.modules[__name__], (v.get("own") or {}).get("look") or {}); v["local"] = away.rows(sys.modules[__name__]); import maker; v["sets"] = maker.rows(sys.modules[__name__]); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
 def act(cmd, a):
     x = a[0] if a else ""
     def kind():
@@ -1288,6 +1299,7 @@ def act(cmd, a):
             if k != "cli": failed(key, str(e))
             raise
     elif cmd == "engine": st().setdefault("hold", {}).pop("try:" + x, None); try_engine(x, a[1] if len(a) > 1 else "")
+    elif cmd == "tune": st().setdefault("hold", {}).pop("tune:" + x, None); import tune; tune.of_card(sys.modules[__name__], x)
     elif cmd == "engine-use": use_engine(x)
     elif cmd == "engine-keep": card_of(x); st()["tries"].pop(x, None); save()
     elif cmd == "add": kind(); add_model(x)
@@ -1318,6 +1330,7 @@ def watch_parent(fd):
 def main():
     a = sys.argv[1:]
     if a and a[0] == "view": print(json.dumps(view())); return 0
+    if a and a[0] == "settings": import maker; print(json.dumps(maker.main(sys.modules[__name__], a[1:]))); return 0
     if os.environ.get("UPD_WATCH") == "1": 
         # the programs we start get an empty stdin: one that shared this pipe would hang at its start while we read from it
         fd = os.dup(0); nul = os.open(os.devnull, os.O_RDONLY); os.dup2(nul, 0); os.close(nul); threading.Thread(target=watch_parent, args=(fd,), daemon=True).start()

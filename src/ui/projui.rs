@@ -10,6 +10,7 @@ use crate::util::{ago, str_of};
 use eframe::egui::{self, Align, Frame, Layout, RichText, Sense, Stroke, TextEdit, UiBuilder};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Tab {
@@ -56,7 +57,9 @@ pub struct NewProj {
 pub struct ProjUi {
     /// rows of several members with one role that the owner has opened (group_key)
     pub groups: std::collections::HashSet<String>,
-    pub projects: Vec<Value>,
+    /// each whole, with its board, its pieces of work and its files: that can be megabytes. So a page that needs one while it draws takes a
+    /// share of it (proj_rc) and never a copy: it is drawn anew for every step of a scroll
+    pub projects: Vec<Arc<Value>>,
     pub catalogue: Vec<Value>,
     pub templates: Vec<Value>,
     pub sched: Value,
@@ -265,7 +268,11 @@ impl App {
     }
 
     pub(super) fn proj(&self, pid: &str) -> Option<&Value> {
-        self.pj.projects.iter().find(|p| p["id"] == json!(pid))
+        self.pj.projects.iter().find(|p| p["id"] == pid).map(|p| &**p)
+    }
+    /// the same to keep while something else changes: a share of it, no copy
+    pub(super) fn proj_rc(&self, pid: &str) -> Option<Arc<Value>> {
+        self.pj.projects.iter().find(|p| p["id"] == pid).cloned()
     }
     pub(super) fn cur_proj(&self) -> Option<String> {
         self.cur.clone().filter(|c| project_id_ok(c))
@@ -275,7 +282,7 @@ impl App {
     }
     pub(super) fn find_sub(&self, sub: &str) -> Option<(String, Value)> {
         for p in &self.pj.projects {
-            if let Some(s) = p["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == json!(sub))) {
+            if let Some(s) = p["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == sub)) {
                 return Some((str_of(p, "id").to_string(), s.clone()));
             }
         }
@@ -298,7 +305,7 @@ impl App {
         match str_of(ev, "t") {
             "projects" => {
                 self.weaves.due |= self.weaves.open;
-                let mut list = ev["list"].as_array().cloned().unwrap_or_default();
+                let mut list: Vec<Arc<Value>> = ev["list"].as_array().cloned().unwrap_or_default().into_iter().map(Arc::new).collect();
                 // two changes made at once may arrive in either order: a project never goes back to an older state
                 for p in list.iter_mut() {
                     if let Some(old) = self.pj.projects.iter().find(|o| o["id"] == p["id"] && o["updated"].as_u64() > p["updated"].as_u64()) {
@@ -306,7 +313,7 @@ impl App {
                     }
                 }
                 // the role whose page is open got its next task: they are one conversation (keeps.rs), so the page goes along
-                fn carriers(l: &[Value], cur: &str) -> Vec<String> {
+                fn carriers(l: &[Arc<Value>], cur: &str) -> Vec<String> {
                     let subs = l.iter().flat_map(|p| p["subs"].as_array().into_iter().flatten());
                     subs.filter(|s| s["earlier"].as_array().is_some_and(|e| e.iter().any(|x| x == cur))).map(|s| str_of(s, "id").to_string()).collect()
                 }
@@ -449,7 +456,7 @@ impl App {
                         let pid = str_of(&v, "id").to_string();
                         self.pj.dlg = None;
                         if !self.pj.projects.iter().any(|p| p["id"] == v["id"]) {
-                            self.pj.projects.push(v);
+                            self.pj.projects.push(Arc::new(v));
                         }
                         self.pj.tab = Tab::Home;
                         self.select(&pid);
@@ -480,7 +487,7 @@ impl App {
                         }
                         if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid)) {
                             if v["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64() {
-                                *p = v;
+                                *p = Arc::new(v);
                             }
                         }
                         self.pj.note.insert(pid, ("Saved.".into(), false));
@@ -1151,7 +1158,7 @@ impl App {
     // ---------------------------------------------------------------- project page
     /// the head of a project's pages: who leads it, what it may use, and the tabs. It stays put while the page scrolls
     pub(super) fn project_head(&mut self, ui: &mut egui::Ui, pid: &str) {
-        let Some(p) = self.proj(pid).cloned() else {
+        let Some(p) = self.proj_rc(pid) else {
             muted(ui, "This project is gone.", 13.0);
             return;
         };
@@ -1284,7 +1291,7 @@ impl App {
         }
     }
     pub(super) fn project_page(&mut self, ui: &mut egui::Ui, pid: &str) {
-        let Some(p) = self.proj(pid).cloned() else { return };
+        let Some(p) = self.proj_rc(pid) else { return };
         ui.add_space(TIGHT);
         match self.pj.tab {
             Tab::Home => self.home_tab(ui, &p),
@@ -1946,8 +1953,8 @@ impl App {
         });
         ui.add_space(TIGHT);
         // Claude and Codex: their CLIs' own sign-ins (Vabrik never signs in, never uses an API key; signin.rs)
-        self.signin_row(ui, cat, "claude", "Opens Anthropic's sign-in in your browser. Use your subscription there.", |be| be.claude_check());
-        self.signin_row(ui, cat, "codex", "Opens OpenAI's sign-in in your browser. Choose your ChatGPT plan there.", |be| be.codex_check());
+        self.signin_row(ui, cat, "claude", "Opens Anthropic's sign-in in your browser. Use your subscription there.", |be| be.maker_signed("claude"));
+        self.signin_row(ui, cat, "codex", "Opens OpenAI's sign-in in your browser. Choose your ChatGPT plan there.", |be| be.maker_signed("codex"));
         self.signin_row(ui, cat, "devin", "Opens Cognition's sign-in in your browser, with the plan you have there.", |be| be.devin_check());
         // Gemini: the Antigravity CLI's own sign-in, and the gate canary that must pass before any Gemini role starts
         if let Some(c) = cat.iter().find(|m| m["provider"] == json!("gemini")) {
@@ -1968,7 +1975,7 @@ impl App {
                     probe("gemini:check", &b);
                     if b.clicked() {
                         self.pj.claude_checking = true;
-                        self.op(Op::Proj(POp::ClaudeCheck), move |be| Ok(be.gemini_check()));
+                        self.op(Op::Proj(POp::ClaudeCheck), move |be| Ok(be.maker_signed("gemini")));
                     }
                 })
                 .response;
@@ -2020,7 +2027,7 @@ impl App {
 
     fn files_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
-        let files = p["files"].as_array().cloned().unwrap_or_default();
+        let files = p["files"].as_array().map(Vec::as_slice).unwrap_or_default();
         if files.is_empty() {
             muted(ui, "No files yet. Every file a role or the architect creates or changes shows up here.", 12.5);
             return;
@@ -2058,7 +2065,8 @@ impl App {
         let mut act: Option<(bool, String)> = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (i, f) in shown.iter().take(400).enumerate() {
+            long_list(ui, "files", shown.len().min(400), |ui, i| {
+                let f = shown[i];
                 if i > 0 {
                     let (l, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                     ui.painter().hline(l.x_range(), l.center().y, Stroke::new(1.0, alpha(LINE(), 0.7)));
@@ -2099,7 +2107,7 @@ impl App {
                         });
                     });
                 });
-            }
+            });
         });
         if let Some((open, path)) = act {
             let p2 = pid.clone();
@@ -2384,6 +2392,11 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(str_of(&s, "report")).font(sans(13.0)).color(TEXT())).wrap());
                 }
             });
+        }
+        // who took over, and which of two makers' work was taken (stepup.rs, twomakers.rs)
+        for t in [crate::stepup::line(&s), crate::twomakers::line(&s), crate::twomakers::aside(&s)].into_iter().flatten() {
+            ui.add_space(TIGHT);
+            muted(ui, t, 12.5);
         }
         // changes: own branch with Apply, or written straight into the folder
         let changed = s["changed"].as_array().cloned().unwrap_or_default();

@@ -36,7 +36,7 @@ const MAX_FILE: u64 = 2 << 20;
 const MAX_ITEMS: usize = 100;
 const KEYS: [&str; 10] = ["format", "version", "about", "saved", "look", "updates", "voice", "templates", "playbooks", "models"];
 /// not in here: which engine, because that is the graphics card's business
-const UPDATES: [&str; 11] = ["check", "autoEngine", "autoCli", "autoMine", "autoNew", "anyLicence", "pictures", "when", "awayMinutes", "monthlyGb", "maxFileGb"];
+const UPDATES: [&str; 12] = ["check", "autoEngine", "autoCli", "autoMine", "autoTune", "autoNew", "anyLicence", "pictures", "when", "awayMinutes", "monthlyGb", "maxFileGb"];
 const ROLE: [&str; 8] = ["name", "model", "maxCopies", "permission", "thinking", "job", "remembers", "inCloud"];
 const PLAYBOOK: [&str; 11] = ["name", "description", "architect", "dispatcher", "boundary", "roster", "contracts", "queueMode", "notesRefs", "flow", "notes"];
 /// how the voice sounds and reads. Not in here: whether it is on, hands-free, the microphone, kept audio, the graphics card
@@ -630,7 +630,7 @@ fn updates_words(u: &Value) -> String {
     if let Some(on) = u["check"].as_bool() {
         l.push(if on { "looks for updates by itself".to_string() } else { "does nothing by itself".into() });
     }
-    let what: Vec<&str> = [("autoEngine", "the engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "model files"), ("autoNew", "new models to try"), ("pictures", "the picture parts of models")].into_iter().filter(|(k, _)| u[*k] == json!(true)).map(|x| x.1).collect();
+    let what: Vec<&str> = [("autoEngine", "the engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "model files"), ("autoTune", "faster settings for models"), ("autoNew", "new models to try"), ("pictures", "the picture parts of models")].into_iter().filter(|(k, _)| u[*k] == json!(true)).map(|x| x.1).collect();
     if !what.is_empty() {
         l.push(format!("may fetch {}", what.join(", ")));
     }

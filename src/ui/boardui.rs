@@ -73,7 +73,7 @@ impl App {
             Ok(v) => {
                 if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid)) {
                     if v["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64() {
-                        *p = v;
+                        *p = std::sync::Arc::new(v);
                     }
                 }
                 match what {
@@ -172,7 +172,7 @@ impl App {
     }
     /// a card is open: the board becomes a list on the left, the task has the rest of the page (in a narrow window all of it)
     pub(super) fn board_split(&mut self, ui: &mut egui::Ui, pid: &str) -> bool {
-        let Some(p) = self.proj(pid).cloned() else { return false };
+        let Some(p) = self.proj_rc(pid) else { return false };
         let tasks = p["board"].as_array().cloned().unwrap_or_default();
         let Some(t) = self.pj.board_sel.clone().and_then(|id| tasks.iter().find(|t| t["id"] == json!(id)).cloned()) else { return false };
         let area = ui.available_rect_before_wrap().shrink2(egui::vec2(16.0, 0.0));

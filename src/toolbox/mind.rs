@@ -22,10 +22,11 @@ use serde_json::json;
 pub static TOOL: Tool = Tool {
     name: "note_user",
     label: "Memory",
-    about: "Keep one thing about the user for later chats: how they want answers, what they work on, what they use, a lasting decision. Only what they said here themselves and what will still count in weeks; nothing about this task alone, nothing private they did not ask to keep.",
+    about: "Keep one thing about the user for later chats: how they want answers, what they work on, what they use, a lasting decision, their taste in what you make. Only what they said here themselves and what will still count in weeks; nothing about this task alone, nothing private they did not ask to keep.",
     parts: &[
         Part { name: "note", kind: "string", about: "One short sentence that begins with \"The user\"", must: true, only: &[] },
         Part { name: "words", kind: "string", about: "The user's words in this chat that say so, copied exactly", must: true, only: &[] },
+        Part { name: "area", kind: "string", about: "Only for their taste: looks, writing, code, games, pictures, sound or answers", must: false, only: &[] },
         Part { name: "instead_of", kind: "string", about: "The entry this one corrects, like m3", must: false, only: &[] },
     ],
     writes: "Keeps a short note about the user",
@@ -106,8 +107,42 @@ pub fn learns(cfg: &Config) -> bool {
 
 // ------------------------------------------------------------------------------------------------ told
 
+/// is the owner's taste learned and used? (taste.rs)
+pub fn tastes(cfg: &Config) -> bool {
+    get(&general(cfg))["taste"] != json!(false)
+}
+/// what a chat may know: everything that is kept, without what may not go to a company's model where it is one's
+pub(super) fn all(cfg: &Config, folder: Option<&Path>, away: bool) -> Vec<Value> {
+    let mut l: Vec<Value> = entries(&get(&general(cfg))).iter().filter(|e| !away || may_go(e)).cloned().collect();
+    if let Some(f) = folder.filter(|_| !away) {
+        l.extend(entries(&get(&apart(cfg, &key(f)))).iter().cloned());
+    }
+    l
+}
+/// one entry by its number
+pub(super) fn one(cfg: &Config, id: &str) -> Option<Value> {
+    entries(&get(&file_of(cfg, id).ok()?)).iter().find(|e| str_of(e, "id") == id).cloned()
+}
+/// a taste that was learned, into the file it belongs to. `instead`: the number of the one it corrects
+pub(super) fn taste_put(cfg: &Config, folder: Option<&Path>, s: &super::taste::Sign, instead: Option<&str>) -> Result<String, String> {
+    let (p, tail) = (folder.map_or_else(|| general(cfg), |f| apart(cfg, &key(f))), super::taste::tail_of(folder));
+    change(&p, folder, |v| {
+        let n = v["next"].as_u64().unwrap_or(1).max(1);
+        let l = v["entries"].as_array_mut().ok_or("The memory cannot be read.")?;
+        let at = match instead {
+            Some(i) => Some(l.iter().position(|e| (!s.away || may_go(e)) && str_of(e, "id").split('-').next() == Some(i)).ok_or(format!("There is no entry {}.", i))?),
+            None => None,
+        };
+        let id = super::taste::add(l, n, &tail, s, at)?;
+        if l.iter().any(|e| str_of(e, "id").trim_start_matches(['m', 'h']).split('-').next() == Some(n.to_string().as_str())) {
+            v["next"] = json!(n + 1);
+        }
+        Ok(id)
+    })
+}
+
 /// may this one go to a company's model
-fn may_go(e: &Value) -> bool {
+pub(super) fn may_go(e: &Value) -> bool {
     e["by"] == json!("owner") || e["away"] == json!(true)
 }
 /// what the model of a chat is told before each answer; "" for nothing. `folder`: the one that stays on this PC, if the chat is in one
@@ -122,10 +157,8 @@ pub fn told(cfg: &Config, folder: Option<&Path>, away: bool, style: &str) -> Str
     if !own.is_empty() {
         o.push(format!("How the user wants the answers in this chat: {}", own));
     }
-    let mut l: Vec<Value> = entries(&v).iter().filter(|e| !away || may_go(e)).cloned().collect();
-    if let Some(f) = folder.filter(|_| !away) {
-        l.extend(entries(&get(&apart(cfg, &key(f)))).iter().cloned());
-    }
+    // (their taste is told apart, and only what fits: taste.rs)
+    let mut l: Vec<Value> = all(cfg, folder, away).into_iter().filter(|e| !super::taste::is(e)).collect();
     // the owner's own lines first, then what was kept or changed last
     l.sort_by_key(|e| std::cmp::Reverse((rank_of(str_of(e, "by")), e["used"].as_u64().unwrap_or(0))));
     let mut lines = String::new();
@@ -162,10 +195,24 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
     if let Some(r) = if other.is_empty() { None } else { crate::lookup::came_up(&other, file) } {
         return Err(format!("Nothing is kept from this chat: {} came up in it, and what is there stays there.", r.display()));
     }
-    let said = agree_with_user(here, &text, &words).map_err(|e| format!("Nothing was kept: {}.", e))?;
-    no_secret("The proof", &said)?;
     let (chat, now) = (file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), now_ms());
     let instead = given(q, "instead_of").trim_start_matches('#').to_lowercase();
+    // their taste in what is made for them
+    let area = given(q, "area");
+    // (switched off, it is not kept as an ordinary note either)
+    if !tastes(here.cfg) && (!area.trim().is_empty() || super::taste::speaks(&text)) {
+        return Err("The user switched off that their taste is kept. Keep nothing of it, not as a note either.".into());
+    }
+    if !area.trim().is_empty() {
+        let area = super::taste::area_ok(&area).ok_or("area is one of looks, writing, code, games, pictures, sound, answers.")?;
+        let said = super::known::said_by_user(here, &words).map_err(|e| format!("Nothing was kept: {}.", e))?;
+        let text = super::taste::line_ok(&text, &said)?;
+        let s = super::taste::Sign { area, text: &text, words: &said, chat: &chat, model: &here.model, away: here.away, at: now };
+        let id = taste_put(here.cfg, folder.as_deref(), &s, Some(instead.as_str()).filter(|i| !i.is_empty()))?;
+        return Ok(format!("Kept as {}, as their taste. Later chats know it where it fits, and the user sees it on the Notes page.", id.split('-').next().unwrap_or("")).into());
+    }
+    let said = agree_with_user(here, &text, &words).map_err(|e| format!("Nothing was kept: {}.", e))?;
+    no_secret("The proof", &said)?;
     let (p, tail) = match &folder {
         Some(f) => (apart(here.cfg, &key(f)), format!("-{}", key(f))),
         None => (general(here.cfg), String::new()),
@@ -174,7 +221,7 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
         let n = v["next"].as_u64().unwrap_or(1).max(1);
         let l = v["entries"].as_array_mut().ok_or("The memory cannot be read.")?;
         let short = |e: &Value| str_of(e, "id").split('-').next().unwrap_or("").to_string();
-        let sees = |e: &Value| !here.away || may_go(e);
+        let sees = |e: &Value| !super::taste::is(e) && (!here.away || may_go(e));
         let at = if instead.is_empty() {
             l.iter().position(|e| sees(e) && (same_thing(str_of(e, "text"), &text) >= 0.85 || rivals(str_of(e, "text"), &text)))
         } else {
@@ -215,13 +262,13 @@ pub fn page(cfg: &Config) -> Value {
         }));
     }
     l.sort_by_key(|e| std::cmp::Reverse(e["at"].as_u64().unwrap_or(0)));
-    json!({"you": str_of(&v, "you"), "style": str_of(&v, "style"), "learn": v["learn"] != json!(false), "nocode": v["nocode"] == json!(true), "list": l})
+    json!({"you": str_of(&v, "you"), "style": str_of(&v, "style"), "learn": v["learn"] != json!(false), "taste": v["taste"] != json!(false), "nocode": v["nocode"] == json!(true), "list": l})
 }
 /// "I don't write code", for all chats (nocode.rs)
 pub fn nocode(cfg: &Config) -> bool {
     get(&general(cfg))["nocode"] == json!(true)
 }
-/// "you", "style", "learn" or "nocode"
+/// "you", "style", "learn", "taste" or "nocode"
 pub fn set(cfg: &Config, k: &str, v: &Value) -> Result<(), String> {
     let v = match k {
         "you" => {
@@ -230,13 +277,26 @@ pub fn set(cfg: &Config, k: &str, v: &Value) -> Result<(), String> {
             json!(t)
         }
         "style" => json!(style_ok(v.as_str().unwrap_or(""))?),
-        "learn" | "nocode" => json!(v.as_bool().ok_or("On or off?")?),
+        "learn" | "taste" | "nocode" => json!(v.as_bool().ok_or("On or off?")?),
         _ => return Err("There is no such setting.".into()),
     };
+    let off = v == json!(false);
     change(&general(cfg), None, |f| {
         f[k] = v;
         Ok(())
-    })
+    })?;
+    // (off is off: what waited to be read for it goes too)
+    if off && matches!(k, "learn" | "taste") {
+        super::taste::forget_waiting(cfg);
+    }
+    Ok(())
+}
+/// what a model is told of note_user while the owner's taste is switched off: nothing of taste
+pub fn without_taste(tool: &mut Value) {
+    tool["description"] = json!(str_of(tool, "description").replace(", their taste in what you make", ""));
+    if let Some(p) = tool["parameters"]["properties"].as_object_mut() {
+        p.remove("area");
+    }
 }
 /// a line of the owner's own, a new one or in place of another. `folder`: the one that stays on this PC, if it is written in a chat there
 pub fn keep(cfg: &Config, id: Option<&str>, text: &str, folder: Option<&Path>) -> Result<String, String> {
@@ -275,10 +335,10 @@ pub fn keep(cfg: &Config, id: Option<&str>, text: &str, folder: Option<&Path>) -
         Ok(id)
     })
 }
-/// one goes, or (None) all of them; what stood in the last good copies goes too
+/// one goes, or all of them (None: the notes, "taste": the owner's taste); what stood in the last good copies goes too
 pub fn forget(cfg: &Config, id: Option<&str>) -> Result<(), String> {
     let gone = |p: &Path| drop(std::fs::remove_file(crate::store::backup_of(p)));
-    if let Some(id) = id {
+    if let Some(id) = id.filter(|i| *i != "taste") {
         let p = file_of(cfg, id)?;
         change(&p, None, |v| {
             entry_mut(v, id)?;
@@ -288,13 +348,18 @@ pub fn forget(cfg: &Config, id: Option<&str>) -> Result<(), String> {
         gone(&p);
         return Ok(());
     }
-    let _ = std::fs::remove_dir_all(root(cfg).join("apart"));
-    let p = general(cfg);
-    change(&p, None, |v| {
-        v["entries"] = json!([]);
-        Ok(())
-    })?;
-    gone(&p);
+    let mut l = vec![general(cfg)];
+    l.extend(std::fs::read_dir(root(cfg).join("apart")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")));
+    for p in l {
+        change(&p, None, |v| {
+            v["entries"].as_array_mut().into_iter().for_each(|l| l.retain(|e| super::taste::is(e) != id.is_some()));
+            Ok(())
+        })?;
+        gone(&p);
+    }
+    if id.is_some() {
+        super::taste::forget_waiting(cfg);
+    }
     Ok(())
 }
 
@@ -307,6 +372,7 @@ impl crate::core::Shared {
             let title = rows.iter().find(|r| !str_of(e, "chat").is_empty() && r["id"] == e["chat"]).map(|r| str_of(r, "title").to_string());
             e["from"] = json!(title);
         }
+        v["tasteOff"] = self.lock().projects.recs.values().filter(|r| r["tasteOff"] == json!(true)).map(|r| json!({"id": r["id"], "name": r["name"]})).collect();
         let l = crate::skills::list(&self.cfg, None, crate::skills::home(&self.cfg).as_deref());
         v["skills"] = l.iter().map(|s| json!({"name": s.name, "about": s.about, "from": s.from, "dir": s.dir.to_string_lossy()})).collect();
         v

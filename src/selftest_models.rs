@@ -152,7 +152,83 @@ pub fn models_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let took = be.chat_usage(&x);
     t.check("models: /usage counts a chat with Codex too", done && took.as_ref().is_ok_and(|s| s.contains("1 model turn") && !s.contains(" 0 tokens read")), format!("{} {:?} {:?}", made, sent, took));
 
+    // ---- another account: what one may use, the next one may not, and the other way round
+    let sign = |who: &str| {
+        let _ = std::fs::write(cfg.claude_config.join("fake-signed-in"), who);
+        be.claude_check()
+    };
+    let serve = |ids: &[&str]| {
+        let _ = write_json(&cfg.claude_config.join("fake-models.json"), &json!(ids.iter().map(|i| one(i, &crate::projects::cloud_label("claude", i).replace("Claude ", ""), &FIVE)).collect::<Vec<_>>()));
+    };
+    const SIX_HOURS: u64 = 6 * 3_600_000;
+    let small = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"];
+    serve(&small);
+    let st = sign("heron@example.com");
+    be.models_look(SIX_HOURS);
+    let m = row("claude", "claude-mythos-5-2");
+    let note = |id: &str| be.chat_catalogue()["list"].as_array().into_iter().flatten().find(|m| m["id"] == json!(id)).cloned().unwrap_or_default();
+    let n = note("claude-mythos-5-2");
+    t.check(
+        "models: another account is seen at the check, and its own list is asked for at once, however young the last one is",
+        m["listed"] == json!(false) && m["fav"] == json!(false) && row("claude", "claude-nova-6").is_null() && row("claude", "claude-opus-5-6")["fav"] == json!(true),
+        format!("{} {:?}", m, order("claude")),
+    );
+    t.check("models: one that the account's list does not name says so, can still be chosen by hand, and is none that Vabrik takes by itself", str_of(&n, "note") == "not on your account's list" && n["ready"] == json!(true) && !crate::barred::open(&m), n.to_string());
+    t.check("models: what another account has is not called new", rows("claude").iter().all(|m| m["new"] != json!(true)), format!("{:?}", rows("claude").iter().map(|m| (m["id"].clone(), m["new"].clone())).collect::<Vec<_>>()));
+    // it is tried, and does not answer
+    let no = json!({"provider": "claude", "model": "claude-mythos-5-2", "stopReason": "error", "errorMessage": "There's an issue with the selected model (claude-mythos-5-2). It may not exist or you may not have access to it."});
+    let said = be.barred_heard(&no).unwrap_or_default();
+    let shut = row("claude", "claude-mythos-5-2")["barred"] == json!(true);
+    // the same account once more: nothing is asked again
+    let when = || read_json(&cfg.state_dir.join("models.json")).map(|v| v["claude"]["asked"].clone()).unwrap_or_default();
+    let (was, _) = (when(), sign("heron@example.com"));
+    let quiet = when() == was;
+    // the account with more
+    serve(&[&small[..], &["claude-mythos-5-2"]].concat());
+    sign("otter@example.com");
+    let between = row("claude", "claude-mythos-5-2");
+    be.models_look(SIX_HOURS);
+    let m = row("claude", "claude-mythos-5-2");
+    t.check("models: a model that the plan has not is said in plain words", said.starts_with("Your Claude account cannot use Claude Mythos 5.2") && shut, format!("{} {}", said, shut));
+    t.check("models: the same account is not asked twice", quiet && was.as_u64().is_some_and(|n| n > 0), format!("{} {}", was, when()));
+    t.check(
+        "models: on an account that has it, it is there right away, among the first, and what the other account could not do is forgotten",
+        between["barred"].is_null() && between["listed"].is_null() && m["fav"] == json!(true) && m["barred"].is_null() && m["listed"].is_null() && crate::barred::open(&m) && str_of(&note("claude-mythos-5-2"), "note").is_empty(),
+        format!("{} {}", between, m),
+    );
+    // the same account gets it later: its plan has grown
+    serve(&small);
+    be.models_look(0);
+    let _ = be.barred_heard(&no);
+    let shut = row("claude", "claude-mythos-5-2")["barred"] == json!(true);
+    serve(&[&small[..], &["claude-mythos-5-2"]].concat());
+    be.models_look(0);
+    t.check("models: a model that comes onto the account's list is open again at once", shut && row("claude", "claude-mythos-5-2")["barred"].is_null(), format!("{} {}", shut, row("claude", "claude-mythos-5-2")));
+    // the other makers' accounts have models of their own, too
+    let _ = std::fs::write(ab.join("codex-home").join("fake-signed-in"), "otter@example.com");
+    let _ = std::fs::write(ab.join("agy-home").join("signed-in"), "otter@example.com");
+    let special = |m: &str| json!({"id": m, "model": m, "displayName": m, "hidden": false, "supportedReasoningEfforts": efforts(&["low", "high"])});
+    let _ = write_json(&ab.join("codex-home").join("fake-models.json"), &json!([special("gpt-6.3-astra"), special("gpt-6.3-astra-early")]));
+    let _ = std::fs::write(ab.join("agy-home").join("fake-models.txt"), "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-deep-high\tGemini 4 Deep (High)\n");
+    let old = [row("codex", "gpt-6.3-astra-early"), row("gemini", "gemini-4-deep")];
+    let _ = (be.maker_signed("codex"), be.maker_signed("gemini"));
+    be.models_look(SIX_HOURS);
+    let new = [row("codex", "gpt-6.3-astra-early"), row("gemini", "gemini-4-deep")];
+    t.check(
+        "models: an account at OpenAI or Google with models of its own has them after the sign-in, and those it has not stand back",
+        old.iter().all(Value::is_null) && new.iter().all(Value::is_object) && row("codex", "gpt-6-luna")["listed"] == json!(false) && row("codex", "gpt-6.3-astra")["listed"].is_null(),
+        format!("{:?} {:?}", new, order("codex")),
+    );
+    let kept = std::fs::read_to_string(cfg.state_dir.join("models.json")).unwrap_or_default();
+    t.check(
+        "models: no address is kept or told, only a mark",
+        ["claude", "codex", "gemini"].iter().all(|w| read_json(&cfg.state_dir.join("models.json")).is_some_and(|v| str_of(&v[*w], "account").len() == 16)) && !kept.contains("example.com") && st["account"].is_null()
+            && !json!([be.claude_status(), be.codex_status(), be.gemini_status(), be.catalogue()]).to_string().contains("example.com") && be.claude_status()["account"].is_null() && be.gemini_status()["account"].is_null(),
+        kept.chars().take(300).collect::<String>(),
+    );
+
     // (the names are kept for the whole program: the next parts begin without them)
+    let _ = std::fs::remove_file(cfg.state_dir.join("barred.json"));
     let _ = std::fs::remove_file(cfg.state_dir.join("models.json"));
     crate::models::load(&cfg);
     for id in [&c, &g, &x] {

@@ -133,13 +133,14 @@ impl App {
         });
         ui.add_space(GAP);
         heading(ui, "Automatic yeses");
-        let log = p["ruleLog"].as_array().cloned().unwrap_or_default();
+        let log: Vec<&Value> = p["ruleLog"].as_array().into_iter().flatten().rev().take(60).collect();
         if log.is_empty() {
             muted(ui, "None yet. Each one is listed here with its rule, role, model, action and time.", 12.0);
         }
         let lr = ui
             .scope(|ui| {
-                for e in log.iter().rev().take(60) {
+                long_list(ui, "rulelog", log.len(), |ui, i| {
+                    let e = log[i];
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         ui.label(RichText::new(ago(e["at"].as_u64().unwrap_or(0))).font(sans(11.5)).color(MUTED()));
@@ -150,7 +151,7 @@ impl App {
                         ui.label(RichText::new(str_of(e, "tool")).font(mono(11.5)).color(ACCENT()));
                         ui.add(egui::Label::new(RichText::new(str_of(e, "what")).font(mono(11.5)).color(TEXT())).truncate());
                     });
-                }
+                });
             })
             .response;
         probe("rules:log", &lr);
@@ -192,6 +193,42 @@ impl App {
         } else {
             muted(ui, "Nobody judges the code here. For that, add a role on the Team tab with \"judge\" or \"reviewer\" in its name.", 12.0);
         }
+        // (second.rs)
+        let on = crate::second::on(p);
+        ui.horizontal(|ui| {
+            let b = toggle(ui, on, "Another maker's model reads the plan first").on_hover_text(crate::second::SAY);
+            probe("queue:second", &b);
+            if b.clicked() && !busy {
+                let p2 = pid.clone();
+                self.pop(&pid, "second", move |be| be.project_second(&p2, !on));
+            }
+        });
+        if on && crate::second::alone(p) {
+            muted(ui, "This project uses one maker only, so nobody is asked. A second one is switched on under Team.", 12.0);
+        }
+        // (twomakers.rs)
+        let on = crate::twomakers::on(p);
+        ui.horizontal(|ui| {
+            let b = toggle(ui, on, "Two makers build the piece that matters most").on_hover_text(crate::twomakers::SAY);
+            probe("queue:two", &b);
+            if b.clicked() && !busy {
+                let p2 = pid.clone();
+                self.pop(&pid, "two", move |be| be.project_two(&p2, !on));
+            }
+        });
+        if on && crate::second::alone(p) {
+            muted(ui, "This project uses one maker only, so every piece is built once.", 12.0);
+        }
+        // (stepup.rs)
+        let on = crate::stepup::on(p);
+        ui.horizontal(|ui| {
+            let b = toggle(ui, on, "A stronger model takes over what keeps failing").on_hover_text(crate::stepup::SAY);
+            probe("queue:stepup", &b);
+            if b.clicked() && !busy {
+                let p2 = pid.clone();
+                self.pop(&pid, "stepup", move |be| be.project_stepup(&p2, !on));
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Hidden checks run with").font(sans(12.5)).color(MUTED()));
             let cur = p["holdoutCmd"].as_str().unwrap_or(crate::holdout::DEFAULT_CMD).to_string();
@@ -617,7 +654,7 @@ impl App {
             Ok(v) => {
                 if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid)) {
                     if v["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64() {
-                        *p = v;
+                        *p = std::sync::Arc::new(v);
                     }
                 }
                 self.pj.reassign = None;

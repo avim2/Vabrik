@@ -192,12 +192,13 @@ impl Shared {
     }
     fn ask_models(&self) -> Vec<Value> {
         let c = self.chat_catalogue();
+        let left = c["choose"].is_object().then(|| json!({"id": c["choose"]["id"], "name": c["choose"]["label"], "group": "Vabrik", "ready": true, "note": "", "now": false, "efforts": []}));
         // (each maker's from new to old)
         let mut l: Vec<&Value> = c["list"].as_array().into_iter().flatten().filter(|r| r["provider"] != json!("node") && r["draws"] != json!(true)).collect();
         let first: Vec<String> = l.iter().map(|r| str_of(r, "group").to_string()).collect();
         l.sort_by_key(|r| (first.iter().position(|g| g == str_of(r, "group")), r["nth"].as_u64()));
-        l.into_iter()
-            .map(|r| json!({"id": r["id"], "name": r["label"], "group": r["group"], "ready": r["ready"], "note": r["note"], "now": r["now"], "efforts": r["levels"]})).collect()
+        left.into_iter()
+            .chain(l.into_iter().map(|r| json!({"id": r["id"], "name": r["label"], "group": r["group"], "ready": r["ready"], "note": r["note"], "now": r["now"], "efforts": r["levels"]}))).collect()
     }
     fn ask_chats(&self) -> Vec<Value> {
         self.list_sessions().iter().filter(|r| r["archived"] != json!(true)).take(20)
@@ -226,7 +227,7 @@ impl Shared {
     }
     /// the chat of a question: a new one, or one that goes on
     pub(crate) fn ask_chat(self: &Arc<Self>, req: &Value) -> Result<(String, bool), String> {
-        let rows = || self.chat_catalogue()["list"].as_array().cloned().unwrap_or_default();
+        let rows = || crate::ladder::with(&self.chat_catalogue());
         let mut list = rows();
         // (its program may be there, or signed in, since Vabrik looked: once more before it is refused)
         if let Some(maker) = req["model"].as_str().and_then(|w| resting(&list, w)) {

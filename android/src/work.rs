@@ -290,7 +290,7 @@ impl PhoneApp {
             l.paint(&p, pos2(r.left() + 16.0, r.center().y - l.size().y / 2.0));
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", name, m.as_ref().map(|m| m.label.as_str()).unwrap_or_default())));
             if resp.clicked() {
-                self.net.call("catalog", "catalog", json!({"all": true}));
+                self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                 self.open_sheet(Sheet::Model(Some((pid.into(), role))));
             }
         }

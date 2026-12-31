@@ -8,11 +8,12 @@ pub struct Flow {
     /// letters let out so far, and how many a second
     shown: f64,
     speed: f64,
-    /// how long the text was, and when it last grew
+    /// how long the text was, when it last grew, and when it began
     len: usize,
     grew: f64,
-    /// the usual time between two lumps
-    gap: f64,
+    began: f64,
+    /// the longest pause between two lumps lately, in seconds; it is forgotten within a few seconds of even arrival
+    pause: f64,
     last: f64,
     going: bool,
 }
@@ -33,19 +34,35 @@ impl Flow {
         // (the first picture, or the first after the app was away: no time has passed that could count)
         let dt = if self.last == 0.0 { 0.0 } else { (now - self.last).clamp(0.0, 0.1) };
         self.last = now;
+        if self.pause == 0.0 {
+            // (an answer often begins with a stop of half a second: a little is kept back for it from the start)
+            self.pause = 0.38;
+        }
         if n > self.len {
             if self.grew > 0.0 {
-                let g = (now - self.grew).clamp(0.02, 1.5);
-                self.gap = if self.gap == 0.0 { g } else { self.gap * 0.7 + g * 0.3 };
+                self.pause = self.pause.max((now - self.grew).min(1.5));
+            }
+            if self.began == 0.0 {
+                self.began = now;
             }
             (self.len, self.grew) = (n, now);
-            // even until the next lump is due, then the next one is there
-            let new = (n as f64 - self.shown) / (self.gap * 1.2).clamp(0.12, 1.2);
-            self.speed = if self.speed == 0.0 { new } else { self.speed * 0.4 + new * 0.6 };
         }
+        self.pause *= (-dt / 4.0).exp();
+        // what is left comes out within about the longest pause seen lately: fast after a lump, slower towards the next one, and so
+        // hardly ever to a stop. The pace itself changes softly
         let left = n as f64 - self.shown;
-        let speed = if more { self.speed.max(left / 1.5) } else { self.speed.max(left / 0.3) }.max(30.0);
-        self.shown = (self.shown + speed * dt).min(n as f64);
+        let mut want = left / if more { (self.pause * 0.8).clamp(0.14, 1.0) } else { 0.15 };
+        if more && now - self.began < 0.25 {
+            want = want.min(40.0);
+        }
+        if left > 0.0 {
+            want = want.max(25.0);
+        }
+        self.speed += (want - self.speed) * (1.0 - (-dt / 0.1).exp());
+        self.shown = (self.shown + self.speed * dt).min(n as f64);
+        if !more && n as f64 - self.shown < 0.5 {
+            self.shown = n as f64;
+        }
         self.going = self.shown < n as f64;
         if !self.going {
             return if more { words(text, n) } else { text };
@@ -134,6 +151,41 @@ mod tests {
         let stop = late.split(|s| *s > 0).map(|z| z.len()).max().unwrap();
         assert!(stop <= 12, "a stop of {} pictures", stop);
         assert!(lag < 1.2, "{} s behind", lag);
+    }
+    /// how one answer of a company's model came in on 30 Dec 2026: milliseconds since the piece before, and its letters
+    const REAL: [(u32, usize); 77] = [
+        (0, 15), (484, 8), (0, 15), (0, 26), (0, 13), (0, 14), (0, 3), (0, 20), (0, 23), (0, 22), (32, 28), (50, 16), (44, 12), (361, 23), (0, 4), (0, 6), (0,
+        2), (0, 12), (0, 10), (0, 10), (14, 8), (58, 9), (36, 23), (54, 24), (56, 16), (112, 6), (0, 22), (23, 24), (44, 11), (51, 22), (47, 12), (51, 14),
+        (44, 22), (231, 14), (0, 18), (0, 15), (0, 19), (0, 21), (49, 19), (50, 17), (48, 21), (51, 20), (54, 15), (46, 22), (49, 19), (145, 10), (0, 17), (0,
+        15), (25, 13), (42, 11), (54, 16), (50, 15), (53, 12), (51, 17), (55, 23), (49, 15), (51, 18), (57, 6), (31, 18), (49, 12), (48, 11), (48, 10), (48,
+        11), (48, 15), (50, 14), (47, 11), (49, 5), (48, 13), (48, 8), (43, 12), (42, 12), (45, 12), (49, 16), (52, 17), (51, 20), (55, 19), (46, 1),
+    ];
+    #[test]
+    fn a_real_answer_does_not_stop_after_its_first_words() {
+        let all = "words of five or six letters ".repeat(80);
+        let (mut f, mut t, mut have, mut seen, mut still, mut most, mut lump) = (Flow::default(), 1.0, 0, 0, 0, 0, 0);
+        let (mut l, mut next) = (REAL.iter().peekable(), 1.0);
+        while l.peek().is_some() {
+            while let Some((g, n)) = l.peek() {
+                let at = next + *g as f64 / 1000.0;
+                if at > t {
+                    break;
+                }
+                (next, have) = (at, have + n);
+                l.next();
+            }
+            let s = f.show(&all[..have], t, l.peek().is_some()).len();
+            if s == seen {
+                still += 1;
+            } else {
+                (most, still) = (if seen > 0 { most.max(still) } else { 0 }, 0);
+                lump = lump.max(s - seen);
+            }
+            seen = s;
+            t += 1.0 / 60.0;
+        }
+        // (as it came: stops of 29, 22 and 14 pictures, and 144 letters at once)
+        assert!(most <= 11 && lump <= 16, "a stop of {} pictures, {} letters at once", most, lump);
     }
     #[test]
     fn a_fast_model_is_not_held_back() {

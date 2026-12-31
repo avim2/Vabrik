@@ -194,7 +194,7 @@ pub struct Model {
     pub endpoint: Option<String>,
     pub pid: Option<u32>,
     pub owned: bool,
-    gnum: u64,
+    pub gnum: u64,
     pub started_at: u64,
     pub load_seconds: Option<f64>,
     pub exit_code: Option<i64>,
@@ -892,8 +892,8 @@ impl Shared {
             "maxTokensField": "max_tokens", "thinkingFormat": "chat-template"});
         if reasoning {
             compat["chatTemplateKwargs"] = json!({"reasoning_effort": {"$var": "thinking.effort"}, "preserve_thinking": true});
-            // templates that turn thinking off with a switch of their own (calibrate.py finds out)
-            if a["thinkingSwitch"] == json!(true) {
+            // (the switch beside the level: cards.rs, off_in_two_words)
+            if crate::cards::off_in_two_words(card) {
                 compat["chatTemplateKwargs"]["enable_thinking"] = json!({"$var": "thinking.enabled"});
             }
         }
@@ -1119,8 +1119,7 @@ impl Shared {
         Ok(self.model_view())
     }
 
-    /// a local model is starting or being measured: a natural voice stays off the graphics card meanwhile
-    #[cfg(feature = "voice")]
+    /// a local model is starting or being measured: a natural voice stays off the graphics card meanwhile, and so does the scout
     pub fn card_taken(&self) -> bool {
         let starting = matches!(self.lock().model.phase.as_str(), "starting" | "loading");
         starting || self.updates_testing()
@@ -1281,6 +1280,8 @@ impl Shared {
                         m2.pause_tick();
                         m2.timed_tick();
                         m2.hooks_tick(now_ms());
+                        m2.taste_tick();
+                        m2.scout_tick();
                     });
                 }
                 if now - t_metrics >= 10000 {
@@ -1303,12 +1304,12 @@ impl Shared {
             let now = now_ms();
             let room_at = self.room_at.load(Ordering::SeqCst);
             let caps = self.cap_at.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let old = |l: &Live| l.born <= room_at || l.id.as_ref().and_then(|i| caps.get(i)).is_some_and(|t| l.born <= *t);
+            let old = |l: &Live| l.born <= room_at || l.id.as_ref().and_then(|i| caps.get(i)).is_some_and(|t| l.born <= *t) || l.card_id.as_ref().and_then(|i| caps.get(&format!("card:{}", i))).is_some_and(|t| l.born <= *t);
             let idle: Vec<u64> = c
                 .lives
                 .values()
                 .filter(|l| l.id.is_some() && !l.streaming && l.pending.is_empty() && l.odtool.is_empty() && !l.kind.is_worker())
-                // (one that started before the owner changed the level of its context has the old one: context.rs)
+                // (one that started before the owner changed the level of its context, or the settings of its model, has the old one: context.rs, sets.rs)
                 .filter(|l| now.saturating_sub(l.last_active) > self.cfg.idle_ms || (old(l) && now.saturating_sub(l.last_active) > 1500))
                 // (a chat without a word in it is nowhere but in its child: closed, it could not be opened again)
                 .filter(|l| l.file.as_ref().is_none_or(|f| Path::new(f).exists()))
@@ -1898,6 +1899,8 @@ impl Shared {
                         l.open_tools.retain(|x| m["toolCallId"] != json!(x.0));
                     }
                     if m["role"] == json!("assistant") {
+                        // (a model that this account may not use is said in plain words: barred.rs)
+                        let why = self.barred_heard(m).or_else(|| crate::cards::said_no(str_of(m, "errorMessage"))).map(|t| json!(t)).unwrap_or_else(|| m["errorMessage"].clone());
                         l.partial = None;
                         let o = m["usage"]["output"].as_f64().unwrap_or(0.0);
                         let dt = if l.first_delta_at > 0 { (now_ms() - l.first_delta_at) as f64 / 1000.0 } else { 0.0 };
@@ -1912,10 +1915,10 @@ impl Shared {
                         }
                         l.stop = str_of(m, "stopReason").to_string();
                         if m["stopReason"] == json!("error") {
-                            l.error = Some(m["errorMessage"].as_str().filter(|s| !s.is_empty()).unwrap_or("error").to_string());
+                            l.error = Some(why.as_str().filter(|s| !s.is_empty()).unwrap_or("error").to_string());
                             push = true;
                         }
-                        out.push(json!({"t": "msg_end", "sid": sid, "stopReason": m["stopReason"], "error": m["errorMessage"], "tps": tps, "usage": m["usage"]}));
+                        out.push(json!({"t": "msg_end", "sid": sid, "stopReason": m["stopReason"], "error": why, "tps": tps, "usage": m["usage"]}));
                         if truthy(&m["usage"]["totalTokens"]) {
                             out.push(json!({"t": "ctx", "sid": sid, "tokens": m["usage"]["totalTokens"], "window": l.ctx_window}));
                         }
@@ -2169,6 +2172,14 @@ impl Shared {
             // (... or it is one that another model declined: the chat has it already, so a line says who took it over)
             if let (Some(s), Some(e)) = (sid.as_str(), out.iter_mut().find(|e| e["t"] == json!("user"))) {
                 crate::passon::arrived(c, s, e);
+            }
+            if let (Some(s), Some(at)) = (sid.as_str(), out.iter().find(|e| e["t"] == json!("user")).map(|e| e["at"].clone())) {
+                // (which model Vabrik chose for it, and what was kept in mind from their taste)
+                let l = [crate::ladder::arrived(c, s, &at), crate::toolbox::taste::arrived(&self.cfg, c, s, &at)];
+                if l.iter().any(Option::is_some) {
+                    out.extend(l.into_iter().flatten());
+                    self.save_index(c);
+                }
             }
             // a message that waited for its model stands in the chat now
             if let Some(w) = sid.as_str().filter(|_| typ == "message_start" && ev["message"]["role"] == json!("user")).map(String::from).and_then(|s| crate::chats::waiting_arrived(c, &s)) {
@@ -2640,9 +2651,11 @@ impl Shared {
                 extra["suggest"] = json!(true);
             }
         }
-        // (the chat's program reads it before it answers: mind.rs)
+        // (the chat's program reads it before it answers: mind.rs, taste.rs)
+        self.taste_pick(id, text);
         self.mind_now(id);
         let r = self.request(lid, "prompt", extra, 15000)?;
+        self.taste_heard(id, text);
         if head.is_some() && steer.is_none() {
             self.short_told(id, from);
         }
@@ -3007,7 +3020,8 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
                         .collect(),
                     None => vec![json!({"type": "text", "text": if m["content"].is_null() { String::new() } else { js_string(&m["content"]) }})],
                 };
-                let mut e = json!({"role": "assistant", "blocks": blocks, "stopReason": m["stopReason"], "error": m["errorMessage"], "at": m["timestamp"]});
+                let why = crate::barred::plain(str_of(m, "provider"), str_of(m, "model"), str_of(m, "errorMessage")).or_else(|| crate::cards::said_no(str_of(m, "errorMessage"))).map(|t| json!(t)).unwrap_or_else(|| m["errorMessage"].clone());
+                let mut e = json!({"role": "assistant", "blocks": blocks, "stopReason": m["stopReason"], "error": why, "at": m["timestamp"]});
                 if m["provider"].is_string() {
                     e["by"] = json!({"provider": m["provider"], "id": m["model"]});
                 }

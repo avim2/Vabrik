@@ -68,6 +68,8 @@ impl App {
                 wait!(ut_still("maker:back") && probe_rect("star:claude/claude-fable-5-1").is_some(), "UI: models: the arrow opens every model Claude serves");
                 let l = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-4-8"].map(|m| top(&format!("pick:claude/{}", m)));
                 self.ut_check("UI: models: they stand from the newest to the oldest", l.iter().all(Option::is_some) && l.windows(2).all(|w| w[0] < w[1]), format!("{:?}", l));
+                // (the list of this account does not name it: it can be chosen by hand, and Vabrik does not take it by itself)
+                self.ut_check("UI: models: one that this account's list does not name says so", probe_rect("pick:claude/claude-mythos-5-2").is_some() && says("not on your account's list"), format!("{:?}", cleantest::words(ctx)));
                 whole(self, "UI: models: a maker's list is whole");
                 self.ut_shoot("models-maker.png");
                 next

@@ -315,9 +315,10 @@ async function compose(draft, more = false) {
   const room = Math.max(6000, (ctxWindow() - 12000) * 3), each = Math.floor(room / pages.length);
   const src = pages.map((p, i) => "PAGE " + (i + 1) + ": " + p.page.title + " (" + p.page.site + (p.page.date ? ", " + p.page.date : "") + ")\n" + p.seen.slice(0, each)).join("\n\n-----\n\n");
   const msgs = [{ role: "system", content: WRITE + " Current date: " + today() }, { role: "user", content: src + "\n\n-----\n\n" + (past.length ? "Earlier question: " + past[past.length - 1].q + "\n" : "") + "QUESTION: " + question + (draft ? "\n\nNotes from the search (use only what the pages confirm): " + draft.slice(0, 1500) : "") }];
+  // (conf.quiet: how this model is told not to think, cards.rs. Without it, a model that always thinks)
   // (some models think first whatever they are told: with 3,500 tokens their thinking used up all of it and no answer came)
   const once = async (temperature = 0.2) => {
-    const r = await chat({ messages: msgs, temperature, top_p: 0.9, max_tokens: 9000, response_format: shape(pages.length), reasoning_effort: "low", chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } }, (k, d) => { if (k === "think") delta("think", d); });
+    const r = await chat({ messages: msgs, temperature, top_p: 0.9, max_tokens: 9000, response_format: shape(pages.length), ...(conf.quiet ? { chat_template_kwargs: conf.quiet } : { reasoning_effort: "low", chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } }) }, (k, d) => { if (k === "think") delta("think", d); });
     let o; try { o = JSON.parse(r.text.replace(/^[\s\S]*?(?=\{)/, "")); } catch { o = null; }
     return { raw: r.text, points: Array.isArray(o?.points) ? o.points : [], open: String(o?.open || "").trim() };
   };

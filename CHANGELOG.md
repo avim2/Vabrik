@@ -2,6 +2,55 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.0, 31 December 2026
+
+New
+- Vabrik learns your taste from your own words about what models made for you
+- A model is told the few lines that fit what you ask for. Your message stays as it is
+- Under the message you see which ones, and leave one out with a press
+- Notes shows every line with the words it came from. Change or delete it
+- One switch turns all of it off, on the PC and on the phone: nothing is learned or told
+- Only your own words count, never pages, files or what a model wrote
+- What you told a model on this PC is not told to a company's model
+- "Vabrik chooses" is a model too: it picks one and an effort that fit your first message
+- It says which one and why, looks at how much of your plans is left, and you can change it
+- When a piece keeps failing, a stronger model can take it over. Each project has a switch
+- Where the architect sets up the team, that is on. It never changes models after a refusal
+- A second opinion: before a team builds, a model of another maker reads the plan once
+- If it sees what will go wrong, nothing starts until the architect has decided about it
+- The piece that matters most can be built by two makers at once. The better work is taken
+- That uses about twice as much of your plans. It is on by itself only at "Best"
+- A scout: a model on this PC finds the lines a big model needs, so that one reads less
+
+Better
+- Answers run evenly from the first word on, also when they arrive in lumps
+- The pages of a project with a long history scroll as smoothly as those of a new one
+
+Fixed
+- After you switch accounts, the lists of models and your plans are those of the new one
+- A model that is not in your plan says so, and Vabrik no longer picks it by itself
+- A role gets what stands on the board about its task, not only its number
+- A task that failed once and was then done no longer stands there as failed
+- A role that goes on with work you have not applied yet begins with its own files
+- Thinking set to Off works on Qwen4 models such as ISTA; every message ended in an error
+- Research works on those models too when they write the answer
+
+## 0.2.9, 30 December 2026
+
+New
+- A new model starts with the settings its maker recommends, read from its file or its page
+- See whose settings each model uses, under Updates, and change them with one press
+- Temperature, top p and the others can be your own numbers, on the PC and on the phone
+- "Make it faster" tries how far ahead a model can guess, and keeps the fastest way
+- The model checks every guess itself, so its answers stay its own
+- Each model shows how fast it is in a chat: thinking, code and text
+
+Better
+- New models are tuned for speed in their setup, with a small helper file where one exists
+- Models Vabrik set up are tuned again after an engine update, while you are away
+- A setup that finds the graphics card taken goes on by itself once the card is free
+- It says which program has the card, and since when
+
 ## 0.2.8, 30 December 2026
 
 New

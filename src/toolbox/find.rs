@@ -278,7 +278,7 @@ impl Held {
     }
 }
 /// after a search, however it ends, only KEEP bytes stay
-struct Tidy;
+pub(super) struct Tidy;
 impl Drop for Tidy {
     fn drop(&mut self) {
         tidy(KEEP);
@@ -286,9 +286,9 @@ impl Drop for Tidy {
 }
 
 /// one thing that is looked through
-struct Source {
+pub(super) struct Source {
     /// "src\main.rs", "chat \"Billing\"", "k3"
-    name: String,
+    pub(super) name: String,
     /// where a text file lies: its passages are read from there
     path: Option<PathBuf>,
     index: Arc<Index>,
@@ -296,7 +296,7 @@ struct Source {
     standing: String,
 }
 
-fn of_files(here: &Here, begin: Instant, notes: &mut String) -> Result<Vec<Source>, String> {
+pub(super) fn of_files(here: &Here, begin: Instant, notes: &mut String) -> Result<Vec<Source>, String> {
     let (mut out, mut texts, mut papers) = (vec![], vec![], vec![]);
     let held = Held::new(HELD.0);
     for f in here.seen {
@@ -561,6 +561,25 @@ fn rank(sources: &[Source], q: &Asked) -> Vec<Hit> {
     let by = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then_with(|| (a.source, a.passage).cmp(&(b.source, b.passage)));
     out.sort_by(by);
     out
+}
+impl Source {
+    /// a text file as it is now, line by line (a document has none)
+    pub(super) fn lines(&self) -> Option<Vec<String>> {
+        let t = crate::attach::decode(&opened::bytes(self.path.as_ref()?).ok()?);
+        Some(t.lines().map(String::from).collect())
+    }
+}
+/// for scout.rs: the passages of text files that fit a question best, the best first, as (which file, first line, last line). `more` are
+/// other words for the same thing, which count half
+pub(super) fn words_for(l: &[Source], q: &str, more: &str) -> Vec<(usize, u32, u32)> {
+    let mut a = asked(q);
+    for t in asked(more).terms {
+        if a.terms.iter().all(|x| x.number != t.number) {
+            a.terms.push(Term { weight: t.weight * 0.5, ..t });
+        }
+    }
+    let texts = rank(l, &a).into_iter().filter(|h| l[h.source].path.is_some());
+    texts.map(|h| { let p = &l[h.source].index.passages[h.passage]; (h.source, p.line, p.end) }).collect()
 }
 /// how much better a passage fits when one looks at its text: the words as a phrase, or close together
 fn closer(t: &str, q: &Asked) -> f32 {

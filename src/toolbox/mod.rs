@@ -27,6 +27,7 @@ pub mod opened;
 mod make;
 pub mod mind;
 pub mod ruled;
+pub mod scout;
 pub(crate) mod page;
 pub mod papers;
 pub mod part;
@@ -36,6 +37,7 @@ mod shut;
 pub mod said;
 pub mod subtitles;
 mod table;
+pub mod taste;
 pub mod way;
 mod words;
 pub mod xml;
@@ -279,6 +281,8 @@ pub struct Here<'a> {
     pub sound: &'a dyn Fn(&Value) -> Result<Answer, String>,
     /// show_page: Vabrik keeps the page (pages.rs)
     pub show: &'a dyn Fn(&Value) -> Result<Answer, String>,
+    /// a model on this PC that looks through files for a company's model (scout.rs), borrowed for one question. None: there is none
+    pub reader: Option<&'a dyn Fn() -> Result<scout::Reader, String>>,
     /// the chat is still there: for work that goes on after the answer
     pub open: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -292,7 +296,7 @@ impl Here<'_> {
 pub fn in_folder<R>(cfg: &Config, cwd: &Path, f: impl FnOnce(&Here) -> R) -> R {
     let shut = Shut::new(cfg, cwd, cwd, false, &[]);
     let seen = files(cwd, SEEN, &shut, &|| false);
-    f(&Here { cfg, cwd: cwd.into(), project: None, knows: true, minds: true, chat: None, owner_talks: true, model: "the model".into(), chats: &Vec::new, away: false, edge: 0, card: false, writes: true, save: &|p, n, b, _| way::write_new(&shut, p, n, b, "me", &|_| true), room: 12_000, seen: &seen, file: &|n| way::allowed(cfg, &[], n, &shut), stop: &|| false, sound: &|_| Err("Sounds are measured in a chat only.".into()), show: &|_| Err("A page is shown in a chat only.".into()), open: Arc::new(|| true) })
+    f(&Here { cfg, cwd: cwd.into(), project: None, knows: true, minds: true, chat: None, owner_talks: true, model: "the model".into(), chats: &Vec::new, away: false, edge: 0, card: false, reader: None, writes: true, save: &|p, n, b, _| way::write_new(&shut, p, n, b, "me", &|_| true), room: 12_000, seen: &seen, file: &|n| way::allowed(cfg, &[], n, &shut), stop: &|| false, sound: &|_| Err("Sounds are measured in a chat only.".into()), show: &|_| Err("A page is shown in a chat only.".into()), open: Arc::new(|| true) })
 }
 /// the same with other things about the model
 pub fn as_model<R>(h: &Here, edge: u32, away: bool, room: usize, f: impl FnOnce(&Here) -> R) -> R {
@@ -331,7 +335,7 @@ pub const SEEN: usize = 5_000;
 
 /// every tool there is, in the order the owner sees them
 pub fn all() -> Vec<&'static Tool> {
-    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &known::TOOL, &ruled::TOOL, &mind::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::question::TOOL, &crate::timed::TOOL, &crate::connect::TOOL, &crate::skills::TOOL, &crate::screen::TOOL, &crate::web::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
+    vec![&docs::TOOL, &look::TOOL, &subtitles::TOOL, &table::TOOL, &code::TOOL, &find::TOOL, &scout::TOOL, &known::TOOL, &ruled::TOOL, &mind::TOOL, &page::TOOL, &make::TOOL, &show::TOOL, &crate::subagents::TOOL, &crate::question::TOOL, &crate::timed::TOOL, &crate::connect::TOOL, &crate::skills::TOOL, &crate::screen::TOOL, &crate::web::TOOL, &crate::listen::TOOL, &crate::listen::MEMORY]
 }
 
 /// folders that hold no work of the owner: what a build made, what a package manager fetched
@@ -466,13 +470,17 @@ mod tests {
         const RULE: &str = ruled::TOOL.name;
         let n = cost(&|t| t == RULE);
         assert!(n > 0 && n < 200, "{RULE}: about {n} tokens");
+        // (and this one only for a company's model, which has the room: a small one on this PC never hears of it)
+        const SCOUT: &str = scout::TOOL.name;
+        let n = cost(&|t| t == SCOUT);
+        assert!(n > 0 && n < 190, "{SCOUT}: about {n} tokens");
         // each is offered where it fits, so what counts is what comes together: a folder with a page and its code, one with papers and tables, one with films
         for (kind, not) in [("a page and its code", &["open_document", "ask_table", "subtitles", "make_file"][..]), ("papers and tables", &["code_map", "check_page", "subtitles"]), ("films", &["code_map", "check_page", "ask_table", "make_file"])] {
             assert!(not.iter().all(|n| way::names().contains(n)), "{not:?} {:?}", way::names());
-            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE].contains(&t) && !not.contains(&t));
+            let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE, SCOUT].contains(&t) && !not.contains(&t));
             assert!(n < 840, "{kind}: about {n} tokens");
         }
-        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE].contains(&t));
+        let n = cost(&|t| !FOR_SOUNDS.contains(&t) && ![PAGE, SUBS, ASKS, LATER, APPS, SKILL, PC, WEB, MIND, RULE, SCOUT].contains(&t));
         assert!(n < 1200, "a folder with everything in it: about {n} tokens");
     }
 

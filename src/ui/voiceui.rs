@@ -182,7 +182,7 @@ impl App {
     }
 
     /// the project whose architect chat is open, if any
-    fn voice_project(&self) -> Option<Value> {
+    fn voice_project(&self) -> Option<std::sync::Arc<Value>> {
         let sid = self.cur_session()?;
         self.pj.projects.iter().find(|p| p["sessions"].as_array().map(|a| a.iter().any(|s| s == &json!(sid))).unwrap_or(false)).cloned()
     }

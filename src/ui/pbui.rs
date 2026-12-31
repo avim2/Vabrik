@@ -65,7 +65,7 @@ impl App {
                     self.pj.drafts.remove(&pid);
                     self.pj.dirty.remove(&pid);
                     if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64()) {
-                        *p = v;
+                        *p = std::sync::Arc::new(v);
                     }
                     self.pj.pb.msg = None;
                 }
@@ -76,8 +76,8 @@ impl App {
                     let pid = str_of(&v, "id").to_string();
                     self.pj.dlg = None;
                     match self.pj.projects.iter_mut().find(|p| p["id"] == v["id"]) {
-                        Some(p) => *p = v,
-                        None => self.pj.projects.push(v),
+                        Some(p) => *p = std::sync::Arc::new(v),
+                        None => self.pj.projects.push(std::sync::Arc::new(v)),
                     }
                     self.pj.tab = super::projui::Tab::Team;
                     self.select(&pid);

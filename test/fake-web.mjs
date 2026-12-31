@@ -49,6 +49,9 @@ http.createServer((req, res) => {
     if (u.pathname === "/v1/models") return json({ data: [{ id: "fake" }] });
     if (u.pathname === "/health") return json({ status: "ok" });
     if (u.pathname === "/v1/chat/completions") {
+      // (as Qwen4's template: two settings for thinking that do not agree are turned down; the engine says "on" when nobody says a word)
+      const kw = b.chat_template_kwargs || {}, on = kw.enable_thinking ?? true, effort = kw.reasoning_effort ?? b.reasoning_effort;
+      if (effort && (effort === "off") === on) { res.writeHead(500, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { code: 500, message: `Error: Jinja Exception: Conflicting thinking settings: enable_thinking=${on} with reasoning_effort=${effort}.` } })); }
       const s = script(b); res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (d, fin = null) => res.write("data: " + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason: fin }] }) + "\n\n");
       send({ reasoning_content: "Let me see. " });

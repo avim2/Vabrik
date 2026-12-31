@@ -50,6 +50,16 @@ mod judged_t;
 mod tested_t;
 #[path = "selftest_back.rs"]
 mod back_t;
+#[path = "selftest_taste.rs"]
+mod taste_t;
+#[path = "selftest_scout.rs"]
+mod scout_t;
+#[path = "selftest_two.rs"]
+mod two_t;
+#[path = "selftest_second.rs"]
+mod second_t;
+#[path = "selftest_choose.rs"]
+mod choose_t;
 #[path = "selftest_connect.rs"]
 pub(crate) mod connect_t;
 #[path = "selftest_nocode.rs"]
@@ -515,6 +525,28 @@ pub fn run() -> i32 {
             t.check("questions and going back ran without a panic", false, "panic");
         }
     }
+    // the owner's taste
+    if want("TASTE") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| taste_t::taste_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("taste ran without a panic", false, "panic");
+        }
+    }
+    if want("SCOUT") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scout_t::scout_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("scout ran without a panic", false, "panic");
+        }
+    }
+    if want("SECOND") {
+        second_t::second_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
+    if want("TWO") {
+        two_t::two_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
+    if want("CHOOSE") {
+        choose_t::choose_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
     // Vabrik's own new versions
     if want("RENEW") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renew_t::renew_e2e(&mut t, &llm, &base)));
@@ -889,6 +921,23 @@ fn e2e(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path, pids: &mut
     let ok = be.session_thinking(&sid, "low").is_ok();
     t.check("thinking level from the card accepted, and shown with the session", ok && lv.contains(&json!("low")) && row(be)["thinking"] == json!("low"), row(be).to_string());
     t.check("thinking level the model does not have refused (also one that is only another name)", ["minimal", "medium", "max"].iter().all(|l| be.session_thinking(&sid, l).is_err_and(|e| e.contains("no thinking level")) && !lv.contains(&json!(l))), format!("{:?}", lv));
+
+    // "Off" goes along in both words: the engine takes thinking for switched on when nobody says so, and the templates of some models turn
+    // down a message that says "off" once and "on" once (30 Dec 2026)
+    let mut told: Vec<Value> = vec![];
+    let asked = cfg.state_dir.parent().unwrap_or(ws).join("fake").join("requests.jsonl");
+    for level in ["off", "low"] {
+        let set = be.session_thinking(&sid, level).is_ok() && be.session_prompt(&sid, &format!("One word with {} thinking", level)).is_ok();
+        let _ = ev.wait(60000, |v| is(v, "working", &sid) && v["on"] == json!(false));
+        let l = std::fs::read_to_string(&asked).unwrap_or_default();
+        let last = l.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|r| r["stream"] == json!(true)).last().unwrap_or(json!({}));
+        told.push(if set && last["messages"].to_string().contains(&format!("One word with {} thinking", level)) { last["chat_template_kwargs"].clone() } else { json!("not asked") });
+    }
+    t.check(
+        "thinking set to Off reaches the model's server as \"off\" and as \"not thinking\", and a level as one that thinks",
+        told[0]["reasoning_effort"] == json!("off") && told[0]["enable_thinking"] == json!(false) && told[1]["reasoning_effort"] == json!("low") && told[1]["enable_thinking"] == json!(true),
+        format!("{:?}", told),
+    );
 
     // settings
     let sv = be.set_settings(Some("allow-all"), Some(false));

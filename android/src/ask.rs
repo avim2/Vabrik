@@ -176,7 +176,7 @@ impl PhoneApp {
         match s(v, "show") {
             "new" => self.go_root(Screen::Home),
             "model" | "effort" => {
-                self.net.call("catalog", "catalog", json!({"all": true}));
+                self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                 self.open_sheet(Sheet::Model(None));
             }
             "permissions" => self.open_sheet(Sheet::Free),

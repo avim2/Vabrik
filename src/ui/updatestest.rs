@@ -16,6 +16,21 @@ const OWN: [(&str, &str, &str); 8] = [
 ];
 
 impl App {
+    /// nothing holds the graphics card: a test of a model may begin
+    fn ut_free_card(&self) {
+        let be = self.be.clone();
+        std::thread::spawn(move || {
+            // work left over from the project stages would hold the test back, as it should
+            if let Some(w) = be.runs_busy() {
+                println!("left over before the model test: {}", w);
+                let ids: Vec<String> = be.lock().projects.recs.values().flat_map(|r| r["subs"].as_array().cloned().unwrap_or_default()).map(|s| str_of(&s, "parent").to_string()).collect();
+                for i in ids {
+                    be.stop_subs_of(&i);
+                }
+            }
+            be.stop_model()
+        });
+    }
     pub(super) fn ut_renew(&mut self, stage: u32, el: f64) -> Option<u32> {
         let (i, second) = (((stage - RENEW_STAGE) / 2) as usize, (stage - RENEW_STAGE) % 2 == 1);
         let frames = self.ut.as_ref().unwrap().frames;
@@ -138,14 +153,79 @@ impl App {
             6 => {
                 wait!(find(self, "Maker/Sun-95B-GGUF") == "added" && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Add to my models");
                 self.ut_check("UI: Updates: a tested model joins the list on a click", true, String::new());
-                Some(stage - 6 + AWAY)
+                Some(stage - 6 + 37)
+            }
+            // how freely a model picks its words: its maker's settings with one press, or numbers of one's own
+            37 => {
+                wait!(ut_still("setsopen:fake-a"), 10.0, "UI: Updates: a model says whose settings it uses");
+                let said = cleantest::words(ctx);
+                let has = |t: &str| said.iter().any(|w| w.contains(t));
+                self.ut_check("UI: Updates: a model says whose settings it uses, and what its maker recommends", has("Settings: Vabrik's usual (temperature 1") && has("Its maker recommends temperature 0.6") && probe_rect("setsn:temperature:fake-a").is_none(), format!("{:?}", said));
+                self.ut_click("setsopen:fake-a", PointerButton::Primary);
+                Some(stage + 1)
+            }
+            38 => {
+                let by = |s: &App| s.pj.upd.view.as_ref().map(|v| str_of(&v["sets"][0], "by").to_string()).unwrap_or_default();
+                if by(self) == "usual" && !self.pj.upd.busy {
+                    wait!(probe_rect("setsn:temperature:fake-a").is_some() && frames > 15 && ut_still("setsuse:fake-a"), 10.0, "UI: Updates: Change opens the settings");
+                    self.ut_shoot("updates-sets.png");
+                    self.ut_click("setsuse:fake-a", PointerButton::Primary);
+                    return None;
+                }
+                wait!(by(self) == "maker" && !self.pj.upd.busy && probe_rect("setsuse:fake-a").is_none() && ut_still("setsn:temperature:fake-a"), 15.0, "UI: Updates: Use them");
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: Updates: one press takes the maker's settings, and the boxes show them", said.iter().any(|w| w.contains("Settings: its maker's (temperature 0.6")) && self.pj.upd.sets.as_ref().is_some_and(|x| x.2[0] == "0.6" && x.2[2] == "64"), format!("{:?}", said));
+                self.ut_click("setsn:temperature:fake-a", PointerButton::Primary);
+                self.ut_key(Key::A, Modifiers::COMMAND);
+                self.ut_text("0,3");
+                Some(stage + 1)
+            }
+            39 => {
+                let v = self.pj.upd.view.as_ref().map(|v| v["sets"][0].clone()).unwrap_or_default();
+                if v["by"] == json!("maker") {
+                    wait!(self.pj.upd.sets.as_ref().is_some_and(|x| x.2[0] == "0,3") && !self.pj.upd.busy && ut_still("setssave:fake-a"), 15.0, "UI: Updates: a number can be written");
+                    self.ut_shoot("updates-sets-own.png");
+                    self.ut_click("setssave:fake-a", PointerButton::Primary);
+                    return None;
+                }
+                wait!(v["by"] == json!("hand") && (!self.pj.upd.busy || !self.pj.upd.job.is_null()), 15.0, "UI: Updates: numbers of one's own are kept");
+                let quick = str_of(&v["speed"], "speed").to_string();
+                if quick.is_empty() {
+                    // the same page finds the model's fastest settings, by one press
+                    // (it needs the graphics card: model mode is on, and nothing is loaded)
+                    if !self.be.cfg.qwen_flag.exists() {
+                        self.ut_check("UI: Updates: numbers of one's own are kept, and the others stay", v["values"] == json!({"temperature": 0.3, "top_p": 0.95, "top_k": 64.0, "min_p": 0.0}), v.to_string());
+                        std::fs::write(&self.be.cfg.qwen_flag, "").ok();
+                        self.be.refresh_guard();
+                        self.ut_free_card();
+                    }
+                    wait!(self.pj.upd.job.is_null() && self.pj.upd.msg.is_none() && !self.be.lock().running() && self.be.runs_busy().is_none() && ut_still("setsfast:fake-a"), 15.0, "UI: Updates: Make it faster is in sight");
+                    self.ut_click("setsfast:fake-a", PointerButton::Primary);
+                    return None;
+                }
+                wait!(self.pj.upd.job.is_null() && !self.pj.upd.busy && frames > 5 && ut_still("setsspeed:fake-a"), 15.0, "UI: Updates: the faster settings are found");
+                let said = cleantest::words(ctx);
+                self.ut_check("UI: Updates: one press finds a model's fastest settings, and what they brought is said", quick.starts_with("thinking 147") && said.iter().any(|w| w.contains("Speed in a chat: thinking 147, code 161, text 102 tokens per second.") && w.contains("Before and now: thinking 128 -> 147")), format!("{:?}", said));
+                self.ut_shoot("updates-sets-fast.png");
+                std::fs::remove_file(&self.be.cfg.qwen_flag).ok();
+                self.be.refresh_guard();
+                Some(stage - 39 + AWAY)
             }
             // the models of this PC: how much each takes, how full the drive is, and Delete, which asks once more
             AWAY => {
+                // (the list is longer than the window: its top first, then its end)
+                if self.pj.upd.sets.is_some() {
+                    wait!(frames > 10 && ut_still("upd:space"), 10.0, "UI: Updates: the free room is in sight");
+                    let said = cleantest::words(ctx);
+                    let has = |t: &str| said.iter().any(|w| w.contains(t));
+                    self.ut_check("UI: Updates: the models of this PC show their size and what they share, and how much of the drive is free", has("112 GB free of 931 GB") && has("15.7 GB") && has("With it goes: Glimmer 1.5, four sessions.") && has("It shares 1.7 GB with another model"), format!("{:?}", said));
+                    self.pj.upd.sets = None;
+                    return None;
+                }
                 wait!(ut_still("updaway:cccc000011112222"), 10.0, "UI: Updates: the unused file has its button");
                 let said = cleantest::words(ctx);
                 let has = |t: &str| said.iter().any(|w| w.contains(t));
-                self.ut_check("UI: Updates: the models of this PC show their size, what uses them and what they share", has("112 GB free of 931 GB") && has("15.7 GB") && has("With it goes: Glimmer 1.5, four sessions.") && has("It shares 1.7 GB with another model") && has("No model in your list uses this file."), format!("{:?}", said));
+                self.ut_check("UI: Updates: a file that no model uses is said to be so", has("No model in your list uses this file."), format!("{:?}", said));
                 self.ut_check("UI: Updates: a model that Vabrik brings along is not offered as a new one", self.pj.upd.view.as_ref().is_some_and(|v| v["newModels"].as_array().is_some_and(|a| a.len() == 1)), String::new());
                 self.ut_shoot("updates-away.png");
                 self.ut_click("updaway:cccc000011112222", PointerButton::Primary);
@@ -185,18 +265,7 @@ impl App {
                 if frames < 30 || self.pj.upd.busy {
                     return None;
                 }
-                let be = self.be.clone();
-                std::thread::spawn(move || {
-                    // work left over from the project stages would hold the test back, as it should
-                    if let Some(w) = be.runs_busy() {
-                        println!("left over before the model test: {}", w);
-                        let ids: Vec<String> = be.lock().projects.recs.values().flat_map(|r| r["subs"].as_array().cloned().unwrap_or_default()).map(|s| str_of(&s, "parent").to_string()).collect();
-                        for i in ids {
-                            be.stop_subs_of(&i);
-                        }
-                    }
-                    be.stop_model()
-                });
+                self.ut_free_card();
                 Some(stage + 1)
             }
             10 => {
@@ -372,6 +441,7 @@ impl App {
                 wait!(ut_still("setupclose"), 10.0, "UI: Setup: Close can be scrolled to");
                 self.ut_click("setupclose", PointerButton::Primary);
                 self.start_model("fake-endpoint");
+                self.pj.upd.sets = None;
                 Some(stage + 1)
             }
             _ => {

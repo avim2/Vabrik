@@ -22,6 +22,8 @@ pub struct UpdUi {
     pub own: Value,
     /// a model whose files the owner is about to delete (asked once more)
     dropping: Option<String>,
+    /// the model whose settings are open, what they were when they were shown, and what stands in the boxes (sets.rs)
+    pub(super) sets: Option<(String, Value, Vec<String>)>,
 }
 
 pub enum UOp {
@@ -72,6 +74,15 @@ struct Row<'a> {
 }
 /// one line: name and what it is on the left, its state and what can be done on the right
 fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
+    let mut add = Some(add);
+    row_with(ui, r, |ui, below| {
+        if let Some(f) = add.take_if(|_| !below) {
+            f(ui);
+        }
+    });
+}
+/// the same with something of its own below: `add` is called for the right side first, then (true) for what stands under the row
+fn row_with(ui: &mut egui::Ui, r: &Row, mut add: impl FnMut(&mut egui::Ui, bool)) {
     let resp = card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -81,7 +92,7 @@ fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
                     let (t, c) = state_of(r.status);
                     chip(ui, t, c);
                 }
-                add(ui);
+                add(ui, false);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(r.name).font(display(15.0)).color(TEXT())).truncate());
                 });
@@ -92,6 +103,7 @@ fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
                 muted(ui, t, 12.5);
             }
         }
+        add(ui, true);
     });
     probe(&format!("upd:{}", r.key), &resp.response);
     ui.add_space(TIGHT);
@@ -440,6 +452,117 @@ impl App {
         }
     }
 
+    /// how freely the models of one file pick their words: whose settings they are, and changing them (sets.rs)
+    fn updates_sets(&mut self, ui: &mut egui::Ui, here: &Value) {
+        use crate::sets;
+        let l = list(&here["sets"]);
+        let idle = !self.pj.upd.busy;
+        for s in l {
+            let id = str_of(s, "id").to_string();
+            let open = self.pj.upd.sets.as_ref().is_some_and(|x| x.0 == id);
+            ui.push_id(("sets", &id), |ui| {
+                let quick = sets::speed(s);
+                if !quick.is_empty() {
+                    let r = muted(ui, quick, 12.5);
+                    probe(&format!("setsspeed:{}", id), &r);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let t = sets::line(s);
+                    let r = muted(ui, if l.len() > 1 { format!("{}. {}", str_of(s, "label"), t) } else { t }, 12.5);
+                    probe(&format!("setsline:{}", id), &r);
+                    let b = button(ui, true, if open { "Close" } else { "Change" });
+                    probe(&format!("setsopen:{}", id), &b);
+                    if b.clicked() {
+                        self.pj.upd.sets = if open { None } else { Some((id.clone(), Value::Null, vec![])) };
+                    }
+                    if s["speed"]["can"] == json!(true) {
+                        let b = button(ui, idle && self.pj.upd.job.is_null(), if str_of(&s["speed"], "status").is_empty() { "Make it faster" } else { "Try again for faster" }).on_hover_text(sets::FASTER);
+                        probe(&format!("setsfast:{}", id), &b);
+                        if b.clicked() {
+                            let id = id.clone();
+                            self.updates_act(move |be| {
+                                be.model_faster(&id)?;
+                                Ok(be.updates_view())
+                            });
+                        }
+                    }
+                });
+                if let Some(o) = sets::other(s) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(o).font(sans(12.5)).color(TEXT()));
+                        let b = button(ui, idle, "Use them");
+                        probe(&format!("setsuse:{}", id), &b);
+                        if b.clicked() {
+                            self.updates_sets_go(&id, "maker", vec![]);
+                        }
+                    });
+                }
+                if !open {
+                    return;
+                }
+                // (what is written in the boxes stays until the settings themselves are others)
+                if let Some(x) = self.pj.upd.sets.as_mut().filter(|x| x.1 != s["values"]) {
+                    x.1 = s["values"].clone();
+                    x.2 = sets::KNOWN.iter().map(|k| sets::number(sets::value(s, k.0))).collect();
+                }
+                ui.add_space(TIGHT);
+                ui.horizontal_wrapped(|ui| {
+                    seg(ui, |ui| {
+                        for (w, t, say) in sets::WHOSE {
+                            let on = s["by"] == json!(w);
+                            let b = seg_btn(ui, on, t, None).on_hover_text(say);
+                            probe(&format!("sets{}:{}", w, id), &b);
+                            if b.clicked() && !on && idle {
+                                let now = self.pj.upd.sets.as_ref().map(|x| x.2.clone()).unwrap_or_default();
+                                self.updates_sets_go(&id, w, if w == "hand" { now } else { vec![] });
+                            }
+                        }
+                    });
+                });
+                ui.add_space(TIGHT);
+                let Some((_, was, vals)) = self.pj.upd.sets.as_mut() else { return };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(WIDE, TIGHT);
+                    for (k, v) in sets::KNOWN.iter().zip(vals.iter_mut()) {
+                        // (a name and its box stay together when the row goes on below)
+                        let name = ui.painter().layout_no_wrap(k.1.into(), sans(12.5), TEXT()).size().x;
+                        ui.allocate_ui_with_layout(egui::vec2(name + GAP + 48.0 + 2.0 * PAD, 26.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = GAP;
+                            muted(ui, k.1, 12.5).on_hover_text(k.2);
+                            let e = ui.add(egui::TextEdit::singleline(v).id(egui::Id::new(("setsbox", k.0, &id))).desired_width(48.0).font(sans(13.0)).char_limit(8)).on_hover_text(k.2);
+                            probe(&format!("setsn:{}:{}", k.0, id), &e);
+                        });
+                    }
+                });
+                let new = sets::KNOWN.iter().zip(vals.iter()).any(|(k, v)| v.trim() != sets::number(sets::value(&json!({"values": was}), k.0)));
+                let bad = sets::own(&sets::KNOWN.iter().zip(vals.iter()).map(|(k, v)| (k.0, v.clone())).collect::<Vec<_>>()).err();
+                let now = vals.clone();
+                ui.add_space(TIGHT);
+                ui.horizontal_wrapped(|ui| {
+                    let b = primary(ui, idle && new && bad.is_none(), "Save as my own");
+                    probe(&format!("setssave:{}", id), &b);
+                    if b.clicked() {
+                        self.updates_sets_go(&id, "hand", now);
+                    }
+                    let t = match (&bad, s["research"] == json!(true)) {
+                        (Some(e), _) => e.clone(),
+                        (_, true) => "An open chat takes a change with its next message. On the Research page this model keeps settings of its own.".into(),
+                        _ => "An open chat takes a change with its next message.".into(),
+                    };
+                    muted(ui, t, 12.5);
+                });
+            });
+        }
+    }
+    fn updates_sets_go(&mut self, id: &str, what: &str, vals: Vec<String>) {
+        let (id, what) = (id.to_string(), what.to_string());
+        self.updates_act(move |be| {
+            let v = if vals.is_empty() { vec![] } else { crate::sets::own(&crate::sets::KNOWN.iter().zip(vals).map(|(k, v)| (k.0, v)).collect::<Vec<_>>())? };
+            be.model_sets(&id, &what, &v)?;
+            Ok(be.updates_view())
+        });
+    }
+
     /// the models that lie on this PC: what each one takes of the drive, what uses it, and Delete (away.rs)
     fn updates_local(&mut self, ui: &mut egui::Ui, v: &Value) {
         section(ui, "Models on this PC", "Every model file here and the room it takes. Delete takes the model out of your list and deletes its files, after asking once more. A part that another model needs stays.");
@@ -474,7 +597,11 @@ impl App {
             };
             let key = str_of(here, "key").to_string();
             let note = [str_of(here, "say").to_string(), if name == file { sight.trim_start_matches(". ").to_string() } else { format!("{}{}", file, sight) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-            row(ui, &Row { key: k.clone(), name: &name, note, why: str_of(m, "why"), status: st }, |ui| {
+            row_with(ui, &Row { key: k.clone(), name: &name, note, why: str_of(m, "why"), status: st }, |ui, below| {
+                if below {
+                    self.updates_sets(ui, here);
+                    return;
+                }
                 if here.is_object() {
                     let sure = self.pj.upd.dropping.as_deref() == Some(key.as_str());
                     let (t, yes) = crate::away::words(here);
@@ -638,7 +765,7 @@ impl App {
         });
         setting(ui, "What it may update", "Never while something uses it.", crate::os::says("The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that is set as metered it downloads nothing by itself, unless you switch that on."), |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also models under the maker's own licence"), ("onMetered", "Also on metered internet")] {
+                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoTune", "Faster settings"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also models under the maker's own licence"), ("onMetered", "Also on metered internet")] {
                     let is = s[k] == json!(true);
                     let on = on && (k != "anyLicence" || s["autoNew"] == json!(true));
                     // (a switched-off group does not break the line by itself)

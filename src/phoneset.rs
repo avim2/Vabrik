@@ -135,6 +135,7 @@ impl Shared {
             "usage" => Ok(self.set_usage("")),
             n if n.starts_with("usage:") => Ok(self.set_usage(&n[6..])),
             n if n.starts_with("room:") => self.set_room(&n[5..]),
+            n if n.starts_with("sets:") => self.set_sets(&n[5..]),
             n if n.starts_with("note:") => self.set_note(&n[5..]),
             #[cfg(feature = "voice")]
             "voice" => Ok(self.set_voice()),
@@ -422,6 +423,11 @@ impl Shared {
             let r = line(str_of(m, "name"), crate::away::gb(m["size"].as_u64().unwrap_or(0)), [str_of(m, "say"), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
             let key = format!("away:{}", str_of(m, "key"));
             let mut c = vec![r];
+            let many = list(&m["sets"]).len() > 1;
+            for s in list(&m["sets"]) {
+                let t = if many { format!("Settings of {}", str_of(s, "label")) } else { "Settings".to_string() };
+                c.push(go(&format!("sets:{}", str_of(s, "id")), &t, if s["offer"] == json!(true) { "its maker recommends others" } else { crate::sets::whose(s) }));
+            }
             c.extend(mine.and_then(|x| newer(x.0, str_of(x.2, "status"))));
             if idle {
                 let (word, yes) = crate::away::words(m);
@@ -448,6 +454,7 @@ impl Shared {
                 ("autoEngine", "The engine", "Tested with your models before it replaces the old one."),
                 ("autoCli", "Claude Code and Pi", ""),
                 ("autoMine", "My model files", ""),
+                ("autoTune", "Faster settings", "Looks for a faster way to run each model that Vabrik set up, while you are away."),
                 ("autoNew", "Try new models", "One a week, from known publishers."),
                 ("pictures", "Picture parts", "A small extra file that lets a model see pictures."),
                 ("onMetered", "Also on metered internet", ""),
@@ -516,12 +523,29 @@ impl Shared {
         l.push(sw("learn", "Models may add notes about you", "What you say about yourself, for later chats.", v["learn"] == json!(true)));
         l.push(words("add", "Something new", "In a chat, write it after a # and a space.", "", 400, 1));
         let all: Vec<&Value> = list(&v["list"]).iter().filter(|e| e["folder"].is_null()).collect();
-        for e in all.iter().take(80) {
+        let line = |e: &Value, say: String| {
             let id = str_of(e, "id");
-            let mut w = words(&format!("line:{}", id), str_of(e, "text"), if e["by"] == json!("owner") { String::new() } else { format!("Kept by {}", str_of(e, "model")) }, str_of(e, "text"), 400, 2);
+            let mut w = words(&format!("line:{}", id), str_of(e, "text"), say, str_of(e, "text"), 400, 2);
             w["row"] = json!(true);
             w["drop"] = json!(format!("line-off:{}", id));
-            l.push(w);
+            w
+        };
+        l.extend(all.iter().filter(|e| e["area"].is_null()).take(80).map(|e| line(e, if e["by"] == json!("owner") { String::new() } else { format!("Kept by {}", str_of(e, "model")) })));
+        // (toolbox/taste.rs)
+        l.push(head("Your taste"));
+        l.push(sw("taste", "Learn and use my taste", "From your own words about what models made for you. A model is told the few lines that fit what you ask for, and your message stays as you wrote it. Off: nothing is learned, and no model is told any of it.", v["taste"] == json!(true)));
+        for a in crate::toolbox::taste::AREAS {
+            l.extend(all.iter().filter(|e| str_of(e, "area") == a.0).map(|e| {
+                let n = e["signs"].as_array().map_or(0, |s| s.len());
+                let how = if e["by"] == json!("owner") { "you wrote it".to_string() } else if n > 1 { format!("seen {} times", n) } else { "seen once".into() };
+                line(e, format!("{}, {}", a.1, how))
+            }));
+        }
+        if all.iter().any(|e| e["area"].is_string()) {
+            l.push(sure("taste-gone", "Delete all of your taste"));
+        }
+        for p in list(&v["tasteOff"]) {
+            l.push(act(&format!("taste-on:{}", str_of(p, "id")), &format!("Tell it in {} again", str_of(p, "name"))));
         }
         l.push(go("notes", "Your notes on models", ""));
         json!({"title": "Notes", "items": l})
@@ -668,6 +692,47 @@ impl Shared {
             ("take", n) => run(&["own-take", str_of(&nth("builds", n)?, "name")], true, format!("Setting up {}", str_of(&m, "name"))),
             _ => Err(gone()),
         }
+    }
+    /// how freely one model of this PC picks its words (sets.rs)
+    fn set_sets(&self, id: &str) -> Result<Value, String> {
+        let r = Self::sets_of(&self.updates_view(), id).ok_or_else(gone)?;
+        let mut l = vec![pick("whose", "Settings", "How freely it picks its words. An open chat takes a change with its next message.", r["by"].clone(), crate::sets::WHOSE.iter().map(|w| opt(w.0, w.1, w.2)).collect())];
+        l.push(note(match str_of(&r, "maker") {
+            "" => "The model's file does not say what its maker recommends. \"Its maker's\" looks at its page.".to_string(),
+            m => format!("Its maker recommends {}.", m),
+        }));
+        let quick = crate::sets::speed(&r);
+        if !quick.is_empty() || r["speed"]["can"] == json!(true) {
+            l.push(head("Speed"));
+            if !quick.is_empty() {
+                l.push(note(quick));
+            }
+            if r["speed"]["can"] == json!(true) {
+                l.push(note(crate::sets::FASTER));
+                l.push(act("faster", if str_of(&r["speed"], "status").is_empty() { "Make it faster" } else { "Try again for faster" }));
+            }
+        }
+        if r["research"] == json!(true) {
+            l.push(note("On the Research page it keeps settings of its own."));
+        }
+        l.push(head("The numbers"));
+        l.push(card(crate::sets::KNOWN.iter().map(|k| words(&format!("n:{}", k.0), k.1, k.2, &crate::sets::number(crate::sets::value(&r, k.0)), 8, 1)).collect()));
+        l.push(note("A number you change makes them your own."));
+        Ok(json!({"title": str_of(&r, "label"), "items": l}))
+    }
+    fn set_sets_do(self: &Arc<Self>, id: &str, key: &str, v: &Value) -> Result<Value, String> {
+        if key == "faster" {
+            return self.model_faster(id).map(|_| Value::Null);
+        }
+        let r = Self::sets_of(&self.updates_view(), id).ok_or_else(gone)?;
+        let now = |but: &str, t: &str| crate::sets::own(&crate::sets::KNOWN.map(|k| (k.0, if k.0 == but { t.to_string() } else { crate::sets::number(crate::sets::value(&r, k.0)) })));
+        match (key, v.as_str().unwrap_or("")) {
+            ("whose", w @ ("maker" | "usual")) => self.model_sets(id, w, &[]),
+            ("whose", "hand") => self.model_sets(id, "hand", &now("", "")?),
+            (k, t) if k.starts_with("n:") && crate::sets::KNOWN.iter().any(|x| x.0 == &k[2..]) => self.model_sets(id, "hand", &now(&k[2..], t)?),
+            _ => Err(gone()),
+        }
+        .map(|_| Value::Null)
     }
     fn set_update_do(self: &Arc<Self>, key: &str, v: &Value) -> Result<Value, String> {
         if let Some(k) = key.strip_prefix("set:") {
@@ -836,10 +901,13 @@ impl Shared {
                 self.set_settings(None, Some(on(v)?));
                 Ok(Value::Null)
             }
-            ("mind", k @ ("you" | "style" | "learn" | "nocode")) => self.mind_set(k, v).map(|_| Value::Null),
+            ("mind", k @ ("you" | "style" | "learn" | "taste" | "nocode")) => self.mind_set(k, v).map(|_| Value::Null),
+            ("mind", "taste-gone") => self.mind_forget(Some("taste")).map(|_| Value::Null),
+            ("mind", k) if k.starts_with("taste-on:") => self.taste_project(&k[9..], true).map(|_| Value::Null),
             ("mind", "add") => self.mind_keep(None, None, v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line:m") => self.mind_keep(None, Some(&k[5..]), v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line-off:m") => self.mind_forget(Some(&k[9..])).map(|_| Value::Null),
+            (p, k) if p.starts_with("sets:") => self.set_sets_do(&p[5..], k, v),
             (p, k @ ("note" | "trust")) if p.starts_with("note:") => {
                 let m = self.catalogue().into_iter().find(|m| crate::notes::mkey(m) == p[5..]).ok_or_else(gone)?;
                 let t = v.as_str().ok_or("That is not a word.")?;
@@ -1000,6 +1068,9 @@ impl Shared {
                 if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
                     l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
                 }
+                l.push(sw("second", "Another maker's model reads the plan first", crate::second::SAY, crate::second::on(rec)));
+                l.push(sw("two", "Two makers build the piece that matters most", crate::twomakers::SAY, crate::twomakers::on(rec)));
+                l.push(sw("stepup", "A stronger model takes over what keeps failing", crate::stepup::SAY, crate::stepup::on(rec)));
                 l.push(sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec)));
                 l.push(sw("apply", "Apply finished work automatically", "When its tests pass. Off: waits for you to apply it.", rec["queue"]["mode"] == json!("auto")));
                 l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
@@ -1375,6 +1446,9 @@ impl Shared {
             }
             ("", "testing") => ok(self.project_testing(pid, on(v)?)),
             ("", "judging") => ok(self.project_judging(pid, on(v)?)),
+            ("", "second") => ok(self.project_second(pid, on(v)?)),
+            ("", "two") => ok(self.project_two(pid, on(v)?)),
+            ("", "stepup") => ok(self.project_stepup(pid, on(v)?)),
             ("", "checkin") => ok(self.project_checkin_wait(pid, on(v)?)),
             // (to fetch it is for the PC: a yes from here is only for a kit that is there)
             ("", "kit") if id == "yes" && !crate::gamekit::here(&self.cfg) => Err("Get it in Vabrik on the PC first.".into()),

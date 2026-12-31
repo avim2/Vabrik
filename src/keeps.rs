@@ -49,6 +49,8 @@ pub fn earlier<'a>(subs: &'a [Value], parent: &str, role: &str) -> Vec<&'a Value
     subs.iter()
         .filter(|s| str_of(s, "parent") == parent && str_of(s, "role").eq_ignore_ascii_case(role) && str_of(s, "status") == "done")
         .filter(|s| matches!(str_of(s, "kind"), "delegate" | "fan_out" | "ask") && s["fresh"] != json!(true))
+        // (another maker's work was taken in its place: it would build on files that are not there)
+        .filter(|s| !s["lost"].is_object())
         // (what the role's own model declined and another one did)
         .filter(|s| s["passedFrom"].as_array().is_none_or(|l| l.is_empty()))
         .collect()
@@ -118,7 +120,7 @@ pub fn carried(subs: &[Value]) -> std::collections::HashSet<&str> {
 /// several tasks of a role that remembers are one conversation, and the newest row stands for it. One that still needs the owner
 /// (work to look at, a rejected or unreviewed piece) keeps its own row
 pub fn folded(carried: &std::collections::HashSet<&str>, s: &Value) -> bool {
-    let open = s["worktree"].is_object() && !s["applied"].is_object() && s["worktree"]["discarded"] != json!(true);
+    let open = s["worktree"].is_object() && !s["lost"].is_object() && !s["applied"].is_object() && s["worktree"]["discarded"] != json!(true);
     !open && !crate::notes::unverified(s) && !crate::notes::rejected(s) && carried.contains(str_of(s, "id"))
 }
 /// a role as it is kept or handed on, with this setting where it has one

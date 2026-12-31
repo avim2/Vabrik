@@ -467,7 +467,7 @@ impl Shared {
         let same = s["tested"]["what"] == json!(what) && round > 0;
         end(self, json!({"state": state, "round": round, "cmd": c.cmd, "ms": run["ms"], "at": now_ms(), "timedOut": run["timedOut"], "what": if state == "pass" { Value::Null } else { json!(what) }}));
         // (the same thing twice, or a run that never ends: asking again would only cost more)
-        if state != "fail" || round >= ROUNDS || same || (run["timedOut"] == json!(true) && round > 0) {
+        if state != "fail" || same || round >= self.test_rounds(sp) || (run["timedOut"] == json!(true) && round > 0) {
             return None;
         }
         let how = if run["timedOut"] == json!(true) { format!("they did not end within {} s, so something in them waits or runs forever", c.secs) } else { format!("they fail ({})", secs(&run["ms"])) };

@@ -749,7 +749,7 @@ impl App {
                         self.pj.setup.tried.clear();
                         self.updates_go(&["setup-end"], false, "Ending this setup".into());
                     }
-                    muted(ui, if alone { "It also goes on by itself when it can." } else { "Nothing goes on by itself until you choose." }, 12.5);
+                    muted(ui, if crate::updates::card_taken(run) { "It goes on by itself as soon as the graphics card is free." } else if alone { "It also goes on by itself when it can." } else { "Nothing goes on by itself until you choose." }, 12.5);
                 }
             });
         }

@@ -252,6 +252,14 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
 ]), ("2026-12-31 f", &[
     look(Go::Proj(Tab::Team), "team:auto|page", "The team sets itself up", "New: the architect picks its helpers for what you want to make. You say how much it may use: Quick, Good or Best."),
     look(Go::Own, "own:text|page", "Pictures and videos", "New: paste the link of most models that make pictures or videos, such as Wan or Krea. Vabrik fetches the parts and tries it."),
+]), ("2026-12-31 g", &[
+    look(Go::Updates, "setsline:|page", "Settings by its maker", "New: each model shows whose settings it uses. Take its maker's with one press, or write your own numbers."),
+    look(Go::Updates, "setsfast:|page", "Make a model faster", "New: one press tries how far ahead a model can guess, and keeps the fastest way. Its answers stay its own."),
+]), ("2026-12-31 h", &[
+    look(Go::Notes, "notes:taste|page", "Your taste", "New: Vabrik learns what you like from your own words and tells models what fits. Change a line here, or turn it all off."),
+    look(Go::Fly(Fly::Model), "pick:choose|fly", "Vabrik chooses", "New: it picks a model and an effort that fit your first message, says which and why, and you can change it."),
+    look(Go::Proj(Tab::Queue), "queue:stepup|page", "Stuck? A stronger one", "New: when a piece fails again and again, a stronger model takes it over. It uses more of your plan. Here you switch it on."),
+    look(Go::Proj(Tab::Queue), "queue:second+queue:two|page", "Two makers", "New: another maker's model reads the plan first, and two makers can build the piece that matters most. Each has a switch."),
 ])];
 
 /// a card holds two short sentences, not more
@@ -261,7 +269,7 @@ impl App {
     fn tour_file(&self, n: &str) -> bool {
         self.tour.chat.as_ref().and_then(|c| self.convs.get(c)).is_some_and(|c| !c.working) && self.desk.cards.is_empty() && self.tour.seen_card && !n.is_empty()
     }
-    fn tour_rec(&self) -> Option<serde_json::Value> {
+    fn tour_rec(&self) -> Option<std::sync::Arc<serde_json::Value>> {
         let pid = self.be.practice_project()?;
         self.pj.projects.iter().find(|p| str_of(p, "id") == pid).cloned()
     }

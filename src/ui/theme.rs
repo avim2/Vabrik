@@ -1065,3 +1065,33 @@ mod own_icons {
         assert!(super::OWN_ICONS.windows(ends.len()).any(|w| w == ends), "assets/icons/make.py has not drawn all of {:X?}", l);
     }
 }
+
+/// a long list, one row under the other: a row that is out of sight keeps its place and is not laid out. How high each one is, is kept from
+/// when it was drawn; one that was never in sight counts as high as another. (Short lists are drawn whole)
+pub fn long_list(ui: &mut Ui, name: &str, n: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    if n <= 30 {
+        (0..n).for_each(|i| _ = ui.push_id((name, i), |ui| row(ui, i)));
+        return;
+    }
+    let id = ui.scope_id().with(("long", name));
+    let width = ui.available_width();
+    let (had, mut high): (f32, Arc<Vec<f32>>) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if (had - width).abs() > 0.5 || high.len() != n {
+        high = Arc::new(vec![0.0; n]);
+    }
+    let seen = ui.clip_rect().expand(200.0).y_range();
+    let mut like = high.iter().copied().find(|h| *h > 0.0).unwrap_or(0.0);
+    for i in 0..n {
+        let (top, h) = (ui.cursor().top(), if high[i] > 0.0 { high[i] } else { like });
+        if h > 0.0 && (top + h < seen.min || top > seen.max) {
+            ui.allocate_space(egui::vec2(width, h));
+            continue;
+        }
+        let r = ui.push_id((name, i), |ui| row(ui, i)).response.rect.height();
+        if (high[i] - r).abs() > 0.1 {
+            Arc::make_mut(&mut high)[i] = r;
+        }
+        like = if like > 0.0 { like } else { r };
+    }
+    ui.data_mut(|d| d.insert_temp(id, (width, high)));
+}

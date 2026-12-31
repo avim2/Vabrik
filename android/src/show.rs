@@ -51,7 +51,8 @@ fn catalog() -> Value {
         m("gemini", "neon", "Gemini 4 Neon", "Gemini", json!(["low", "high"]), false, "signed out", ""),
         m("local", "qwen", "Qwen4 35B", "On this PC", json!(["off", "low", "medium", "high"]), true, "ready", "nothing leaves your PC"),
         m("local", "nemo", "NemoChonk 80B", "On this PC", json!(["off", "high"]), true, "loads in about 40 s", "slower, for long thinking"),
-    ], "last": {"provider": "claude", "id": "opus", "thinking": "xhigh"}})
+    ], "last": {"provider": "claude", "id": "opus", "thinking": "xhigh"},
+    "choose": {"provider": "vabrik", "id": "choose", "label": "Vabrik chooses", "group": "", "levels": [], "ready": true, "say": "A model and an effort that fit your first message"}})
 }
 fn sessions() -> Value {
     let t = now_ms();

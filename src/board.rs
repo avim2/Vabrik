@@ -340,6 +340,23 @@ pub(crate) fn set_status(t: &mut Value, st: &str, by: &str, why: &str) {
 pub(crate) fn task_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     r["board"].as_array_mut().and_then(|a| a.iter_mut().find(|t| t["id"] == json!(id)))
 }
+/// a task for a role that names one of the board: with what stands there about it, once. A role that did a part of it before, in the same
+/// conversation, knows it already
+pub(crate) fn with_brief(rec: &Value, id: &str, role: &str, fresh: bool, task: String) -> String {
+    let Some(t) = rec["board"].as_array().into_iter().flatten().find(|t| !id.is_empty() && t["id"] == json!(id)) else { return task };
+    let b = str_of(t, "brief").trim();
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (have, said) = (words(&task), words(b));
+    let start: String = said.chars().take(160).collect();
+    if said.is_empty() || have.contains(&start) || said.contains(&have) && said.len() < have.len() + 40 {
+        return task;
+    }
+    let knows = !fresh && rec["subs"].as_array().into_iter().flatten().any(|s| s["board"] == json!(id) && s["role"] == json!(role) && s["status"] == json!("done") && !s["lost"].is_object() && words(str_of(s, "task")).contains(&start));
+    if knows {
+        return task;
+    }
+    format!("{}\n\nWhat stands on the board about {} ({}), word for word. Where the lines above say something else, they count:\n{}", task, id, one_line(str_of(t, "title"), 120), b)
+}
 pub(crate) fn new_task(r: &mut Value, title: &str, kind: &str, by: &str, sid: &str) -> String {
     let n = r["boardSeq"].as_u64().unwrap_or(0) + 1;
     r["boardSeq"] = json!(n);
@@ -797,6 +814,10 @@ impl Shared {
             let mut ms = 0u64;
             let mut tok = 0u64;
             let mut states: Vec<String> = vec![];
+            // (a try that broke off before the task was handed out again says nothing about how it stands now)
+            let of = |l: &String| if *l == sid { Some(fin) } else { all_subs.iter().find(|s| s["id"] == json!(l)) };
+            let last = linked.iter().filter_map(of).filter_map(|s| s["created"].as_u64()).max().unwrap_or(0);
+            let over = |s: &Value| s["lost"].is_object() || matches!(str_of(s, "status"), "failed" | "interrupted") && s["ended"].as_u64().is_some_and(|e| e <= last);
             for l in &linked {
                 let s = if *l == sid { Some(fin.clone()) } else { all_subs.iter().find(|s| s["id"] == json!(l)).cloned() };
                 if let Some(s) = s {
@@ -805,7 +826,7 @@ impl Shared {
                     }
                     tok += s["tokens"].as_u64().unwrap_or(0);
                     // (declined, and somebody else took it over: that one's end counts. passon.rs)
-                    if !s["passed"].is_object() {
+                    if !s["passed"].is_object() && !over(&s) {
                         states.push(str_of(&s, "status").to_string());
                     }
                 }
@@ -1051,6 +1072,23 @@ mod tests {
         assert!(summary_of(&long).chars().count() <= SUMMARY_MAX && summary_of("short") == "short");
         let b = contract_block("tests pass", Some(&json!({"done": "builds", "parts": ["Files changed", "Tests run"]})));
         assert!(b.contains("REQUIRED REPORT PARTS: Files changed | Tests run") && b.contains("tests pass") && b.contains("builds"));
+    }
+
+    #[test]
+    fn a_task_brings_what_stands_on_the_board_about_it() {
+        let brief = "Write src/engine.mjs. It works out =A1+B1 and names a circle. Every formula has a test.";
+        let r = json!({"board": [{"id": "t-1", "title": "Engine", "brief": brief}, {"id": "t-2", "title": "Page", "brief": ""}],
+            "subs": [{"board": "t-1", "role": "coder", "status": "done", "task": format!("Do t-1.\n\n{}", brief)}]});
+        let w = |id: &str, role: &str, fresh: bool, t: &str| with_brief(&r, id, role, fresh, t.into());
+        let got = w("t-1", "helper", false, "Do board task t-1 exactly as its brief says.");
+        assert!(got.starts_with("Do board task t-1 exactly") && got.contains("about t-1 (Engine), word for word") && got.ends_with(brief), "{}", got);
+        // it stands in the words already, nothing stands on the board, or there is no such task
+        for (id, t) in [("t-1", format!("Please:\n{}\nSoon.", brief.replace(' ', "  "))), ("t-2", "Do t-2.".into()), ("t-9", "Do t-9.".into()), ("", "Do it.".into())] {
+            assert_eq!(w(id, "helper", false, &t), t);
+        }
+        // the role had it in this conversation; with a fresh one it needs it again
+        assert_eq!(w("t-1", "coder", false, "Now mend the rounding."), "Now mend the rounding.");
+        assert!(w("t-1", "coder", true, "Now mend the rounding.").ends_with(brief));
     }
 
     #[test]

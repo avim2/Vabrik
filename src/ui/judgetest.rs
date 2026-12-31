@@ -92,10 +92,52 @@ impl App {
             7 => {
                 wait!(words().contains("Nobody judges the code here"), "UI: judging: without a judge the page says so, and how to get one");
                 self.ut_check("UI: judging: and there is no switch then", probe_rect("queue:judging").is_none(), String::new());
+                next
+            }
+            // a stronger model takes over (stepup.rs): off in a team that was put together by hand
+            8 => {
+                wait!(ut_still("queue:stepup") && el > 0.4, "UI: stepping up: the same tab has the switch");
+                let (off, f) = (self.proj(&pid).is_some_and(|p| !crate::stepup::on(p)), cleantest::faults(ctx));
+                self.ut_check("UI: stepping up: it is off here, says what it does, and the page is whole", off && words().contains("A stronger model takes over what keeps failing") && f.is_empty(), format!("{} {:?}", off, f));
+                self.ut_shoot("stepup-queue.png");
+                self.ut_click("queue:stepup", PointerButton::Primary);
+                next
+            }
+            9 => {
+                wait!(self.proj(&pid).is_some_and(crate::stepup::on) && !self.pj.busy.contains(&pid) && ut_still("queue:stepup"), "UI: stepping up: a press switches it on for this project");
+                self.ut_click("queue:stepup", PointerButton::Primary);
+                next
+            }
+            // another maker's model reads the plan (second.rs): with one maker the page says that nobody is asked
+            10 => {
+                wait!(self.proj(&pid).is_some_and(|p| !crate::stepup::on(p)) && !self.pj.busy.contains(&pid) && ut_still("queue:second"), "UI: stepping up: another press switches it off again");
+                self.ut_check("UI: second opinion: it is off here, and says nothing about makers then", self.proj(&pid).is_some_and(|p| !crate::second::on(p)) && !words().contains("uses one maker only"), String::new());
+                self.ut_click("queue:second", PointerButton::Primary);
+                next
+            }
+            11 => {
+                wait!(self.proj(&pid).is_some_and(crate::second::on) && !self.pj.busy.contains(&pid) && el > 0.5, "UI: second opinion: a press switches it on for this project");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: second opinion: with one maker it says that nobody is asked, and the page is whole", words().contains("This project uses one maker only, so nobody is asked") && f.is_empty(), format!("{:?}", f));
+                self.ut_click("queue:two", PointerButton::Primary);
+                next
+            }
+            // ... and two makers for one piece (twomakers.rs)
+            12 => {
+                wait!(self.proj(&pid).is_some_and(crate::twomakers::on) && !self.pj.busy.contains(&pid) && el > 0.5, "UI: two makers: a press switches it on for this project");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: two makers: with one maker it says that every piece is built once, and the page is whole", words().contains("This project uses one maker only, so every piece is built once.") && f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("second-queue.png");
+                next
+            }
+            13 => {
+                wait!(el > 0.4, "UI: second opinion: (setup) the picture");
+                let _ = self.be.project_two(&pid, false);
+                let _ = self.be.project_second(&pid, false);
                 self.pj.tab = Tab::Board;
                 next
             }
-            8 => {
+            14 => {
                 wait!(words().contains("signed off unjudged") && el > 0.6, "UI: judging: the board shows what was signed off without a judge");
                 let f = cleantest::faults(ctx);
                 self.ut_check("UI: judging: the board is whole with it", f.is_empty(), format!("{:?}", f));

@@ -37,7 +37,8 @@ if (process.env.FAKE_AGY_LOG) {
   try { appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ argv, cwd: process.cwd(), envKey: Object.keys(process.env).some((k) => /^(GEMINI|GOOGLE_)/i.test(k)), at: Date.now() }) + "\n"); } catch {}
 }
 if (argv[0] === "login" && argv[1] === "--status") {
-  console.log(signedIn ? "Signed in as test-account (fake)." : "Not signed in. Run agy login.");
+  const who = signedIn ? readFileSync(path.join(home, "signed-in"), "utf8").trim() : "";
+  console.log(signedIn ? `Signed in as ${who.includes("@") ? who : "test-account"} (fake).` : "Not signed in. Run agy login.");
   process.exit(signedIn ? 0 : 1);
 }
 if (argv[0] === "models") { const f = path.join(home || ".", "fake-models.txt"); console.log(existsSync(f) ? readFileSync(f, "utf8") : ["high", "xhigh", "medium", "low"].map((l) => "gemini-4-neon-" + l + "\tGemini Neon (" + l + ")").join("\n")); process.exit(0); }

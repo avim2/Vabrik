@@ -90,6 +90,30 @@ pub fn work_along(t: &mut T, a: &Backend, s: &PhoneSession, fb: &Path, hidden: &
     );
     t.check("a playbook made from a project keeps both switches", book.contains("\"judging\":\"off\"") && book.contains("\"tries\":false"), format!("{:?} {}", made.err(), book));
     let _ = a.project_judging(&pid, true);
+    // a stronger model takes over what keeps failing (stepup.rs): the phone has the switch, and a playbook does not carry it
+    let was = key(&page("p:"), "stepup");
+    let s = call("set_do", json!({"page": "p:", "pid": pid, "key": "stepup", "value": true}));
+    let _ = a.playbook_save(&pid, "Stepped", "");
+    let book = a.playbook_get("Stepped").unwrap_or_default().to_string();
+    let on = a.project_get(&pid).is_ok_and(|r| crate::stepup::on(&r)) && key(&page("p:"), "stepup").is_some_and(|x| x["on"] == json!(true));
+    t.check(
+        "phone project: \"A stronger model takes over what keeps failing\" is off at first, can be switched on, and is no part of a playbook",
+        was.is_some_and(|x| x["on"] == json!(false)) && s.is_ok() && on && book.len() > 20 && !book.to_lowercase().contains("stepup"),
+        format!("{:?} {} {}", s, on, book),
+    );
+    let _ = a.project_stepup(&pid, false);
+    // another maker's model reads the plan (second.rs)
+    let was = key(&page("p:"), "second");
+    let s = call("set_do", json!({"page": "p:", "pid": pid, "key": "second", "value": true}));
+    let on = a.project_get(&pid).is_ok_and(|r| crate::second::on(&r));
+    t.check("phone project: \"Another maker's model reads the plan first\" is off at first and can be switched on", was.is_some_and(|x| x["on"] == json!(false)) && s.is_ok() && on, format!("{:?} {}", s, on));
+    let _ = a.project_second(&pid, false);
+    // two makers for the piece that matters most (twomakers.rs)
+    let was = key(&page("p:"), "two");
+    let s = call("set_do", json!({"page": "p:", "pid": pid, "key": "two", "value": true}));
+    let on = a.project_get(&pid).is_ok_and(|r| crate::twomakers::on(&r));
+    t.check("phone project: \"Two makers build the piece that matters most\" is off at first and can be switched on", was.is_some_and(|x| x["on"] == json!(false)) && s.is_ok() && on, format!("{:?} {}", s, on));
+    let _ = a.project_two(&pid, false);
     let _ = a.project_set_roster(&pid, &[role("coder", "write"), role("tester", "run")]);
 
     // ---------------------------------------------------------------- the board

@@ -30,7 +30,8 @@ pub fn pieces(subs: &[Value]) -> Vec<Value> {
     let mut out = vec![];
     for s in subs.iter().filter(|s| matches!(str_of(s, "status"), "done" | "refused" | "failed")) {
         let role = str_of(s, "role");
-        let first = !seen.contains(&role);
+        // (two makers of one piece are both at their first try: twomakers.rs)
+        let first = !seen.contains(&role) || (s["pair"]["no"] == json!(2) && seen.iter().filter(|r| **r == role).count() == 1);
         seen.push(role);
         let ms = s["ended"].as_u64().zip(s["started"].as_u64()).map(|(e, b)| e.saturating_sub(b));
         out.push(json!({"model": crate::notes::mkey(&s["model"]), "role": role, "first": first, "right": if s["status"] == json!("done") { json!(right(s)) } else { Value::Null }, "end": s["status"], "ms": ms}));

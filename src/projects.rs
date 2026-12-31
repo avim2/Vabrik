@@ -694,13 +694,15 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     s.push_str("A role that remembers has its own earlier tasks and answers of this chat in front of it (nothing else of this chat): build on them in the brief instead of telling them again, and use the same role again for what belongs together. When the owner says something about a role's work, hand the role the owner's own words, not only your summary. fresh: true gives a task to a role with an empty head: for work that has nothing to do with the earlier tasks, or for a second opinion.\n");
     s.push_str(crate::cloudwork::rules(rec));
     if me == "dispatcher" {
-        s.push_str("Task board: the architect's tasks are on Vabrik's board (board_list, board_get). Pass board_id on every delegate / fan_out / ask for a task that is on the board; Vabrik stores each report there in full and gives you a summary. You can set a task's status (not done) with board_update; only the architect signs work off.\n");
+        s.push_str("Task board: the architect's tasks are on Vabrik's board (board_list, board_get). Pass board_id on every delegate / fan_out / ask for a task that is on the board (its text goes along); Vabrik stores each report there in full and gives you a summary. You can set a task's status (not done) with board_update; only the architect signs work off.\n");
     } else {
-        s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. When the owner can now try something they could not before (a level to play, a page to open, a new button), and only then, say so in it: milestone, one plain sentence without technical words, and pictures if there are any. They get a card, and you go on. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
+        s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add; what stands there about the task goes along) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. When the owner can now try something they could not before (a level to play, a page to open, a new button), and only then, say so in it: milestone, one plain sentence without technical words, and pictures if there are any. They get a card, and you go on. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
     }
     s.push_str(&crate::tested::told(rec));
     s.push_str(&crate::judged::told(rec));
     if me != "dispatcher" {
+        s.push_str(crate::second::told(rec));
+        s.push_str(crate::twomakers::told(rec));
         s.push_str("Weaves (the owner's name for the pages you publish): when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
     }
     s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder, which begins with what the folder holds then, committed or not; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch (only a judge asked about one piece gets a copy with it): to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
@@ -872,12 +874,16 @@ pub(crate) struct SubSpec {
     pub passed: Vec<Value>,
     /// done in the cloud: "" for a task that is still to be sent, or the run it waits for (cloudwork.rs)
     pub cloud: Option<String>,
-    /// the rejected piece it goes on from: its files are there from the start (judged.rs)
+    /// the piece it goes on from, rejected or not in the folder yet: its files are there from the start (judged.rs)
     pub after: Option<String>,
     /// a judge works in a copy of this branch that is thrown away; "": of the folder as it stands (judged.rs)
     pub look: Option<String>,
     /// the one piece this judge was asked about by Vabrik itself (judged.rs)
     pub of: Option<String>,
+    /// a stronger model took the piece over: {from, sub, why, same} (stepup.rs)
+    pub stepped: Value,
+    /// two makers build this piece: the other one {model, label, thinking}, then which of the two this is {no} (twomakers.rs)
+    pub pair: Value,
 }
 
 /// a worker that goes on taking steps may work this many times as long as one that stands still (6 hours, against one)
@@ -949,6 +955,8 @@ impl Shared {
         }
         // which of them stand in the menus at once, and which behind their maker's arrow (models.rs)
         self.models_mark(&mut out);
+        // ... and which this account may not use (barred.rs)
+        crate::barred::mark(&self.cfg, &mut out);
         out
     }
     pub(crate) fn labels(&self) -> HashMap<String, String> {
@@ -1796,6 +1804,9 @@ impl Shared {
         if tasks.is_empty() {
             return json!({"text": "The call has no task.", "isError": true, "taskIds": []});
         }
+        // (a role sees no board: what stands there about its task goes along. Before a declined task is looked for: naming it by its number is naming it)
+        let on_board = p["board_id"].as_str().map(str::trim).unwrap_or("");
+        let tasks: Vec<String> = tasks.into_iter().map(|t| crate::board::with_brief(&rec, on_board, str_of(&role, "name"), p["fresh"] == json!(true), t)).collect();
         if tasks.len() > 32 {
             return json!({"text": "fan_out takes at most 32 tasks.", "isError": true, "taskIds": []});
         }
@@ -1869,10 +1880,22 @@ impl Shared {
                 Err(e) => return json!({"text": e, "isError": true, "taskIds": []}),
             }
         }
+        // (its model turned out to be one that this account may not use: barred.rs)
+        if let Some((r, say)) = self.unbarred(pid, parent, &role) {
+            role = r;
+            subst_note.push_str(&format!("({})\n", say));
+        }
         let role = role;
         let files: Vec<String> = p["files"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default();
         // the board: each copy works on a task (the one named by board_id, or a new one Vabrik adds)
         let board_id = p["board_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        // (a plan is read by another maker's model before its first piece goes out: second.rs)
+        if tool != "ask" && str_of(&role, "permission") != "read" {
+            match self.second_look(ctx, "", &tasks, board_id.as_deref()) {
+                Ok(t) => subst_note.push_str(&t),
+                Err(t) => return json!({"text": t, "isError": false, "held": true, "taskIds": []}),
+            }
+        }
         let done = str_of(p, "done").trim().to_string();
         let mut tids: Vec<String> = vec![];
         for t in &tasks {
@@ -1883,23 +1906,43 @@ impl Shared {
         }
         // the role's contract applies to work (delegate / fan_out), not to a short ask
         let contract = if tool == "ask" { None } else { crate::board::contract_for(&rec, str_of(&role, "name")).cloned() };
-        // (one task that was rejected goes on from those files: judged.rs)
-        let goes_on = board_id.is_some() && tool == "delegate" && !cloud && role["model"]["provider"] != json!("node") && matches!(str_of(&role, "permission"), "write" | "run") && !crate::keeps::judges(str_of(&role, "name"));
+        // (the piece that matters most is built by two makers: twomakers.rs)
+        let mut pair = Value::Null;
+        if p["matters"] == json!(true) && tool == "delegate" {
+            let again = cloud || ctx.disp.is_some() || board_id.as_deref().is_some_and(|b| self.lock().projects.recs.get(pid).is_some_and(|r| crate::judged::goes_on(r, b, str_of(&role, "name")).is_some()));
+            match self.two_for(ctx, &role, tasks.len(), again) {
+                Ok(o) => pair = o,
+                Err(t) => subst_note.push_str(&t),
+            }
+        }
+        // (a task that was rejected, or whose work is not in the folder yet, goes on from those files: judged.rs)
+        let keeps = tool != "ask" && !cloud && role["model"]["provider"] != json!("node") && matches!(str_of(&role, "permission"), "write" | "run") && !crate::keeps::judges(str_of(&role, "name"));
+        let goes_on = keeps && board_id.is_some() && tool == "delegate";
         let handles: Vec<_> = tasks
             .iter()
             .zip(tids.iter())
             .map(|(t, tid)| {
                 let me = self.clone();
-                let after = self.lock().projects.recs.get(pid).filter(|_| goes_on).and_then(|r| crate::judged::goes_on(r, tid).map(|s| str_of(s, "id").to_string()));
+                let after = self.lock().projects.recs.get(pid).filter(|_| goes_on).and_then(|r| crate::judged::goes_on(r, tid, str_of(&role, "name")).map(|s| str_of(s, "id").to_string()));
                 let look = if tool == "ask" || str_of(&role, "permission") == "read" { self.look_for(pid, &role, t) } else { None };
                 let tdone = if done.is_empty() { self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "done").to_string()))).unwrap_or_default() } else { done.clone() };
                 let spec = SubSpec { pid: pid.into(), parent: parent.into(), role: role.clone(), task: t.clone(), files: files.clone(), kind: tool.into(), call: str_of(p, "call").to_string(),
                     via: ctx.disp.clone(), step: p["step"].as_u64(), board: Some(tid.clone()), done: tdone, contract: contract.clone(), sess_dir: None, from: None,
-                    base: self.lock().projects.recs.get(pid).filter(|_| after.is_none()).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), stops, passed: vec![], cloud: cloud.then(String::new), after, look, of: None };
+                    base: self.lock().projects.recs.get(pid).filter(|_| after.is_none()).and_then(|r| r["board"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(tid)).and_then(|x| x["queueBase"].as_str().map(String::from)))), folder: None, fresh: p["fresh"] == json!(true), stops, passed: vec![], cloud: cloud.then(String::new), after, look, of: None, stepped: Value::Null, pair: pair.clone() };
                 // (each finished piece of code goes to the judge at once, beside the others: judged.rs)
                 std::thread::spawn(move || {
-                    let fin = me.run_sub(spec.clone());
-                    let judge = me.judge_piece(&spec, &fin);
+                    let (mut spec, mut fin) = me.run_first(spec);
+                    let mut judge = me.judge_piece(&spec, &fin);
+                    // (what keeps failing goes to a stronger model: stepup.rs)
+                    while let Some(up) = me.step_up(&spec, &fin, judge.as_ref()) {
+                        let f = me.run_sub(up.clone());
+                        // (it never came to an end: what was there before stays the answer)
+                        if !matches!(str_of(&f, "status"), "done" | "refused") {
+                            break;
+                        }
+                        (spec, fin) = (up, f);
+                        judge = me.judge_piece(&spec, &fin);
+                    }
                     (fin, judge)
                 })
             })
@@ -1922,6 +1965,15 @@ impl Shared {
             let head = format!("[{}{} on {}] ", str_of(&role, "name"), if outs.len() > 1 { format!(" #{}", i + 1) } else { String::new() }, str_of(o, "modelLabel"));
             for x in o["passedFrom"].as_array().into_iter().flatten() {
                 text.push_str(&format!("({} declined this task; the owner's own list passed it on to {}.)\n", str_of(x, "modelLabel"), str_of(o, "modelLabel")));
+            }
+            if let Some(t) = crate::stepup::line(o) {
+                text.push_str(&format!("({})\n", t));
+            }
+            if o["status"] == json!("done") {
+                text.push_str(&self.two_text(o));
+            } else if o["status"] == json!("failed") && let Some(with) = o["pair"]["with"].as_str() {
+                let made = o["worktree"]["branch"].as_str().filter(|_| o["changed"].as_array().is_some_and(|l| !l.is_empty()));
+                text.push_str(&format!("(Two makers: {} and {} both worked on this, and neither came to an end.{})\n", str_of(o, "modelLabel"), with, made.map(|b| format!(" What {} had written stands on the branch {}.", str_of(o, "modelLabel"), b)).unwrap_or_default()));
             }
             let tid = str_of(o, "board").to_string();
             match str_of(o, "status") {
@@ -1948,7 +2000,7 @@ impl Shared {
                         }
                     }
                     if o["worktree"].is_object() {
-                        text.push_str(&format!("(Its changes are on the branch {}; the owner reviews the diff and decides whether to apply them. The project folder does not have them until then.)\n", str_of(&o["worktree"], "branch")));
+                        text.push_str(&format!("(Its changes are on the branch {}; the owner reviews the diff and decides whether to apply them. The project folder does not have them until then.{})\n", str_of(&o["worktree"], "branch"), if keeps && o["board"].is_string() { format!(" What you give {} next with board_id {} begins with these files; every other task begins with the folder.", str_of(o, "role"), str_of(o, "board")) } else { String::new() }));
                         let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder")));
                         let d = folder.and_then(|f| git(&self.cfg, &["diff", "--no-color", "--no-ext-diff", str_of(&o["worktree"], "base"), str_of(&o["worktree"], "branch"), "--"], &f).ok());
                         if let Some(d) = d.map(|d| String::from_utf8_lossy(&d).into_owned()).filter(|d| !d.trim().is_empty()) {
@@ -2072,6 +2124,7 @@ impl Shared {
             "big": if sp.role["big"] == json!(true) { json!({"many": sp.role["maxCopies"], "stop": sp.role["stopAt"]}) } else { Value::Null },
             "node": if sp.role["model"]["provider"] == json!("node") { self.node_card(&card_id).map(|c| json!({"id": c["node"], "name": c["nodeName"]})).unwrap_or(Value::Null) } else { Value::Null }});
         (rec0["after"], rec0["of"]) = (json!(sp.after), json!(sp.of));
+        (rec0["thinking"], rec0["stepped"], rec0["pair"]) = (sp.role["thinking"].clone(), sp.stepped.clone(), sp.pair.clone());
         if let Some(run) = &sp.cloud {
             (rec0["inCloud"], rec0["cloudRun"]) = (json!(true), json!(Some(run).filter(|r| !r.is_empty())));
         }
@@ -2765,7 +2818,11 @@ impl Shared {
         close(self);
         drop(lease);
         if stop_reason == "error" && text.trim().is_empty() {
-            return Err(format!("The model failed: {}", str_of(&last, "errorMessage")));
+            let why = str_of(&last, "errorMessage");
+            return Err(match crate::barred::plain(str_of(&last, "provider"), str_of(&last, "model"), why) {
+                Some(t) => t,
+                None => format!("The model failed: {}", why),
+            });
         }
         let refused = refusal_reason(&text, &stop_reason);
         let report: String = text.chars().take(20000).collect();

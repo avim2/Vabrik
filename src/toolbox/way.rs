@@ -49,6 +49,9 @@ pub fn offer_in(cfg: &Config, cwd: &str, most: usize) -> Value {
     if let Some(s) = v.as_array_mut().into_iter().flatten().find(|x| x["name"] == json!(crate::skills::NAME)).filter(|_| !t.is_empty()) {
         s["description"] = json!(format!("{} There are:{}", str_of(s, "description"), t));
     }
+    if !super::mind::tastes(cfg) {
+        v.as_array_mut().into_iter().flatten().filter(|x| x["name"] == json!(super::mind::TOOL.name)).for_each(super::mind::without_taste);
+    }
     v
 }
 /// is a tool on as long as nobody touched its switch? All but the memory of a project: what it brings was not worth its tokens when it
@@ -56,6 +59,12 @@ pub fn offer_in(cfg: &Config, cwd: &str, most: usize) -> Value {
 pub fn at_first(tool: &str) -> bool {
     tool != super::known::TOOL.name
 }
+/// what was loaded for the scout alone: the model, its start, and when it was used last
+static LENT: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);
+/// so long it stays after a question
+const REST: u64 = 5 * 60_000;
+/// with more than this in use on the graphics card, somebody works or plays with it: nothing is loaded for the scout
+const FREE: u64 = 4 << 30;
 /// has the owner this tool on? (policies.rs, "tools"; from the files, no lock is taken)
 fn on(cfg: &Config, kind: &LiveKind, tool: &str) -> bool {
     let v = match kind.project() {
@@ -238,6 +247,7 @@ impl Shared {
             seen.extend(super::files(&cwd, super::SEEN, &shut, &stop));
         }
         let me = a.me();
+        let reader = || self.scout_reader(&a.id);
         let h = Here {
             cfg,
             cwd: cwd.clone(),
@@ -251,6 +261,7 @@ impl Shared {
             away,
             edge: crate::attach::can(a.card.as_ref(), true).edge.unwrap_or(0),
             card: self.attach_gpu(),
+            reader: if away && self.scout_card().is_some() { Some(&reader) } else { None },
             writes: a.writes,
             save: &|beside, name, b, shown| if a.writes { write_new(&shut, beside, name, b, &a.id, &|p| self.may_write(lid, &a, p, shown)) } else { Err("This role only reads, so nothing was written.".into()) },
             room: (a.window as usize * 3 / 8).clamp(ROOM.0, ROOM.1),
@@ -262,6 +273,80 @@ impl Shared {
             open,
         };
         Ok(f(&h, &a))
+    }
+    /// the model on this PC that looks through files for a company's (scout.rs): the one that is loaded or was loaded last, else the first.
+    /// One that runs on the processor would take minutes, and a server on another PC is not this PC
+    fn scout_card(&self) -> Option<Value> {
+        let l: Vec<Value> = crate::cards::load_cards(&self.cfg.cards, self.cfg.test_mode)
+            .into_iter()
+            .filter(|k| k["valid"] == json!(true) && !crate::pictures::draws(k) && k["device"] != json!("cpu") && k["id"] != json!(crate::practice::CARD))
+            .filter(|k| k["api"]["contextWindow"].as_u64().unwrap_or(0) >= 16_384)
+            .filter(|k| ["http://127.0.0.1", "http://localhost"].iter().any(|h| crate::aside::server_of(k).0.starts_with(h)))
+            .collect();
+        let last = self.lock().model.card_id.clone();
+        l.iter().find(|k| k["id"].as_str() == last.as_deref()).or(l.first()).cloned()
+    }
+    /// ... lent for one question. It takes no model's place and waits for none: what is at work goes on, and the one that asked looks
+    /// by itself. A model is loaded for it only when nothing else needs the graphics card, and goes again when it was not used for a while
+    fn scout_reader(self: &Arc<Self>, chat: &str) -> Result<super::scout::Reader, String> {
+        let k = self.scout_card().ok_or("There is no model on this PC that could look.")?;
+        let id = str_of(&k, "id").to_string();
+        let busy = |why: &str| Err(format!("The model on this PC cannot look now: {}. Look yourself this time.", why));
+        self.refresh_guard();
+        let there = {
+            let c = self.lock();
+            let works = c.lives.values().any(|l| l.streaming && crate::chats::provider(l.card_id.as_deref()) == "local");
+            let s = self.sched.m.lock().unwrap_or_else(|e| e.into_inner());
+            if works || s.leases.values().any(|n| *n > 0) || !s.queue.is_empty() || s.swapping.is_some() {
+                return busy("it is at work for something else");
+            }
+            let ready = c.model.phase == "ready" && c.model.card_id.as_deref() == Some(id.as_str());
+            if c.running() && !ready {
+                return busy("another model has the graphics card");
+            }
+            if !ready && !c.model.blocked.is_empty() {
+                return busy("the graphics card is kept for other work");
+            }
+            ready
+        };
+        if !there && (self.card_taken() || (!self.cfg.test_mode && crate::os::card_memory_used().is_some_and(|b| b > FREE))) {
+            return busy("the graphics card is in use");
+        }
+        let lease = self.sched_acquire(&id, &format!("scout {}", chat.chars().take(8).collect::<String>()))?;
+        let mut l = LENT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.lock().model.gnum;
+        *l = if there { l.take().filter(|x| x.0 == id && x.1 == now).map(|x| (x.0, x.1, now_ms())) } else { Some((id, now, now_ms())) };
+        drop(l);
+        let (base, model) = crate::aside::server_of(&k);
+        Ok(super::scout::Reader {
+            name: str_of(&k, "label").to_string(),
+            holds: k["api"]["contextWindow"].as_u64().unwrap_or(16_384),
+            ask: Box::new(move |how, text, most| {
+                let _held = &lease;
+                crate::aside::ask_server(&base, &model, how, text, most, std::time::Duration::from_secs(90))
+            }),
+        })
+    }
+    /// what was loaded for the scout alone goes again when it was not used for a while: the graphics card is the owner's
+    pub(crate) fn scout_tick(&self) {
+        let mut l = LENT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((card, gnum, at)) = l.clone() else { return };
+        let (same, taken) = {
+            let c = self.lock();
+            (c.running() && c.model.gnum == gnum && c.model.card_id.as_deref() == Some(card.as_str()), c.lives.values().any(|l| l.card_id.as_deref() == Some(card.as_str())))
+        };
+        // (somebody works with it now: it is theirs)
+        if !same || taken {
+            *l = None;
+            return;
+        }
+        let idle = { let s = self.sched.m.lock().unwrap_or_else(|e| e.into_inner()); s.leases.values().all(|n| *n == 0) && s.queue.is_empty() };
+        let rest = if self.cfg.test_mode { 1_500 } else { REST };
+        if idle && now_ms().saturating_sub(at) > rest {
+            *l = None;
+            drop(l);
+            self.stop_model();
+        }
     }
     /// a file a tool wants to write: by the same rules as one the model writes with its own tool, and else on the owner's card
     fn may_write(self: &Arc<Self>, lid: u64, a: &Asker, to: &Path, text: &str) -> bool {
@@ -308,7 +393,9 @@ impl Shared {
             let s = super::mind::style_said(style);
             if s.is_empty() { String::new() } else { format!("How the user wants the answers in this chat: {}", s) }
         } else {
-            super::mind::told(&self.cfg, super::mind::home(&self.cfg, Path::new(&cwd)).as_deref(), company, style)
+            let home = super::mind::home(&self.cfg, Path::new(&cwd));
+            let t = self.taste_told(id, home.as_deref(), company, matches!(kind, Some(LiveKind::Orch { .. })));
+            [super::mind::told(&self.cfg, home.as_deref(), company, style), t].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
         };
         // (how to work with somebody who does not write code: the owner's choice for this chat, and nothing about them)
         let plain = self.nocode_told(id, kind.as_ref());

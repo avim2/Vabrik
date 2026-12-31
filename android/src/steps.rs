@@ -29,6 +29,7 @@ enum Kind {
     Think,
     Read,
     Look,
+    Scout,
     Change,
     Make,
     Run,
@@ -60,6 +61,7 @@ fn kind(tool: &str) -> Kind {
         "" => Kind::Think,
         "read" | "notebookread" | "read_file" | "view_file" | "read_many_files" => Kind::Read,
         "grep" | "find" | "ls" | "glob" | "inspect" | "list_directory" | "list_dir" | "search_file_content" | "grep_search" | "toolsearch" | "code_map" | "find_passages" => Kind::Look,
+        "scout" => Kind::Scout,
         "edit" | "multiedit" | "notebookedit" | "replace" | "apply_patch" => Kind::Change,
         "write" | "write_file" | "write_to_file" => Kind::Make,
         "bash" | "powershell" | "shell" | "run_shell_command" | "run_command" | "exec" | "bashoutput" | "killshell" => Kind::Run,
@@ -90,7 +92,7 @@ fn kind(tool: &str) -> Kind {
 pub fn sort(tool: &str) -> &'static str {
     match kind(tool) {
         Kind::Read | Kind::Doc => "Files it read",
-        Kind::Look => "Searches",
+        Kind::Look | Kind::Scout => "Searches",
         Kind::Run | Kind::Test => "Commands it ran",
         Kind::Web => "The web",
         Kind::Change | Kind::Make => "Files it changed",
@@ -121,6 +123,7 @@ pub fn on(tool: &str, args: &Value) -> String {
         Kind::Film => Some(match args["clips"].as_u64() { Some(n) if n > 1 => format!("{} clips", n), _ => "a clip".into() }),
         Kind::Look => first(&["pattern", "query", "Query", "words", "name"]).or(path).or(first(&["file"]).map(name)).map(String::from),
         Kind::Run => first(&["command", "CommandLine", "cmd", "description"]).map(String::from),
+        Kind::Scout => first(&["question"]).map(String::from),
         Kind::Web => first(&["question", "query", "url", "q", "prompt"]).map(String::from),
         Kind::Page | Kind::Board => first(&["title", "text", "name"]).map(String::from),
         Kind::You => first(&["question"]).map(String::from),
@@ -197,6 +200,7 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         Kind::Change => files("Changed", "Changing"),
         Kind::Make => files("Wrote", "Writing"),
         Kind::Look => plain("Looked around", "Looking around"),
+        Kind::Scout => plain("Sent the scout", "The scout is looking"),
         // (what a running command is at, if that is known: "Downloading 1.2 of 3.4 GB")
         Kind::Run => match l.last().and_then(|d| d.on.split_once('\u{1f}')).map(|x| x.1).filter(|t| now && !t.is_empty()) {
             Some(t) => t.to_string(),
@@ -420,7 +424,7 @@ pub fn one(d: &Did) -> String {
     let w = over(kind(&d.tool), &[d]);
     match kind(&d.tool) {
         Kind::Read | Kind::Change | Kind::Make | Kind::Think | Kind::Test | Kind::Doc | Kind::Closer | Kind::Titles => w,
-        Kind::Look | Kind::Hear | Kind::Sounds if !d.on.is_empty() => format!("{}: {}", w, short(&d.on, 90)),
+        Kind::Look | Kind::Scout | Kind::Hear | Kind::Sounds if !d.on.is_empty() => format!("{}: {}", w, short(&d.on, 90)),
         Kind::Run | Kind::Web | Kind::Page | Kind::Board if !d.on.is_empty() => format!("{}: {}", w, short(d.on.split('\u{1f}').next().unwrap_or(""), 90)),
         Kind::Ask => match d.on.split_once(':') {
             Some((_, t)) if !t.trim().is_empty() => format!("{}: {}", w, short(t, 90)),
@@ -486,6 +490,7 @@ mod tests {
         assert_eq!(say(&l, true), "Looking in sales.xlsx");
         assert_eq!(one(&l[0]), "Looked in sales.xlsx");
         assert_eq!(one(&did("look_closer", json!({"file": "a.png"}))), "Looked closely at a.png");
+        assert_eq!(one(&did("scout", json!({"question": "Where is the price worked out?"}))), "Sent the scout: Where is the price worked out?");
         assert_eq!(one(&did("apps", json!({"app": "GitHub", "do": "create_issue"}))), "Used GitHub: create issue");
         assert_eq!(one(&did("apps", json!({}))), "Used your services");
         assert_eq!(one(&did("screen", json!({"do": "\nopen Word\npress \"New\""}))), "Used this PC: open Word");

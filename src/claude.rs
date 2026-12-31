@@ -165,6 +165,13 @@ pub fn parse_status(code: Option<i32>, out: &str) -> bool {
     code == Some(0) && !low.contains("not logged in") && !low.contains("not signed in") && !low.is_empty()
 }
 
+/// which account that is, as a mark (models.rs mark_of): the address, the organisation and the plan, of which nothing is kept
+pub fn account(out: &str) -> String {
+    let v = out.find('{').zip(out.rfind('}')).filter(|(a, b)| b > a).and_then(|(a, b)| serde_json::from_str::<Value>(&out[a..=b]).ok()).unwrap_or(Value::Null);
+    let who = [str_of(&v, "email"), str_of(&v, "orgId")];
+    if who.iter().all(|w| w.is_empty()) { String::new() } else { crate::models::mark_of(&[who[0], who[1], str_of(&v, "planTier"), str_of(&v, "subscriptionType")]) }
+}
+
 /// how a role runs the CLI: the executable (or a test's fake script under node)
 pub(crate) fn cli_command(cfg: &Config) -> Command {
     let b = &cfg.claude_now();
@@ -233,7 +240,7 @@ pub fn check_status(cfg: &Config) -> Value {
     match run_with_timeout(c, 20000) {
         Ok((code, out)) => {
             if parse_status(code, &out) {
-                json!({"state": "signed-in", "text": "Claude: signed in (Claude Code CLI)", "at": now_ms()})
+                json!({"state": "signed-in", "text": "Claude: signed in (Claude Code CLI)", "account": account(&out), "at": now_ms()})
             } else {
                 json!({"state": "not-signed-in", "text": NOT_SIGNED_IN, "at": now_ms()})
             }
@@ -262,7 +269,8 @@ impl Shared {
     }
     /// run the sign-in check now and tell the window (model list)
     pub fn claude_check(&self) -> Value {
-        let v = check_status(&self.cfg);
+        let mut v = check_status(&self.cfg);
+        self.account_out("claude", &mut v);
         *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
         let cat = self.catalogue();
         self.emit(json!({"t": "catalogue", "list": cat}));
@@ -295,7 +303,8 @@ impl Shared {
         }
         // never start a Claude child without the CLI's own sign-in (cached; checked again here if it was not signed in)
         if self.claude_status()["state"] != json!("signed-in") {
-            let v = check_status(cfg);
+            let mut v = check_status(cfg);
+            self.account_out("claude", &mut v);
             *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
             if v["state"] != json!("signed-in") {
                 return Err(str_of(&v, "text").to_string());

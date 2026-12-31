@@ -370,8 +370,13 @@ impl Shared {
         if !matches!(str_of(s, "kind"), "delegate" | "fan_out" | "ask") {
             return Err(format!("a {} sub-agent is not restarted on its own", str_of(s, "kind")));
         }
+        // (of two makers only the role's own model goes on by itself: twomakers.rs)
+        if s["lost"].is_object() {
+            return Err("another model's work on the same piece was taken".into());
+        }
         let role = rec["roster"].as_array().and_then(|a| a.iter().find(|r| str_of(r, "name") == str_of(s, "role"))).cloned().ok_or_else(|| format!("the role \"{}\" is no longer on the roster", str_of(s, "role")))?;
         // (one that took over what another model declined goes on with its own: passon.rs)
+        let role = if s["stepped"].is_object() { json!({"model": s["model"], "thinking": s["thinking"]}) } else { json!({}) }.as_object().into_iter().flatten().fold(role, |mut r, (k, v)| { r[k] = v.clone(); r });
         let role = if s["passedFrom"].as_array().is_some_and(|l| !l.is_empty()) { json!({"model": s["model"]}).as_object().into_iter().flatten().fold(role, |mut r, (k, v)| { r[k] = v.clone(); r }) } else { role };
         // (a part of a big round stays one: as many at once, and the same stop)
         let role = match s["big"]["many"].as_u64() {
@@ -442,6 +447,8 @@ impl Shared {
             after: s["after"].as_str().map(String::from),
             look: None,
             of: None,
+            stepped: s["stepped"].clone(),
+            pair: Value::Null,
         };
         // (a judge gets a new copy of what it was asked about: judged.rs)
         let spec = crate::projects::SubSpec { look: if writer { None } else { self.look_for(pid, &spec.role, &spec.task) }, ..spec };
@@ -478,6 +485,7 @@ impl Shared {
         let on = self.runs_settings()["resumeOnOpen"] != json!(false);
         let t0 = now_ms();
         self.team_left();
+        self.two_left();
         let items: Vec<(String, Value)> = {
             let c = self.lock();
             c.projects.recs.iter().flat_map(|(pid, r)| r["subs"].as_array().cloned().unwrap_or_default().into_iter().filter(|s| s["resumable"] == json!(true)).map(move |s| (pid.clone(), s))).collect()

@@ -421,7 +421,7 @@ impl Shared {
                         say("No subagents in this chat any more.".into())
                     }
                     w => {
-                        let list = self.chat_catalogue()["list"].as_array().cloned().unwrap_or_default();
+                        let list = crate::ladder::with(&self.chat_catalogue());
                         let v = self.subagents_set(sid, Some(&crate::ask::model_named(&list, w)?), None)?;
                         say(format!("Subagents: {}. Ask for them in your message.", now(&v).unwrap_or_default()))
                     }

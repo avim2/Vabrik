@@ -366,6 +366,9 @@ impl Shared {
     /// project's chat that says nothing has its architect: projects.rs decorate_rows)
     pub(crate) fn row_model(&self, c: &Core, id: &str, by: &str, l: Option<&Live>) -> Value {
         let own = &c.index["chats"][id]["model"];
+        if c.index["chats"][id]["choose"] == json!(true) {
+            return json!({"provider": crate::ladder::PROVIDER, "id": crate::ladder::CHOOSE, "label": crate::ladder::NAME, "own": true});
+        }
         if own.is_object() {
             let (p, m) = mref_of(own);
             return json!({"provider": p, "id": m, "label": self.chat_label(&p, &m), "own": true});
@@ -406,6 +409,9 @@ impl Shared {
                         "not-signed-in" => (false, "signed out".into()),
                         "missing" => (false, "not installed".into()),
                         "error" => (false, "sign-in unclear".into()),
+                        // (it may still be chosen: a plan can have changed since)
+                        _ if m["barred"] == json!(true) => (true, "not in your plan".into()),
+                        _ if m["listed"] == json!(false) => (true, "not on your account's list".into()),
                         _ => (true, String::new()),
                     };
                     // (Devin names what each of its models costs the plan)
@@ -457,13 +463,17 @@ impl Shared {
             if !say.is_empty() {
                 r["say"] = json!(say);
             }
-            for k in ["fav", "nth", "new"] {
+            for k in ["fav", "nth", "new", "barred", "listed"] {
                 if !m[k].is_null() {
                     r[k] = m[k].clone();
                 }
             }
             if !beside.is_null() {
                 r["beside"] = beside;
+            }
+            // (it has been loaded on this PC before)
+            if p == "local" && loads[id.as_str()].is_number() {
+                r["loads"] = json!(true);
             }
             if p == "local" && cards.iter().any(|c| c["id"] == json!(id) && crate::cards::packed(c)) {
                 r["packed"] = json!(true);
@@ -479,6 +489,7 @@ impl Shared {
         rows.sort_by_key(|r| (r.0, if r.0 == 6 { str_of(&r.1, "group").to_string() } else { String::new() }, r.1["packed"] == json!(true)));
         let list: Vec<Value> = rows.into_iter().map(|r| r.1).collect();
         let is = |m: &Value| list.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"]);
+        let leave = crate::ladder::is(&last);
         let last = is(&last).map(|r| (r, str_of(&last, "thinking").to_string())).or_else(|| {
             let r = list.iter().find(|r| r["now"] == json!(true) && r["draws"] != json!(true)).or_else(|| ready_ones(&list).next()).or(list.first())?;
             Some((r, String::new()))
@@ -488,6 +499,12 @@ impl Shared {
             json!({"provider": r["provider"], "id": r["id"], "thinking": if has { json!(t) } else { r["def"].clone() }})
         });
         let mut v = json!({"list": list, "last": last});
+        if let Some(r) = crate::ladder::row(&list) {
+            v["choose"] = r;
+            if leave {
+                v["last"] = crate::ladder::mref();
+            }
+        }
         self.freedom_new().put(&mut v);
         v["nocode"] = json!(self.nocode_all());
         v
@@ -654,6 +671,10 @@ impl Shared {
     /// the model a new chat without a project begins with when none is named: the last one chosen, the loaded one, or the
     /// first of the menu that may work there. Never one that makes pictures
     pub fn chat_first(&self, cwd: &Path) -> Result<(Value, String), String> {
+        // (the last choice was to leave it to Vabrik: ladder.rs)
+        if crate::ladder::is(&self.lock().index["last"]) {
+            return self.chosen_for(None, cwd, crate::ladder::Work::Code).map(|c| (c.model, c.effort));
+        }
         let cat = self.chat_catalogue();
         let list = cat["list"].as_array().cloned().unwrap_or_default();
         let ready = |m: &Value| list.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"] && r["ready"] == json!(true));
@@ -691,7 +712,11 @@ impl Shared {
         if !dir.is_dir() {
             return Err(format!("folder does not exist: {}", dir.display()));
         }
+        // "Vabrik chooses": with the first message (chat_send). Until then it has one that could answer
+        let left = model.is_some_and(crate::ladder::is) || model.is_none() && rec.is_none() && crate::ladder::is(&self.lock().index["last"]);
+        let thinking = thinking.filter(|_| !left);
         let (m, t) = match (model.filter(|m| m.is_object()), &rec) {
+            _ if left => self.chosen_for(pid, &dir, crate::ladder::Work::Words).map(|c| (c.model, Some(c.effort)))?,
             (Some(m), _) => (m.clone(), None),
             (None, Some(r)) => (crate::notes::arch_of(r).clone(), Some(str_of(r, "thinking").to_string())),
             _ => self.chat_first(&dir).map(|(m, t)| (m, Some(t)))?,
@@ -706,9 +731,14 @@ impl Shared {
             if let Some(f) = free {
                 self.freedom_keep(f, &mut r);
             }
+            if left {
+                r["choose"] = json!(true);
+            }
             c.index["chats"][&id] = r;
             // (a picture model is no default for the next chat, nor is the one of the tutorial)
-            if (model.is_some() || rec.is_none()) && !crate::pictures::draws(&card) && str_of(&card, "id") != crate::practice::CARD {
+            if left {
+                c.index["last"] = crate::ladder::mref();
+            } else if (model.is_some() || rec.is_none()) && !crate::pictures::draws(&card) && str_of(&card, "id") != crate::practice::CARD {
                 c.index["last"] = json!({"provider": m["provider"], "id": m["id"], "thinking": level});
             }
             self.save_index(&c);
@@ -738,6 +768,17 @@ impl Shared {
         } {
             return Err(why.into());
         }
+        // left to Vabrik again: from the next message on (ladder.rs)
+        if model.is_some_and(crate::ladder::is) {
+            self.chosen_for(row["project"].as_str().filter(|p| *p != PLAIN), dir, crate::ladder::Work::Words)?;
+            self.chat_put(id, |r| r["choose"] = json!(true));
+            let mut c = self.lock();
+            c.index["last"] = crate::ladder::mref();
+            self.save_index(&c);
+            drop(c);
+            self.push_sessions();
+            return self.chat_view(id);
+        }
         let p = self.chat_pick(id);
         let model = model.filter(|m| m.is_object());
         let card = match model {
@@ -756,6 +797,9 @@ impl Shared {
         self.chat_put(id, |r| {
             if let Some(c) = card.as_ref().filter(|_| model.is_some()) {
                 r["model"] = mref_for(c);
+                if let Some(o) = r.as_object_mut() {
+                    o.remove("choose");
+                }
             }
             if let Some(l) = &level {
                 r["thinking"] = json!(l);
@@ -770,7 +814,10 @@ impl Shared {
         if let Some(c) = card.as_ref().filter(|c| level.is_some() && !crate::pictures::draws(c) && str_of(c, "id") != crate::practice::CARD) {
             let m = mref_for(c);
             let mut core = self.lock();
-            core.index["last"] = json!({"provider": m["provider"], "id": m["id"], "thinking": level});
+            // (who leaves it to Vabrik and changes one chat by hand still leaves the next one to it)
+            if !crate::ladder::is(&core.index["last"]) {
+                core.index["last"] = json!({"provider": m["provider"], "id": m["id"], "thinking": level});
+            }
             self.save_index(&core);
         }
         self.push_sessions();
@@ -803,6 +850,9 @@ impl Shared {
         let free = crate::freedom::holds(&self.cfg, &dir, shut, self.freedom_of(&c, l.map(|l| &l.kind), id));
         let level = theirs.map(|l| l.thinking_level.clone()).or(p.level).or_else(|| l.map(|l| l.thinking_level.clone())).unwrap_or_else(|| default_level(p.card.as_ref()));
         let levels = theirs.map(|l| l.levels.clone()).unwrap_or_else(|| levels_of(p.card.as_ref()));
+        // (which one it will be is decided with the first message)
+        let left = r["choose"] == json!(true);
+        let (model, level, levels) = if left { (json!({"provider": crate::ladder::PROVIDER, "id": crate::ladder::CHOOSE, "label": crate::ladder::NAME}), String::new(), vec![]) } else { (model, level, levels) };
         let title = c.index["titles"][id].clone();
         let chat = c.index["chats"][id].clone();
         drop(c);
@@ -834,6 +884,8 @@ impl Shared {
         self.made_dress(id, &mut h, Path::new(str_of(&row, "cwd")), row["project"].as_str());
         crate::seen::dress(&self.cfg.state_dir, id, &mut h);
         self.passes_into(id, &mut h);
+        self.taste_into(id, &mut h);
+        self.chose_into(id, &mut h);
         self.asides_into(id, &mut h);
         Ok(json!({"history": h, "seq": seq, "streaming": false}))
     }
@@ -872,6 +924,8 @@ impl Shared {
         if let Some(id) = &id {
             crate::seen::dress(&self.cfg.state_dir, id, &mut h);
             self.passes_into(id, &mut h);
+            self.taste_into(id, &mut h);
+            self.chose_into(id, &mut h);
             self.asides_into(id, &mut h);
         }
         json!({"history": h, "seq": od["seq"], "streaming": od["streaming"]})
@@ -925,6 +979,9 @@ impl Shared {
         self.pass_done(&mut self.lock(), id);
         let research = row["research"] == json!(true);
         if !research {
+            if self.chooses(id) {
+                self.choose_now(id, text, files.len())?;
+            }
             let p = self.chat_pick(id);
             let cwd = Path::new(str_of(&row, "cwd"));
             // a chat from before that went with whatever was loaded: from now on it knows its model

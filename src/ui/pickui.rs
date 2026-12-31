@@ -211,6 +211,25 @@ fn maker_row(ui: &mut Ui, name: &str, note: &str, col: Color32) -> egui::Respons
     ui.painter().text(pos2(r.rect.right() - 18.0, r.rect.center().y), Align2::CENTER_CENTER, ic::RIGHT, icons(11.0), MUTED());
     r
 }
+/// which model Vabrik chose, and why: one quiet line under the message. True: the owner wants another one
+pub(super) fn chose_line(ui: &mut Ui, text: &str) -> bool {
+    let mut other = false;
+    ui.add_space(HAIR);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            quiet(ui, |ui| {
+                let b = button(ui, true, "Change");
+                probe("chose:change", &b);
+                other = b.on_hover_text("Choose the model for this chat yourself").clicked();
+            });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let r = ui.add(egui::Label::new(RichText::new(text).font(sans(12.5)).color(MUTED())).truncate());
+                probe("chose:line", &r);
+            });
+        });
+    });
+    other
+}
 /// `keep`: room at the right end that the row leaves free for a button of its own
 pub fn row(ui: &mut Ui, r: Row, keep: f32) -> egui::Response {
     let h = if r.under.is_empty() { 36.0 } else { 48.0 };
@@ -354,6 +373,12 @@ impl App {
             }
         }
     }
+    /// "Change" beside the model that Vabrik chose
+    pub(super) fn models_open(&mut self) {
+        self.pick.why.clear();
+        self.cat_load();
+        self.pick.open = Some(Fly::Model);
+    }
     fn pick_again(&mut self, why: String) {
         self.pick.why = why;
         self.pick.open = Some(Fly::Model);
@@ -379,7 +404,8 @@ impl App {
         &mut self.pick.next
     }
     pub(super) fn cat_row(&self, m: &Value) -> Option<&Value> {
-        self.pick.cat["list"].as_array()?.iter().find(|r| same(r, m))
+        // ("Vabrik chooses" stands apart: it is no model, so no other list has it)
+        Some(&self.pick.cat["choose"]).filter(|r| r.is_object() && same(r, m)).or_else(|| self.pick.cat["list"].as_array()?.iter().find(|r| same(r, m)))
     }
     /// what a new chat may do by itself (nocode.rs, freedom_new). The tutorial shows what everybody else sees
     pub(super) fn free_new(&self) -> Freedom {
@@ -486,6 +512,10 @@ impl App {
                 n.thinking = Some(effort);
                 self.op(Op::Pick(PickOp::May), move |be| {
                     let dir = crate::util::resolve(&be.cfg.workspace, if dir.is_empty() { "Chats" } else { &dir });
+                    // ("Vabrik chooses" may, as long as one of the others may: ladder.rs)
+                    if crate::ladder::is(&m) {
+                        return be.chosen_for(pid.as_deref(), &dir, crate::ladder::Work::Words).map(|_| Value::Null);
+                    }
                     be.may_answer(pid.as_deref(), &dir, &m).map(|_| Value::Null)
                 });
             }
@@ -702,7 +732,7 @@ impl App {
     }
     /// the quiet word above the box: its icon and what it says
     fn place_word(&self) -> (char, String) {
-        if let Some(p) = self.cloud_aim().and_then(|p| self.proj(&p).cloned()) {
+        if let Some(p) = self.cloud_aim().and_then(|p| self.proj_rc(&p)) {
             return (ic::CLOUD, format!("{}, in the cloud", str_of(&p, "name")));
         }
         if let Some(p) = self.pick.place.as_deref().and_then(|p| self.proj(p)) {
@@ -1068,6 +1098,17 @@ impl App {
         let list = groups(&all);
         if list.is_empty() {
             muted(ui, if self.pick.cat.is_object() { "No models yet. Set up this PC to get one." } else { "Loading..." }, 12.5);
+        }
+        // whichever fits what is asked (ladder.rs)
+        let left = self.pick.cat["choose"].clone();
+        if left.is_object() && !self.pick.helpers {
+            let r = row(ui, Row { icon: Some(ic::IDEA), name: str_of(&left, "label"), under: str_of(&left, "say"), on: crate::ladder::is(&json!({"provider": ch.provider, "id": ch.id})), ..Default::default() }, 0.0);
+            probe("pick:choose", &r);
+            if r.on_hover_text("It picks from your favorites: as strong as the work needs, and where your plan has room. The chat says which one and why, and you can change it.").clicked() {
+                self.choose(crate::ladder::PROVIDER, crate::ladder::CHOOSE);
+                self.pick.open = None;
+            }
+            ui.add_space(TIGHT);
         }
         // the ones the person uses, of every maker that can answer now, and the one that is chosen
         let fav: Vec<&Value> = all.iter().filter(|m| company(m) && m["ready"] == json!(true) && (m["fav"] != json!(false) || (ch.provider == str_of(m, "provider") && ch.id == str_of(m, "id")))).collect();

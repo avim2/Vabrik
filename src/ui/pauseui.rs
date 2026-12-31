@@ -93,7 +93,7 @@ impl App {
     }
     /// the line on a page or a chat of a project that is paused
     pub(super) fn pause_strip(&mut self, ui: &mut Ui, pid: &str) {
-        let Some(p) = self.proj(pid).filter(|p| pause::is(p)).cloned() else { return };
+        let Some(p) = self.proj_rc(pid).filter(|p| pause::is(p)) else { return };
         let left = App::pause_left(&p);
         let at_once = p["paused"]["now"] == serde_json::json!(true);
         let (mut on, mut now) = (false, false);

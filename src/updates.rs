@@ -33,6 +33,8 @@ pub struct UpdState {
     next: u64,
     allowed: String,
     error: Option<String>,
+    /// a setup the owner started found the graphics card taken: when to look again whether it is free
+    again: Option<u64>,
 }
 #[derive(Default)]
 pub struct UpdBox {
@@ -49,6 +51,13 @@ struct Job {
     text: String,
     pct: Option<u64>,
     since: u64,
+}
+
+/// how soon a setup that waits for the graphics card looks again
+const AGAIN: u64 = 20_000;
+/// the setup is not finished, nobody stopped it, and it waits for the graphics card
+pub fn card_taken(run: &Value) -> bool {
+    run.is_object() && run["done"] != json!(true) && run["stopped"] != json!(true) && run["card"] == json!(true)
 }
 
 pub const WHEN: [&str; 3] = ["away", "always", "ask"];
@@ -75,7 +84,7 @@ fn dir(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("updates")
 }
 /// updates\updates.py beside this program (any folder above it); a test names its own
-fn tool(cfg: &Config) -> Option<PathBuf> {
+pub(crate) fn tool(cfg: &Config) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("QD_UPDATES_PY").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
@@ -99,7 +108,7 @@ use crate::os::idle_ms;
 /// a setting of the right kind and within its limits
 pub(crate) fn norm_setting(key: &str, v: &Value) -> Result<Value, String> {
     Ok(match key {
-        "check" | "autoOwn" | "autoEngine" | "autoCli" | "autoMine" | "autoNew" | "anyLicence" | "pictures" | "onMetered" => json!(v.as_bool().ok_or(format!("{} is on or off.", key))?),
+        "check" | "autoOwn" | "autoEngine" | "autoCli" | "autoMine" | "autoTune" | "autoNew" | "anyLicence" | "pictures" | "onMetered" => json!(v.as_bool().ok_or(format!("{} is on or off.", key))?),
         "when" => json!(v.as_str().filter(|w| WHEN.contains(w)).ok_or("when is away, always or ask.")?),
         "awayMinutes" => json!(v.as_u64().ok_or("awayMinutes is a number of minutes.")?.clamp(5, 600)),
         "maxFileGb" => json!(v.as_u64().ok_or("maxFileGb is a number.")?.clamp(5, 200)),
@@ -208,7 +217,7 @@ impl Shared {
         self.updates.m.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn updates_settings(&self) -> Value {
-        let mut d = json!({"check": true, "autoOwn": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150});
+        let mut d = json!({"check": true, "autoOwn": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoTune": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150});
         if let Some(f) = crate::store::read_state(&dir(&self.cfg).join("settings.json"), Value::is_object) {
             for (k, v) in obj(&f) {
                 d[k] = v;
@@ -253,7 +262,7 @@ impl Shared {
         Ok(())
     }
 
-    fn updates_cmd(&self, tool: &PathBuf) -> Command {
+    pub(crate) fn updates_cmd(&self, tool: &PathBuf) -> Command {
         let mut c = Command::new(python(&self.cfg));
         apply_clean_env(&mut c, &self.cfg);
         c.arg(tool).env("UPD_STATE", dir(&self.cfg)).env("UPD_CARDS", &self.cfg.cards).env("OD_LLM", &self.cfg.llm_root).env("PYTHONUTF8", "1").env("PYTHONUNBUFFERED", "1").env("PYTHONDONTWRITEBYTECODE", "1");
@@ -282,6 +291,7 @@ impl Shared {
             }
         }
         self.models_dress(&mut v);
+        Self::sets_dress(&mut v);
         v["job"] = self.updates_job();
         v["error"] = json!(self.upd().error);
         v["testsWait"] = json!(self.updates_card_wait(&v["settings"], true));
@@ -364,6 +374,8 @@ impl Shared {
                 me.updates_emit(reload);
             }
             let _ = ch.wait();
+            // (a model server that goes away is seen at once; how full the card is, only the updater can tell, so it is asked less often)
+            let again = card_taken(&setup_run(&me.cfg)).then(|| now_ms() + me.again_ms() * if me.foreign_servers(None) > 0 { 1 } else { 9 });
             {
                 let mut st = me.upd();
                 if st.job.as_ref().is_some_and(|j| j.n == n) {
@@ -375,6 +387,7 @@ impl Shared {
                 } else {
                     st.next = st.next.min(now_ms() + 5000);
                     st.error = err;
+                    st.again = again;
                 }
             }
             if !me.quitting.load(Ordering::SeqCst) {
@@ -397,7 +410,7 @@ impl Shared {
         });
         Ok(())
     }
-    fn updates_emit(&self, reload: bool) {
+    pub(crate) fn updates_emit(&self, reload: bool) {
         self.emit(json!({"t": "updates", "job": self.updates_job(), "reload": reload}));
     }
     /// stop the running job and wait for it to be gone: closing its stdin ends it and every server it started; it finishes a
@@ -510,10 +523,14 @@ impl Shared {
             self.upd().next = now_ms() + 60000;
             return;
         }
-        if busy {
+        if busy || self.updates_again(&s) {
             return;
         }
-        let allow = self.updates_allow(&s);
+        let mut allow = self.updates_allow(&s);
+        // (a setup of the owner's waits for the graphics card: nothing that runs by itself gets it before)
+        if self.upd().again.is_some() {
+            allow = allow.split(',').filter(|a| *a != "trial").collect::<Vec<_>>().join(",");
+        }
         if allow.is_empty() {
             return;
         }
@@ -531,6 +548,22 @@ impl Shared {
             self.upd().next = now_ms() + 30 * 60000;
         }
     }
+    fn again_ms(&self) -> u64 {
+        if self.cfg.test_mode { 1000 } else { AGAIN }
+    }
+    /// a setup the owner started had to wait for the graphics card: it goes on as soon as the card is free, whether the owner is at the PC or not
+    fn updates_again(self: &Arc<Self>, s: &Value) -> bool {
+        if self.upd().again.is_none_or(|t| now_ms() < t) {
+            return false;
+        }
+        if !card_taken(&setup_run(&self.cfg)) {
+            self.upd().again = None;
+            return false;
+        }
+        self.upd().again = Some(now_ms() + self.again_ms());
+        // (cheap to ask: the updater itself starts only when no model server runs)
+        self.foreign_servers(None) == 0 && self.updates_card_wait(s, false).is_none() && self.updates_run(&["setup"], false, true, "Setting up this PC").is_ok()
+    }
     /// the keeper (the app calls this once; tests call updates_tick themselves)
     pub fn updates_start(self: &Arc<Self>) {
         self.updates_load_models();
@@ -544,6 +577,7 @@ impl Shared {
         // the start of the app comes first
         self.upd().next = now_ms() + 60000;
         self.upd().allowed = "check,download,install,trial".into();
+        self.upd().again = card_taken(&setup_run(&self.cfg)).then(|| now_ms() + 60000);
         let me = self.clone();
         std::thread::spawn(move || {
             let mut n = 0u32;

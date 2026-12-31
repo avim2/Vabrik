@@ -400,7 +400,7 @@ impl App {
                 self.up = true;
                 self.wear(&v["look"]);
                 self.lists();
-                self.ask("catalog", "catalog", json!({"all": true}));
+                self.ask("catalog", "catalog", json!({"all": true, "choose": true}));
                 self.ask("usage", "usage", json!({}));
                 match self.sid.clone() {
                     Some(id) => self.load_chat(&id),
@@ -733,6 +733,9 @@ impl App {
     fn model_named(&self, w: &str) -> Result<Value, String> {
         let l = list(&self.catalog, "list");
         let low = w.trim().to_lowercase();
+        if self.catalog["choose"].is_object() && ["choose", "vabrik", "vabrik chooses"].contains(&low.as_str()) {
+            return Ok(self.catalog["choose"].clone());
+        }
         let hit = l.iter().find(|m| s(m, "id").to_lowercase() == low || s(m, "label").to_lowercase() == low).or_else(|| l.iter().filter(|m| m["ready"] != json!(false)).chain(l).find(|m| s(m, "label").to_lowercase().contains(&low) || s(m, "id").to_lowercase().contains(&low)));
         hit.cloned().ok_or_else(|| format!("There is no model called \"{}\"", w))
     }
@@ -749,6 +752,9 @@ impl App {
             return json!({"label": p["architect"]});
         }
         let last = &self.catalog["last"];
+        if self.catalog["choose"].is_object() && s(last, "provider") == s(&self.catalog["choose"], "provider") {
+            return self.catalog["choose"].clone();
+        }
         list(&self.catalog, "list").iter().find(|m| m["provider"] == last["provider"] && m["id"] == last["id"]).cloned().unwrap_or_else(|| last.clone())
     }
     fn effort(&self) -> String {

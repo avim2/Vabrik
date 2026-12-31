@@ -341,6 +341,11 @@ impl App {
         let groups: Vec<&str> = l.iter().map(|m| s(m, "group")).collect();
         rest.sort_by_key(|m| (groups.iter().position(|g| *g == s(m, "group")), m["nth"].as_u64()));
         order.extend(rest);
+        // (whichever fits what is asked: for a chat, not for a role)
+        let left = &self.catalog["choose"];
+        if left.is_object() && role.is_none() {
+            rows.push(Row::new(s(left, "label"), String::new(), one(s(left, "say")), left.clone()));
+        }
         for (i, m) in order.into_iter().enumerate() {
             if role.is_some() && m["draws"] == json!(true) || role.is_none() && s(m, "note") == "team roles only" {
                 continue;
@@ -358,7 +363,7 @@ impl App {
             return self.say("There is no model yet. Vabrik's window helps to get one: /open", true);
         }
         let now = self.model();
-        let at = l.iter().find(|m| m["provider"] == now["provider"] && m["id"] == now["id"]).cloned().unwrap_or_default();
+        let at = l.iter().chain(Some(left)).find(|m| m["provider"] == now["provider"] && m["id"] == now["id"]).cloned().unwrap_or_default();
         let title = role.map_or("Which model answers".into(), |r| format!("The model of the {}", r));
         self.pop.push(Pop::list_of(&title, Kind::Model, role.unwrap_or(""), rows).at(&at));
     }

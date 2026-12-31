@@ -252,7 +252,15 @@ impl App {
         }
         ui.add_space(GAP);
         // the log
-        let list = p["egress"].as_array().cloned().unwrap_or_default();
+        let list = p["egress"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // (a row that is out of sight keeps its place, and each column its width: 200 of them take long to lay out)
+        let mid = ui.scope_id().with(("egress-rows", &pid));
+        let (had, high, mut wide): (usize, f32, [f32; 7]) = ui.data(|d| d.get_temp(mid)).unwrap_or_default();
+        let (known, seen) = (had == list.len() && high > 0.0, ui.clip_rect().expand(200.0).y_range());
+        if !known {
+            wide = [0.0; 7];
+        }
+        let mut row_h = high;
         if list.is_empty() {
             muted(ui, if p["cloudRoles"] == json!(true) { "Nothing sent yet." } else { "This project has no cloud roles: nothing leaves this PC." }, 12.0);
         }
@@ -268,15 +276,24 @@ impl App {
                 }
                 ui.end_row();
                 for (i, e) in list.iter().rev().take(200).enumerate() {
+                    let top = ui.cursor().top();
+                    if known && i > 0 && (top + high < seen.min || top > seen.max) {
+                        wide.iter().for_each(|w| _ = ui.allocate_space(egui::vec2(*w, high)));
+                        ui.end_row();
+                        continue;
+                    }
                     let n = e["n"].as_u64().unwrap_or(0);
-                    ui.label(RichText::new(ago(e["at"].as_u64().unwrap_or(0))).font(sans(12.0)).color(MUTED()));
-                    ui.label(RichText::new(str_of(e, "role")).font(sans(12.0)).color(TEXT()));
-                    ui.horizontal(|ui| {
+                    let mut cells = [0.0f32; 7];
+                    cells[0] = ui.label(RichText::new(ago(e["at"].as_u64().unwrap_or(0))).font(sans(12.0)).color(MUTED())).rect.width();
+                    cells[1] = ui.label(RichText::new(str_of(e, "role")).font(sans(12.0)).color(TEXT())).rect.width();
+                    let c = ui.horizontal(|ui| {
                         badge(ui, str_of(&e["model"], "provider"));
                         ui.label(RichText::new(str_of(e, "modelLabel")).font(sans(12.0)).color(TEXT()));
                     });
-                    ui.label(RichText::new(str_of(e, "kind")).font(sans(12.0)).color(ACCENT()));
-                    ui.label(RichText::new(size_text(e["bytes"].as_u64().unwrap_or(0))).font(mono(11.5)).color(TEXT()));
+                    cells[2] = c.response.rect.width();
+                    row_h = c.response.rect.height().max(ui.spacing().interact_size.y);
+                    cells[3] = ui.label(RichText::new(str_of(e, "kind")).font(sans(12.0)).color(ACCENT())).rect.width();
+                    cells[4] = ui.label(RichText::new(size_text(e["bytes"].as_u64().unwrap_or(0))).font(mono(11.5)).color(TEXT())).rect.width();
                     let d = str_of(e, "decision");
                     let col = match d {
                         "blocked" | "provider-off" | "seen-after-send" => BAD(),
@@ -286,11 +303,14 @@ impl App {
                     let nf = e["files"].as_array().map(|a| a.len()).unwrap_or(0);
                     let nh = e["hits"].as_array().map(|a| a.len()).unwrap_or(0);
                     let c = chip(ui, &format!("{}{}{}", if d.is_empty() { "sent" } else { d }, if nf > 0 { format!(", {}", plural(nf as usize, "file")) } else { String::new() }, if nh > 0 { format!(", {}", plural(nh as usize, "possible secret")) } else { String::new() }), Some(col));
+                    cells[5] = c.rect.width();
                     if i == 0 {
                         probe("egress:check:0", &c);
                     }
                     let open = self.pj.egress.contains_key(&(pid.clone(), n));
                     let l = tlink(ui, if open { "hide" } else { "show text" });
+                    cells[6] = l.rect.width();
+                    wide.iter_mut().zip(cells).for_each(|(w, c)| *w = w.max(c));
                     if i == 0 {
                         probe("egress:show:0", &l);
                     }
@@ -301,6 +321,7 @@ impl App {
                 }
             });
         });
+        ui.data_mut(|d| d.insert_temp(mid, (list.len(), row_h, wide)));
         probe("egresslist", &r.response);
         if let Some((n, open)) = load {
             if open {

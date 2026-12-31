@@ -14,6 +14,7 @@
 //   @patchnow <path> <text>    its own patch tool, without asking (must never happen)
 //   @shell <cmd>               its own shell, without asking (must never happen; nothing is run)
 //   @shellask <cmd>            its own shell, asking first
+//   @model <part> <order>      the order only when this model's name has that part in it
 //   @search <query>            its web search   @agents  whether it would load the folder's AGENTS.md
 //   @error <kind> <text>       the turn fails with this codexErrorInfo
 // With an output schema for the turn it is the page finder (extensions\web-find.mjs): it plays <CODEX_HOME>\fake-find.json,
@@ -101,15 +102,18 @@ async function findPages(q, start) {
   done({ type: "agentMessage", id: nid("msg"), text: JSON.stringify({ answer: f.answer, pages: f.pages }), phase: "final_answer" });
   out({ method: "turn/completed", params: { threadId: thread, turn: turnObj("completed") } });
 }
-let begun = null;
+let begun = null, model = "";
 async function turn(prompt) {
   const text = [], lines = prompt.split(/\r?\n/); let verdict = null;
   // (what was steered in: Vabrik's own hint is no order)
   const takeIn = () => { const l = more.splice(0); for (const t of l) lines.push(...t.split(/\r?\n/)); return l.length > 0; };
   for (let at = 0; at < lines.length || takeIn(); at++) {
     takeIn();
-    const ln = (lines[at] ?? "").trim();
+    let ln = (lines[at] ?? "").trim();
     if (!ln.startsWith("@")) continue;
+    // (@model <part of a name> <order>: only that model does it, as with the stand-in for Claude)
+    const only = /^@model (\S+) (.*)$/.exec(ln);
+    if (only) { if (!model.includes(only[1])) continue; ln = only[2]; }
     const sp = ln.indexOf(" "), cmd = sp < 0 ? ln : ln.slice(0, sp), rest = sp < 0 ? "" : ln.slice(sp + 1).trim(), s2 = rest.indexOf(" ");
     const one = s2 < 0 ? rest : rest.slice(0, s2), two = s2 < 0 ? "" : rest.slice(s2 + 1);
     if (cmd === "@say") text.push(rest);
@@ -146,6 +150,12 @@ async function turn(prompt) {
       return out({ method: "turn/completed", params: { threadId: thread, turn: turnObj("failed", error) } });
     }
   }
+  // (a plan it is asked about before anything is built: second.rs)
+  if (/^Read this plan before anything of it is built/m.test(prompt)) {
+    if (prompt.includes("SLOWPLAN")) await new Promise((r) => setTimeout(r, 9000));
+    text.push(prompt.includes("LEAKY") ? "I looked at the folder.\n\n1. **HOLE:** Nobody waters it. Add a piece for that.\n\n2. HOLE: Two pieces change the same file.\nDo them one after the other."
+      : prompt.includes("VAGUE") ? "Looks fine to me." : prompt.includes("TURNDOWN") ? "DECLINED: the fake model will not do this (test)." : "NO HOLES");
+  }
   if (!text.length) text.push("Fake Codex reply.");
   if (!verdict && /VERDICT: APPROVE or VERDICT: REJECT/.test(prompt)) verdict = "APPROVE";
   if (verdict) text.push("VERDICT: " + verdict);
@@ -161,7 +171,7 @@ const threadObj = (cwd) => ({ id: thread, sessionId: thread, projectId: null, pr
 function answer(m, p) {
   switch (m) {
     case "initialize": return { userAgent: "fake", codexHome: home, platformFamily: "windows", platformOs: "windows" };
-    case "account/read": return { requiresOpenaiAuth: true, account: mark("api-key") ? { type: "apiKey" } : mark("signed-in") ? { type: "chatgpt", email: null, planType: "plus" } : null };
+    case "account/read": return { requiresOpenaiAuth: true, account: mark("api-key") ? { type: "apiKey" } : mark("signed-in") ? { type: "chatgpt", email: readFileSync(path.join(home, "fake-signed-in"), "utf8").trim().match(/^\S+@\S+$/)?.[0] ?? null, planType: "plus" } : null };
     case "account/rateLimits/read": return { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 34, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400 } } };
     case "model/list": { const f = path.join(home, "fake-models.json"); return { data: existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : [], nextCursor: null }; }
     case "experimentalFeature/list": {
@@ -175,7 +185,7 @@ function answer(m, p) {
       return p.cursor ? { data: all.slice(3), nextCursor: null } : { data: all.slice(0, 3), nextCursor: "3" };
     }
     case "thread/start": case "thread/resume": {
-      begun = p;
+      begun = p; model = p.model || "";
       thread = m === "thread/resume" ? p.threadId : randomUUID();
       const f = path.join(p.cwd, "AGENTS.md");
       return { thread: threadObj(p.cwd), model: p.model, modelProvider: "openai", serviceTier: null, disabledPluginIds: [], cwd: p.cwd, instructionSources: Number(conf.project_doc_max_bytes) > 0 && existsSync(f) ? [f] : [],

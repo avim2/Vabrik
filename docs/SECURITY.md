@@ -495,7 +495,14 @@ What does not hold: any other program that runs as this Windows account can ask 
     said to a model on this PC is not told to a company's. A chat with the tick "Don't remember this chat" is told nothing of it, adds nothing, and is
     found by no other chat. The owner reads, changes and deletes every line, and one switch stops models from adding. It goes through the same check as
     all standing instructions before it leaves.
-    Tests: part `BACK` of `--selftest`, "memory"; the unit tests of `mind.rs`.
+    **Their taste** (`src/toolbox/taste.rs`) is a part of it and follows all of this. A line needs the owner's own words too; it may put them in other
+    words, but not say the opposite. When a model of this PC reads for it, it gets the owner's words alone: no answer of a model, no page and no file,
+    so none of them can plant a taste; nothing is started for it. The lines are told beside the chat, never in it, as a help and not as an order; the
+    owner's message is never changed, and under it stands what was told, with a press that leaves it out. A project can be left out as a whole.
+    Switched off (Notes, on the PC and the phone, or under a message), it is off as a whole: nothing is learned, what waited to be read is dropped, no
+    model is told a line of it or asked to keep one, and none can keep a taste as an ordinary note. What was learned stays unread until the switch is
+    on again, or goes for good with "Delete all of it".
+    Tests: part `BACK` of `--selftest`, "memory"; part `TASTE`; the unit tests of `mind.rs` and `taste.rs`.
 27. **The folder of a chat** (`src/place.rs`, `src/phoneplace.rs`). A chat never leaves a folder that stays on this PC, neither for another folder nor for
     a copy, and a chat with a company's model never comes into one; a paired phone gets nothing of such a folder. Only the owner moves a chat, commits,
     pushes, starts the tests or brings a copy's work over: there is no tool for it. A chat may work in a copy of its own (a git worktree under
@@ -726,6 +733,34 @@ What does not hold: any other program that runs as this Windows account can ask 
       as read. A yes holds for what stood on the card: if the team, the companies or the choice changed meanwhile, nothing is done.
     - Every change stands in the chat and on the Team page, with Undo, which never takes back what a person did after it. Only the lead of a project has the tool: no worker, no dispatcher, no subagent, no other PC.
       (Part `AUTO`, the unit tests of `autoteam.rs`.)
+46. **A model that Vabrik chooses itself** (`src/ladder.rs`, `src/stepup.rs`; the owner, 30 Dec 2026). "Vabrik chooses" picks one with a chat's first message; stepping up gives
+    a piece of work that keeps failing to a stronger one. For both holds, in code:
+    - Only a model that may answer in that place anyway: the same check as for one chosen by hand (`may_answer`), or the project's own list of companies (`autoteam::models`). So a folder
+      that stays on this PC gets a model of this PC, and a company that is switched off gets nothing.
+    - Never a paid service, Devin, another PC or the cloud.
+    - Never because a model declined. A refusal is final here as everywhere; what happens then is only what the owner set for it (rule on declined tasks, `src/passon.rs`).
+    - Words of the message decide by fixed rules. No model is asked, so a page or a file cannot talk Vabrik into another one.
+    - In sight each time, with who it was and why. A choice by hand wins and lasts. Stepping up is a switch of the owner for each project, off unless the architect sets up the team, and
+      happens once for a piece (twice at "Best"). A playbook cannot switch it on.
+      (Parts `CHOOSE` and `ARCH`, "stepup:", the unit tests of both files.)
+47. **A plan that another maker's model reads** (`src/second.rs`; the owner, 30 Dec 2026). The owner's last words to the architect and the pieces of its plan go once to a model of
+    another company, before anything is built.
+    - Only a company that the project may use anyway and that is not switched off there. So a folder that stays on this PC, or a project with one maker, sends nothing. Never a paid
+      service, Devin, another PC or the cloud. The same check of what goes out as for every other role.
+    - The reader can only read, in the project's folder, as a role with "read" can. What it says reaches the architect as an opinion and starts, changes and approves nothing.
+    - If it declines, nobody else is asked. No answer within three minutes: it is stopped, and the work goes on.
+    - Once for each message of the owner, in sight in the chat. A switch for each project, off unless the architect sets up the team (Good and Best).
+      (Part `SECOND`, the unit tests of `second.rs`.)
+48. **Two makers for one piece** (`src/twomakers.rs`; the owner, 30 Dec 2026). The architect may mark one piece; the role's own model and a strong one of another maker build it at the
+    same time, and one work is taken.
+    - The second maker is one that the project may use anyway and that is not switched off there, never a paid service, Devin, another PC or the cloud. It gets the role's rights and no
+      more, a copy of its own, and the same check of what goes out. With one maker, or in a folder that stays on this PC, every piece is built once.
+    - A refusal stays a refusal: when one of the two declines, the other one's work is not used in its place, and nobody else is asked.
+    - It costs about twice as much and says so before it starts: at most one piece for each message of the owner. A switch for each project, on by itself only where the architect sets
+      up the team at "Best".
+    - Only the work that was taken goes to the judge, the merge queue and the folder, by the rules that hold for every piece. The other one stays on its branch.
+    - The model that compares them can only read. It is told no names and reads both twice in turned order; what it says counts only when it says the same both times.
+      (Part `TWO`, the unit tests of `twomakers.rs`.)
 
 ## What needs no guarding
 

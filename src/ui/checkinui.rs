@@ -24,7 +24,7 @@ impl App {
     }
     /// all of them, under "For you"
     pub(super) fn checkin_list(&mut self, ui: &mut Ui) {
-        let l: Vec<Value> = self.pj.projects.iter().filter(|p| checkin::open(p).is_some()).cloned().collect();
+        let l: Vec<std::sync::Arc<Value>> = self.pj.projects.iter().filter(|p| checkin::open(p).is_some()).cloned().collect();
         if l.is_empty() {
             return;
         }

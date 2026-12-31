@@ -273,6 +273,12 @@ mod testedtest;
 mod kittest;
 #[path = "autotest.rs"]
 mod autotest;
+#[path = "smoothtest.rs"]
+mod smoothtest;
+#[path = "tastetest.rs"]
+mod tastetest;
+#[path = "choosetest.rs"]
+mod choosetest;
 #[path = "checkintest.rs"]
 mod checkintest;
 #[path = "modetest.rs"]
@@ -328,6 +334,7 @@ const PARTS: &[(&str, u32)] = &[
     ("use this PC", pcusetest::PC_STAGE),
     ("the cloud", cloudtest::CLOUD_STAGE),
     ("the models", picktest::PICK_STAGE),
+    ("smooth", smoothtest::SMOOTH_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -371,7 +378,7 @@ fn all_text(c: &convo::Conv) -> String {
                     }
                 }
             }
-            convo::Kind::Notice { text, .. } => s.push_str(text),
+            convo::Kind::Notice { text, .. } | convo::Kind::Taste { text, .. } | convo::Kind::Chose(text) => s.push_str(text),
             convo::Kind::Approval(_) => {}
         }
         s.push('\n');
@@ -495,7 +502,7 @@ impl App {
     }
 
     fn pj_ut_projects(&self) -> Vec<Value> {
-        self.pj.projects.clone()
+        self.pj.projects.iter().map(|p| (**p).clone()).collect()
     }
     fn pj_ut_diff(&self, sub: &str) -> Option<String> {
         match self.pj.diffs.get(sub) {
@@ -3423,6 +3430,21 @@ impl App {
             }
             autotest::TEAM_STAGE..=2109 => {
                 if let Some(s) = self.ut_team(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            tastetest::TASTE_STAGE..=2129 => {
+                if let Some(s) = self.ut_taste(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            smoothtest::SMOOTH_STAGE..=2189 => {
+                if let Some(s) = self.ut_smooth(ctx, stage, el) {
+                    next!(s);
+                }
+            }
+            choosetest::CHOOSE_STAGE..=2149 => {
+                if let Some(s) = self.ut_choose(ctx, stage, el) {
                     next!(s);
                 }
             }

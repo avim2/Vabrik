@@ -11,8 +11,17 @@ Run from the working copy (the working copy) in Git Bash. Choose by what was cha
 |---|---|---|---|
 | `updates/*.py` | `py -3 -X utf8 updates/updates_test.py` | 1 min | `ALL PASS` |
 | the game kit for Godot: `updates/gamekit.py`, `src/gamekit.rs`, `src/ui/kitui.rs` | `py -3 -X utf8 updates/gamekit_test.py`, the self-test (part GAMEKIT), the window test from stage 2050 | 1 min | `ALL PASS` |
+| a model's settings (its maker's, the usual ones, one's own): `updates/maker.py`, `src/sets.rs` | `py -3 -X utf8 updates/maker_test.py`, the unit tests `sets::`, the self-test (part UPD), the window test from stage 600 | 1 min | `ALL PASS` |
 | deleting a model, sizes and free space: `updates/away.py`, `src/away.rs` | `py -3 -X utf8 updates/away_test.py`, the unit test `away::`, the self-test (part UPD), the window test from stage 600 | 1 min | `ALL PASS` |
 | the team that sets itself up: `src/autoteam.rs`, `src/ui/autoui.rs` | the unit tests (`autoteam::`), the self-test (parts AUTO, ARCH, NOCODE and SWARM), the window test from stage 2090 (and 1750) | 5 min | `ALL PASS` |
+| the owner's taste: `src/toolbox/taste.rs`, `src/ui/tasteui.rs` | the unit tests (`taste::`), the self-test (parts TASTE and BACK), the window test from stage 2110 | 3 min | `ALL PASS` |
+| the scout: `src/toolbox/scout.rs`, `scout_reader` in `src/toolbox/way.rs` | the unit tests (`scout::`), the self-test (part SCOUT) | 1 min | `ALL PASS` |
+| "Vabrik chooses": `src/ladder.rs` | the unit tests (`ladder::`), the self-test (parts CHOOSE and CHATS), the window test from stage 2130 | 2 min | `ALL PASS` |
+| stepping up: `src/stepup.rs` | the unit tests (`stepup::`), the self-test (part ARCH, "stepup:") | 3 min | `ALL PASS` |
+| a second opinion on a plan: `src/second.rs` | the unit tests (`second::`), the self-test (part SECOND; the stand-in for Codex reads the plan), window stage 2000 | 1 min | `ALL PASS` |
+| two makers for one piece: `src/twomakers.rs` | the unit tests (`twomakers::`), the self-test (part TWO; the stand-ins for Claude and Codex build it, Claude's other model compares), window stage 2000 | 1 min | `ALL PASS` |
+| the lists of models, and those an account may not use: `src/models.rs`, `src/barred.rs`, the sign-in checks | the unit tests (`models::`, `barred::`), the self-test (part PICK: the stand-ins for Claude, Codex and Gemini say whose sign-in it is, and another one is signed in), window stage 1900 | 1 min | `ALL PASS` |
+| where the next piece of a task begins, and what goes along from the board: `src/judged.rs` (`goes_on`), `src/board.rs` (`with_brief`) | the unit tests (`judged::`, `board::`), the self-test (part ARCH, "judged:" and "tested:") | 3 min | `ALL PASS` |
 | what a team made that can be tried: `src/checkin.rs`, `src/ui/checkinui.rs`, `android/src/tries.rs` | the unit tests (`checkin::`, `pause::`), the self-test (parts CHECKIN and PAUSE), the window test from stage 2070, the phone app's tests (`what_can_be_tried`) | 1 min | `ALL PASS` |
 | what lies in the game kit: `gamekit/` | `py -3 -X utf8 installer/gamekit.py` (packs it and writes its checksum down), then `py -3 -X utf8 installer/gamekit.py check` | seconds | no complaint. A kit that is public already needs a new number |
 | the way to the web of the updater, its certificates: `web`, `fetch`, `trust` in `updates/updates.py` | `py -3 -X utf8 updates/trust_test.py` (needs Git for its `openssl`) | 2 s | `ALL PASS` |

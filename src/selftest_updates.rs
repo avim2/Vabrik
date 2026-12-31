@@ -1,7 +1,7 @@
 // Updates (updates.rs) with a stand-in tool (test\fake-updates.py): no network, no download, no model. What is checked is
 // Vabrik's side: what may run by itself and when, one thing at a time, a model start comes first, stopping ends every
 // process of the run, and the CLI models the owner adds. The real tool has its own test (updates\updates_test.py).
-use super::T;
+use super::{T, wait_until};
 use crate::core::{Backend, Shared};
 use crate::util::*;
 use serde_json::{json, Value};
@@ -91,6 +91,27 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     t.check("updates: a model that Vabrik brings along is not offered as a new one", v["newModels"].as_array().is_some_and(|a| a.len() == 1) && !p.contains("Claude Opus 5.6") && p.contains("Make a favorite"), &p);
     t.check("updates: each model of this PC shows how much it takes, what goes with it and who uses it", p.contains("15.7 GB") && p.contains("With it goes: Glimmer 1.5, four sessions.") && p.contains("shares 1.7 GB with another model") && p.contains("Used by 1 chat;") && p.contains("No model in your list uses this file") && p.contains("112 GB free of 931 GB"), &p);
     t.check("updates: and no place on this PC", !p.contains("models\\") && !p.contains("models/") && !p.contains(".gguf\",\"cards"), &p);
+    // whose settings each model uses, and changing them from the phone (sets.rs)
+    {
+        let sets = |id: &str| be.set_page(&format!("sets:{}", id), "").map(|p| p.to_string()).unwrap_or_else(|e| e);
+        let put = |id: &str, k: &str, v: Value| be.set_do(&who, &format!("sets:{}", id), "", k, &v, None).map(|_| ());
+        let last = || log().last().map(|x| x["args"].clone()).unwrap_or_default();
+        let (p0, s0) = (page(), sets("fake-a"));
+        t.check("updates: a model says whose settings it uses, and that its maker recommends others", p0.contains("sets:fake-a") && p0.contains("its maker recommends others") && s0.contains("Its maker recommends temperature 0.6") && s0.contains("\"value\":\"usual\"") && s0.contains("\"n:repeat_penalty\""), &s0);
+        let r = put("fake-a", "whose", json!("maker"));
+        let marked = be.cap_at.lock().unwrap().contains_key("card:fake-a");
+        let s1 = sets("fake-a");
+        t.check("updates: one tap takes the maker's settings, and an open chat gets them with its next message", r.is_ok() && marked && last() == json!(["settings", "fake-a", "maker"]) && s1.contains("\"value\":\"maker\"") && !page().contains("its maker recommends others"), format!("{:?} {} {}", r, last(), s1));
+        let r = put("fake-a", "n:temperature", json!("0,3"));
+        let s2 = sets("fake-a");
+        t.check("updates: a number that is changed makes them the owner's own, and keeps the others", r.is_ok() && last() == json!(["settings", "fake-a", "own", "temperature=0.3", "top_p=0.95", "top_k=64"]) && s2.contains("\"value\":\"hand\""), format!("{:?} {} {}", r, last(), s2));
+        let n = log().len();
+        let (word, far, none) = (put("fake-a", "n:temperature", json!("warm")), put("fake-a", "n:temperature", json!("9")), put("fake-endpoint", "whose", json!("maker")));
+        let shut = [put("gone", "whose", json!("maker")), put("fake-a", "whose", json!("cool")), put("fake-a", "n:cmd", json!("1")), put("", "whose", json!("usual"))].iter().all(|r| r.is_err());
+        t.check("updates: a word, a number out of reach and a maker who says nothing are told, and change nothing", word.as_ref().is_err_and(|e| e == "Temperature needs a number.") && far.as_ref().is_err_and(|e| e == "Temperature goes from 0 to 2.") && none.as_ref().is_err_and(|e| e.contains("names no settings")) && shut && log().len() == n + 2 && sets("fake-a") == s2, format!("{:?} {:?} {:?} {}", word, far, none, log().len() - n));
+        let r = be.model_sets("fake-a", "usual", &[]);
+        t.check("updates: and back to the usual ones", r.is_ok() && sets("fake-a").contains("\"value\":\"usual\""), format!("{:?}", r));
+    }
     let n0 = log().len();
     let odd: Vec<&str> = ["away:", "away:Fake model", "away:models\\three\\three.gguf", "away:0"].into_iter().filter(|k| press(k).is_ok()).collect();
     be.sched.m.lock().unwrap().leases.insert("fake-endpoint".into(), 1);
@@ -132,6 +153,21 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
         a1 == "check,download,install,trial" && a2 == "check,download,install" && a3 == "check,download,install" && a4 == "check,download" && a5.is_empty(),
         format!("{} | {} | {} | {} | {}", a1, a2, a3, a4, a5),
     );
+
+    // "Make it faster": a search on the graphics card, started by hand; its result stands beside the settings (tune.py)
+    {
+        let sets = |id: &str| be.set_page(&format!("sets:{}", id), "").map(|p| p.to_string()).unwrap_or_else(|e| e);
+        let put = |id: &str| be.set_do(&who, &format!("sets:{}", id), "", "faster", &json!(true), None).map(|_| ());
+        until(20000, free);
+        let s0 = sets("fake-a");
+        let shut = put("fake-endpoint").is_err_and(|e| e.contains("cannot be made faster"));
+        let r = put("fake-a");
+        let went = wait_until(20000, || sets("fake-a").contains("thinking 147, code 161, text 102 tokens per second"));
+        until(20000, free);
+        let s1 = sets("fake-a");
+        let asked = log().iter().any(|x| x["args"] == json!(["tune", "fake-a"]));
+        t.check("updates: a model is made faster by one press, and says how fast it is now", s0.contains("Make it faster") && !sets("fake-endpoint").contains("Make it faster") && shut && r.is_ok() && went && asked && s1.contains("Before and now: thinking 128 -> 147") && s1.contains("Try again for faster"), format!("{:?} {} {}", r, asked, s1));
+    }
 
     // by itself: one thing after another, then it waits
     std::fs::remove_file(&flag).ok();
@@ -181,6 +217,43 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let over_auto = be.updates_run(&["check"], false, false, "Checking");
     until(20000, free);
     t.check("updates: one thing at a time, and a click goes before what runs by itself", held && two.is_err_and(|e| e.contains("One thing at a time")) && over_auto.is_ok() && free(), "");
+
+    // a setup of the owner's that found the card taken goes on by itself as soon as it is free, and not before
+    {
+        let f = be.cfg.state_dir.join("updates").join("fake.json");
+        let mut v: Value = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
+        (v["setups"], v["setup"]) = (json!(1), json!({}));
+        std::fs::write(&f, v.to_string()).ok();
+        let order = json!({"engine": "vulkan", "models": ["Good/Comet-14B-GGUF"]}).to_string();
+        let r = be.updates_run(&["setup", &order], false, true, "Setting up this PC");
+        until(20000, free);
+        let run = || be.updates_view()["setup"]["run"].clone();
+        let told = str_of(&run(), "why").to_string();
+        let n = log().len();
+        be.updates_tick();
+        let soon = free() && log().len() == n;
+        std::thread::sleep(Duration::from_millis(9500));
+        be.lock().model.phase = "ready".into();
+        be.updates_tick();
+        // (its ordinary look for news may run meanwhile)
+        let taken = !log()[n..].iter().any(|x| x["args"] == json!(["setup"]));
+        until(20000, free);
+        be.lock().model.phase = "stopped".into();
+        let on = wait_until(15000, || {
+            be.updates_tick();
+            log()[n..].iter().any(|x| x["args"] == json!(["setup"]))
+        });
+        until(20000, free);
+        let done = run()["done"] == json!(true);
+        let n = log().len();
+        std::thread::sleep(Duration::from_millis(1200));
+        be.updates_tick();
+        let quiet = !log()[n..].iter().any(|x| x["args"] == json!(["setup"]));
+        until(20000, free);
+        t.check("updates: a setup that found the card taken says by what, and goes on by itself once it is free", r.is_ok() && told.contains("llama-server.exe") && soon && taken && on && done && quiet, format!("{:?} {} soon={} taken={} on={} done={} quiet={}", r, told, soon, taken, on, done, quiet));
+        // (stopped by the owner it stays stopped)
+        t.check("updates: one that the owner stopped, or that is done, waits for nothing", !crate::updates::card_taken(&json!({"card": true, "stopped": true})) && !crate::updates::card_taken(&json!({"card": true, "done": true})) && !crate::updates::card_taken(&json!({"why": "x"})) && crate::updates::card_taken(&json!({"card": true})), "");
+    }
 
     // newer CLI models
     let bad = be.updates_model("claude", "claude-made-up-1", true).is_err();

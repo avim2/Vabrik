@@ -61,6 +61,7 @@ pub mod uitest;
 pub mod learnedui;
 pub mod knownui;
 mod ruledui;
+mod tasteui;
 mod notesui;
 mod timedui;
 mod hooksui;
@@ -748,7 +749,7 @@ impl App {
         self.cur.clone().filter(|c| !crate::chain::chain_id_ok(c) && !crate::projects::project_id_ok(c) && !projui::is_sub_id(c))
     }
     pub fn proj_title(&self) -> Option<(String, String)> {
-        if let Some(p) = self.cur_proj().and_then(|p| self.proj(&p).cloned()) {
+        if let Some(p) = self.cur_proj().and_then(|p| self.proj_rc(&p)) {
             return Some((str_of(&p, "name").to_string(), str_of(&p, "folder").to_string()));
         }
         let sub = self.cur_sub()?;
@@ -814,7 +815,7 @@ impl App {
             "gamekit" => self.kit_event(),
             "hello" => {
                 self.hello = true;
-                self.pj.projects = ev["projects"].as_array().cloned().unwrap_or_default();
+                self.pj.projects = ev["projects"].as_array().cloned().unwrap_or_default().into_iter().map(Arc::new).collect();
                 self.pj.catalogue = ev["catalogue"].as_array().cloned().unwrap_or_default();
                 self.pj.templates = ev["templates"].as_array().cloned().unwrap_or_default();
                 self.pj.pb.list = ev["playbooks"].as_array().cloned().unwrap_or_default();
@@ -1512,6 +1513,14 @@ fn save_png(file: &PathBuf, img: &egui::ColorImage) -> Result<(), String> {
     Ok(())
 }
 
+/// how long the last picture took to work out, in microseconds (smoothtest.rs)
+static LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct Took(std::time::Instant);
+impl Drop for Took {
+    fn drop(&mut self) {
+        LAST_US.store(self.0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.test_input(ctx, raw_input);
@@ -1520,6 +1529,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _took = Took(std::time::Instant::now());
         self.connect_browser(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         uitest::clear_probes();
@@ -2069,12 +2079,7 @@ impl App {
     pub(super) fn sign_check(&mut self, p: &'static str) {
         self.pj.claude_checking = true;
         self.op(Op::Proj(projui::POp::ClaudeCheck), move |be| {
-            Ok(match p {
-                "claude" => be.claude_check(),
-                "codex" => be.codex_check(),
-                "devin" => be.devin_check(),
-                _ => be.gemini_check(),
-            })
+            Ok(be.maker_signed(p))
         });
     }
 
