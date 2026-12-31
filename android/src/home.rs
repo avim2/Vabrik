@@ -135,7 +135,7 @@ impl PhoneApp {
                         ui.add_space(WIDE);
                     };
                     match chat {
-                        Some(s) => crate::glide::end(ui, &s, add),
+                        Some(s) => crate::follow::end(ui, &s, add),
                         None => add(ui),
                     }
                     // (the room under the last words is part of it: only a list that stands at its very end goes on with what comes)

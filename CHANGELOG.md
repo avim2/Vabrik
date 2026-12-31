@@ -2,6 +2,12 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.3, 31 December 2026
+
+Better
+- While an answer is written the page no longer glides: it moves up a line at a time
+- The words still come evenly, and the page does not go back when "Working" goes away
+
 ## 0.3.2, 31 December 2026
 
 New

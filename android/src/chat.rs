@@ -273,7 +273,6 @@ impl PhoneApp {
                 w.flowing = flow.going();
                 if w.flowing || !*done {
                     markdown(ui, &so_far(text, shown), TEXT());
-                    crate::glide::writing(ui);
                 } else {
                     markdown(ui, text.trim(), TEXT());
                     if last {

@@ -1078,9 +1078,6 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
                 ui.ctx().request_repaint();
             }
             md(ui, &t, &rc.words_for(it.uid, Some(*pi)));
-            if going {
-                vabrik_phone::glide::writing(ui);
-            }
         }),
         Block::Work(l) => render_work(ui, conv, rc, l, last && conv.working),
         Block::Page(_, _, t) => match kept(t) {
@@ -1613,9 +1610,6 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
                     ui.ctx().request_repaint();
                 }
                 thoughts(ui, &t, &words);
-                if going {
-                    vabrik_phone::glide::writing(ui);
-                }
             };
             if bare {
                 return body(ui);

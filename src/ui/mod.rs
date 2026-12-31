@@ -1908,7 +1908,7 @@ impl App {
                 centered_w(ui, COLUMN, |ui| self.pause_strip(ui, &pid));
             }
             egui::ScrollArea::vertical().id_salt(("sub-scroll", &sub, live)).stick_to_bottom(live).auto_shrink([false, false]).show(ui, |ui| {
-                centered_w(ui, COLUMN, |ui| vabrik_phone::glide::end(ui, &sub, |ui| self.sub_view(ui, &sub)));
+                centered_w(ui, COLUMN, |ui| vabrik_phone::follow::end(ui, &sub, |ui| self.sub_view(ui, &sub)));
             });
             return;
         }
@@ -1971,7 +1971,7 @@ impl App {
         #[cfg(not(feature = "voice"))]
         let spoken: Option<HashSet<String>> = None;
         egui::ScrollArea::vertical().id_salt(("convo", &sid)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-            centered_w(ui, COLUMN, |ui| vabrik_phone::glide::end(ui, &sid, |ui| {
+            centered_w(ui, COLUMN, |ui| vabrik_phone::follow::end(ui, &sid, |ui| {
                 ui.add_space(WIDE);
                 match self.convs.get(&sid) {
                     None => {

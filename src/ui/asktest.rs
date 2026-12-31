@@ -179,7 +179,7 @@ impl App {
             }
             16 => {
                 let l = self.asides();
-                // (the end of the chat glides into sight)
+                // (the words may come a moment after the row)
                 wait!(l.len() == 2 && !l[1].1.is_empty() && says("About your message") && says("Your message is sent when the model is done."), "UI: beside the work: a message that can wait");
                 let there = self.conv().is_some_and(|c| c.queue["list"].as_array().is_some_and(|l| l.len() == 1));
                 self.ut_check("UI: beside the work: a message that can wait stays over the box, and it says so", l[1].2 == "later" && there && says("Your message is sent when the model is done."), format!("{:?}", l));

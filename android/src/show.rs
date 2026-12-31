@@ -877,8 +877,8 @@ mod tests {
             b.rest();
             b.app.tx.as_mut().unwrap().on(&json!({"t": "working", "sid": "s-1", "on": true}));
             b.app.tx.as_mut().unwrap().on(&json!({"t": "msg_start", "sid": "s-1"}));
-            // (how far the words above move from one picture to the next: a whole line at once is what looks like stutter)
-            let (mut took, mut stood, mut most) = (vec![], None::<f32>, 0.0f32);
+            // (how far the words above move from one picture to the next: not at all, or by a whole line)
+            let (mut took, mut stood, mut moves) = (vec![], None::<f32>, vec![]);
             for k in 0..240 {
                 if k % 3 == 0 {
                     b.app.tx.as_mut().unwrap().on(&json!({"t": "delta", "sid": "s-1", "delta": "the bees fly low "}));
@@ -893,11 +893,12 @@ mod tests {
                 took.push(at.elapsed().as_secs_f64() * 1000.0);
                 let begins = out.shapes.iter().find_map(|c| if let egui::Shape::Text(t) = &c.shape { t.galley.text().starts_with("the bees fly low").then_some(t.pos.y) } else { None });
                 if let (Some(y), Some(was), true) = (begins, stood, k > 20) {
-                    most = most.max((was - y).abs());
+                    moves.push(was - y);
                 }
                 stood = begins;
             }
-            assert!(most > 0.0 && most < 12.0, "the page moved by {} points in one picture", most);
+            moves.retain(|m| *m != 0.0);
+            assert!(!moves.is_empty() && moves.len() < 40 && moves.iter().all(|m| (10.0..40.0).contains(m)), "a line at a time, and still in between: {:?}", moves);
             took.sort_by(f64::total_cmp);
             cost.push(took[120]);
             println!("{} questions{}: {:.2} ms a picture, nine of ten under {:.2}", n, if every { ", everything laid out" } else { "" }, took[120], took[216]);
@@ -906,7 +907,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// an answer as a real one came in, on a phone's screen with its small dots: from one picture to the next no words go back or tremble,
-    /// and the page above them moves evenly
+    /// and the page above them stands still while a line fills and moves up by whole lines, at once
     #[test]
     fn nothing_trembles_while_an_answer_is_written() {
         let _turn = crate::theme::turn();
@@ -967,9 +968,9 @@ mod tests {
                 let texts = l.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t, c.clip_rect)) } else { None });
                 texts.flat_map(|(t, clip)| t.galley.rows.iter().filter(move |r| clip.intersects(r.rect().translate(t.pos.to_vec2()))).map(|r| (r.text(), (t.pos.x + r.pos.x) * dots, (t.pos.y + r.pos.y) * dots)).collect::<Vec<_>>()).collect()
             };
-            let (mut before, mut moved, mut end): (Rows, f32, usize) = (vec![], 0.0, 0);
+            let (mut before, mut moves, mut end): (Rows, Vec<f32>, usize) = (vec![], vec![], 0);
             let mut wrote: Vec<(String, Vec<String>)> = vec![];
-            let (mut most, mut change, mut apart, mut back, mut seen, mut swaps) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0, vec![]);
+            let (mut apart, mut back, mut seen, mut swaps) = (0.0f32, 0.0f32, 0, vec![]);
             while end < 60 {
                 while pieces.front().is_some_and(|p| p.0 <= b.t) {
                     let p = pieces.pop_front().unwrap().1;
@@ -989,14 +990,13 @@ mod tests {
                     // (rows that move by different ways in one picture tremble against each other)
                     apart = apart.max(high - low);
                     back = back.max(-low);
-                    most = most.max(high / dots);
-                    if seen > 0 {
-                        change = change.max((high - moved).abs() / dots);
+                    if high != 0.0 {
+                        moves.push(high / dots);
                     }
                     if std::env::var("OD_SHOW").is_ok() {
-                        println!("{:.3} {:.2} {:.2}", b.t, high / dots, (high - moved) / dots);
+                        println!("{:.3} {:.2}", b.t, high / dots);
                     }
-                    (moved, seen) = (high, seen + 1);
+                    seen += 1;
                 }
                 // a row that is being written only gets longer: no word that stood there goes away again
                 let is = paras(&shapes);
@@ -1008,13 +1008,11 @@ mod tests {
                 wrote = is;
                 before = now;
             }
-            println!("{} dots a point, {} pictures a second: the page moves by {:.2} points at most, changes by {:.2}, rows apart by {:.2} dots, back by {:.2} dots, {} pictures, {:?}", dots, a_second, most, change, apart, back, seen, swaps);
+            println!("{} dots a point, {} pictures a second: the page moves {} times in {} pictures, by {:.1?} points, rows apart by {:.2} dots, back by {:.2} dots, {:?}", dots, a_second, moves.len(), seen, moves, apart, back, swaps);
             assert!(seen > 200, "{}", seen);
             assert!(back < 0.01 && apart < 0.01, "back {} apart {}", back, apart);
-            let slow = 60.0 / a_second as f32;
-            // (a heading and a box of code that begin together are the most; a line of words is 24 and moves it by 2 to 4)
-            assert!(most < 12.0 * slow, "{} points in one picture", most);
-            assert!(change < 1.0 * slow + 1.0 / dots, "its speed changes by {} points from one picture to the next", change);
+            // (a line of words is 24; a heading and a box of code that begin together are the most)
+            assert!(moves.len() > 8 && moves.len() * 8 < seen && moves.iter().all(|m| (10.0..90.0).contains(m)), "whole lines, and still in between: {:?} in {} pictures", moves, seen);
             assert!(swaps.is_empty(), "{:?}", swaps);
         }
         let _ = std::fs::remove_dir_all(&dir);
