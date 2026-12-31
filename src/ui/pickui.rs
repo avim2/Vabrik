@@ -355,6 +355,7 @@ impl App {
                     self.cat_load();
                 }
             }
+            (PickOp::Set { .. } | PickOp::May, Ok(v)) if v["ask"].is_string() => self.let_ask(&v),
             (PickOp::View { sid } | PickOp::Set { sid }, Ok(v)) => {
                 self.pick.views.insert(sid, v);
             }
@@ -503,13 +504,21 @@ impl App {
                     v["levels"] = row.as_ref().map(|r| r["levels"].clone()).unwrap_or_default();
                     v["thinking"] = json!(effort);
                 });
-                self.op(Op::Pick(PickOp::Set { sid: sid.clone() }), move |be| be.chat_set(&sid, Some(&m), None, None));
+                // (in a project its maker may have to be let in first)
+                match self.sessions.iter().find(|r| r["id"] == json!(sid)).and_then(|r| r["project"].as_str()).filter(|p| *p != crate::chats::PLAIN).map(String::from) {
+                    Some(pid) => self.let_do(&pid, super::projui::LetAgain::Chat { sid, model: m }, None),
+                    None => self.op(Op::Pick(PickOp::Set { sid: sid.clone() }), move |be| be.chat_set(&sid, Some(&m), None, None)),
+                }
             }
             None => {
                 let (pid, dir) = (self.aim(), self.folder.trim().to_string());
                 let n = self.next_mut();
                 n.model = Some(m.clone());
                 n.thinking = Some(effort);
+                if let Some(p) = pid.clone().filter(|_| !crate::ladder::is(&m)) {
+                    let dir = if dir.is_empty() { "Chats".to_string() } else { dir };
+                    self.let_do(&p, super::projui::LetAgain::Next { dir, model: m }, None);
+                } else {
                 self.op(Op::Pick(PickOp::May), move |be| {
                     let dir = crate::util::resolve(&be.cfg.workspace, if dir.is_empty() { "Chats" } else { &dir });
                     // ("Vabrik chooses" may, as long as one of the others may: ladder.rs)
@@ -518,6 +527,7 @@ impl App {
                     }
                     be.may_answer(pid.as_deref(), &dir, &m).map(|_| Value::Null)
                 });
+                }
             }
         }
         // nothing is loaded on this PC, or it is one for the processor, which pushes nothing away: it begins now, so that the message has less to wait for

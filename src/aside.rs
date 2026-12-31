@@ -1,10 +1,13 @@
-// An answer on the side while a model is at work.
-// The model that works cannot speak before its step is done, and a long command may take an hour. So the same model is asked a second
-// time, apart from its work: it gets what happened in the chat so far, what runs now, and the owner's words, has no tools, and
-// answers in a few lines. The work goes on undisturbed.
-//   written while it works   the message stands in the queue as always (queue.rs) and is answered at once. The answer says first what
-//                            becomes of the message: only asked (it is settled and leaves the queue), changes the work (the model takes
-//                            it in at its next step), or something for later (it stays, and goes when this is done)
+// An answer while a model is at work. Since 31 Dec
+// 2026 the model that works answers itself, from all it knows ("the chats you send me when im messaging you while you work absolutely
+// take from the context, but sidebar chat like this apparently does not"): the message goes in at its next step (queue.rs), and a
+// step that would take long makes room for it: a team is not waited for (abreast.rs), a command goes on beside the model (steer.mjs,
+// served.mjs, toolbox.ts). Only when it has not heard the owner after a while (it thinks for long, a card waits, Gemini's own long
+// commands), or cannot be told in the middle, the same model is asked a second time, apart from its work: it gets what happened in the
+// chat so far, what runs now, and the owner's words, has no tools, and answers in a few lines. The work goes on undisturbed.
+//   written while it works   the answer from beside says first what becomes of the message: only asked (it is settled and leaves the
+//                            queue), changes the work (the model takes it in at its next step), or something for later (it stays, and
+//                            goes when this is done)
 //   /btw                     only the answer; the model at work never hears of it
 // The model at work hears of the first kind with the owner's next message: what was asked and answered goes in front of it, unseen
 // (shorts.rs).
@@ -20,6 +23,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const KEEP: usize = 40;
+/// how long the model has to hear a message before it is answered from beside its work
+pub(crate) static LATE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(20_000);
+/// what stands in front of a message that comes in the middle of the work
+pub(crate) const MEANWHILE: &str = "The owner wrote the message below while you are at work. Answer it first, in a few plain sentences and in its language: a question from what you know by now, anything else by saying what you will do about it. Then carry on with your work in this same turn, from where you are. Do not end the turn with the answer while work is left.\n";
+/// was this message answered from beside the work already?
+pub(crate) fn answered(l: &Value, qid: &str) -> bool {
+    l.as_array().into_iter().flatten().any(|a| a["a"].is_string() && a["off"].is_null() && str_of(a, "qid") == qid)
+}
 const HOW: &str = "The owner writes to you while you are at work in a chat. You answer on the side: your work goes on meanwhile, you have no tools here, and nothing you say here changes it. Below is what happened so far, what runs at this moment, and the owner's message.\n\
 Write first one line with one of these words, alone:\n\
 ASKED - they only ask something, and your answer settles it\n\
@@ -253,7 +264,7 @@ impl Shared {
                 at.push_str(&format!(" ({})", how));
             }
         }
-        let team: Vec<String> = row["subs"].as_array().into_iter().flatten().filter(|s| matches!(str_of(s, "status"), "working" | "queued" | "waiting")).map(|s| format!("- {}: {} ({})", str_of(s, "role"), one_line(str_of(s, "title"), 160), str_of(s, "status"))).collect();
+        let team: Vec<String> = row["subs"].as_array().into_iter().flatten().filter(|s| matches!(str_of(s, "status"), "working" | "queued" | "waiting")).map(|s| format!("- {} (on {}): {} ({})", str_of(s, "role"), s["model"]["label"].as_str().or(s["model"]["id"].as_str()).unwrap_or("its model"), one_line(str_of(s, "title"), 160), str_of(s, "status"))).collect();
         if !team.is_empty() {
             at.push_str(&format!("\nYour team at work:\n{}", team.join("\n")));
         }
@@ -311,7 +322,6 @@ impl Shared {
         let out = a.clone();
         std::thread::spawn(move || {
             let r = me.aside_run(&id, &words);
-            let there = |c: &crate::core::Core, q: &str| c.index["chats"][&id]["queue"].as_array().is_some_and(|l| l.iter().any(|m| m["id"] == json!(q) && !m["now"].is_string()));
             match (r, &qid) {
                 (Err(e), None) => {
                     a["error"] = json!(e);
@@ -319,41 +329,69 @@ impl Shared {
                 }
                 // (the message waits as it did before: nothing is lost, and nothing needs to be said)
                 (Err(e), Some(_)) => dlog(&format!("aside: {}", e)),
-                (Ok((then, said)), _) => {
-                    // the owner sent it, changed it or took it away meanwhile, or the work is done: then the answer is no news
-                    // (nor is one for a chat that was deleted: it would come back as an empty row)
-                    if qid.as_deref().is_some_and(|q| !there(&me.lock(), q)) || me.row_of(&id).is_none() {
-                        return;
-                    }
-                    a["a"] = json!(said);
-                    a["at"] = json!(now_ms());
-                    match (&qid, then) {
-                        (Some(q), Then::Asked) => {
-                            let _ = me.queue_take(&id, q);
-                        }
-                        (Some(q), Then::Change) => {
-                            // the model takes it in at its next step, with the answer it was given already. Where its program cannot do that,
-                            // it would have to be stopped: that is the owner's to say
-                            let steers = {
-                                let c = me.lock();
-                                let m = c.index["chats"][&id]["queue"].as_array().and_then(|l| l.iter().find(|m| m["id"] == json!(q)).cloned());
-                                m.is_some_and(|m| crate::queue::goes_in(&c, &id, &m))
-                            };
-                            a["then"] = json!(if steers { "in" } else { "stop" });
-                            if steers {
-                                me.aside_keep(&id, &a);
-                                let _ = me.queue_now(&id, q);
-                                return;
-                            }
-                        }
-                        (Some(_), Then::Later) => a["then"] = json!("later"),
-                        _ => {}
-                    }
-                    me.aside_keep(&id, &a);
-                }
+                (Ok((then, said)), _) => me.aside_settle(&id, a, qid.as_deref(), then, &said),
             }
         });
         Ok(out)
+    }
+    /// what the answer makes of the message
+    fn aside_settle(self: &Arc<Self>, id: &str, mut a: Value, qid: Option<&str>, then: Then, said: &str) {
+        let there = |c: &crate::core::Core, q: &str| c.index["chats"][id]["queue"].as_array().is_some_and(|l| l.iter().any(|m| m["id"] == json!(q) && !m["now"].is_string()));
+        // the owner sent it, changed it or took it away meanwhile, or the work is done: then the answer is no news
+        // (nor is one for a chat that was deleted: it would come back as an empty row)
+        if qid.is_some_and(|q| !there(&self.lock(), q)) || self.row_of(id).is_none() {
+            return;
+        }
+        a["a"] = json!(said);
+        a["at"] = json!(now_ms());
+        match (qid, then) {
+            (Some(q), Then::Asked) => {
+                let _ = self.queue_take(id, q);
+            }
+            (Some(q), Then::Change) => {
+                // the model takes it in at its next step, with the answer it was given already. Where its program cannot do that,
+                // it would have to be stopped: that is the owner's to say
+                let steers = {
+                    let c = self.lock();
+                    let m = c.index["chats"][id]["queue"].as_array().and_then(|l| l.iter().find(|m| m["id"] == json!(q)).cloned());
+                    m.is_some_and(|m| crate::queue::goes_in(&c, id, &m))
+                };
+                a["then"] = json!(if steers { "in" } else { "stop" });
+                if steers {
+                    self.aside_keep(id, &a);
+                    let _ = self.queue_now(id, q);
+                    return;
+                }
+            }
+            (Some(_), Then::Later) => a["then"] = json!("later"),
+            _ => {}
+        }
+        self.aside_keep(id, &a);
+    }
+    /// a message is on its way into the model. When it has not been heard after a while, it is answered from beside the work and taken
+    /// back; what the model hears in the last moment is its own to answer
+    pub(crate) fn aside_late(self: &Arc<Self>, id: &str, words: &str, qid: &str) {
+        let (me, id, words, qid) = (self.clone(), id.to_string(), words.trim().to_string(), qid.to_string());
+        std::thread::spawn(move || {
+            let on = || me.lock().index["chats"][&id]["queue"].as_array().is_some_and(|l| l.iter().any(|m| str_of(m, "id") == qid && m["now"] == json!("in")));
+            let end = now_ms() + LATE_MS.load(std::sync::atomic::Ordering::Relaxed);
+            // (while a card waits for the owner the model hears nothing at all)
+            let card = || me.chat_row(&id).is_some_and(|r| r["status"] == json!("waiting"));
+            while on() && now_ms() < end && !card() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if !on() || !me.queue_off(&id, &qid, true) {
+                return;
+            }
+            match me.aside_run(&id, &words) {
+                Err(e) => dlog(&format!("aside: {}", e)),
+                Ok((then, said)) => {
+                    if on() && me.queue_off(&id, &qid, false) {
+                        me.aside_settle(&id, json!({"id": format!("a{}", rand_hex(6)), "q": words, "at": now_ms(), "qid": qid}), Some(&qid), then, &said);
+                    }
+                }
+            }
+        });
     }
     /// it stays with the chat's record, and is in sight at once
     pub(crate) fn aside_keep(&self, id: &str, a: &Value) {

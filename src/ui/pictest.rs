@@ -10,7 +10,7 @@ const FILM: &str = "SLOW a red boat on a lake";
 impl App {
     pub(super) fn ut_pic(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
-        const END: u32 = PIC_STAGE + 16;
+        const END: u32 = PIC_STAGE + 15; // (what clears up: the last arm below. 16 to 19 are steps between)
         let was = egui::Id::unique("ut-pic-was");
         let file = self.be.cfg.cards.join("painter.json");
         let key = "made-pic:slow a lighthouse at dusk.png";
@@ -119,8 +119,48 @@ impl App {
                 let now = probe_rect("picture").unwrap_or(Rect::NOTHING);
                 wait!(self.inject.is_empty() && frames > 30 && (now.width() - r.width()).abs() < 1.0, "UI: pictures: \"Whole picture\" shows all of it again");
                 self.ut_check("UI: pictures: \"Whole picture\" shows all of it again, where it was", (now.center() - r.center()).length() < 1.0, format!("{:?} {:?}", r, now));
+                // (a second one of the same answer: it stands beside the first in the chat, and both are looked at from there)
+                let one = self.large.clone().unwrap_or_default();
+                let two = std::path::Path::new(str_of(&one, "path")).with_file_name("a second one.png");
+                let there = std::fs::copy(str_of(&one, "path"), &two).is_ok();
+                let sid = self.cur_session().unwrap_or_default();
+                let card = self.convs.get_mut(&sid).and_then(|c| c.items.iter_mut().rev().find_map(|i| if let convo::Kind::Asst(l) = &mut i.kind { l.iter_mut().find_map(|p| if let convo::Part::Made(l) = p { Some(l) } else { None }) } else { None }));
+                let had = card.map(|l| {
+                    let mut b = l[0].clone();
+                    (b["path"], b["name"], b["id"]) = (json!(two.to_string_lossy()), json!("a second one.png"), json!("second"));
+                    l.push(b);
+                    l.len()
+                });
+                self.ut_check("UI: pictures: (setup) a second picture in the same answer", there && had == Some(2), format!("{:?} {}", had, two.display()));
                 self.ut_click("picture:close", PointerButton::Primary);
+                Some(PIC_STAGE + 16)
+            }
+            16 => {
+                wait!(self.large.is_none() && ut_still(key), "UI: pictures: (setup) it is closed again");
+                self.ut_click(key, PointerButton::Primary);
                 next
+            }
+            17 => {
+                wait!(ut_still("picture:next") && cleantest::words(ctx).iter().any(|w| w == "1 of 2"), "UI: pictures: with several of an answer it says which one this is");
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: pictures: with several of an answer it says which one this is, and nothing is cut off", f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("pic-row.png");
+                self.ut_key(egui::Key::ArrowRight, egui::Modifiers::NONE);
+                next
+            }
+            18 => {
+                let at = self.large.as_ref().map(|a| str_of(a, "name").to_string()).unwrap_or_default();
+                wait!(at == "a second one.png" && ut_still("picture:before") && cleantest::words(ctx).iter().any(|w| w == "2 of 2"), "UI: pictures: the right arrow key shows the next one");
+                self.ut_check("UI: pictures: the right arrow key shows the next one", true, String::new());
+                self.ut_click("picture:before", PointerButton::Primary);
+                next
+            }
+            19 => {
+                wait!(self.large.as_ref().is_some_and(|a| a["path"] == self.large_with[0]["path"]) && ut_still("picture:close"), "UI: pictures: and its button the one before");
+                self.ut_check("UI: pictures: and its button the one before", true, String::new());
+                let _ = std::fs::remove_file(str_of(&self.large_with[1], "path"));
+                self.ut_click("picture:close", PointerButton::Primary);
+                Some(PIC_STAGE + 9)
             }
             9 => {
                 wait!(self.large.is_none(), "UI: pictures: and closes again");

@@ -153,6 +153,11 @@ pub fn size(b: u64) -> String {
         _ => format!("{:.1} MB", b as f64 / 1e6),
     }
 }
+/// a web page: the app shows it itself
+pub fn is_page(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".html") || n.ends_with(".htm")
+}
 /// the request's argument for a place
 pub fn target(place: &str) -> Value {
     // "sid:<chat>", "pid:<project>", or "new:chat" for a chat that does not exist yet

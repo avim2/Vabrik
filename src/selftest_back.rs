@@ -709,6 +709,20 @@ fn next_ones(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
         off.is_null() && none.is_none() && rest && asked["text"].is_null() && got.as_deref() == Some("Now run the tests") && be.suggest(&c)["text"] == json!("Now run the tests"),
         format!("{} {:?} {} {} {:?}", off, none, rest, asked, got),
     );
+    // what a model turns down is never answered by another one unasked; should it happen all the same, the chat says so
+    let m = ev.mark();
+    let other = |v: &Value| v["t"] == json!("notice") && str_of(v, "text").starts_with("This was answered by claude-opus-4-8, not by ");
+    turn(be, &c, "@answers claude-opus-4-8\n@say OTHER");
+    ev.wait(10000, other);
+    let kept = turn(be, &c, "@say MINE");
+    ev.wait(1000, other);
+    let told = ev.since(m).iter().filter(|v| other(v)).count();
+    let last = log.lines().last().and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or_default();
+    t.check(
+        "another model: Claude's own program may not take one by itself, and if it ever does, the chat says it",
+        told == 1 && kept.contains("MINE") && last["stays"] == json!(true) && log.lines().last().is_some_and(|l| l.contains("switchModelsOnFlag\\\":false")),
+        format!("{} {}", told, last["stays"]),
+    );
     // the next message goes while that program is still there; what was suggested is over with it; and a command is never suggested
     turn(be, &c, "Stay\n@suggest STAYS\n@say STAY-DONE");
     ev.wait(10000, |v| v["t"] == json!("suggest") && v["text"] == json!("STAYS"));

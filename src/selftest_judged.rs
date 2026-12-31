@@ -67,15 +67,23 @@ pub(super) fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path,
 
     // ---- the next try goes on from those files, on what the folder holds meanwhile
     std::fs::write(dir.join("path.rs"), "// stones\n").ok();
-    let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "board_id": tid, "task": "@write pond.rs // clear water"}));
+    let r = tool_allowing(be, ev, lead(), json!({"tool": "delegate", "role": "coder", "board_id": tid, "task": "@write pond.rs // clear water\n@write pond.html <!doctype html><p>The page of the pond</p>\n@say Look at `pond.html`."}));
     let c = last_sub(be, &pid, "coder");
     let cid = str_of(&c, "id").to_string();
     let wt = std::path::PathBuf::from(str_of(&c["worktree"], "path"));
     let told = prompts();
-    t.check("judged: the next try begins with the rejected files and the folder as it is now, and is told what was wrong", c["after"] == json!(aid) && wt.join("frog.rs").is_file() && wt.join("path.rs").is_file() && told.contains(&format!("This goes on from work that was rejected ({})", aid)) && told.matches("LAST-POINT").count() >= 2 && c["changed"].as_array().is_some_and(|l| l.len() == 2), format!("{} {}", c, wt.display()));
+    t.check("judged: the next try begins with the rejected files and the folder as it is now, and is told what was wrong", c["after"] == json!(aid) && wt.join("frog.rs").is_file() && wt.join("path.rs").is_file() && told.contains(&format!("This goes on from work that was rejected ({})", aid)) && told.matches("LAST-POINT").count() >= 2 && c["changed"].as_array().is_some_and(|l| l.len() == 3), format!("{} {}", c, wt.display()));
     t.check("judged: the judge is told of the earlier REJECT, point by point", told.contains("It was rejected before") && told.contains("Judge this piece of work before it goes into the project"), "");
     let in_it = wait_until(30000, || std::fs::read_to_string(dir.join("pond.rs")).is_ok_and(|x| x.contains("clear water")) && dir.join("frog.rs").is_file());
     t.check("judged: approved, it goes into the folder, and the rejected copy is gone", in_it && str_of(&r, "text").contains(&format!("judged {}", cid)) && sub_by(be, &pid, &aid)["worktree"]["discarded"] == json!(true), format!("{} {:?}", str_of(&r, "text"), queued(&cid)));
+
+    // ---- the file it names has its card for a phone, though its chat is in no list, and a page opens there; so too once its copy is gone
+    let csid = str_of(&c, "sid").to_string();
+    let card = |be: &Backend| be.phone_transcript(&csid, &Value::Null).ok().and_then(|v| v["history"].as_array()?.iter().rfind(|e| e["made"].is_array())?["made"][0].as_object().cloned()).map(Value::Object).unwrap_or_default();
+    let had = card(be);
+    let fid = str_of(&had, "id").to_string();
+    let one = be.phone_made_page(&csid, &fid);
+    t.check("judged: a page that a role made in its own copy opens on a phone from its card", str_of(&had, "name") == "pond.html" && had["path"].is_null() && one.as_ref().is_ok_and(|p| p.0.contains("The page of the pond")), format!("{} {:?}", had, one.map(|p| p.1)));
 
     // ---- signed off: the copy goes, what it changed can still be looked at
     let _ = std::fs::create_dir_all(wt.join("build"));
@@ -85,6 +93,18 @@ pub(super) fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path,
     let gone = wait_until(15000, || !wt.exists());
     let d = be.sub_diff(&cid).map(|d| str_of(&d, "diff").to_string()).unwrap_or_default();
     t.check("judged: signed off, the finished copy is cleared away, and its change can still be looked at", str_of(&r, "text").starts_with("Signed off") && gone && sub_by(be, &pid, &cid)["worktree"]["cleared"] == json!(true) && d.contains("frog.rs"), format!("{} {}", str_of(&r, "text"), d));
+    let (now, old) = (card(be), be.phone_made_page(&csid, &fid));
+    let new = be.phone_made_page(&csid, str_of(&now, "id"));
+    let _ = std::fs::remove_file(dir.join("pond.html"));
+    let none = be.phone_made_page(&csid, &fid);
+    let no = be.phone_made_page("no-such-chat", &fid);
+    let thrown = be.phone_made_page(str_of(&a, "sid"), &fid);
+    t.check(
+        "judged: ... also when that copy is cleared away: the same file in the folder; and what is nowhere any more says so in plain words",
+        [&old, &new].iter().all(|p| p.as_ref().is_ok_and(|p| p.0.contains("The page of the pond"))) && none.as_ref().is_err_and(|e| e.contains("cleared away")) && no.as_ref().is_err_and(|e| e == crate::chats::GONE)
+            && thrown.as_ref().is_err_and(|e| e.contains("thrown away")),
+        format!("{} {:?} {:?} {:?} {:?} {:?}", now, old.map(|p| p.1), new.map(|p| p.1), none, no, thrown),
+    );
     t.check("judged: the sign-off names a role that has done nothing", str_of(&r, "text").contains("have done nothing in this project so far: painter"), str_of(&r, "text"));
 
     // ---- the track record (track.rs): what became of each piece is kept with the task, and said from five pieces on

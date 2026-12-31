@@ -150,7 +150,9 @@ impl PhoneApp {
                 }
                 // the box grows, or the suggested next message comes above it: who read the last words still sees them
                 let high = out.inner_rect.height();
-                if matches!(self.screen, Screen::Session(_)) && self.stood.1 && high < self.stood.0 - 0.5 && !ctx.input(|i| i.pointer.any_down()) {
+                // (not while a dot of the timeline leads to a place further up)
+                let led = self.spot.as_ref().is_some_and(|x| x.leads(self.now()));
+                if matches!(self.screen, Screen::Session(_)) && self.stood.1 && !led && high < self.stood.0 - 0.5 && !ctx.input(|i| i.pointer.any_down()) {
                     self.to_end = true;
                     ctx.request_repaint();
                 }
@@ -350,6 +352,8 @@ impl PhoneApp {
     /// what an action came to, for a moment
     fn toast_layer(&mut self, ctx: &egui::Context, bottom: f32, now: f64) {
         let Some((t, ok, at)) = self.toast.clone() else { return };
+        // (a message is read in passing: a long one is cut, and never covers the page)
+        let t = if t.chars().count() > 260 { format!("{}\u{2026}", t.chars().take(250).collect::<String>().rsplit_once(' ').map_or("", |x| x.0)) } else { t };
         let long = 2.2 + t.chars().count() as f64 * 0.03;
         if now - at > long {
             self.toast = None;

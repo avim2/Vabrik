@@ -2,6 +2,38 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.4, 31 December 2026
+
+New
+- A project can be deleted: the bin at the top of its page, or its settings on the phone
+- It asks first and says what goes. The folder stays, with all its files
+- Write while a model works: it answers you itself, knows the whole chat, and goes on
+- A long command no longer keeps it from hearing you: it goes on in the background
+- Name a model in the chat, such as "hire Astra", and it joins the team, also from the phone
+- Pick a model of another maker, and one press lets it into the project
+- Press a dot of the timeline on the phone, and the chat opens where that happened
+- In Auto+ and "Works by itself", finished work goes into the folder without "Apply"
+- At the PC, "Show in the chat" does the same, or a double press on the dot
+- Go through pictures that came together: a finger to the side, or the arrow keys
+
+Better
+- A new project from the phone is led by the model you chose there, and it says so
+- The cards of a team also show how hard each model thinks
+- A role has a place for its own scratch files, so its first try at one is not refused
+- Your own words also stand out where a question was answered beside the work
+- A web page that a model made opens in the phone app, from its card in the chat
+
+Fixed
+- The first word of a new line no longer flashes below the text before the page moves up
+- A new project is no longer refused because another project beside it stays on this PC
+- What Claude costs is no longer counted twice when a role goes on after its turn
+- "Apply" is no longer refused because the folder changed: it tests again and then goes in
+- A harmless command that only tells to skip the .git folder is no longer refused
+- Files that a role shows can be opened and saved when its work is over
+- Models can look at the pages they made again: Windows had broken that for some people
+- Claude's program no longer hands a flagged message to another model by itself
+- A team that sets itself up takes Mythos or Fable only if you name it: it may cost extra
+
 ## 0.3.3, 31 December 2026
 
 Better

@@ -174,11 +174,11 @@ impl App {
         let busy = self.pj.busy.contains(&pid);
         intro(ui, "Finished branches are merged and tested here one at a time; only a green one can be applied.", "Finished branches wait here and are processed one at a time: merged onto the folder's current state in a temporary copy, tested there (the project's test command and any hidden checks), and only a green item can be applied. A conflict or a failure goes back to its task (to the architect after two bounces).");
         ui.add_space(TIGHT);
-        let mode = p["queue"]["mode"].as_str().unwrap_or("click").to_string();
+        let mode = crate::mqueue::way(p).word();
         let hr = ui
             .horizontal(|ui| {
                 ui.label(RichText::new("When an item is green").font(sans(12.5)).color(MUTED()));
-                seg(ui, |ui| for (m, label) in [("click", "I click Apply"), ("auto", "Apply it automatically")] {
+                seg(ui, |ui| for (m, label) in [("chat", "As the chat's mode says"), ("auto", "Apply it automatically"), ("click", "I click Apply")] {
                     let on = mode == m;
                     let b = seg_btn(ui, on, label, None);
                     probe(&format!("queue:mode:{}", m), &b);
@@ -190,6 +190,9 @@ impl App {
             })
             .response;
         probe("queue:modes", &hr);
+        if mode == "chat" {
+            muted(ui, crate::mqueue::AS_CHAT, 12.5);
+        }
         // (judged.rs: only where the team has a role that judges)
         if let Some(j) = crate::judged::judge_of(p, &Value::Null).map(|j| str_of(j, "name").to_string()) {
             let on = crate::judged::on(p);

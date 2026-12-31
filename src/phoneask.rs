@@ -156,7 +156,7 @@ impl Shared {
         out.push(pick("style", "Answers", "", json!(now), o));
         out.push(sw("nocode", "I don't write code", "On: this chat asks what you want, decides the technical part itself and shows no code.", row["nocode"] == json!(true)));
         out.push(sw("off", "Don't remember this chat", "Nothing from this chat is saved to memory, and the model does not see your notes.", row["offRecord"] == json!(true)));
-        out.push(sw("aside", "Answer my messages at once", "While a model works, the same one gives a short answer beside its work. For all chats.", v["aside"] == json!(true)));
+        out.push(sw("aside", "Answer my messages at once", "On: the model answers what you write while it works, and goes on. Off: your message waits until it is done. For all chats.", v["aside"] == json!(true)));
         out.push(sw("suggest", "Suggest my next message", "A likely next message appears over the empty box. Nothing is sent by itself. Claude and Codex use a little of your plan for it. For all chats.", v["suggest"] == json!(true)));
         Ok(json!({"title": "Context", "items": out}))
     }

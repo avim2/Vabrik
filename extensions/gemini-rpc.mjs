@@ -235,7 +235,8 @@ let busy = false, child = null, aborted = false, thinking = conf.thinking || "hi
 const queue = [];
 // what the owner writes while a turn runs (steer.mjs); mail: checked, and for the next step
 let mail = [];
-const steer = makeSteer({ out, to: "gemini", check: (j) => (j.files.length || j.may.length ? { allow: false, reason: "files" } : sendCheck("prompt", j.text, j.scan)),
+const back = (m) => { const i = mail.indexOf(m); if (i >= 0) mail.splice(i, 1); return i >= 0; };
+const steer = makeSteer({ out, to: "gemini", undo: back, check: (j) => (j.files.length || j.may.length ? { allow: false, reason: "files" } : sendCheck("prompt", j.text, j.scan)),
   show: (m) => { out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
 const settled = () => { steer.close(); out({ type: "agent_settled", aborted }); };
 function binCommand(args) {
@@ -366,6 +367,7 @@ function onRequest(r) {
       if (child) kill(child.pid);
       return reply(id, "abort", {});
     }
+    case "steer_off": return void steer.off(String(r.qid || ""), r.look === true).then((ok) => reply(id, "steer_off", { ok }));
     case "clear_queue": steer.close(); return reply(id, "clear_queue", {});
     case "compact": return reply(id, "compact", null, "The Antigravity CLI manages its own context.");
     default: return reply(id, r.type, null, "unsupported by the Gemini adapter: " + r.type);

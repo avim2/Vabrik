@@ -246,6 +246,8 @@ impl Shared {
         let say = if good(&ans) { "Good. Carry on with what comes next." } else { &ans };
         if !good(&ans) || over {
             let whole = format!("About what can be tried now (\"{}\"):\n\n{}", one_line(&about, 200), say);
+            // (only what they wrote: the step it is about is the architect's own text)
+            crate::byword::typed(&sid, &ans);
             let r = if there { self.checkin_say(pid, eid, &sid, &whole, held) } else { Err("The chat that this came from was deleted. Write it in another chat of the project.".into()) };
             if let Err(x) = r {
                 // (the card stays)

@@ -182,6 +182,21 @@ fn auto_plus_for_every_chat_takes_the_whole_word_too() {
     key(&mut a, "yes\n");
     assert_eq!(sets(&rx), [json!("auto+")]);
 }
+/// a model of a maker that is not in the project yet: the question stands over the Team page, which stays as it was
+#[test]
+fn a_maker_is_let_in_from_the_team_page() {
+    let (mut a, rx) = app(vec![]);
+    a.pid = Some("p1".into());
+    a.go(Tab::Team);
+    a.hear(Msg::Ans("tab:Team".into(), Ok(json!({"pid": "p1", "architect": {"label": "Opus 5.6", "thinking": "high"}, "roles": []}))));
+    a.hear(Msg::Ans("tab:Team".into(), Ok(json!({"ask": "Let ChatGPT into \"Shop\"?", "button": "Let it in", "op": "team_set", "again": {"pid": "p1", "architect": true, "seen": "m1"}}))));
+    let there = seen(&mut a);
+    assert!(there.contains("Let ChatGPT into") && there.contains("Opus 5.6"), "{}", there);
+    earlier(&mut a);
+    key(&mut a, "y");
+    let l: Vec<Value> = rx.try_iter().filter(|x| x.0 == "team_set").map(|x| x.1).collect();
+    assert_eq!(l, [json!({"pid": "p1", "architect": true, "seen": "m1", "yes": true})]);
+}
 #[test]
 fn a_page_that_comes_anew_does_not_put_another_piece_under_the_key() {
     let (mut a, rx) = app(vec![]);

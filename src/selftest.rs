@@ -80,6 +80,8 @@ mod cloud_t;
 mod models_t;
 #[path = "selftest_pause.rs"]
 mod pause_t;
+#[path = "selftest_gone.rs"]
+mod gone_t;
 #[path = "selftest_swarm.rs"]
 mod swarm_t;
 #[path = "selftest_web.rs"]
@@ -198,9 +200,9 @@ fn pid_alive(pid: u32) -> bool {
     crate::os::programs().iter().any(|(p, n)| *p == pid && our_image(n))
 }
 
-/// the ports of the stand-ins. QD_TEST_LANE (1 to 9) gives a run ports of its own, so that several can go at the same time
+/// the ports of the stand-ins. QD_TEST_LANE (1 to 29) gives a run ports of its own, so that several can go at the same time
 pub(crate) fn port(p: u16) -> u16 {
-    static LANE: std::sync::LazyLock<u16> = std::sync::LazyLock::new(|| std::env::var("QD_TEST_LANE").ok().and_then(|v| v.parse().ok()).filter(|n| *n < 10).unwrap_or(0));
+    static LANE: std::sync::LazyLock<u16> = std::sync::LazyLock::new(|| std::env::var("QD_TEST_LANE").ok().and_then(|v| v.parse().ok()).filter(|n| *n < 30).unwrap_or(0));
     p + 300 * *LANE
 }
 /// the card of the stand-in model, with this run's port
@@ -460,6 +462,12 @@ pub fn run() -> i32 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if std::env::var("QD_PAUSE_REAL").is_ok() { pause_t::pause_real(&mut t, &llm, &base, &mut pids_started) } else { pause_t::pause_e2e(&mut t, &llm, &base, &mut pids_started) }));
         if res.is_err() {
             t.check("a paused project end-to-end ran without a panic", false, "panic");
+        }
+    }
+    if want("GONE") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gone_t::gone_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("a deleted project end-to-end ran without a panic", false, "panic");
         }
     }
     // what the owner writes while a model works, with every maker
@@ -988,7 +996,7 @@ fn e2e(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ws: &Path, pids: &mut
     );
     t.check("1-char query refused", be.search("a", "all", None, false).err().as_deref() == Some("query too short (minimum 2 characters)"), "");
     t.check("bad scope refused", be.search("ab", "x", None, false).err().as_deref() == Some("scope must be \"session\" or \"all\""), "");
-    t.check("unknown session refused", be.search("ab", "session", Some("nope"), false).err().as_deref() == Some("unknown session"), "");
+    t.check("unknown session refused", be.search("ab", "session", Some("nope"), false).err().as_deref() == Some(crate::chats::GONE), "");
 
     // idle close + re-open from the file
     {
@@ -1195,7 +1203,7 @@ fn chain_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let r = be.chain_apply(&cm);
     t.check(
         "chain: apply refuses when a file changed since the start, names it, writes nothing",
-        r.as_ref().err().map(|e| e.contains("Apply refused") && e.contains("src/a.txt")).unwrap_or(false) && rd(&ap) == "alpha\nmy newer edit\n" && !np.exists() && op.exists(),
+        r.as_ref().err().map(|e| e.starts_with(crate::chain::REFUSED) && e.contains("src/a.txt")).unwrap_or(false) && rd(&ap) == "alpha\nmy newer edit\n" && !np.exists() && op.exists(),
         format!("{:?}", r),
     );
     std::fs::write(&ap, "alpha\n").ok();

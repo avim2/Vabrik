@@ -61,7 +61,7 @@ impl Shared {
         !p.exists()
     }
     /// is everything in this copy on its branch? (what .gitignore names is not asked about: a build makes it again)
-    fn all_on_branch(&self, folder: &Path, p: &Path, branch: &str) -> bool {
+    pub(crate) fn all_on_branch(&self, folder: &Path, p: &Path, branch: &str) -> bool {
         let one = |a: &[&str], d: &Path| git(&self.cfg, a, d).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string());
         let tip = one(&["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", branch)], folder);
         !branch.is_empty() && p.join(".git").exists() && tip.is_some_and(|t| !t.is_empty() && one(&["rev-parse", "HEAD"], p) == Some(t)) && one(&["status", "--porcelain", "--untracked-files=all"], p).as_deref() == Some("")
@@ -88,6 +88,7 @@ impl Shared {
             if !me.cfg.test_mode {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
+            me.gone_at_start();
             me.looks_clear();
             let l: Vec<(String, String)> = me.lock().projects.recs.values().map(|r| (str_of(r, "id").to_string(), str_of(r, "name").to_string())).collect();
             for (pid, name) in l {

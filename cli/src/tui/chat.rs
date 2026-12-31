@@ -312,23 +312,28 @@ impl App {
                     }
                 }
                 Item::Aside { q, a, bad, side, .. } => {
+                    // (the person's words, as every message of theirs)
+                    if !side.moved {
+                        let st = Style::fg(l.accent).bold();
+                        for (k, x) in side.said(q.trim_end()).lines().take(40).enumerate() {
+                            out.extend(wrap(&[span(if k == 0 { "❯ " } else { "  " }, st), span(x.replace('\t', "    "), st)], w, &[span("  ", st)]));
+                        }
+                    }
                     let bar = [span("┆ ", Style::fg(l.accent2))];
                     let mut put = |t: Line| {
                         let mut x = bar.to_vec();
                         x.extend(t);
                         out.extend(wrap(&x, w, &bar));
                     };
-                    let head = if side.moved { crate::steps::about(&one(q)) } else { format!("{}: {}", side.head, one(q)) };
-                    put(vec![span(head, Style::fg(l.muted))]);
+                    if side.moved {
+                        put(vec![span(crate::steps::about(&one(q)), Style::fg(l.muted))]);
+                    }
                     if a.is_empty() {
                         put(vec![span(format!("{} Answering while the work goes on", turning(self.began)), Style::fg(l.blue))]);
                     } else {
                         for x in md::lay(a, w.saturating_sub(2), &l) {
                             put(if *bad { vec![span(x.iter().map(|s| s.t.as_str()).collect::<String>(), Style::fg(l.red))] } else { x });
                         }
-                    }
-                    if !side.note.is_empty() && !a.is_empty() {
-                        put(vec![span(side.note.replace("Press \"Stop and send\" to send it now.", "Esc stops the model and sends it now."), Style::fg(l.muted))]);
                     }
                 }
                 Item::Changed { files, saved: true, .. } => out.push(vec![span(if *files == 1 { "Saved, 1 file changed".to_string() } else { format!("Saved, {} files changed", files) }, Style::fg(l.muted)), span("  /back goes back", Style::fg(l.line))]),

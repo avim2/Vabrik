@@ -378,14 +378,21 @@ impl App {
             n: 1,
             go: chat.map(|r| Go::Open(str_of(r, "id").into())).unwrap_or(Go::Tab(Tab::Team)),
         }];
+        // ("Opus 5.6, High": where the model has levels, how hard it thinks)
+        let hard = |m: &Value, t: &Value| {
+            let key = crate::notes::mkey(m);
+            let has = super::projui::levels_for(&self.pj.catalogue, &key).iter().any(|l| t == &json!(l));
+            if has { format!("{}, {}", lab(m), super::pickui::level_word(t.as_str().unwrap_or(""))) } else { lab(m) }
+        };
+        seats[0].model = hard(arch, &p["thinking"]);
         let started = |id: &str| p["subs"].as_array().into_iter().flatten().find(|s| s["id"] == json!(id)).and_then(|s| s["started"].as_u64());
-        let mut add = |role: &str, name: String, m: &Value, dispatch: bool| {
+        let mut add = |role: &str, name: String, m: &Value, t: &Value, dispatch: bool| {
             let mine: Vec<&&Value> = live.iter().filter(|s| if dispatch { s["kind"] == json!("dispatch") } else { str_of(s, "role") == role && s["kind"] != json!("dispatch") }).collect();
             let top = mine.iter().max_by_key(|s| rank(str_of(s, "status")));
             seats.push(Seat {
                 key: role.into(),
                 role: name,
-                model: lab(m),
+                model: hard(m, t),
                 place: str_of(m, "provider").to_string(),
                 state: top.map(|s| rank(str_of(s, "status"))).unwrap_or(0),
                 doing: top.map(|s| str_of(s, "task").to_string()).unwrap_or_default(),
@@ -395,13 +402,14 @@ impl App {
             });
         };
         if p["dispatcher"].is_object() {
-            add("dispatcher", "Dispatcher".into(), &p["dispatcher"], true);
+            add("dispatcher", "Dispatcher".into(), &p["dispatcher"], &p["dispatcher"]["thinking"], true);
         }
         for r in p["roster"].as_array().into_iter().flatten() {
             let name = str_of(r, "name");
-            let mut cs = name.chars();
+            let words = name.replace(['-', '_'], " ");
+            let mut cs = words.chars();
             let shown = cs.next().map(|c| c.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default();
-            add(name, shown, &r["model"], false);
+            add(name, shown, &r["model"], &r["thinking"], false);
         }
 
         // ---- the sheet: the architect's table at the left, the others in rows, each row under its own line

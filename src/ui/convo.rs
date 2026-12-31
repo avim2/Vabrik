@@ -599,6 +599,22 @@ impl Conv {
         self.items.iter().any(|i| matches!(&i.kind, Kind::Approval(a) if a.req_id == req))
     }
 
+    /// the place that spot.rs names: the call itself, or the words of that message
+    pub fn spot(&self, v: &Value) -> Option<(u64, Option<usize>)> {
+        let mut said = self.items.iter().filter(|i| matches!(i.kind, Kind::User(_) | Kind::Asst(_)));
+        if let Some(id) = v["tool"].as_str() {
+            return said.find_map(|it| match &it.kind {
+                Kind::Asst(l) => l.iter().position(|p| matches!(p, Part::Tool(t) if t.id == id)).map(|k| (it.uid, Some(k))),
+                _ => None,
+            });
+        }
+        let it = said.nth(v["ord"].as_u64()? as usize)?;
+        Some((it.uid, match &it.kind {
+            Kind::Asst(l) => Some(l.iter().rposition(|p| matches!(p, Part::Text { text, .. } if !text.trim().is_empty())).or(l.len().checked_sub(1))?),
+            _ => None,
+        }))
+    }
+
     /// locate a search hit among the rendered items (spec 4.2)
     pub fn locate(&self, hit: &Value, words: &[Vec<char>]) -> Option<(u64, Option<usize>)> {
         let has_all = |t: &str| {
@@ -1088,11 +1104,11 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
             None if briefed(t).is_some() => super::autoui::brief(ui, rc, &t.id, briefed(t).unwrap()),
             None => render_page(ui, rc, t),
         },
-        Block::Asked(_, _, t) => {
+        Block::Asked(it, pi, t) => flash_frame(ui, rc, it.uid, Some(*pi), |ui, _| {
             if let Some((q, a)) = asked(t) {
                 super::askcard::answered(ui, &t.id, &q, &a);
             }
-        }
+        }),
         Block::Made(it, _, l) => l.iter().for_each(|f| render_made(ui, rc, it.uid, f)),
         Block::Notice(_, level, title, text) => notice(ui, level, *title, text, &[]),
         Block::Card(_, a) => render_approval(ui, rc, a),
@@ -1258,6 +1274,42 @@ fn looked_at(ui: &mut Ui, rc: &mut Rc, l: &[Step]) {
     });
     ui.add_space(TIGHT);
 }
+/// the pictures that belong together with the one that was pressed, in their order: those of the same message, or of the whole answer. The
+///
+pub fn beside(ctx: &egui::Context, c: &Conv, state: &std::path::Path, sid: &str, f: &Value) -> Vec<Value> {
+    let is = |l: &[Value]| l.iter().any(|x| str_of(x, "path") == str_of(f, "path"));
+    // (what the model made, and what it looked at)
+    let (mut made, mut seen): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
+    for i in &c.items {
+        match &i.kind {
+            Kind::User(_) => {
+                let own: Vec<Value> = i.files.iter().filter(|x| super::attachui::has_pic(ctx, x)).cloned().collect();
+                if let Some(l) = [&made, &seen, &own].into_iter().find(|l| is(l)) {
+                    return l.clone();
+                }
+                (made, seen) = (vec![], vec![]);
+            }
+            Kind::Asst(parts) => {
+                for p in parts {
+                    match p {
+                        Part::Made(l) => made.extend(l.iter().filter(|x| x["w"].is_u64() && !x["still"].is_string()).map(|x| {
+                            let mut x = x.clone();
+                            x["sid"] = json!(sid);
+                            x
+                        })),
+                        Part::Tool(t) => {
+                            let l = t.pics.iter().filter_map(|p| crate::seen::path(state, sid, str_of(p, "id"))).map(|p| json!({"id": "", "kind": "picture", "name": pic_name(t), "path": p.to_string_lossy()}));
+                            seen.extend(l.filter(|x| !seen.iter().any(|y| y["path"] == x["path"])).collect::<Vec<_>>());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    [made, seen].into_iter().find(|l| is(l)).unwrap_or_default()
+}
 fn pic_name(t: &Tool) -> String {
     first_str(&t.args, &["path", "file_path", "AbsolutePath"]).map(crate::util::basename).unwrap_or_else(|| "picture".into())
 }
@@ -1407,6 +1459,10 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
     if matches!(then.as_str(), "run" | "hook") {
         return render_run(ui, rc, it.uid, id, q, a.as_deref(), if then == "run" { "You ran" } else { "Your hook failed" });
     }
+    // (the person's words stand out like every message of theirs; one that waits, or that the model has, stands there already)
+    if !side.moved {
+        render_user(ui, rc, it.uid, &side.said(q), &[], None);
+    }
     let words = rc.words_for(it.uid, None);
     ui.add_space(TIGHT);
     let r = Frame::new()
@@ -1414,14 +1470,8 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = TIGHT;
-            // (the message itself stands in the queue, or in the chat where the model got it)
             if side.moved {
                 muted(ui, steps::about(q), 12.5);
-            } else {
-                ui.label(RichText::new(side.head).font(din(12.5)).color(ACCENT()));
-                let mut job = hl_job(q, sans(14.0), TEXT(), &words);
-                job.wrap.max_width = ui.available_width();
-                ui.add(egui::Label::new(job));
             }
             match (a, error) {
                 (Some(a), _) => md(ui, a, &words),
@@ -1431,9 +1481,6 @@ fn render_aside(ui: &mut Ui, rc: &mut Rc, it: &Item) {
                 _ => {
                     work_line(ui, "Answering while the work goes on", 0, None, true);
                 }
-            }
-            if a.is_some() && !side.note.is_empty() {
-                muted(ui, side.note, 12.0);
             }
         })
         .response;
@@ -1892,7 +1939,8 @@ fn card_body(ui: &mut Ui, a: &Approval, path: &str, max_h: f32) {
             ui.add(egui::Label::new(RichText::new(task).font(sans(14.0)).color(TEXT())).wrap());
         }
         crate::swarm::NAME | crate::autoteam::NAME => {
-            let r = ui.add(egui::Label::new(RichText::new(str_of(&a.input, "what")).font(bold(14.5)).color(TEXT())).wrap());
+            let what = if str_of(&a.input, "letIn").is_empty() { str_of(&a.input, "what") } else { "" };
+            let r = ui.add(egui::Label::new(RichText::new(what).font(bold(14.5)).color(TEXT())).wrap());
             super::uitest::probe(&format!("approvalswarm:{}", a.req_id), &r);
             ui.add(egui::Label::new(RichText::new(str_of(&a.input, "body")).font(sans(14.0)).color(TEXT())).wrap());
         }
@@ -2042,6 +2090,8 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 "research" => "Ask the web this question?".to_string(),
                 crate::timed::NAME => "Plan this for later?".to_string(),
                 crate::swarm::NAME => "Start a big round?".to_string(),
+                // (another maker comes in with it: that is the question)
+                crate::autoteam::NAME if !str_of(&a.input, "letIn").is_empty() => str_of(&a.input, "what").to_string(),
                 crate::autoteam::NAME => "Work with this team?".to_string(),
                 crate::connect::NAME => format!("Let it do this in {}?", str_of(&a.input, "app")),
                 crate::screen::NAME => match str_of(&a.input, "kind") {
@@ -2104,7 +2154,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
             ui.horizontal(|ui| {
                 let ab = match &a.own {
                     Some((_, _, yes)) => danger(ui, !busy, yes),
-                    None => primary(ui, !busy, if a.tool == crate::autoteam::NAME { "Start" } else { "Allow once" }),
+                    None => primary(ui, !busy, if a.tool != crate::autoteam::NAME { "Allow once" } else if str_of(&a.input, "letIn").is_empty() { "Start" } else { "Let it in" }),
                 };
                 super::uitest::probe(&format!("allow:{}", a.req_id), &ab);
                 if ab.clicked() {
@@ -2118,7 +2168,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });
                     }
                 }
-                let db = if a.tool == crate::autoteam::NAME { button(ui, !busy, "Not like this") } else if a.own.is_some() { button(ui, !busy, "Deny") } else { danger(ui, !busy, "Deny") };
+                let db = if a.tool == crate::autoteam::NAME { button(ui, !busy, if str_of(&a.input, "letIn").is_empty() { "Not like this" } else { "No" }) } else if a.own.is_some() { button(ui, !busy, "Deny") } else { danger(ui, !busy, "Deny") };
                 super::uitest::probe(&format!("deny:{}", a.req_id), &db);
                 if db.clicked() {
                     rc.actions.push(Action::Approve { req_id: a.req_id.clone(), allow: false });

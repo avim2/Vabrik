@@ -522,6 +522,23 @@ fn body(t: &mut T, a: &Backend, ev: &mut Ev, cfg: &Config, fb: &Path, roots: &Pa
         n(&whole) > 0 && n(&end) == 0 && whole["lanes"][0]["waits"].is_array() && end["lanes"].as_array().map(Vec::len) == whole["lanes"].as_array().map(Vec::len),
         format!("{} {} {}", n(&whole), n(&end), whole["lanes"][0]["waits"]),
     );
+    // a dot leads to its place: the chat, and the very call in it. A number that is not there, and a hidden project, lead nowhere
+    let events = a.tl_read(&pid).unwrap_or_default()["events"].as_array().cloned().unwrap_or_default();
+    let dots: Vec<u64> = tline["lanes"].as_array().into_iter().flatten().flat_map(|l| l["marks"].as_array().cloned().unwrap_or_default()).filter_map(|m| m[2].as_u64()).collect();
+    let call = events.iter().rev().find(|e| e["k"] == json!("tool") && str_of(e, "sub").starts_with("sub-") && !str_of(&e["d"], "toolId").is_empty()).cloned().unwrap_or_default();
+    let to = s.call("timeline", json!({"pid": pid, "at": call["n"]}), 10000);
+    let sid2 = to.as_ref().map(|v| str_of(v, "sid").to_string()).unwrap_or_default();
+    let tx = s.call("transcript", json!({"sid": sid2, "watch": false, "spot": {"pid": pid, "n": call["n"]}}), 20000).unwrap_or_default();
+    let here: Vec<Value> = tx["history"].as_array().into_iter().flatten().flat_map(|e| e["blocks"].as_array().cloned().unwrap_or_default()).filter(|b| b["here"] == json!(true)).collect();
+    let nowhere = s.call("timeline", json!({"pid": pid, "at": 99_999_999u64}), 10000);
+    let _ = a.project_phone_set(&pid, false);
+    let hid = s.call("timeline", json!({"pid": pid, "at": call["n"]}), 10000);
+    let _ = a.project_phone_set(&pid, true);
+    t.check(
+        "phone: a dot of the timeline leads to its chat, and there to the very call; one that is gone and one of a hidden project do not",
+        !dots.is_empty() && to.is_ok() && !sid2.is_empty() && here.len() == 1 && here[0]["id"] == call["d"]["toolId"] && tx["far"] == json!(false) && nowhere.is_err() && hid.as_ref().is_err_and(|e| e.contains("hidden")),
+        format!("{} dots | {} | {:?} | {:?} | {:?} {:?}", dots.len(), call, to, here, nowhere, hid),
+    );
     let [early, past] = [1, 9999].map(|n| s.call("timeline", json!({"pid": pid, "nth": n}), 10000).unwrap_or(json!({})));
     t.check(
         "phone: the board (tasks and counts) and a timeline summary (lanes with bars and marks) of the latest run, and of an earlier one",

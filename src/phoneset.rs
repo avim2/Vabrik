@@ -3,7 +3,7 @@
 // needs no new app. Every press goes through the function behind the window's own switch or button, with its checks.
 //
 // What stays at the PC, on purpose: signing in, keys and codes, pairing and the network, folders and files by their place, showing a
-// project on other devices, where its work may run, letting a send go that the secrets check stopped, giving a declined task to another
+// project on other devices, on which computers its work may run, letting a send go that the secrets check stopped, giving a declined task to another
 // role, and installing programs that need a click of Windows. A project whose material stays on this PC has no pages here at all: the names
 // of its files and what was found out about it never go to a phone (docs/SECURITY.md rule 9).
 use crate::core::Shared;
@@ -145,7 +145,10 @@ impl Shared {
     /// one press. Gives {"page": the page as it is now}, with "say" (a word about what happened) or "ask" + "seen" (what the owner has
     /// to say yes to first: the same press with that "seen" does it)
     pub(crate) fn set_do(self: &Arc<Self>, who: &Who, page: &str, pid: &str, key: &str, v: &Value, seen: Option<&str>) -> Result<Value, String> {
-        let r = if let Some(p) = page.strip_prefix("p:") {
+        let name = self.lock().projects.recs.get(pid).map(|r| str_of(r, "name").to_string()).unwrap_or_default();
+        let r = if page == "p:" && key == "delete" {
+            self.set_gone(pid, seen)
+        } else if let Some(p) = page.strip_prefix("p:") {
             self.set_pid(pid).and_then(|rec| self.set_project_do(p, pid, &rec, key, v))
         } else if let Some(sid) = page.strip_prefix("room:") {
             self.set_room_do(who, sid, key, v)
@@ -173,7 +176,7 @@ impl Shared {
         } else {
             self.set_app_do(page, key, v, seen)
         };
-        let at = if pid.is_empty() { String::new() } else { format!(" of {}", self.lock().projects.recs.get(pid).map(|r| str_of(r, "name").to_string()).unwrap_or_default()) };
+        let at = if pid.is_empty() { String::new() } else { format!(" of {}", name) };
         let to = match v {
             Value::Null => String::new(),
             Value::String(s) => format!(" to \"{}\"", one_line(s, 60)),
@@ -183,7 +186,7 @@ impl Shared {
         let to = if page.starts_with("changes:") || page.starts_with("folder:") { String::new() } else { to };
         let what = format!("{}{}: {}{}", if page.is_empty() { "settings" } else { page.trim_start_matches("p:") }, at, one_line(key, 60), to);
         match &r {
-            Ok(x) if x["ask"].is_array() => {}
+            Ok(x) if !x["ask"].is_null() => {}
             Ok(_) => self.phone_log(who.fp, "set_do", true, what),
             Err(e) => self.phone_log(who.fp, "set_do", false, format!("{}: {}", what, one_line(e, 160))),
         }
@@ -202,9 +205,25 @@ impl Shared {
             out = json!({"ask": say, "op": "set_do", "again": {"page": page, "pid": pid, "key": key, "value": v, "seen": out["seen"]},
                 "button": if v == &json!(true) { "Stop it and turn on" } else { "Stop it and turn off" }});
         }
+        // (a question that says it all itself; some bring the request that is their yes: phoneplace.rs)
+        if out["ask"].is_string() && out["again"].is_null() {
+            (out["op"], out["again"]) = (json!("set_do"), json!({"page": page, "pid": pid, "key": key, "value": v, "seen": out["mark"]}));
+        }
         // (a page that is gone with what was on it, such as a role's, is left by the device)
         out["page"] = self.set_page(page, pid).unwrap_or(Value::Null);
         Ok(out)
+    }
+
+    /// "Delete this project": the question first, and with the yes to it (`seen`: its mark) it goes (gone.rs)
+    fn set_gone(self: &Arc<Self>, pid: &str, seen: Option<&str>) -> Result<Value, String> {
+        self.set_pid(pid)?;
+        let mut r = self.project_gone(pid, seen.unwrap_or(""))?;
+        if r["ask"].is_string() {
+            r["button"] = json!("Delete");
+        } else {
+            r["say"] = json!(format!("\"{}\" is deleted. Its folder is still there.", str_of(&r, "name")));
+        }
+        Ok(r)
     }
 
     // ---------------------------------------------------------------- the app
@@ -1110,8 +1129,11 @@ impl Shared {
                 l.push(sw("two", "Two makers build the piece that matters most", crate::twomakers::SAY, crate::twomakers::on(rec)));
                 l.push(sw("stepup", "A stronger model takes over what keeps failing", crate::stepup::SAY, crate::stepup::on(rec)));
                 l.push(sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec)));
-                l.push(sw("apply", "Apply finished work automatically", "When its tests pass. Off: waits for you to apply it.", rec["queue"]["mode"] == json!("auto")));
-                l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
+                l.push(pick("apply", "Finished work goes into the folder", "", json!(crate::mqueue::way(rec).word()), vec![opt("chat", "As the chat's mode says", crate::mqueue::AS_CHAT), opt("auto", "By itself", "Once its tests and the judge are through, in every mode."), opt("click", "When I press Apply", "It waits for you, in Auto+ too.")]));
+                l.push(note("The folder, which computers its work may run on, and whether it shows on your other devices are set at the PC."));
+                let mut b = act("delete", "Delete this project");
+                b["red"] = json!(true);
+                l.push(b);
                 "Project settings".to_string()
             }
             "roles" => {
@@ -1498,7 +1520,7 @@ impl Shared {
             // (to fetch it is for the PC: a yes from here is only for a kit that is there)
             ("", "kit") if id == "yes" && !crate::gamekit::here(&self.cfg) => Err("Get it in Vabrik on the PC first.".into()),
             ("", "kit") => self.kit_put(Path::new(str_of(rec, "folder")), match id { "yes" => true, "no" => false, _ => on(v)? }).map(|_| Value::Null),
-            ("", "apply") => ok(self.project_queue_mode(pid, if on(v)? { "auto" } else { "click" })),
+            ("", "apply") => ok(self.project_queue_mode(pid, v.as_str().ok_or("That is not one of the choices.")?)),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),
             ("roles", "auto") => ok(self.project_auto(pid, Some(on(v)?), None)),

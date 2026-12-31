@@ -154,6 +154,66 @@ impl App {
             // ---- a new project from one question
             13 => {
                 wait!(el > 0.4, "UI: team: (setup) the picture");
+                // ---- first: a maker that is not in the project yet (byword.rs), on a card and by hand
+                static STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+                let step = STEP.load(std::sync::atomic::Ordering::SeqCst);
+                let to = |n: u8| STEP.store(n, std::sync::atomic::Ordering::SeqCst);
+                let let_in = rec["boundary"]["providers"].to_string().contains("codex");
+                let be0 = self.be.clone();
+                let astra = || be0.catalogue().into_iter().find(|r| r["provider"] == json!("codex") && r["signin"] == json!("signed-in")).unwrap_or_default();
+                if step == 0 {
+                    // (Codex's sign-in of the test, away again when it is done)
+                    let _ = std::fs::create_dir_all(&self.be.cfg.codex_home).and_then(|_| std::fs::write(self.be.cfg.codex_home.join("fake-signed-in"), "ui test"));
+                    let _ = self.be.codex_check();
+                    let m = astra();
+                    self.ut_check("UI: let in: (setup) another maker is signed in", m.is_object(), String::new());
+                    self.select(&sid);
+                    let (be, ctx2, id) = (self.be.clone(), ToolCtx::lead(&self.be, &pid, &sid), str_of(&m, "id").to_string());
+                    std::thread::spawn(move || be.run_tool_as(&ctx2, &json!({"tool": "team_plan", "why": "The boats need an eye for how it feels", "roles": [{"name": "creative-director", "job": "Says how it should feel", "model": id}]})));
+                    to(1);
+                }
+                if step == 1 {
+                    wait!(probe_keys("deny:own-").len() == 1 && ut_still(&probe_keys("deny:own-")[0].0), "UI: let in: a card stands in the chat");
+                    let (w, f) = (words(), cleantest::faults(ctx));
+                    self.ut_check("UI: let in: the card asks for just that, says what a yes means, and has \"Let it in\" and \"No\"",
+                        ["Let ChatGPT into this project?", "is a model of OpenAI", "the files it reads in this project", "creative-director, ", "Let it in", "No"].iter().all(|x| w.contains(x)) && !w.contains("Work with this team?") && f.is_empty() && !let_in, format!("{:?} {}", f, w.chars().take(1500).collect::<String>()));
+                    self.ut_shoot("let-card.png");
+                    to(2);
+                }
+                if step == 2 {
+                    wait!(el > 2.0, "UI: let in: (setup) the picture");
+                    self.ut_click(&probe_keys("deny:own-")[0].0.clone(), PointerButton::Primary);
+                    to(3);
+                }
+                if step == 3 {
+                    wait!(probe_keys("deny:own-").is_empty(), "UI: let in: a no takes the card away");
+                    self.ut_check("UI: let in: after a no nobody is let in and nobody joins", !let_in && team == 2, rec["boundary"].to_string());
+                    self.select(&pid);
+                    self.open_tab(&pid, Tab::Team);
+                    let mut l = rec["roster"].as_array().cloned().unwrap_or_default();
+                    l[1]["model"] = json!({"provider": "codex", "id": astra()["id"]});
+                    self.let_do(&pid, crate::ui::projui::LetAgain::Roles { draft: l.clone(), save: l }, None);
+                    to(4);
+                }
+                if step == 4 {
+                    wait!(ut_still("confirm:let"), "UI: let in: a model of it chosen by hand brings the question");
+                    let (w, f) = (words(), cleantest::faults(ctx));
+                    self.ut_check("UI: let in: with the project's name and what it means, and nothing is changed before the answer", w.contains("Let ChatGPT into \"Paper boats\"?") && w.contains("is a model of OpenAI") && !let_in && f.is_empty(), format!("{:?}", f));
+                    self.ut_shoot("let-hand.png");
+                    to(5);
+                }
+                if step == 5 {
+                    wait!(el > 5.0, "UI: let in: (setup) the picture");
+                    self.ut_click("confirm:let", PointerButton::Primary);
+                    to(6);
+                }
+                if step < 6 {
+                    ctx.request_repaint();
+                    return None;
+                }
+                wait!(let_in && rec["roster"][1]["model"]["provider"] == json!("codex") && self.confirm.is_none(), "UI: let in: one press lets it in and makes the change");
+                let _ = std::fs::remove_file(self.be.cfg.codex_home.join("fake-signed-in"));
+                let _ = self.be.codex_check();
                 form(self);
                 self.pj.dlg = Some(NewProj { simple: true, wish: "A game about paper boats".into(), ..Default::default() });
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(640.0, 420.0)));

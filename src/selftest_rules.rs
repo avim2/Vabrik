@@ -573,7 +573,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
         format!("{:?} {} {}", a, qb, tb["status"]),
     );
     let bad = be.sub_apply(str_of(&sb, "id"));
-    t.check("merge queue: a bounced branch cannot be applied", bad.as_ref().err().map(|e| e.contains("bounced")).unwrap_or(false), format!("{:?}", bad));
+    t.check("merge queue: a bounced branch cannot be applied", bad.as_ref().err().map(|e| e.contains("sent back")).unwrap_or(false), format!("{:?}", bad));
     let _ = be.mq_requeue(&pid, str_of(&qb, "id"));
     queue_idle(be, &pid, 60000);
     let esc = proj(be, &pid)["escalations"].as_array().and_then(|a| a.iter().rev().find(|e| str_of(e, "text").contains("merge queue bounced")).cloned()).unwrap_or(json!({}));
@@ -611,7 +611,72 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
         repo.join("auto.txt").is_file() && str_of(&q_item(be, &pid, str_of(&sc, "id")), "appliedBy").contains("auto") && sub_by(be, &pid, str_of(&sc, "id"))["applied"].is_object(),
         q_item(be, &pid, str_of(&sc, "id")).to_string(),
     );
+    // ---- nobody has chosen it: the mode of the chat says it
+    let _ = be.project_queue_mode(&pid, "chat");
+    let give = |be: &Backend, ev: &mut Ev, task: &str| {
+        let (r, _) = call_with(be, ev, ToolCtx::lead(be, &pid, &sid), json!({"tool": "delegate", "role": "coder", "task": task}), |_| Ans::Allow);
+        queue_idle(be, &pid, 60000);
+        (str_of(&last_sub(be, &pid, "coder"), "id").to_string(), str_of(&r, "text").to_string())
+    };
+    let soon = |f: &str| crate::selftest::wait_until(15000, || repo.join(f).is_file());
+    let (one, _) = give(be, ev, "@write mode-1.txt one");
+    std::thread::sleep(Duration::from_millis(600));
+    let held = q_item(be, &pid, &one)["state"] == json!("ready") && !repo.join("mode-1.txt").exists();
+    let on = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
+    let went = soon("mode-1.txt");
+    let (two, said) = give(be, ev, "@write mode-2.txt two");
+    let by_itself = crate::selftest::wait_until(15000, || q_item(be, &pid, &two)["state"] == json!("applied")) && repo.join("mode-2.txt").is_file();
+    t.check(
+        "merge queue: nobody chose how work goes in: in Manual it waits; the switch to Auto+ lets in what is ready, and from then on it goes in by itself",
+        held && on.is_ok() && went && by_itself && str_of(&q_item(be, &pid, &two), "appliedBy").contains("auto") && said.contains("by themselves") && said.contains("by itself if they pass"),
+        format!("{} {:?} {} {} {} | {}", held, on.err(), went, by_itself, q_item(be, &pid, &two), said),
+    );
+    // what a worker tries out for itself lies in a corner of its copy that is no part of the work
+    let (own, _) = give(be, ev, "@write .scratch/try.js 1\n@write mode-4.txt four");
+    let s = sub_by(be, &pid, &own);
+    let told = be.sub_open(&own).map(|v| v["history"].to_string().contains("goes into the folder .scratch there")).unwrap_or(false);
+    let files: Vec<&str> = s["changed"].as_array().map(|l| l.iter().filter_map(|c| c["path"].as_str().or(c[0].as_str())).collect()).unwrap_or_default();
+    let there = Path::new(str_of(&s["worktree"], "path")).join(".scratch").join("try.js").is_file();
+    let inn = soon("mode-4.txt");
+    t.check("a worker's own corner: what it tries out there stays out of the work", there && told && inn && !repo.join(".scratch").exists() && files == ["mode-4.txt"], format!("{} {} {:?} {} {}", there, inn, files, told, s["changed"]));
     let _ = be.project_queue_mode(&pid, "click");
+    let (three, said) = give(be, ev, "@write mode-3.txt three");
+    std::thread::sleep(Duration::from_millis(600));
+    t.check("merge queue: \"I click Apply\" holds in Auto+ too", q_item(be, &pid, &three)["state"] == json!("ready") && !repo.join("mode-3.txt").exists() && said.contains("the owner reviews"), said);
+    let _ = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Manual));
+    let _ = be.sub_discard(&three);
+
+    // ---- the folder has changed since: what is there already counts, what fits is tested once more and goes in, what does not fit goes back
+    let lines = repo.join("lines.txt");
+    let now = || std::fs::read_to_string(&lines).unwrap_or_default().replace("\r\n", "\n");
+    std::fs::write(&lines, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n").ok();
+    let (a, _) = give(be, ev, "@edit lines.txt nine|NINE");
+    std::fs::write(&lines, now().replace("nine", "NINE")).ok();
+    let there = be.sub_apply(&a);
+    t.check("Apply: work that is in the folder already counts as applied", there.is_ok() && q_item(be, &pid, &a)["state"] == json!("applied") && now().contains("NINE"), format!("{:?} {}", there, q_item(be, &pid, &a)));
+    let (b, _) = give(be, ev, "@edit lines.txt eight|EIGHT");
+    std::fs::write(&lines, now().replace("one", "ONE")).ok();
+    let fits = be.sub_apply(&b);
+    let q = q_item(be, &pid, &b);
+    t.check(
+        "Apply: a folder that changed since is no dead end: the work is tested once more on it and goes in, with one press, and the owner's change stays",
+        fits.is_ok() && now().starts_with("ONE\ntwo") && now().contains("EIGHT") && q["state"] == json!("applied") && q["again"] == json!(1) && q["appliedBy"] == json!("owner"),
+        format!("{:?} {} {}", fits, now(), q),
+    );
+    let (c, _) = give(be, ev, "@edit lines.txt three|THREE");
+    std::fs::write(&lines, now().replace("three", "drei")).ok();
+    let clash = be.sub_apply(&c);
+    t.check(
+        "Apply: where both changed the same line the owner's stays, and it is said in short words",
+        clash.as_ref().is_err_and(|e| e.starts_with(crate::chain::REFUSED) && e.contains("lines.txt") && e.chars().count() < 220) && now().contains("drei") && !now().contains("THREE"),
+        format!("{:?} {}", clash, now()),
+    );
+    // (the owner looks at it, settles that line, and presses once more)
+    std::fs::write(&lines, now().replace("drei", "three")).ok();
+    let then = be.sub_apply(&c);
+    let tk = task(be, &pid, str_of(&sub_by(be, &pid, &c), "board"));
+    t.check("Apply: what was sent back goes in once the folder has room for it, and its task waits no longer", then.is_ok() && now().contains("THREE") && tk["status"] == json!("review"), format!("{:?} {} {}", then, now(), tk["status"]));
+    let _ = std::fs::remove_file(&lines);
     pulls(t, be, ev, cfg, repo, fb, &pid, &sid);
 
     // ================================================================ F. policies

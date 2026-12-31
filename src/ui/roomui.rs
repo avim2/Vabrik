@@ -234,12 +234,12 @@ impl App {
         ui.add_space(PAD);
         eyebrow(ui, "While it works");
         let on = v["aside"] == json!(true);
-        let r = toggle(ui, on, "Answer my messages at once").on_hover_text("For all chats. The same model answers while its work goes on");
+        let r = toggle(ui, on, "Answer my messages at once").on_hover_text("For all chats. The model answers you and goes on with its work");
         probe("room:aside", &r);
         if r.clicked() {
             self.op(Op::RoomSet, move |be| be.aside_set(!on));
         }
-        muted(ui, if on { "A message you send while the model works gets a short answer at once, and the work goes on. Each answer uses a few thousand tokens." } else { "A message you send while the model works waits until it is done. /btw still gets an answer at once." }, 12.0);
+        muted(ui, if on { "The model answers what you write while it works, from the whole chat, and goes on. A command that runs goes on in the background. If the model cannot hear you for 20 seconds, a short answer comes from the same model beside its work." } else { "A message you send while the model works waits until it is done. /btw still gets an answer at once." }, 12.0);
         ui.add_space(PAD);
         eyebrow(ui, "When it is done");
         let on = v["suggest"] == json!(true);

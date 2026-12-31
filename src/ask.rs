@@ -306,7 +306,7 @@ impl Shared {
         let begun = say(&mut f, json!({"t": "chat", "sid": sid, "ticket": ticket, "model": v["model"]["label"], "folder": v["cwd"], "mode": Freedom::of(&v).unwrap_or_default().word(),
             "held": match req["mode"].as_str() { Some("auto") => v["noAuto"].as_str(), Some("auto+") => v["noPlus"].as_str(), _ => None }}));
         let r = match begun {
-            true => self.chat_send(&sid, &text, &files).map(|_| ()),
+            true => self.person_send(&sid, &text, &files).map(|_| ()),
             false => Err("the terminal is gone".into()),
         };
         let out = match r {

@@ -133,7 +133,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, me: &str, ab: &Path) {
     let who = crate::phonefiles::Who { fp: "test", key: "test", cid: 0 };
     let p = be.phone_research(&who, "How tall is the Example Tower?");
     let psid = p.as_ref().map(|v| str_of(v, "sid").to_string()).unwrap_or_default();
-    let came = super::wait_until(60000, || be.phone_transcript(&psid).is_ok_and(|v| v["streaming"] == json!(false) && v["history"].as_array().is_some_and(|a| a.iter().any(|e| e["sources"][0]["url"] == s["url"]))));
+    let came = super::wait_until(60000, || be.phone_transcript(&psid, &Value::Null).is_ok_and(|v| v["streaming"] == json!(false) && v["history"].as_array().is_some_and(|a| a.iter().any(|e| e["sources"][0]["url"] == s["url"]))));
     let _ = be.session_delete(&psid, true);
     t.check(
         "Research: the answer in the chat's history names its pages with their words; a question from the phone gives the same",

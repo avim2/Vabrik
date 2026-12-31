@@ -140,7 +140,7 @@ impl PhoneApp {
                     let e = format!("{}: {}", f.name, e);
                     self.toast(e, false)
                 }
-                _ => self.open_sheet(Sheet::Photo(of, f.id.clone())),
+                _ => self.photo_in_chat(of, f.id.clone()),
             }
         }
     }

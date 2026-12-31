@@ -23,6 +23,10 @@ pub struct Checkins {
     steps: HashSet<String>,
 }
 
+/// one of its pictures, to be shown large (attachui.rs)
+fn look(x: &Value, f: &str) -> Value {
+    json!({"id": "", "kind": "picture", "name": x["name"], "path": f})
+}
 impl App {
     /// how many projects have something to try
     pub(super) fn checkins(&self) -> usize {
@@ -68,7 +72,7 @@ impl App {
                         let r = attachui::thumb(ui, &json!({"small": f, "name": x["name"]}), egui::vec2((132.0 * k).clamp(88.0, 260.0), 132.0));
                         probe("checkin:pic", &r);
                         if r.clicked() {
-                            show = Some(json!({"id": "", "kind": "picture", "name": x["name"], "path": f}));
+                            show = Some(look(x, f));
                         }
                     }
                 });
@@ -141,6 +145,7 @@ impl App {
         });
         probe("checkin", &r.response);
         if let Some(f) = show {
+            self.large_with = self.checkin_pics(&e).iter().map(|(x, f)| look(x, f)).collect();
             self.large = Some(f);
         }
         if open {
@@ -170,7 +175,8 @@ impl App {
                 if let Some((x, f)) = &pic {
                     let r = attachui::thumb(ui, &json!({"small": f, "name": x["name"]}), egui::vec2(72.0, 48.0));
                     if r.clicked() {
-                        self.large = Some(json!({"id": "", "kind": "picture", "name": x["name"], "path": f}));
+                        self.large_with = self.checkin_pics(&e).iter().map(|(x, f)| look(x, f)).collect();
+                        self.large = Some(look(x, f));
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

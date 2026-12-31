@@ -20,12 +20,12 @@
 // each tool result), which Vabrik keeps as the project's egress log.
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import { kill } from "./procs.mjs";
-import { makeSteer } from "./steer.mjs";
+import { makeSteer, LEAVE_MS } from "./steer.mjs";
 
 const conf = JSON.parse(process.env.OD_CLAUDE_CONF || "{}");
 const CWD = conf.cwd || process.cwd();
@@ -80,7 +80,7 @@ function ask(method, title, extra) {
 }
 
 // ---------------------------------------------------------------- Vabrik's rules before any card (shared.mjs)
-const { policy, webAllowed, judge } = makeRules(conf, CWD, STATE);
+const { policy, webAllowed, judge, real: realPath } = makeRules(conf, CWD, STATE);
 /// the CLI's flags for this turn: the policy decides web access and git commit. `git`: this chat is on Auto+, so git's own commands go too
 function turnArgs(git) {
   const a = [...(conf.args || [])];
@@ -102,6 +102,7 @@ function turnArgs(git) {
 // Claude's tool names -> the names Vabrik's cards use
 const NAMES = { Read: "read", Glob: "find", Grep: "grep", LS: "ls", Write: "write", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Bash: "bash" };
 
+const outputs = new Set();
 const mayGit = async (command) => (await ask("select", "H1APPROVE:" + JSON.stringify(gitAsk(command, CWD)), { options: ["Allow", "Deny"] })) === "Allow";
 async function permission(toolName, input, toolUseId) {
   const deny = (message) => ({ behavior: "deny", message });
@@ -109,6 +110,8 @@ async function permission(toolName, input, toolUseId) {
   if (!name) return deny("Blocked by Vabrik: " + toolName + " is not one of this role's tools.");
   const raw = input?.file_path ?? input?.notebook_path ?? input?.path;
   const isFile = READS.has(name) || EDITS.has(name);
+  // (what a command printed that went on in the background: Claude's own program wrote it, and told the model where)
+  if (name === "read" && typeof raw === "string" && outputs.has(realPath(path.resolve(CWD, plain(raw))).toLowerCase())) return { behavior: "allow", updatedInput: input };
   let j = judge(name, raw, input?.command, denyReads);
   if (j.git && (await mayGit(input?.command))) j = judge(name, raw, input?.command, denyReads, true);
   if (j.deny) return deny(j.deny);
@@ -201,8 +204,54 @@ let busy = false, child = null, aborted = false, thinking = conf.thinking || "hi
 const queue = [];
 // what the owner writes while a turn runs (steer.mjs)
 let turn = null;
-const steer = makeSteer({ out, to: "claude", check: (j) => sendCheck("prompt", j.text, null, j.scan),
+const steer = makeSteer({ out, to: "claude", undo: async (m) => (await control("cancel_async_message", { message_uuid: m.id }))?.cancelled === true, check: (j) => sendCheck("prompt", j.text, null, j.scan),
   show: (m) => { if (turn) flush(turn); out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
+// a request to the running program itself, answered on its own line (2.1.358; seen on 31 Dec 2026). null: no answer in time, or it cannot do that
+const asked = new Map();
+function control(subtype, more) {
+  const id = "od-" + randomUUID();
+  return new Promise((done) => {
+    const t = setTimeout(() => { asked.delete(id); done(null); }, 3000);
+    asked.set(id, (v) => { clearTimeout(t); asked.delete(id); done(v); });
+    if (!child?.stdin.writable) return asked.get(id)(null);
+    child.stdin.write(JSON.stringify({ type: "control_request", request_id: id, request: { subtype, ...more } }) + "\n");
+  });
+}
+/// the owner wrote while a command runs: the program lets the command go on in the background, hears the message, and answers. When the
+/// command is done, the program tells the model so by itself; until then the run stays open
+async function leave(st) {
+  if (st.leaving) return;
+  st.leaving = true;
+  while (turn === st && steer.any) {
+    if (steer.since && Date.now() - steer.since >= LEAVE_MS) for (const [id, name] of st.tools) {
+      if (name !== "bash" || st.done.has(id) || st.went.has(id)) continue;
+      st.asks.add(id);
+      if ((await control("background_tasks", { tool_use_id: id }))?.backgrounded === true) went(st, id);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  st.leaving = false;
+}
+/// it goes on in the background, whichever line of the program says so first. It keeps the time it was given (the program itself would
+/// let it go on for half an hour)
+function went(st, id) {
+  if (!st.asks.has(id) || st.went.has(id)) return;
+  st.went.add(id);
+  st.left.set(id, "");
+  st.stays = true;
+  const all = Math.min(Number(st.inputs.get(id)?.timeout) || 120000, 600000);
+  setTimeout(() => {
+    if (turn !== st || !st.left.has(id) || !st.tasks.has(id)) return;
+    st.left.set(id, all);
+    control("stop_task", { task_id: st.tasks.get(id) });
+  }, Math.max(0, (st.at.get(id) || Date.now()) + all - Date.now())).unref();
+}
+/// where the program writes what such a command prints, as it told the model: only its own file of that very command, and no link
+function printed(st, id, text) {
+  const f = [...text.matchAll(/Output is being written to: (.+?\.output)\b/g)].pop()?.[1], task = st.tasks.get(id);
+  if (!f || !task || path.basename(f) !== task + ".output" || path.basename(path.dirname(f)) !== "tasks" || path.basename(path.dirname(path.dirname(f))) !== st.session) return "";
+  try { return lstatSync(f).isFile() ? f : ""; } catch { return ""; }
+}
 const settled = (ab) => { steer.close(); turn = null; out({ type: "agent_settled", aborted: ab }); };
 
 function binCommand(args) {
@@ -281,7 +330,8 @@ async function runTurn({ text, files, scan, before, suggest }) {
     ...(resume ? ["--resume", claudeSession] : ["--session-id", claudeSession])];
   if (next1) args.push("--prompt-suggestions");
   // (without it the newer models send their thinking empty; with it a summary of it comes, which is all there is to have)
-  args.push("--settings", JSON.stringify({ showThinkingSummaries: true }));
+  // (a message that a model turns down is never answered by another one unasked: what happens then is the owner's choice, src\passon.rs)
+  args.push("--settings", JSON.stringify({ showThinkingSummaries: true, switchModelsOnFlag: false }));
   await lastGone();
   const [cmd, argv] = binCommand(args);
   const env = cliEnv(instr);
@@ -310,14 +360,20 @@ async function runTurn({ text, files, scan, before, suggest }) {
   let quiet = null;
   rl.on("line", (ln) => {
     let e; try { e = JSON.parse(ln); } catch { return; }
+    if (e.type === "control_response") { const r = e.response || {}; asked.get(r.request_id)?.(r.subtype === "success" ? r.response || {} : null); return; }
     clearTimeout(quiet);
     if (e.type === "prompt_suggestion") { st.said = true; p.stdin.end(); if (!p.quiet) out({ type: "od_suggest", text: String(e.suggestion ?? e.text ?? "") }); return; }
     if (st.over) return;
     if (e.type === "user" && e.isReplay) { steer.here({ id: e.uuid, text: textOf(e.message?.content) }); return; }
     onEvent(st, e, p);
+    // (all that went on is over, and the model did not come back: then this was the end)
+    if (e.type === "assistant" || e.type === "stream_event") st.rests = false;
+    if (e.type === "system" && st.rests && !st.left.size && !aborted) quiet = setTimeout(() => last1(st.result), 20000);
     // (a command left running in the background may bring the model back once more: then the run's own end is the end)
     if (e.type === "assistant" && (e.message?.content || []).some((b) => b.type === "tool_use" && b.input?.run_in_background)) st.stays = true;
     if (e.type !== "result" || !(next1 || talks)) return;
+    // (a command that goes on since the owner wrote: the model hears of its end and works on. The run is not at its end)
+    if (st.left.size && !e.is_error && !aborted) { st.rests = true; return; }
     // (a message that came with the last words is answered by the same run; one it says nothing about goes with the next turn)
     if (steer.waits && !aborted) quiet = setTimeout(() => last1(e), 20000);
     else last1(e);
@@ -368,6 +424,7 @@ function pushError(st, msg) {
 // the environment of the CLI, with the owner's level for summing up older messages (state\context.json, src\context.rs)
 function cliEnv(instr) {
   const env = { ...process.env, CLAUDE_CONFIG_DIR: conf.configDir, DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+    CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1", CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", MCP_TOOL_TIMEOUT: "86400000", MCP_TIMEOUT: "60000" };
   if (conf.node) env.PATH = path.dirname(conf.node) + ";" + (process.env.PATH || "");
   if (!instr) env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1"; else delete env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
@@ -458,7 +515,7 @@ async function aside(id, r) {
   return reply(id, "aside", null, String((end?.is_error && end.result) || stderr.trim() || "Claude gave no answer.").slice(0, 300));
 }
 const asides = new Set();
-function newTurnState() { return { cur: null, tools: new Map(), inputs: new Map(), result: null, stopped: false, usage: new Map(), counted: new Set() }; }
+function newTurnState() { return { cur: null, tools: new Map(), inputs: new Map(), result: null, stopped: false, usage: new Map(), counted: new Set(), done: new Set(), left: new Map(), leaving: false, asks: new Set(), went: new Set(), tasks: new Map(), at: new Map(), rests: false }; }
 const odName = (n) => String(n || "").replace(/^mcp__vabrik__/, "");
 function noteUsage(st, id, u, final) {
   if (!u || !id) return;
@@ -488,6 +545,7 @@ function showTool(st, c, b, i) {
   c.shown.add(b.id);
   const tc = toolCallOf(b);
   st.tools.set(b.id, tc.name);
+  st.at.set(b.id, Date.now());
   if (b.input && typeof b.input === "object") st.inputs.set(b.id, b.input);
   out({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: i, toolCall: tc } });
   out({ type: "tool_execution_start", toolCallId: b.id, toolName: tc.name, args: tc.arguments });
@@ -537,7 +595,9 @@ function textOf(c) {
   return "";
 }
 // the turn's usage and cost from the CLI's result event (the numbers Anthropic counts): to Vabrik and the session file
-function turnUsage(e) {
+// (one run of the CLI can end several turns, when a command left in the background brings the model back: its tokens are
+// each turn's own, but its cost and its list of models are the whole run's so far, so what was counted before comes off)
+function turnUsage(e, run = {}) {
   const u = e.usage || {};
   const input = u.input_tokens || 0, output = u.output_tokens || 0, cacheRead = u.cache_read_input_tokens || 0, cacheWrite = u.cache_creation_input_tokens || 0;
   const models = {}, own = Object.entries(e.modelUsage || {}).filter(([k, v]) => k.startsWith(conf.model) && v?.contextWindow > 0).map(([, v]) => v.contextWindow);
@@ -545,10 +605,21 @@ function turnUsage(e) {
   for (const [k, v] of Object.entries(e.modelUsage || {})) {
     models[k] = { input: v.inputTokens || 0, output: v.outputTokens || 0, cacheRead: v.cacheReadInputTokens || 0, cacheWrite: v.cacheCreationInputTokens || 0, costUsd: v.costUSD || 0 };
   }
+  const now = { cost: e.total_cost_usd, models: structuredClone(models) }, was = run.counted || { cost: 0, models: {} };
+  run.counted = now;
+  for (const [k, m] of Object.entries(models)) for (const f of Object.keys(m)) m[f] = Math.max(0, m[f] - (was.models[k]?.[f] || 0));
   const r = { type: "od_usage", provider: "claude", model: conf.model, usage: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
-    costUsd: typeof e.total_cost_usd === "number" ? e.total_cost_usd : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0, ...(real ? { window: real } : {}) };
+    costUsd: typeof now.cost === "number" ? Math.max(0, now.cost - (was.cost || 0)) : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0, ...(real ? { window: real } : {}) };
   out(r);
   try { appendFileSync(file, JSON.stringify({ ...r, type: "turn_usage", timestamp: new Date().toISOString() }) + "\n"); } catch {}
+}
+/** should another model than the chosen one answer all the same, the chat says so, once for each */
+const others = new Set();
+function elsewho(id) {
+  const bare = (m) => String(m || "").replace(/\[.*$/, "").replace(/-20\d{6}$/, ""), is = bare(id), want = bare(conf.model);
+  if (!/^claude-/.test(is) || !/^claude-/.test(want) || is === want || others.has(is)) return;
+  others.add(is);
+  out({ type: "extension_ui_request", id: randomUUID(), method: "notify", message: "This was answered by " + is + ", not by " + want + ", which you chose. Claude's own program changed it.", notifyType: "warning" });
 }
 function onEvent(st, e, p) {
   switch (e.type) {
@@ -560,6 +631,7 @@ function onEvent(st, e, p) {
         if (st.cur && st.cur.id !== id) flush(st);
         if (!st.cur) startMsg(st, id);
         noteUsage(st, id, ev.message?.usage, false);
+        elsewho(ev.message?.model);
       } else if (ev.type === "message_delta") {
         if (st.cur) noteUsage(st, st.cur.id, ev.usage, true);
       } else if (ev.type === "content_block_delta") {
@@ -596,7 +668,14 @@ function onEvent(st, e, p) {
       for (const b of content) {
         if (b?.type !== "tool_result") continue;
         const name = st.tools.get(b.tool_use_id) || "tool", asked = st.inputs.get(b.tool_use_id) || {};
-        const text = b.is_error ? whyDenied(name, asked, textOf(b.content)) : textOf(b.content);
+        st.done.add(b.tool_use_id);
+        let text = b.is_error ? whyDenied(name, asked, textOf(b.content)) : textOf(b.content);
+        if (st.asks.has(b.tool_use_id) && /^Command was manually backgrounded by user with ID: /.test(text)) went(st, b.tool_use_id);
+        if (st.went.has(b.tool_use_id)) {
+          const f = printed(st, b.tool_use_id, text);
+          if (f) outputs.add(realPath(f).toLowerCase());
+          text = "You wrote meanwhile, so this command goes on in the background.";
+        }
         const r = { role: "toolResult", toolCallId: b.tool_use_id, toolName: name, content: [{ type: "text", text }], isError: !!b.is_error, timestamp: Date.now() };
         keep(r);
         out({ type: "tool_execution_end", toolCallId: b.tool_use_id, toolName: name, result: { content: [...r.content, ...seen(b.content)] }, isError: !!b.is_error });
@@ -619,7 +698,7 @@ function onEvent(st, e, p) {
     case "result": {
       flush(st);
       st.result = e;
-      turnUsage(e);
+      turnUsage(e, p);
       if (e.is_error) {
         const msg = String(e.result || e.error || e.subtype || "Claude Code reported an error");
         pushError(st, /not logged in|login|authenticat|sign in/i.test(msg) ? "Claude is not signed in on this PC (" + msg.slice(0, 200) + ")" : msg.slice(0, 2000));
@@ -631,6 +710,22 @@ function onEvent(st, e, p) {
         // the CLI has created its session: later turns --resume it
         started = true;
         try { appendFileSync(file, JSON.stringify({ type: "claude_started", claudeSession }) + "\n"); } catch {}
+      }
+      if (e.subtype === "init") st.session = e.session_id;
+      if (e.subtype === "task_started" && e.tool_use_id) st.tasks.set(e.tool_use_id, e.task_id);
+      if (e.subtype === "task_updated" && e.patch?.is_backgrounded === true) for (const [id, t] of st.tasks) if (t === e.task_id) went(st, id);
+      if (e.subtype === "task_notification" && st.left.has(e.tool_use_id)) {
+        // (the owner sees what it printed where the command stands; the model is told by its program)
+        const f = String(e.output_file || ""), all = st.left.get(e.tool_use_id), name = "bash";
+        let t = ""; try { t = statSync(f).size > 8e6 ? "(It printed more than fits here: " + f + ")" : readFileSync(f, "utf8"); } catch {}
+        if (t.length > 20000) t = t.slice(0, 4000) + "\n[...]\n" + t.slice(-15000);
+        const r = { role: "toolResult", toolCallId: e.tool_use_id, toolName: name, content: [{ type: "text", text: t || "(It printed nothing.)" }], isError: e.status !== "completed", timestamp: Date.now() };
+        st.left.delete(e.tool_use_id);
+        keep(r);
+        out({ type: "tool_execution_end", toolCallId: r.toolCallId, toolName: name, result: { content: r.content }, isError: r.isError });
+        // (of one that was stopped the program tells the model nothing: seen on 31 Dec 2026)
+        if (!["completed", "failed"].includes(e.status) && !aborted && child?.stdin.writable)
+          child.stdin.write(JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content: [{ type: "text", text: "(Vabrik: the command that went on in the background " + (all ? "ran into its time limit of " + Math.round(all / 1000) + " seconds and was stopped" : "was stopped") + ". What it printed until then is in " + f + ". Go on with your work.)" }] } }) + "\n");
       }
       if (e.subtype === "status" && e.status === "compacting") out({ type: "compaction_start", reason: "threshold" });
       if (e.subtype === "compact_boundary") madeRoom(e);
@@ -659,7 +754,7 @@ function onRequest(r) {
       return reply(id, "get_state", { sessionId: sid, sessionFile: file, thinkingLevel: thinking, isStreaming: busy,
         model: { id: conf.model, provider: "claude", contextWindow: ctxWindow() } });
     case "prompt": {
-      if (busy && r.steer && conf.steers) { steer.add(job(r)); return reply(id, "prompt", { disposition: "steered" }); }
+      if (busy && r.steer && conf.steers) { steer.add(job(r)); if (turn) leave(turn); return reply(id, "prompt", { disposition: "steered" }); }
       if (busy) { queue.push(job(r)); return reply(id, "prompt", { disposition: "queued" }); }
       reply(id, "prompt", { disposition: "started" });
       runTurn(job(r));
@@ -680,6 +775,8 @@ function onRequest(r) {
       if (child) kill(child.pid);
       return reply(id, "abort", {});
     }
+    case "steer_off":
+      return void steer.off(String(r.qid || ""), r.look === true).then((ok) => reply(id, "steer_off", { ok }));
     case "clear_queue":
       steer.close();
       return reply(id, "clear_queue", {});

@@ -2,7 +2,8 @@
 // them while the work goes on. The person says only how much it may cost: Quick, Good or Best.
 //
 // What the model may do ends here, in code, whatever it asks for (SECURITY.md, rule 45):
-//   companies      only those the project may use already. Nothing that is paid by use, no other PC, nothing in the cloud
+//   companies      those the project may use already, and one more when its owner names one of its models (byword.rs). Nothing that is
+//                  paid by use, no other PC, nothing in the cloud
 //   by hand        a role that the person set is not touched, and one they took out does not come back
 //   how many       the table below (Aim::limits); more at once than that stays the big round's card (swarm.rs)
 //   a judge        whoever can change files has somebody who looks at it
@@ -10,16 +11,17 @@
 // In Manual and Edits a card shows the team first and nothing changes before "Start". In the other modes it begins at once, and the chat
 // and the Team page say what was changed, with Undo.
 use crate::arch::ToolCtx;
+use crate::byword::Word;
 use crate::core::{LiveKind, Shared};
 use crate::freedom::Freedom;
 use crate::keeps::judges;
 use crate::ladder::weight;
 use crate::notes::mkey;
-use crate::projects::{is_cloud_provider, mref_of, one_line, provider_name};
+use crate::projects::{is_cloud_provider, mref_of, one_line};
 use crate::util::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const NAME: &str = "team_plan";
@@ -130,7 +132,7 @@ pub(crate) fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, rol
     l.into_iter()
         .enumerate()
         .min_by_key(|(n, r)| {
-            ((r["provider"] == json!(home)) == other, crate::ladder::heavy(r).abs_diff(want), r["fav"] != json!(true), crate::ladder::missed(records, kind, r), *n)
+            ((r["provider"] == json!(home)) == other, crate::ladder::heavy(r).abs_diff(want), crate::ladder::dear(str_of(r, "id")), r["fav"] != json!(true), crate::ladder::missed(records, kind, r), *n)
         })
         .map(|(_, r)| json!({"provider": r["provider"], "id": r["id"]}))
 }
@@ -151,6 +153,8 @@ pub struct Plan {
     pub lines: Vec<String>,
     /// for the architect: what Vabrik did not do as it was asked
     pub notes: Vec<String>,
+    /// a model of a maker that is not in the project yet, and what the owner said of it. One for each maker
+    pub lets: Vec<(Value, crate::byword::Word)>,
 }
 /// what stands on the card for a role: its model, how hard it thinks, how many at once, what it may do
 fn facts(r: &Value, labels: &HashMap<String, String>) -> [String; 4] {
@@ -185,6 +189,10 @@ fn role_line(r: &Value, was: Option<&Value>, labels: &HashMap<String, String>) -
 pub struct Around<'a> {
     /// the models it may use
     pub rows: &'a [Value],
+    /// those of makers that are not in the project: only by the owner's word (byword.rs)
+    pub others: &'a [Value],
+    /// what the owner wrote in this chat
+    pub said: &'a crate::byword::Said,
     pub records: &'a [Value],
     pub labels: &'a HashMap<String, String>,
     /// a role that has work right now
@@ -193,7 +201,7 @@ pub struct Around<'a> {
     pub fit: &'a dyn Fn(&Value) -> Result<Value, String>,
 }
 pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
-    let Around { rows, records, labels, busy, fit } = *a;
+    let Around { rows, others, said: theirs, records, labels, busy, fit } = *a;
     let aim = Aim::of(rec);
     let (start, most, copies) = aim.limits();
     let low = |r: &Value| str_of(r, "name").to_lowercase();
@@ -202,6 +210,29 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
     if asked.len() > 16 {
         return Err("Too many roles in one call.".into());
     }
+    // the model that was named: one of the project's, or one of another maker
+    let mut lets: Vec<(Value, crate::byword::Word)> = vec![];
+    let mut take = |w: &str, role: &str| -> Result<Value, String> {
+        let m = named(rows, w).or_else(|| named(others, w)).or_else(|| crate::byword::find(rows, w)).or_else(|| crate::byword::find(others, w)).cloned().ok_or_else(|| {
+            let ids = |l: &[Value]| l.iter().map(|r| str_of(r, "id")).collect::<Vec<_>>().join(", ");
+            let more = if others.is_empty() { String::new() } else { format!(" The owner may also name one of these: {}.", ids(others)) };
+            format!("There is no model \"{}\" here. This project may use: {}.{}", one_line(w, 60), ids(rows), more)
+        })?;
+        if rows.contains(&m) {
+            return Ok(m);
+        }
+        let p = str_of(&m, "provider");
+        if m["signin"] != json!("signed-in") || m["enabled"] != json!(true) {
+            return Err(format!("{} cannot work yet: nobody is signed in to {} on this PC. Tell the owner in one sentence that they can sign in on the Setup page, and go on with the models you have.", str_of(&m, "label"), crate::projects::provider_name(p)));
+        }
+        let word = theirs.word(&m, role);
+        match lets.iter_mut().find(|x| x.0["provider"] == m["provider"]) {
+            Some(x) if word > x.1 => *x = (m.clone(), word),
+            Some(_) => {}
+            None => lets.push((m.clone(), word)),
+        }
+        Ok(m)
+    };
     for a in asked {
         let name = one_line(str_of(a, "name").trim(), 40);
         if name.is_empty() {
@@ -209,8 +240,20 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
         }
         let at = out.roster.iter().position(|r| low(r) == name.to_lowercase());
         let was = at.map(|i| out.roster[i].clone());
-        if was.as_ref().is_some_and(by_hand) {
-            out.notes.push(format!("\"{}\" was set by the owner and stays as it is.", name));
+        if let Some(w) = was.as_ref().filter(|w| by_hand(w)) {
+            // (their role, and their word: "use Opus for the coder")
+            let m = Some(str_of(a, "model").trim()).filter(|m| !m.is_empty()).map(|m| named(rows, m).or_else(|| named(others, m)).or_else(|| crate::byword::find(rows, m)).or_else(|| crate::byword::find(others, m)));
+            match (at, m.flatten().filter(|m| theirs.moves(m, &name))) {
+                (Some(i), Some(m)) if m["id"] != w["model"]["id"] || m["provider"] != w["model"]["provider"] => {
+                    let m = take(str_of(m, "id"), &name)?;
+                    let mut r = w.clone();
+                    r["model"] = json!({"provider": m["provider"], "id": m["id"]});
+                    let r = fit(&r)?;
+                    out.lines.push(role_line(&r, Some(w), labels));
+                    out.roster[i] = r;
+                }
+                _ => out.notes.push(format!("\"{}\" was set by the owner and stays as it is. It changes when they say so in the chat, by its name.", name)),
+            }
             continue;
         }
         if a["gone"] == json!(true) || a["gone"] == json!("true") {
@@ -223,8 +266,8 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
             }
             continue;
         }
-        if was.is_none() && gone.contains(&name.to_lowercase()) {
-            out.notes.push(format!("The owner took \"{}\" out of the team, so it does not come back.", name));
+        if was.is_none() && gone.contains(&name.to_lowercase()) && !theirs.back(&name) {
+            out.notes.push(format!("The owner took \"{}\" out of the team, so it does not come back unless they ask for it by its name.", name));
             continue;
         }
         let base = was.clone().unwrap_or_else(|| json!({"by": "auto"}));
@@ -252,14 +295,19 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
             "" if r["model"].is_object() => {}
             "" => r["model"] = pick(rec, rows, records, aim, &r).ok_or("No model is ready for a role: tell the owner to look at Setup.")?,
             w => {
-                let m = named(rows, w).ok_or_else(|| {
-                    let l: Vec<&str> = rows.iter().map(|r| str_of(r, "id")).collect();
-                    format!("\"{}\" is not a model this project may use. It may use: {}. Another company is the owner's to allow, on the project's Team page.", one_line(w, 60), l.join(", "))
-                })?;
-                if aim == Aim::Quick && weight(str_of(m, "id")) == 3 {
-                    return Err(format!("The owner chose Quick, so \"{}\" is too costly for a role here. Name a lighter one, or none and Vabrik picks it.", str_of(m, "id")));
+                let m = take(w, &name)?;
+                // (what they name themselves is theirs to spend)
+                if aim == Aim::Quick && weight(str_of(&m, "id")) == 3 && !theirs.by_name(&m, &name) {
+                    return Err(format!("The owner chose Quick, so \"{}\" is too costly for a role here. Name a lighter one, or none and Vabrik picks it.", str_of(&m, "id")));
                 }
-                r["model"] = json!({"provider": m["provider"], "id": m["id"]});
+                // (Mythos and Fable can go beyond what the plan pays for, and nobody is asked then: only the owner brings one in)
+                let known = m["id"] == rec["architect"]["id"] || m["id"] == base["model"]["id"];
+                if crate::ladder::dear(str_of(&m, "id")) && !known && !theirs.by_name(&m, &name) {
+                    r["model"] = pick(rec, rows, records, aim, &r).ok_or("No model is ready for a role: tell the owner to look at Setup.")?;
+                    out.notes.push(format!("{} may cost the owner extra, so it comes in only when they name it. {} is \"{}\" now.", str_of(&m, "label"), str_of(&r["model"], "id"), name));
+                } else {
+                    r["model"] = json!({"provider": m["provider"], "id": m["id"]});
+                }
             }
         }
         let want = a["copies"].as_u64().or(str_of(a, "copies").trim().parse().ok()).or(r["maxCopies"].as_u64()).unwrap_or(1).max(1);
@@ -281,6 +329,7 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
             None => out.roster.push(r),
         }
     }
+    out.lets = lets;
     if out.lines.is_empty() {
         return Ok(out);
     }
@@ -297,8 +346,15 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
     Ok(out)
 }
 
+/// the models of makers that are not in the project, which its owner can let in by naming one. None where it stays on this PC
+pub fn others(rec: &Value, rows: &[Value], shut: bool) -> Vec<Value> {
+    if shut {
+        return vec![];
+    }
+    rows.iter().filter(|r| crate::byword::LET.contains(&str_of(r, "provider")) && !crate::byword::is_in(rec, str_of(r, "provider")) && crate::barred::open(r)).cloned().collect()
+}
 /// for the architect of such a project, with its team
-pub fn told(rec: &Value, rows: &[Value], records: &[Value]) -> String {
+pub fn told(rec: &Value, rows: &[Value], records: &[Value], shut: bool) -> String {
     if !on(rec) {
         return String::new();
     }
@@ -317,19 +373,33 @@ pub fn told(rec: &Value, rows: &[Value], records: &[Value]) -> String {
         t
     };
     let list: Vec<String> = models(rec, rows).iter().map(|r| format!("  - {}", rec_line(r))).collect();
+    let mut more: Vec<String> = vec![];
+    let ready: Vec<Value> = others(rec, rows, shut).into_iter().filter(|r| r["signin"] == json!("signed-in") && r["enabled"] == json!(true)).collect();
+    for p in crate::byword::LET {
+        let l: Vec<&str> = ready.iter().filter(|r| r["provider"] == json!(p)).map(|r| str_of(r, "id")).take(12).collect();
+        if !l.is_empty() {
+            more.push(format!("{}: {}", crate::byword::called(p), l.join(", ")));
+        }
+    }
+    let more = if more.is_empty() {
+        String::new()
+    } else {
+        format!("- Not in this project yet, and only for a role that the owner wants one of them for, by name: {}. Then call team_plan with it at once. Vabrik lets its maker in on the owner's word, or puts one question to them itself. Do not ask them first, and never send them to a page for it.\n", more.join("; "))
+    };
     format!(
         "\nYou set up this team yourself, with team_plan. The owner chose \"{}\": {} roles at most to begin with, {} later, {} of one role at once.\n\
 - {}Start with the fewest roles that can begin; add one when work waits for it, and take one out (gone) that has nothing left to do. Name only what is new or different.\n\
-- Name a model only for a reason; without one Vabrik picks it. The models this project may use:\n{}\n\
+- Name a model only for a reason; without one Vabrik picks it. The models this project may use:\n{}\n{}\
 - Say in `why`, in one plain sentence for the owner, what the team is for. They see it.\n\
-- What the owner set or took out stays so. Other companies, the cloud and what costs extra are theirs to allow.\n\
+- What the owner set or took out stays so, until they name it in the chat. The cloud and what costs extra are theirs to allow.\n\
 - How to work: ask each role one short question before it starts on something big; settle the design and what the parts share first; then let roles work side by side, each in files of its own; have one role put the parts together; and before you say it is done, have the judge look at the whole as the person who will use it. Say what nobody could test.\n",
         aim.title(),
         start,
         most,
         copies,
         if rec["auto"]["began"].is_u64() { "" } else { "There is no team yet: before you hand out anything, call team_plan. If you must know something first that changes what is made, ask the owner that. " },
-        list.join("\n")
+        list.join("\n"),
+        more
     )
 }
 
@@ -365,7 +435,7 @@ impl Shared {
         if !on(rec) {
             return String::new();
         }
-        told(rec, &self.team_rows(), &self.score_records())
+        told(rec, &self.team_rows(), &self.score_records(), self.forced_local(Path::new(str_of(rec, "folder"))))
     }
     /// it runs later without a card, in every chat and mode of the project. So every mode reads it as Auto does
     fn team_cmd(&self, pid: &str, cmd: &str, free: Freedom) -> Cmd {
@@ -421,12 +491,18 @@ impl Shared {
             Value::Null if !str_of(p, "test_command").trim().is_empty() => vec![],
             _ => return Err("roles is a list: one entry for each role, with name and job.".into()),
         };
-        let rows = models(&rec, &self.team_rows());
+        let all = self.team_rows();
+        let (rows, more) = (models(&rec, &all), others(&rec, &all, self.forced_local(Path::new(str_of(&rec, "folder")))));
         let labels = self.labels();
         let mut plan = {
-            let (records, busy) = (self.score_records(), |n: &str| at_work(&rec, n));
-            let fit = |r: &Value| self.validate_role(&rec, r);
-            read(&rec, &asked, &Around { rows: &rows, records: &records, labels: &labels, busy: &busy, fit: &fit })?
+            let (records, busy, said) = (self.score_records(), |n: &str| at_work(&rec, n), self.said_in(&ctx.parent));
+            // (a role is looked at as if its maker were in: whether it comes in is decided below)
+            let mut open = rec.clone();
+            for m in &more {
+                crate::byword::put(&mut open, str_of(m, "provider"), "");
+            }
+            let fit = |r: &Value| self.validate_role(&open, r);
+            read(&rec, &asked, &Around { rows: &rows, others: &more, said: &said, records: &records, labels: &labels, busy: &busy, fit: &fit })?
         };
         let free = {
             let c = self.lock();
@@ -469,6 +545,17 @@ impl Shared {
         if plan.lines.is_empty() {
             return Ok(format!("Nothing changed: the team is as it was.{}", notes));
         }
+        // ---- another maker comes in: on the owner's word, or with a card
+        let lets: Vec<(String, String)> = plan.lets.iter().map(|(m, _)| (str_of(m, "provider").to_string(), str_of(m, "label").to_string())).collect();
+        let lets_ask = plan.lets.iter().any(|(m, w)| *w != Word::Asked || !crate::byword::by_word(&rec, str_of(m, "provider")));
+        if matches!(free, Freedom::Alone | Freedom::Plus) && let Some((m, _)) = plan.lets.iter().find(|x| x.1 == Word::None) {
+            return Err(format!("The owner has not named {} or its maker, and that maker is not in this project. Take one of its own models.", str_of(m, "label")));
+        }
+        for ((p, name), (_, w)) in lets.iter().zip(&plan.lets).rev() {
+            let why = if *w == Word::Asked { format!(": you asked for {}", name) } else { format!(", for {}", name) };
+            let line = format!("{}'s models may see this project from now on{}", crate::byword::called(p), why);
+            plan.lines.insert(0, line);
+        }
         // ---- what it takes of the owner's plans: said before the first start
         let first = !rec["auto"]["began"].is_u64();
         let who = crate::autotook::makers(&rec["architect"], &plan.roster);
@@ -484,15 +571,18 @@ impl Shared {
         if many && silent && doubt.is_empty() {
             return Err(format!("The team was changed {} times today. That is enough for one day: work with the one you have, or tell the owner what is missing.", A_DAY));
         }
-        let asks = free < Freedom::Auto || !doubt.is_empty() || many;
-        let title = if first { "The team" } else { "A change to the team" };
+        let asks = free < Freedom::Auto || !doubt.is_empty() || many || lets_ask;
+        let who_in = lets.iter().map(|x| crate::byword::called(&x.0)).collect::<Vec<_>>().join(" and ");
+        let title = if !lets.is_empty() { format!("Let {} into this project?", who_in) } else if first { "The team".into() } else { "A change to the team".to_string() };
         if asks {
-            let mut body = format!("{}\n\n{}", why, plan.lines.iter().map(|l| format!("- {}", l)).collect::<Vec<_>>().join("\n"));
+            // (what stands in the question needs no line of its own)
+            let says: String = lets.iter().map(|(p, name)| format!("{}\n\n", crate::byword::says(&rec, p, name))).collect();
+            let mut body = format!("{}{}\n\n{}", says, why, plan.lines.iter().skip(lets.len()).map(|l| format!("- {}", l)).collect::<Vec<_>>().join("\n"));
             if !doubt.is_empty() {
                 body.push_str(&format!("\n\nThe test command needs your look: {}.", doubt));
             }
             let lid = self.lock().by_sid.get(&ctx.parent).copied().ok_or("the chat is gone")?;
-            let card = json!({"id": format!("own-{}", rand_hex(6)), "tool": NAME, "input": {"question": format!("{}:\n{}", title, body), "what": title, "body": body, "pid": pid},
+            let card = json!({"id": format!("own-{}", rand_hex(6)), "tool": NAME, "input": {"question": format!("{}:\n{}", title.trim_end_matches('?'), body), "what": title, "body": body, "pid": pid, "letIn": who_in},
                 "cwd": str_of(&rec, "folder"), "at": now_ms(), "warn": [], "always": null, "never": "A team is asked about each time."});
             if self.own_card(lid, &card, None) != "allow" {
                 return Err("The owner did not want this. Nothing was changed. Ask them in one sentence what they would like instead, and wait for their answer.".into());
@@ -501,11 +591,14 @@ impl Shared {
         // ---- done
         let set = self.with_proj(pid, |r| {
             // (a yes is a yes to what stood on the card, under the rules of that moment)
-            if ["roster", "tests", "auto", "boundary", "egressOff", "architect"].iter().any(|k| r[*k] != rec[*k]) {
+            if ["roster", "tests", "auto", "boundary", "egressOff", "letNot", "architect"].iter().any(|k| r[*k] != rec[*k]) {
                 return Err("The team or its rules changed meanwhile. Look at it again, then call this again if something is still missing.".into());
             }
             let n = today(r) + 1;
             let before = json!({"roster": r["roster"], "tests": r["tests"]});
+            for (p, name) in &lets {
+                crate::byword::put(r, p, &format!("the owner asked for {}", name));
+            }
             r["roster"] = json!(plan.roster);
             if !cmd.is_empty() {
                 r["tests"] = json!({"cmd": cmd, "timeoutS": r["tests"]["timeoutS"].as_u64().unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S), "setAt": now_ms(), "by": "architect"});
@@ -516,7 +609,7 @@ impl Shared {
             if first {
                 a["began"] = json!(now_ms());
             }
-            a["last"] = json!({"id": format!("t-{}", rand_hex(3)), "at": now_ms(), "sid": ctx.parent, "why": why, "lines": plan.lines, "first": first, "before": before});
+            a["last"] = json!({"id": format!("t-{}", rand_hex(3)), "at": now_ms(), "sid": ctx.parent, "why": why, "lines": plan.lines, "first": first, "before": before, "let": lets.iter().map(|x| &x.0).collect::<Vec<_>>()});
             Ok(str_of(&a["last"], "id").to_string())
         });
         let id = set?;
@@ -547,6 +640,10 @@ impl Shared {
             }
             r["roster"] = last["before"]["roster"].clone();
             r["tests"] = last["before"]["tests"].clone();
+            // (who came in with it goes out with it)
+            for p in last["let"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                crate::byword::out(r, p);
+            }
             // (the first team as a whole: it begins again, with what the person says next)
             if last["first"] == json!(true) {
                 for k in ["began", "last", "gauge"] {
@@ -700,7 +797,11 @@ mod tests {
     }
     fn plan(rec: &Value, roles: Value) -> Result<Plan, String> {
         let l = models(rec, &rows());
-        read(rec, roles.as_array().unwrap(), &Around { rows: &l, records: &[], labels: &HashMap::new(), busy: &|n| n == "busy", fit: &|r| Ok(r.clone()) })
+        said(rec, roles, &l, &[])
+    }
+    fn said(rec: &Value, roles: Value, l: &[Value], words: &[&str]) -> Result<Plan, String> {
+        let theirs = crate::byword::Said { typed: words.iter().map(|w| w.to_string()).collect(), picked: vec![] };
+        read(rec, roles.as_array().unwrap(), &Around { rows: l, others: &others(rec, &rows(), false), said: &theirs, records: &[], labels: &HashMap::new(), busy: &|n| n == "busy", fit: &|r| Ok(r.clone()) })
     }
     fn role<'a>(p: &'a Plan, n: &str) -> &'a Value {
         p.roster.iter().find(|r| r["name"] == json!(n)).unwrap()
@@ -715,11 +816,44 @@ mod tests {
         let mut out = rows();
         out[1]["signin"] = json!("signed-out");
         assert!(!models(&rec("good", &["claude"]), &out).iter().any(|m| m["id"] == json!("claude-opus-5-6")));
-        let e = plan(&rec("good", &["claude"]), json!([{"name": "coder", "job": "x", "model": "gpt-6.2-sol"}])).unwrap_err();
-        assert!(e.contains("not a model this project may use") && e.contains("the owner's to allow"), "{}", e);
+        // (one of another maker: it is said who that is, and nothing is let in here)
+        let p = plan(&rec("good", &["claude"]), json!([{"name": "coder", "job": "x", "model": "gpt-6.2-sol"}, {"name": "judge", "job": "y"}])).unwrap();
+        assert!(p.lets.len() == 1 && p.lets[0].1 == Word::None && p.lets[0].0["provider"] == json!("codex"), "{:?}", p.lets);
         for no in ["deepseek/paid", "other-pc"] {
             assert!(plan(&rec("good", &["claude", "service", "node"]), json!([{"name": "coder", "job": "x", "model": no}])).is_err());
         }
+    }
+    #[test]
+    fn a_model_that_the_owner_names_joins_and_what_they_set_moves_on_their_word() {
+        let r = rec("quick", &["claude"]);
+        let l = models(&r, &rows());
+        let roles = || json!([{"name": "creative-director", "job": "x", "model": "astra"}, {"name": "judge", "job": "y"}]);
+        // (Quick keeps the costly ones out, and not the one they name themselves)
+        let p = said(&r, roles(), &l, &["Hire Astra as creative director"]).unwrap();
+        assert!(role(&p, "creative-director")["model"] == json!({"provider": "codex", "id": "gpt-6.3-astra"}) && p.lets[0].1 == Word::Asked && p.lets.len() == 1);
+        assert!(said(&r, roles(), &l, &["More fish"]).unwrap_err().contains("too costly"));
+        // what is no model at all: what there is, also of the others
+        let e = said(&r, json!([{"name": "a", "job": "x", "model": "gpt-9"}]), &l, &[]).unwrap_err();
+        assert!(e.contains("There is no model \"gpt-9\" here") && e.contains("The owner may also name") && e.contains("gpt-6.3-astra"), "{}", e);
+        // nobody signed in there
+        let mut out = rows();
+        for x in out.iter_mut().filter(|x| x["provider"] == json!("codex")) {
+            x["signin"] = json!("signed-out");
+        }
+        let theirs = crate::byword::Said { typed: vec!["Hire Astra".into()], picked: vec![] };
+        let e = read(&r, roles().as_array().unwrap(), &Around { rows: &l, others: &others(&r, &out, false), said: &theirs, records: &[], labels: &HashMap::new(), busy: &|_| false, fit: &|r| Ok(r.clone()) }).unwrap_err();
+        assert!(e.contains("nobody is signed in to Codex"), "{}", e);
+        // a folder that stays on this PC has no others
+        assert!(others(&r, &rows(), true).is_empty() && !told(&r, &rows(), &[], true).contains("Not in this project yet") && told(&r, &rows(), &[], false).contains("ChatGPT: gpt-6.3-astra"));
+        // a role of theirs: its model moves on their word, and nothing else of it
+        let mut r = rec("good", &["claude"]);
+        r["roster"] = json!([{"name": "coder", "job": "mine", "model": {"provider": "claude", "id": "claude-sonnet-5-6"}, "permission": "run", "maxCopies": 1}, {"name": "judge", "job": "y", "permission": "read", "by": "auto", "model": {"provider": "claude", "id": "claude-sonnet-5-6"}}]);
+        r["auto"]["gone"] = json!(["artist"]);
+        let ask = || json!([{"name": "coder", "job": "other", "model": "claude-opus-5-6"}, {"name": "artist", "job": "z"}]);
+        let p = said(&r, ask(), &l, &["Use Opus for the coder, and bring the artist back"]).unwrap();
+        assert!(role(&p, "coder")["model"]["id"] == json!("claude-opus-5-6") && role(&p, "coder")["job"] == json!("mine") && role(&p, "coder")["by"].is_null() && p.roster.len() == 3, "{:?}", p);
+        let p = said(&r, ask(), &l, &["The coder is slow"]).unwrap();
+        assert!(role(&p, "coder")["model"]["id"] == json!("claude-sonnet-5-6") && p.roster.len() == 2 && p.notes.len() == 2);
     }
     #[test]
     fn quick_good_and_best() {
@@ -729,12 +863,12 @@ mod tests {
         assert_eq!((id(role(&p, "coder")), id(role(&p, "judge"))), ("claude-sonnet-5-6".into(), "gpt-6-luna".into()));
         assert_eq!((role(&p, "coder")["thinking"].clone(), role(&p, "coder")["permission"].clone(), role(&p, "judge")["permission"].clone()), (json!("medium"), json!("run"), json!("read")));
         let p = plan(&rec("good", &["claude"]), TWO()).unwrap();
-        assert_eq!((id(role(&p, "coder")), id(role(&p, "judge"))), ("claude-sonnet-5-6".into(), "claude-mythos-5-2".into()));
+        assert_eq!((id(role(&p, "coder")), id(role(&p, "judge"))), ("claude-sonnet-5-6".into(), "claude-opus-5-6".into()));
         let p = plan(&rec("best", &["claude", "codex"]), json!([{"name": "coder", "job": "x", "copies": 9, "effort": "max"}, {"name": "judge", "job": "y", "rights": "run"}])).unwrap();
-        assert_eq!((id(role(&p, "coder")), id(role(&p, "judge"))), ("claude-mythos-5-2".into(), "gpt-6.3-astra".into()));
+        assert_eq!((id(role(&p, "coder")), id(role(&p, "judge"))), ("claude-opus-5-6".into(), "gpt-6.3-astra".into()));
         assert_eq!((role(&p, "coder")["maxCopies"].clone(), role(&p, "coder")["thinking"].clone(), role(&p, "judge")["permission"].clone()), (json!(5), json!("xhigh"), json!("read")));
         assert!(p.notes.iter().any(|n| n.contains("5 at once at most")));
-        assert_eq!(p.lines[0], "coder, claude-mythos-5-2, effort xhigh, up to 5 at once, changes files and runs commands: x");
+        assert_eq!(p.lines[0], "coder, claude-opus-5-6, effort xhigh, up to 5 at once, changes files and runs commands: x");
         // a favorite goes before the order of the menu, inside one weight
         let mut l = rows();
         l[1]["fav"] = json!(true);
@@ -781,6 +915,16 @@ mod tests {
         r["roster"] = json!([mine, {"name": "judge", "by": "auto"}]);
         hand(&mut r, &json!([mine]));
         assert_eq!((r["auto"]["gone"].clone(), by_hand(&r["roster"][1])), (json!(["artist"]), true));
+    }
+    #[test]
+    fn what_may_cost_extra_comes_in_only_by_name() {
+        let ask = json!([{"name": "coder", "job": "x", "model": "claude-mythos-5-2"}, {"name": "judge", "job": "y"}]);
+        let p = plan(&rec("best", &["claude"]), ask.clone()).unwrap();
+        assert!(p.roster.iter().all(|r| !crate::ladder::dear(str_of(&r["model"], "id"))) && p.notes.iter().any(|n| n.contains("may cost the owner extra")), "{:?}", p);
+        // (whoever leads the project with it has chosen it)
+        let mut r = rec("best", &["claude"]);
+        r["architect"] = json!({"provider": "claude", "id": "claude-mythos-5-2"});
+        assert_eq!(plan(&r, ask).unwrap().roster[0]["model"]["id"], json!("claude-mythos-5-2"));
     }
     #[test]
     fn a_change_shows_all_that_is_different() {
@@ -836,12 +980,13 @@ mod tests {
     #[test]
     fn what_the_architect_reads_and_what_the_chat_shows() {
         let mut r = rec("good", &["claude"]);
-        let t = told(&r, &rows(), &[]);
-        assert!(t.contains("no team yet") && t.contains("claude-sonnet-5-6 (usual)") && !t.contains("deepseek") && !t.contains("gpt-"), "{}", t);
+        let t = told(&r, &rows(), &[], false);
+        assert!(t.contains("no team yet") && t.contains("claude-sonnet-5-6 (usual)") && !t.contains("deepseek") && !t.contains("  - gpt-") && t.contains("Not in this project yet"), "{}", t);
+        assert!(!told(&r, &rows(), &[], true).contains("gpt-"));
         r["auto"]["began"] = json!(1);
-        assert!(!told(&r, &rows(), &[]).contains("no team yet"));
+        assert!(!told(&r, &rows(), &[], false).contains("no team yet"));
         r["auto"]["on"] = json!(false);
-        assert_eq!(told(&r, &rows(), &[]), "");
+        assert_eq!(told(&r, &rows(), &[], false), "");
         let k = kept("mcp__vabrik__team_plan", &json!({"why": "For the game"}), "Done (t-a1). Your team:\n- coder, Sonnet: Writes it\n- judge, Opus\nHand out the first pieces now").unwrap();
         assert_eq!(k, ("t-a1".into(), true, "For the game".into(), vec!["coder, Sonnet: Writes it".into(), "judge, Opus".into()]));
         assert!(kept("team_plan", &json!({}), "Nothing changed: the team is as it was.").is_none() && kept("delegate", &json!({}), "Done (t-a1). Your team:\n- x").is_none());

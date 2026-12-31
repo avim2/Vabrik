@@ -1,5 +1,5 @@
 // UI test: pausing a project (pauseui.rs): the button with its two ways and a time, the line that says so on the project's pages and in
-// its chats, the marks in the lists, and Resume
+// its chats, the marks in the lists, and Resume; and at the end the project is deleted (gone.rs), with the question before it
 use super::*;
 use crate::pause;
 use crate::ui::projui::Tab;
@@ -17,6 +17,7 @@ impl App {
     pub(super) fn ut_pause(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let only = crate::ui::uitest::alone(|v| v == PAUSE_STAGE.to_string());
         let end = if only { END_STAGE } else { judgetest::JUDGE_STAGE };
+        let pid = PID.lock().unwrap().clone();
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {
@@ -26,7 +27,13 @@ impl App {
                     if el > 15.0 {
                         let more = format!("timed out at stage {}: cur {:?} alert {:?} words {:?}", stage, self.cur, self.alert, cleantest::words(ctx).iter().take(80).collect::<Vec<_>>());
                         self.ut_check($name, false, more);
-                        return Some(PAUSE_STAGE + 24);
+                        if stage >= PAUSE_STAGE + 20 {
+                            let _ = self.be.project_delete(&pid);
+                            self.confirm = None;
+                            self.start_page();
+                            return Some(end);
+                        }
+                        return Some(PAUSE_STAGE + 20);
                     }
                     ctx.request_repaint();
                     return None;
@@ -34,7 +41,6 @@ impl App {
             }};
         }
         let next = Some(stage + 1);
-        let pid = PID.lock().unwrap().clone();
         let words = || cleantest::words(ctx).join("\n");
         match stage - PAUSE_STAGE {
             0 => {
@@ -172,17 +178,56 @@ impl App {
             19 => {
                 wait!(self.proj(&pid).is_some_and(|p| pause::is(p) && p["paused"]["now"] == json!(true) && p["paused"]["until"].is_null()), "UI: pause: \"Right away\" stops them where they are");
                 self.pause_end(&pid);
-                Some(PAUSE_STAGE + 24)
+                next
             }
-            _ => {
+            20 => {
                 wait!(el > 0.5, "UI: pause: (setup) the end");
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
                     r["subs"] = json!([]);
                     r["updated"] = json!(crate::util::now_ms() + 1);
                 }
-                let _ = self.be.project_delete(&pid);
                 self.alert = None;
-                self.start_page();
+                self.select(&pid);
+                self.pj.tab = Tab::Home;
+                next
+            }
+            21 => {
+                wait!(el > 0.3 && ut_still("projdelete"), "UI: delete a project: the button is at the head of its page");
+                self.ut_click("projdelete", PointerButton::Primary);
+                next
+            }
+            22 => {
+                wait!(ut_still("confirm:yes") && words().contains("What stays: the folder"), "UI: delete a project: it asks first, and says what stays");
+                let w = words();
+                let f = cleantest::faults(ctx);
+                self.ut_check("UI: delete a project: the question names it, and is drawn cleanly", w.contains("Delete the project \"") && w.contains("It cannot be brought back.") && f.is_empty(), format!("{:?} {}", f, w));
+                self.ut_shoot("project-delete.png");
+                next
+            }
+            23 => {
+                wait!(el > 0.3, "UI: delete a project: (setup) the picture");
+                self.ut_key(egui::Key::Escape, egui::Modifiers::NONE);
+                next
+            }
+            24 => {
+                wait!(self.confirm.is_none() && el > 0.3, "UI: delete a project: Escape closes the question");
+                self.ut_check("UI: delete a project: and nothing went", self.be.lock().projects.recs.contains_key(&pid) && self.cur.as_deref() == Some(pid.as_str()), format!("{:?}", self.cur));
+                self.ut_click(&format!("proj:{}", pid), PointerButton::Secondary);
+                next
+            }
+            25 => {
+                wait!(el > 0.3 && ut_still("menu:delete"), "UI: delete a project: it is in the menu of its row, too");
+                self.ut_click("menu:delete", PointerButton::Primary);
+                next
+            }
+            26 => {
+                wait!(ut_still("confirm:yes"), "UI: delete a project: from there it asks as well");
+                self.ut_click("confirm:yes", PointerButton::Primary);
+                next
+            }
+            _ => {
+                wait!(self.proj(&pid).is_none() && self.toast_good.contains("is deleted") && self.cur.is_none(), "UI: delete a project: it is gone, the start page is there, and a line says so");
+                self.ut_check("UI: delete a project: its row went too", probe_rect(&format!("proj:{}", pid)).is_none() && !self.be.lock().projects.recs.contains_key(&pid), "still there".into());
                 Some(end)
             }
         }

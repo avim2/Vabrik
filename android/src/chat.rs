@@ -21,6 +21,33 @@ struct Way {
     open: Option<String>,
 }
 
+/// the place in a chat that a dot of the timeline led to
+pub struct Spot {
+    pub sid: String,
+    pub pid: String,
+    /// the event's number
+    pub n: u64,
+    pub kind: String,
+    /// what it was, in a few words
+    pub say: String,
+    /// since when the chat is here. (Which piece of it: `Talk::here`)
+    pub came: Option<f64>,
+}
+impl Spot {
+    /// the page goes there at once, and stays there until everything around it has its height
+    const GOES: f64 = 0.4;
+    /// the page is on its way there, or waits for the chat
+    pub fn leads(&self, now: f64) -> bool {
+        self.came.is_none_or(|c| now - c < Spot::GOES)
+    }
+    /// how strongly it is lit: a while, then it goes out slowly
+    fn light(&self, now: f64) -> f32 {
+        const STAYS: f64 = 3.0;
+        const FADES: f64 = 1.5;
+        (1.0 - (now - self.came.unwrap_or(now) - STAYS) / FADES).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// how strongly something that lives is drawn now: it breathes
 pub fn breath(ui: &Ui) -> f32 {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
@@ -96,9 +123,6 @@ fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str, side: &crate::ste
         if side.moved {
             let t = crate::steps::about(q);
             Text::new(&t, sans(13.0), MUTED()).show(ui, &t);
-        } else {
-            muted(ui, side.head, 13.0);
-            Text::new(q, sans(16.0), TEXT()).show(ui, q);
         }
         if a.is_empty() {
             alive(ui, "Answering while the work goes on");
@@ -106,9 +130,6 @@ fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str, side: &crate::ste
             Text::new(a, sans(15.0), MUTED()).show(ui, a);
         } else {
             markdown(ui, a, TEXT());
-        }
-        if !side.note.is_empty() && !a.is_empty() {
-            Text::new(side.note, sans(13.0), MUTED()).show(ui, side.note);
         }
     }).response.rect;
     ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT2(), 0.6));
@@ -180,10 +201,15 @@ impl PhoneApp {
         t.high.resize(n, High::default());
         // a long chat: what is out of sight keeps the height it had when it was last drawn, and is not laid out again
         let (width, seen) = (ui.available_width(), ui.clip_rect().expand(240.0).y_range());
+        // (a finger on the page: from then on it is moved by nobody else)
+        if ui.input(|i| i.pointer.any_pressed()) && let Some(c) = self.spot.as_mut().and_then(|x| x.came.as_mut()) {
+            *c = c.min(now - Spot::GOES);
+        }
+        let here = t.here.filter(|_| self.spot.as_ref().is_some_and(|x| x.sid == sid));
         while i < n && !w.flowing {
             let stamp = if w.whole.is_none() { t.stamp(i, width) } else { None };
             let (had, top) = (t.high[i], ui.cursor().top());
-            if stamp.is_some() && had.stamp == stamp && i + LATEST < n && (top + had.h < seen.min || top > seen.max) {
+            if stamp.is_some() && had.stamp == stamp && i + LATEST < n && !here.is_some_and(|x| (i..had.next).contains(&x)) && (top + had.h < seen.min || top > seen.max) {
                 ui.advance_cursor_after_rect(egui::Rect::from_min_size(ui.cursor().min, vec2(width, had.h)));
                 i = had.next;
                 continue;
@@ -191,7 +217,13 @@ impl PhoneApp {
             // (each has a name of its own, so that a finger on one does not lose it when another one comes or goes)
             let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("item", i)).max_rect(ui.available_rect_before_wrap()));
             let from = c.cursor().top();
+            // (a step is lit by itself, inside its line: `steps`)
+            let own = here == Some(i) && !matches!(t.items[i], Item::Step { .. });
+            let ground = own.then(|| c.painter().add(egui::Shape::Noop));
             let next = self.item(&mut c, sid, t, i, now, &mut w);
+            if let Some(g) = ground {
+                self.lit(&mut c, g, from, now);
+            }
             let h = c.cursor().top() - from - STEP;
             if h > 0.0 {
                 ui.advance_cursor_after_rect(egui::Rect::from_min_size(ui.cursor().min, vec2(width, h)));
@@ -247,8 +279,9 @@ impl PhoneApp {
                 j += 1;
             }
             let live = t.working && j == n && t.items[i..j].iter().any(|x| matches!(x, Item::Step { done: false, .. }));
+            let at = t.here.filter(|x| (i..j).contains(x) && self.spot.as_ref().is_some_and(|x| x.sid == sid)).map(|x| x - i);
             let l: Vec<(Did, String)> = t.items[i..j].iter().filter_map(|x| if let Item::Step { did, out, .. } = x { Some((did.clone(), out.clone())) } else { None }).collect();
-            self.steps(ui, &format!("{}/{}", sid, i), &l, live);
+            self.steps(ui, &format!("{}/{}", sid, i), &l, live, at);
             w.busy = live;
             return j;
         }
@@ -308,7 +341,15 @@ impl PhoneApp {
             }
             Item::Asked { q, a } => asked(ui, q, a),
             Item::Aside { q, a, bad, then, side, .. } => {
-                let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
+                let (q, a, bad, then, side) = (q.clone(), a.clone(), *bad, then.clone(), *side);
+                // (the person's words stand out like every message of theirs)
+                if !side.moved && !matches!(then.as_str(), "run" | "hook") {
+                    if i > 0 {
+                        ui.add_space(GAP);
+                    }
+                    self.bubble(ui, sid, &side.said(&q), &[], 1.0);
+                    ui.add_space(TIGHT);
+                }
                 aside(ui, &q, &a, bad, &then, &side);
             }
             Item::Changed { at, files, plus, minus, saved } => {
@@ -414,7 +455,7 @@ impl PhoneApp {
                     if resp.clicked() {
                         match why {
                             Some(e) => self.toast(format!("{}: {}", f.name, e), false),
-                            None => self.open_sheet(Sheet::Photo(of.clone(), f.id.clone())),
+                            None => self.photo_in_chat(of.clone(), f.id.clone()),
                         }
                     }
                 }
@@ -440,8 +481,34 @@ impl PhoneApp {
         }
     }
 
-    /// a stretch of work as one line; pressed, all of it
-    fn steps(&mut self, ui: &mut Ui, key: &str, l: &[(Did, String)], live: bool) {
+    /// what a dot of the timeline led to has been drawn from `top` down to here: its light, what it was, and the page goes there
+    fn lit(&mut self, ui: &mut Ui, ground: egui::layers::ShapeIdx, top: f32, now: f64) {
+        let Some(x) = &self.spot else { return };
+        if !x.say.is_empty() {
+            Text::new(&x.say, sans(13.5), ACCENT()).show(ui, &x.say);
+        }
+        let r = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+        let a = x.light(now);
+        if a > 0.0 {
+            ui.painter().set(ground, egui::Shape::rect_filled(r.expand2(vec2(GAP, TIGHT)), SMALL, alpha(ACCENT(), 0.16 * a)));
+            ui.ctx().request_repaint();
+        }
+        if x.leads(now) {
+            // (what is higher than the page shows its beginning)
+            let all = r.height() < ui.clip_rect().height() * 0.8;
+            ui.scroll_to_rect_animation(if all { r } else { r.with_max_y(r.top() + 1.0) }, Some(if all { Align::Center } else { Align::Min }), egui::style::ScrollAnimation::none());
+        }
+    }
+    /// a stretch of work as one line; pressed, all of it. `at`: the step that a dot of the timeline led to
+    fn steps(&mut self, ui: &mut Ui, key: &str, l: &[(Did, String)], live: bool, at: Option<usize>) {
+        let now = self.now();
+        // (it opens once, and can be closed; a test or a card with what came back)
+        if let Some((i, x)) = at.zip(self.spot.as_ref()).filter(|(_, x)| x.leads(now)) {
+            self.open.insert(key.to_string());
+            if matches!(x.kind.as_str(), "pass" | "fail" | "deny") {
+                self.open.insert(format!("{}/{}", key, i));
+            }
+        }
         let dids: Vec<Did> = l.iter().map(|(d, _)| d.clone()).collect();
         let on = self.open.contains(key);
         let turn = ui.ctx().animate_bool_with_time(egui::Id::NULL.with(key), on, 0.14);
@@ -481,7 +548,11 @@ impl PhoneApp {
                 ui.vertical(|ui| {
                     let top = ui.cursor().top();
                     for (i, (d, out)) in l.iter().enumerate() {
+                        let ground = (at == Some(i)).then(|| (ui.painter().add(egui::Shape::Noop), ui.cursor().top()));
                         self.step(ui, &format!("{}/{}", key, i), d, out);
+                        if let Some((g, from)) = ground {
+                            self.lit(ui, g, from, now);
+                        }
                     }
                     let x = ui.min_rect().left() - 15.0;
                     ui.painter().line_segment([pos2(x, top), pos2(x, ui.min_rect().bottom())], Stroke::new(1.5, LINE()));
@@ -511,7 +582,7 @@ impl PhoneApp {
                     }
                 }
                 if resp.clicked() {
-                    self.open_sheet(Sheet::Photo(of.clone(), id.clone()));
+                    self.photo_in_chat(of.clone(), id.clone());
                 }
             }
         });

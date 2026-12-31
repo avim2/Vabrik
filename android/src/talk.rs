@@ -112,6 +112,9 @@ pub struct Talk {
     began: Vec<(u64, usize)>,
     /// how high each of `items` was when it was last drawn (chat.rs)
     pub high: Vec<High>,
+    /// the piece that a dot of the timeline led to; `far`: it lies further back than what the PC sends
+    pub here: Option<usize>,
+    pub far: bool,
 }
 /// how high a piece of the talk is, as long as its `stamp` stays what it was, and which piece comes after it
 type Stamp = (std::mem::Discriminant<Item>, usize, i32);
@@ -173,6 +176,7 @@ impl Talk {
             sid: g(v, "sid").into(),
             title: v["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Chat").into(),
             total: v["total"].as_u64().unwrap_or(0),
+            far: v["far"] == json!(true),
             seq: v["seq"].as_u64().unwrap_or(0),
             waiting: waiting(&v["waiting"]),
             queue: queued(&v["queue"]),
@@ -185,6 +189,7 @@ impl Talk {
         let marks: Vec<&Value> = v["changed"].as_array().into_iter().flatten().collect();
         let (mut before, mut open) = (0, None);
         for h in v["history"].as_array().into_iter().flatten() {
+            let from = t.items.len();
             match g(h, "role") {
                 "user" => {
                     if let Some(at) = h["at"].as_u64() {
@@ -211,6 +216,9 @@ impl Talk {
                                 }
                             }
                         }
+                        if b["here"] == json!(true) {
+                            t.here = t.items.len().checked_sub(1);
+                        }
                     }
                     if partial {
                         match t.items.last_mut() {
@@ -228,6 +236,10 @@ impl Talk {
                 "aside" => t.aside(h),
                 "notice" => t.items.push(Item::Notice { text: g(h, "text").into(), bad: g(h, "level") == "error" }),
                 _ => {}
+            }
+            // (a message of the owner's: the words themselves, not what stands before them)
+            if h["here"] == json!(true) && t.items.len() > from {
+                t.here = Some(t.items.len() - 1);
             }
         }
         t.items.extend(open.and_then(|m| changed(m)));
@@ -282,6 +294,36 @@ impl Talk {
     /// a file that a model made in this chat
     pub fn made_file(&self, id: &str) -> Option<Att> {
         self.items.iter().rev().find_map(|i| if let Item::Made(l) = i { l.iter().find(|f| !id.is_empty() && f.id == id).cloned() } else { None })
+    }
+    /// the pictures that belong together with this one, in their order: those of the same message, or of the whole answer (compose.rs, photo)
+    pub fn beside(&self, of: &str, id: &str) -> Vec<String> {
+        let kind = of.split(':').next().unwrap_or("");
+        let mut l: Vec<String> = vec![];
+        for i in &self.items {
+            match i {
+                Item::User { files, .. } => {
+                    // (what was gathered is the answer before this message)
+                    if l.iter().any(|x| x == id) {
+                        return l;
+                    }
+                    l.clear();
+                    let own: Vec<String> = files.iter().filter(|f| f.pic && !f.id.is_empty()).map(|f| f.id.clone()).collect();
+                    if kind == "sid" && own.iter().any(|x| x == id) {
+                        return own;
+                    }
+                }
+                Item::Made(files) if kind == "made" => l.extend(files.iter().filter(|f| f.pic && f.kind == "picture").map(|f| f.id.clone())),
+                Item::Step { did, .. } if kind == "seen" => {
+                    for p in &did.pics {
+                        if !l.contains(&p.0) {
+                            l.push(p.0.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if l.iter().any(|x| x == id) { l } else { vec![] }
     }
     /// a message left this device: it shows at once, and stays until the PC says it is in the chat
     pub fn say(&mut self, text: &str, files: Vec<Att>) {
@@ -431,8 +473,34 @@ impl Talk {
             }
         }
         let at = self.items[from..].iter().rposition(|i| matches!(i, Item::Text { .. })).map_or(self.items.len(), |i| from + i + 1);
-        self.items.insert(at, Item::Made(l));
-        self.items.retain(|i| !matches!(i, Item::Made(m) if m.is_empty()));
+        self.put(at, Item::Made(l));
+        self.less(|i| matches!(i, Item::Made(m) if m.is_empty()));
+    }
+    /// one more piece at this place. What stands from there on moves down, also the place a dot of the timeline led to
+    fn put(&mut self, at: usize, i: Item) {
+        self.items.insert(at, i);
+        for n in self.began.iter_mut().map(|b| &mut b.1).chain(self.here.as_mut()).filter(|n| **n >= at) {
+            *n += 1;
+        }
+    }
+    /// pieces go, and what stands under them moves up
+    fn less(&mut self, gone: impl Fn(&Item) -> bool) {
+        let items = &self.items;
+        let up = |n: usize| n - items[..n.min(items.len())].iter().filter(|i| gone(i)).count();
+        self.here = self.here.map(up);
+        for b in self.began.iter_mut() {
+            b.1 = up(b.1);
+        }
+        self.items.retain(|i| !gone(i));
+    }
+    /// a chat that goes on for ever: the oldest pieces are not kept. (Longer where a dot of the timeline led far back)
+    fn short(&mut self) {
+        const GO: usize = 150;
+        if self.items.len() > if self.here.is_some() { 1500 } else { 600 } {
+            self.items.drain(..GO);
+            self.here = self.here.and_then(|h| h.checked_sub(GO));
+            self.began.retain_mut(|b| b.1.checked_sub(GO).map(|n| b.1 = n).is_some());
+        }
     }
     /// nothing is under way any more
     fn rest(&mut self) {
@@ -464,10 +532,7 @@ impl Talk {
                         // under its answer, also when the next message is there already
                         let from = (self.began[n].1 + 1).min(self.items.len());
                         let to = self.items[from..].iter().position(|x| matches!(x, Item::User { .. })).map_or(self.items.len(), |p| from + p);
-                        self.items.insert(to, i);
-                        for b in self.began.iter_mut().filter(|b| b.1 >= to) {
-                            b.1 += 1;
-                        }
+                        self.put(to, i);
                     }
                     _ => {}
                 }
@@ -559,9 +624,7 @@ impl Talk {
             "notice" | "error" => self.items.push(Item::Notice { text: g(e, "text").into(), bad: g(e, "t") == "error" || e["level"] == json!("error") }),
             _ => {}
         }
-        if self.items.len() > 600 {
-            self.items.drain(..150);
-        }
+        self.short();
     }
 }
 
@@ -774,6 +837,26 @@ mod tests {
         assert!(t.working);
         t.on(&ev(40, "working", json!({"on": false})));
         assert!(!t.working);
+    }
+    /// the place of a dot stays the piece it was, whatever comes in above it or goes
+    #[test]
+    fn the_place_of_a_dot_moves_with_its_piece() {
+        let call = |id: &str, here: bool| json!({"type": "toolCall", "id": id, "name": "bash", "args": {"command": "node --test"}, "here": here});
+        let f = |id: &str| json!({"id": id, "name": format!("{}.html", id), "kind": "other", "bytes": 5});
+        let v = json!({"sid": "s", "history": [
+            {"role": "user", "text": "Go", "at": 5},
+            {"role": "assistant", "blocks": [{"type": "text", "text": "I wrote it, now I test it"}, call("a", false), call("b", true)], "made": [f("one")]},
+        ]});
+        let mut t = Talk::of(&v);
+        let is = |t: &Talk| matches!(t.here.map(|h| &t.items[h]), Some(Item::Step { id, .. }) if id == "b");
+        assert!(is(&t), "{:?}", t.here);
+        // the same file again, further down: the card above goes
+        t.on(&json!({"t": "made", "sid": "s", "made": [f("one")]}));
+        assert!(is(&t), "{:?}", t.here);
+        for n in 0..1700 {
+            t.on(&json!({"t": "notice", "sid": "s", "text": format!("{}", n)}));
+        }
+        assert!(t.here.is_none() && t.items.len() <= 1500, "it is not kept for ever");
     }
     /// an answer that is being written when the chat is opened goes on where the picture ends
     #[test]

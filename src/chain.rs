@@ -286,6 +286,21 @@ fn chain_changes(cfg: &Config, r: &Value) -> Result<(Vec<Change>, PathBuf, Strin
     Ok((list, work, root))
 }
 
+pub const NOTHING: &str = "The chain changed no files.";
+/// how a refused Apply begins
+pub const REFUSED: &str = "Not applied: ";
+/// why nothing was written, short enough for a phone: the first three files and how many more
+fn changed_since(l: &[String]) -> String {
+    let more = l.len().saturating_sub(3);
+    let named = l[..l.len() - more].join(", ");
+    format!(
+        "{}{} in your folder changed after this work began, and nothing of yours is overwritten. {}{}",
+        REFUSED,
+        if l.len() == 1 { "1 file".to_string() } else { format!("{} files", l.len()) },
+        named,
+        if more > 0 { format!(" and {} more", more) } else { String::new() }
+    )
+}
 /// copy the chain's change into its folder; refused (nothing written) when any file differs from the baseline
 pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> {
     if !r["applied"].is_null() {
@@ -294,10 +309,12 @@ pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> 
     }
     let (list, work, root) = chain_changes(cfg, r)?;
     if list.is_empty() {
-        return Err("The chain changed no files.".into());
+        return Err(NOTHING.into());
     }
     let base_real = realpath(Path::new(str_of(r, "cwd"))).map_err(|e| e.to_string())?;
     let mut conflicts = vec![];
+    // (`there`: the folder holds this very version already, so there is nothing to write and nothing of the owner's to lose)
+    let mut there: Vec<Change> = vec![];
     let mut plan: Vec<(Change, Option<Vec<u8>>)> = vec![];
     for c in list {
         if !real_inside(&c.dest, &base_real) {
@@ -328,24 +345,28 @@ pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> 
                 }
             }
         } else {
+            if match (&cur, &data) {
+                (Some(cur), Some(d)) => same_text(cur, d),
+                (None, None) => c.status == "D",
+                _ => false,
+            } {
+                there.push(c);
+                continue;
+            }
             let Some(cur) = &cur else {
                 conflicts.push(format!("{} (missing in the folder)", c.rel));
                 continue;
             };
             let baseline = git(cfg, &["show", &format!("{}:{}", root, c.rel)], &work)?;
             if !same_text(cur, &baseline) {
-                conflicts.push(format!("{} (changed since the work copy was made)", c.rel));
+                conflicts.push(format!("{} (changed)", c.rel));
                 continue;
             }
         }
         plan.push((c, data));
     }
     if !conflicts.is_empty() {
-        return Err(format!(
-            "Apply refused: {} file(s) in the folder differ from the version the chain started from, so your newer edits were not overwritten: {}",
-            conflicts.len(),
-            conflicts.join("; ")
-        ));
+        return Err(changed_since(&conflicts));
     }
     for (c, data) in &plan {
         if c.status == "D" {
@@ -360,7 +381,7 @@ pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> 
         std::fs::write(&tmp, data.as_ref().unwrap()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &c.dest).map_err(|e| e.to_string())?;
     }
-    let applied = json!({"at": now_ms(), "files": plan.iter().map(|(c, _)| json!({"path": c.rel, "status": c.status})).collect::<Vec<_>>()});
+    let applied = json!({"at": now_ms(), "files": plan.iter().map(|(c, _)| c).chain(&there).map(|c| json!({"path": c.rel, "status": c.status})).collect::<Vec<_>>()});
     r["applied"] = applied.clone();
     Ok(applied)
 }
@@ -1026,24 +1047,30 @@ mod tests {
         std::fs::write(orig.join("mod.txt"), "user edit\n").unwrap();
         std::fs::write(orig.join("sub/added.txt"), "other\n").unwrap();
         let e = chain_apply_record(&cfg, &mut r).unwrap_err();
-        assert!(e.starts_with("Apply refused: 2 file(s)"), "{e}");
-        assert!(e.contains("mod.txt (changed since the work copy was made)") && e.contains("sub/added.txt (exists with other content)"), "{e}");
+        assert!(e.starts_with("Not applied: 2 files in your folder changed"), "{e}");
+        assert!(e.contains("mod.txt (changed)") && e.contains("sub/added.txt (exists with other content)"), "{e}");
         assert!(orig.join("del.txt").exists());
         assert_eq!(std::fs::read_to_string(orig.join("mod.txt")).unwrap(), "user edit\n");
 
         // a missing file
         std::fs::write(orig.join("mod.txt"), "old\r\n").unwrap(); // CRLF counts as the same text
         std::fs::remove_file(orig.join("sub/added.txt")).unwrap();
-        std::fs::remove_file(orig.join("del.txt")).unwrap();
+        std::fs::remove_file(orig.join("mod.txt")).unwrap();
         let e = chain_apply_record(&cfg, &mut r).unwrap_err();
-        assert!(e.contains("del.txt (missing in the folder)"), "{e}");
-        std::fs::write(orig.join("del.txt"), "bye\n").unwrap();
+        assert!(e.contains("1 file in your folder") && e.contains("mod.txt (missing in the folder)"), "{e}");
+        std::fs::write(orig.join("mod.txt"), "old\r\n").unwrap();
+
+        // what is in the folder already counts: a file that is gone as it should be, and one that has its new words. Nothing is written there
+        std::fs::remove_file(orig.join("del.txt")).unwrap();
+        std::fs::write(orig.join("sub/added.txt"), "added\r\n").unwrap();
+        let had = std::fs::metadata(orig.join("mod.txt")).unwrap().len();
+        assert_eq!(had, 5);
 
         // clean: applied, once
         let a = chain_apply_record(&cfg, &mut r).unwrap();
         assert_eq!(a["files"].as_array().unwrap().len(), 3);
         assert_eq!(std::fs::read_to_string(orig.join("mod.txt")).unwrap(), "new\n");
-        assert_eq!(std::fs::read_to_string(orig.join("sub/added.txt")).unwrap(), "added\n");
+        assert_eq!(std::fs::read_to_string(orig.join("sub/added.txt")).unwrap().trim(), "added");
         assert!(!orig.join("del.txt").exists());
         assert_eq!(std::fs::read_to_string(orig.join("keep.txt")).unwrap(), "k\n");
         assert!(!orig.join("mod.txt.qd-tmp").exists());

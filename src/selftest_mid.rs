@@ -1,7 +1,7 @@
 // What the owner writes while a model works, with the stand-in of every maker's program (queue.rs, aside.rs, extensions/steer.mjs):
 // it goes in at the next step of the same turn, stands in the chat once, passes the same check as every send, never ends an
 // architect's team, and what the model could not take in is kept. What was answered on the side goes along with the next message.
-use super::chats_t::{claude, desk, desk_end, flat, lines};
+use super::chats_t::{claude, desk, desk_end, flat, lines, local};
 use super::{Ev, T, wait_until};
 use crate::core::Backend;
 use crate::freedom::Freedom;
@@ -30,7 +30,10 @@ pub fn mid_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = std::fs::write(dir.join("plants.txt"), "basil and mint\n");
     makers(t, &be, &mut ev, &dir);
     checked(t, &be, &mut ev, &ab, &dir);
+    itself(t, &be, &mut ev, &dir);
+    let late = crate::aside::LATE_MS.swap(300, std::sync::atomic::Ordering::Relaxed);
     beside(t, &be, &mut ev, &ab, &dir);
+    crate::aside::LATE_MS.store(late, std::sync::atomic::Ordering::Relaxed);
     team(t, &be, &mut ev, &cfg, &ab);
     unsafe { std::env::remove_var("FAKE_DEVIN_LOG") };
     desk_end(&be, pids);
@@ -41,6 +44,24 @@ pub fn mid_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
 pub fn mid_real(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let (Ok(what), Ok(bin)) = (std::env::var("QD_MID_REAL"), std::env::var("QD_REAL_BIN")) else { return };
     let Some((maker, model)) = what.split_once('/') else { return };
+    // (local/<a card's name>, QD_REAL_BIN = the address of a server that somebody else started: only the long command)
+    if maker == "local" {
+        let ab = base.join("mid-real");
+        let (be, rx, cfg) = desk(&ab, llm, &[]);
+        let mut ev = Ev { rx, log: vec![] };
+        let from = |p: &Path| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+        let real = from(&llm.join("app").join("cards").join(format!("{}.json", model)));
+        let card = json!({"id": "real", "label": real["label"], "description": "a trial", "kind": "endpoint", "endpoint": {"baseUrl": bin}, "api": real["api"], "guard": real["guard"], "roles": real["roles"], "notes": "test only"});
+        let _ = std::fs::write(cfg.cards.join("real.json"), card.to_string());
+        let dir = ab.join("ws").join("colours");
+        let _ = std::fs::create_dir_all(&dir);
+        let r = be.start_model("real");
+        let up = wait_until(20_000, || be.chat_catalogue()["list"].to_string().contains("\"real\""));
+        t.check("a model on this PC, for real: its server is there", r.is_ok() && up, format!("{:?}", r.err()));
+        slow_real(t, &be, &mut ev, &dir, &m("local", "real"));
+        desk_end(&be, pids);
+        return;
+    }
     let (b, h) = match maker {
         "claude" => ("QD_CLAUDE_BIN", "QD_CLAUDE_CONFIG"),
         "codex" => ("QD_CODEX_BIN", "QD_CODEX_HOME"),
@@ -90,7 +111,39 @@ pub fn mid_real(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         format!("{} {:?} {} {:?} in {} after {} ms, done {} ends {} {:?}", str_of(&st, "state"), sent.err(), one, go.err(), inn, took, done, n, h),
     );
     println!("({}: in after {} ms; {:?})", what, took, h.iter().map(|x| x.chars().take(90).collect::<String>()).collect::<Vec<_>>());
+    slow_real(t, &be, &mut ev, &dir, &m(maker, model));
     desk_end(&be, pids);
+}
+
+/// a question in the middle of a long command, for real: who answers, how soon, and does the work go on to its end
+pub(super) fn slow_real(t: &mut T, be: &Backend, ev: &mut Ev, dir: &Path, model: &Value) {
+    let who = str_of(model, "id").to_string();
+    let _ = be.aside_set(true);
+    let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(model), Some("low"), Some(Freedom::Plus)).unwrap_or_default();
+    let k = ev.mark();
+    let _ = be.chat_send(&c, "Two steps, one after the other. First run exactly this command and wait for it: ping -n 31 127.0.0.1 > count.txt && echo first ready. Only when it has printed \"first ready\", write the file done.txt with the word FINISHED in it. I chose 31 because that takes half a minute. Then say in one line that both are done.", &[]);
+    let on = ev.wait(120_000, |v| v["sid"] == json!(c) && v["t"] == json!("tool_start")).is_some();
+    std::thread::sleep(Duration::from_millis(4000));
+    let (from, k2) = (now_ms(), hist(be, &c).len());
+    let _ = be.chat_send(&c, "Quick question while you work: which number did I choose, and why?", &[]);
+    let heard = wait_until(60_000, || queue(be, &c).is_null());
+    let heard_ms = now_ms() - from;
+    let told = wait_until(60_000, || hist(be, &c).iter().skip(k2).any(|x| x.starts_with("A ") && x.contains("31")) || asides(be, &c).len() == 1);
+    let told_ms = now_ms() - from;
+    let before = !dir.join("done.txt").exists();
+    let done = wait_until(120_000, || !works(be, &c));
+    let n = ends(ev, k, &c);
+    let f = std::fs::read_to_string(dir.join("done.txt")).unwrap_or_default();
+    let h = hist(be, &c);
+    t.check(
+        &format!("a question in the middle of a long command, for real: {} answers it itself while the command goes on, and finishes the work", who),
+        on && heard && told && told_ms < 20_000 && before && done && n == 1 && f.contains("FINISHED") && asides(be, &c).is_empty(),
+        format!("on {} heard {} told {} before {} done {} ends {} file {:?} asides {:?} {:?}", on, heard_ms, told_ms, before, done, n, f, asides(be, &c), h),
+    );
+    println!("({}: heard after {} ms, answered after {} ms)", who, heard_ms, told_ms);
+    for x in &h {
+        println!("    {}", x.chars().take(420).collect::<String>().replace('\n', " / "));
+    }
 }
 
 fn m(p: &str, id: &str) -> Value {
@@ -194,8 +247,8 @@ fn checked(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     on(be, &c);
     std::thread::sleep(Duration::from_millis(500));
     // (made up; in the program it stands with blanks in it, since installer/make.py stops at a text shaped like a key, and two halves
-    //  can come to lie side by side there)
-    let key = "sk ant api03 Zq8vT4mWc7Lr2Xs9Kd5Hf1Jb6Ng3Py0QeRtYuIo".replace(' ', "-");
+    //  can come to lie side by side there. black_box: the compiler replaces the blanks itself otherwise, and the key stands there whole)
+    let key = std::hint::black_box("sk ant api03 Zq8vT4mWc7Lr2Xs9Kd5Hf1Jb6Ng3Py0QeRtYuIo").replace(' ', "-");
     let _ = be.chat_send(&c, &format!("The key is {}\n@say LEAK", key), &[]);
     let go = be.queue_now(&c, &first(&queue(be, &c)));
     let card = ev.wait(15000, |v| v["sid"] == json!(c) && v["t"] == json!("approval"));
@@ -237,6 +290,72 @@ fn checked(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     }
 }
 
+/// the model that works answers the owner itself: the message goes in at once, a command that runs goes on beside it, and the work
+/// comes to its end in the same turn
+fn itself(t: &mut T, be: &Backend, ev: &mut Ev, dir: &Path) {
+    let _ = be.aside_set(true);
+    let node = r#"@call bash {"command": "node -e \"setTimeout(()=>console.log('green beds'),7000)\""}"#;
+    let l = [
+        ("Claude", claude(), "@slow 7000 green beds\n@say ALL DONE".to_string(), "@say HERE I AM"),
+        // (the command would take a minute; its time limit counts there, too, and the model hears of it)
+        ("Claude, whose command runs into its time limit", claude(), "@slow 60000/6000 green beds\n@say ALL DONE with green beds".to_string(), "@say HERE I AM"),
+        ("Devin", m("devin", "swe-2.1"), format!("{}\n@say ALL DONE", node), "@say HERE I AM\n@call bash {\"command\": \"vabrik-wait c1\"}"),
+        ("Devin, which stops after its answer", m("devin", "swe-2.1"), format!("{}\n@say ALL DONE", node), "@say HERE I AM"),
+        ("a model on this PC", local(), "TOOLBASHRUN sleep 7 && echo green beds".to_string(), "TOOLBASHRUN vabrik-wait c1"),
+        ("a model on this PC that stops after its answer", local(), "TOOLBASHRUN sleep 7 && echo green beds".to_string(), "And how far?"),
+    ];
+    for (who, model, work, more) in l {
+        let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&model), None, Some(Freedom::Plus)).unwrap_or_default();
+        let k = ev.mark();
+        let sent = be.chat_send(&c, &format!("Long one\n{}", work), &[]);
+        let runs = ev.wait(40_000, |v| v["sid"] == json!(c) && v["t"] == json!("tool_start")).is_some();
+        std::thread::sleep(Duration::from_millis(500));
+        let from = now_ms();
+        let a = be.chat_send(&c, &format!("Are you there?\n{}", more), &[]);
+        let heard = wait_until(20_000, || queue(be, &c).is_null());
+        let took = now_ms() - from;
+        let early = !hist(be, &c).iter().any(|x| x.starts_with("T ") && x.contains("green beds"));
+        let done = rests(be, &c);
+        let n = ends(ev, k, &c);
+        let h = be.chat_history(&c).unwrap_or_default().to_string();
+        let own = !who.starts_with("a model on this PC");
+        if who == "Claude" {
+            // (its program ended two turns in one run: the cost of the first may not be counted a second time)
+            let l: Vec<Value> = ev.since(k).iter().filter(|v| v["t"] == json!("usage") && v["sid"] == json!(c)).map(|v| v["turn"].clone()).collect();
+            let sum = |f: &dyn Fn(&Value) -> f64| l.iter().map(f).sum::<f64>();
+            let u = |n: &'static str| sum(&|v| v["usage"][n].as_f64().unwrap_or(0.0));
+            let (cost, tokens) = (sum(&|v| v["costUsd"].as_f64().unwrap_or(0.0)), (u("input") * 3.0 + u("cacheRead") * 0.3 + u("output") * 15.0) / 1e6);
+            let of = sum(&|v| v["models"].as_object().map_or(0.0, |m| m.values().map(|x| x["output"].as_f64().unwrap_or(0.0)).sum()));
+            t.check("Claude: two turns in one run of its program are counted once each", l.len() >= 2 && cost > 0.0 && (cost - tokens).abs() < 2e-5 && of == u("output"), format!("{} turns, {} against {}, {} against {}", l.len(), cost, tokens, of, u("output")));
+        }
+        t.check(
+            &format!("a message meanwhile: a command that runs goes on beside {}, which answers the owner and then ends its work", who),
+            sent.is_ok() && runs && a.is_ok() && heard && took < 5000 && early && done && n == 1 && h.contains("green beds") && (!own || h.contains("HERE I AM") && h.contains("ALL DONE")) && asides(be, &c).is_empty() && said(be, &c) == ["Long one", "Are you there?"],
+            format!("{:?} runs {} {:?} heard {} after {} early {} done {} ends {} asides {:?} {}", sent.err(), runs, a, heard, took, early, done, n, asides(be, &c), h.chars().take(3000).collect::<String>()),
+        );
+        t.check(&format!("a message meanwhile: {} is told how to treat it, and the owner does not see that", who), !hist(be, &c).iter().filter(|x| x.starts_with("U ")).any(|x| x.contains("while you are at work")), format!("{:?}", hist(be, &c)));
+        let _ = be.session_delete(&c, true);
+    }
+    // the same words twice are two messages, each there once; and what Vabrik sends by itself is no word of the owner's: it waits
+    let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&claude()), None, Some(Freedom::Plus)).unwrap_or_default();
+    let k = ev.mark();
+    let _ = be.chat_send(&c, "Long one\n@slow 5000 green beds\n@sleep 1500\n@say ALL DONE", &[]);
+    let _ = ev.wait(40_000, |v| v["sid"] == json!(c) && v["t"] == json!("tool_start"));
+    let own = crate::pullfix::front(7, "Repair it.", "the log of the tests");
+    let r = (be.chat_send(&c, "And?", &[]).is_ok(), be.chat_send(&c, "And?", &[]).is_ok(), be.chat_send(&c, &own, &[]).is_ok());
+    let heard = wait_until(20_000, || queue(be, &c)["list"].as_array().is_some_and(|l| l.len() == 1));
+    let waits = str_of(&queue(be, &c)["list"][0], "text") == own.trim() && !queue(be, &c)["list"][0]["now"].is_string() && works(be, &c);
+    let twice = said(be, &c).iter().filter(|x| *x == "And?").count();
+    let done = wait_until(40_000, || queue(be, &c).is_null() && said(be, &c).len() == 4 && !works(be, &c));
+    let n = ends(ev, k, &c);
+    t.check(
+        "a message meanwhile: the same words twice arrive twice and not three times, and a repair that Vabrik asks for waits for a turn of its own",
+        r == (true, true, true) && heard && waits && twice == 2 && done && n == 2 && said(be, &c).iter().filter(|x| *x == "And?").count() == 2 && asides(be, &c).is_empty(),
+        format!("{:?} heard {} waits {} twice {} done {} ends {} {:?} {:?}", r, heard, waits, twice, done, n, queue(be, &c), hist(be, &c)),
+    );
+    let _ = be.session_delete(&c, true);
+}
+
 /// what was said on the side goes along with the next message, once; /btw stays between the owner and the answer
 fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     let _ = ev.mark();
@@ -244,7 +363,9 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     let prompts = || lines(&ab.join("claude.jsonl.prompts")).iter().map(|p| str_of(p, "prompt").to_string()).collect::<Vec<_>>();
     let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&claude()), None, Some(Freedom::Auto)).unwrap_or_default();
     let _ = be.chat_send(&c, "Long one\n@sleep 7000\n@say ONE", &[]);
-    on(be, &c);
+    // (what comes before its program is up is heard with the first words)
+    let up = |w: &str| wait_until(20000, || prompts().iter().any(|p| p.contains(w))) && wait_until(700, || false);
+    up("Long one");
     let _ = be.chat_send(&c, "How far are you?\n@say ASKED\n@say Half of the beds are done.", &[]);
     let a = wait_until(20000, || asides(be, &c).len() == 1);
     let btw = be.aside(&c, "What is mint?\n@say A herb for tea.", None);
@@ -273,8 +394,7 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     let meanwhile = || lines(&ab.join("claude.jsonl.prompts")).iter().filter(|p| p["meanwhile"] == json!(true)).map(|p| str_of(p, "prompt").to_string()).collect::<Vec<_>>();
     let k = meanwhile().len();
     let _ = be.chat_send(&c, "Long two\n@sleep 7000\n@say FOUR", &[]);
-    on(be, &c);
-    std::thread::sleep(Duration::from_millis(400));
+    up("Long two");
     let _ = be.chat_send(&c, "Make it blue\n@say CHANGE\n@say I will make it blue.", &[]);
     let a = wait_until(20000, || asides(be, &c).len() == 3);
     let done = rests(be, &c);
@@ -287,7 +407,7 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
         format!("{} {} {} once {} {}", a, done, a3, once, p.chars().take(1200).collect::<String>()),
     );
     let s = vabrik_phone::steps::beside(&a3);
-    t.check("on the side: such an answer names its message and does not repeat it, and says that the model has it", s.moved && s.note == "The model has your message.", format!("{:?}", s));
+    t.check("on the side: such an answer names its message and does not repeat it", s.moved, format!("{:?}", s));
 
     // Gemini answers on the side too: a run of its own, with every tool shut
     let g = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&m("gemini", "gemini-4-neon")), None, Some(Freedom::Auto)).unwrap_or_default();

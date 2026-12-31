@@ -357,7 +357,7 @@ impl Shared {
         Ok(json!({"ok": true, "cwd": path.to_string_lossy()}))
     }
     /// everything in the copy, committed on its branch by Vabrik
-    fn copy_commit(&self, path: &Path, msg: &str) -> Result<(), String> {
+    pub(crate) fn copy_commit(&self, path: &Path, msg: &str) -> Result<(), String> {
         git(&self.cfg, &["add", "-A", "--", ".", ":(exclude).agents/hooks.json"], path)?;
         if git(&self.cfg, &["diff", "--cached", "--name-only"], path)?.is_empty() {
             return Ok(());
@@ -394,7 +394,7 @@ impl Shared {
         self.copy_commit(&path, "Work of a chat")?;
         let mut r = json!({"cwd": folder.to_string_lossy(), "state": "done", "applied": null, "result": {"ok": true, "work": path.to_string_lossy(), "root": v["base"]}});
         let done = crate::chain::chain_apply_record(&self.cfg, &mut r).map_err(|e| {
-            e.replace("The chain changed no files.", "There is nothing to bring over yet.").replace("the version the chain started from", "what the copy began with").replace("Apply refused", "Not brought over")
+            e.replace("The chain changed no files.", "There is nothing to bring over yet.").replace("Not applied", "Not brought over").replace("after this work began", "after the copy was made")
         })?;
         let head = git(&self.cfg, &["rev-parse", "HEAD"], &path).map(|o| String::from_utf8_lossy(&o).trim().to_string())?;
         self.chat_put(sid, |r| r["copy"]["base"] = json!(head));

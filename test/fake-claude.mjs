@@ -34,6 +34,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync, appendFileSync, m
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+const whole = { input: 0, output: 0, cacheRead: 0 };
 
 const argv = process.argv.slice(2);
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
@@ -45,7 +46,7 @@ if (process.env.FAKE_CLAUDE_LOG) {
     // (the real program gives up on a tool that says nothing for five minutes, unless its server has a time of its own)
     let patience = null; try { patience = JSON.parse(readFileSync(flag("--mcp-config"), "utf8")).mcpServers.vabrik.timeout ?? null; } catch {}
     appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, patience, cwd: process.cwd(), configDir: cfgDir,
-      apiKey: Object.keys(process.env).some((k) => /^ANTHROPIC_|^CLAUDE_CODE_OAUTH/i.test(k)), noMds: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1", room: [process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE].join(" "), at: Date.now() }) + "\n");
+      apiKey: Object.keys(process.env).some((k) => /^ANTHROPIC_|^CLAUDE_CODE_OAUTH/i.test(k)), noMds: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1", stays: process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK === "1" && process.env.CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK === "1", room: [process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE].join(" "), at: Date.now() }) + "\n");
   } catch {}
 }
 
@@ -161,6 +162,7 @@ if (flag("--json-schema") && flag("--tools") === "WebSearch") {
 const signedIn = !!cfgDir && existsSync(path.join(cfgDir, "fake-signed-in"));
 const session = flag("--session-id") || flag("--resume") || randomUUID();
 const model = flag("--model") || "claude-test";
+let by = model;
 let n = 0;
 const nid = (p) => p + "_" + (++n) + "_" + Math.random().toString(16).slice(2, 8);
 
@@ -180,6 +182,17 @@ function takeIn(lines) {
   }
   return true;
 }
+// two requests to the program itself, as the real one answers them (2.1.358, 31 Dec 2026): a message that it has not taken in yet is
+// taken back, and a command that runs (@slow) goes on in the background
+let slow = null;
+const moved = [];
+function control(m) {
+  const q = m.request || {}, say = (response) => out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+  if (q.subtype === "cancel_async_message") { const i = later.findIndex((x) => x.uuid === q.message_uuid); if (i >= 0) later.splice(i, 1); return say({ cancelled: i >= 0 }); }
+  if (q.subtype === "stop_task") { const x = moved.find((x) => x.task === q.task_id); if (x) x.stop(); return say({}); }
+  if (q.subtype === "background_tasks") { const ok = slow?.id === q.tool_use_id; if (ok) { out({ type: "system", subtype: "task_updated", task_id: slow.task, patch: { is_backgrounded: true }, session_id: session }); slow.move(); } return say({ backgrounded: ok }); }
+  out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "unknown request" } });
+}
 async function readStdin() {
   let s = "";
   if (argv.includes("--replay-user-messages")) { // (not by its name: the page finder above asks before that has a value)
@@ -188,7 +201,7 @@ async function readStdin() {
       process.stdin.on("end", () => { closed = true; woke(); });
       process.stdin.on("data", (d) => {
         rest += d;
-        for (let i; (i = rest.indexOf("\n")) >= 0; rest = rest.slice(i + 1)) if (first) { first = false; r(rest.slice(0, i + 1)); } else { later.push(JSON.parse(rest.slice(0, i))); woke(); }
+        for (let i; (i = rest.indexOf("\n")) >= 0; rest = rest.slice(i + 1)) if (first) { first = false; r(rest.slice(0, i + 1)); } else { const m = JSON.parse(rest.slice(0, i)); if (m.type === "control_request") control(m); else { later.push(m); woke(); } }
       });
     });
   }
@@ -327,6 +340,18 @@ async function main() {
   for (;;) {
     await play(lines);
     if (!replays) break;
+    // (a command in the background ends: the model is told, and goes on with what stood behind it)
+    const x = moved.shift();
+    if (x) {
+      const cut = await Promise.race([x.over.then(() => false), x.cut]);
+      writeFileSync(x.file, (cut ? "half of it" : x.said) + "\n");
+      out({ type: "system", subtype: "task_notification", task_id: x.task, tool_use_id: x.id, status: cut ? "stopped" : "completed", output_file: x.file, summary: "done", session_id: session });
+      // (a stopped one brings the model back only when something is said to it)
+      if (cut) { while (!later.length && !closed) await new Promise((r) => { woke = r; setTimeout(r, 200); }); if (!later.length) continue; }
+      lines = x.rest;
+      takeIn(lines);
+      continue;
+    }
     // (it ends when its input is closed; what came with its last words is a turn more)
     while (!closed && !later.length) await new Promise((r) => { woke = r; });
     lines = []; deaf = false;
@@ -359,6 +384,8 @@ async function play(lines) {
     else if (cmd === "@then") appendFileSync(path.join(cfgDir, "fake-next.txt"), rest + "\n");
     // (the next message, as the real one says it a moment after its result; without the option it says none)
     else if (cmd === "@suggest") next = rest;
+    // @answers <model>: another model than the chosen one gave this answer
+    else if (cmd === "@answers") by = rest;
     else if (cmd === "@sleep") await new Promise((r) => setTimeout(r, Number(rest) || 1000));
     else if (cmd === "@hold") {
       // @hold <path>: wait until that file exists (at most 120 s): a turn the test stops or crashes on purpose
@@ -405,6 +432,23 @@ async function play(lines) {
     } else if (cmd === "@bash") {
       const ok = await builtin("Bash", { command: rest, description: "test" });
       if (ok) { toolResult(ok.id, "(fake bash: nothing was run)", false); text.push("bash allowed"); } else text.push("bash refused");
+    } else if (cmd === "@slow") {
+      // @slow <ms>[/<its time limit>] <what it prints>: a command that takes that long
+      const [, ms, limit, said] = /^(\d+)(?:\/(\d+))?\s*(.*)$/.exec(rest);
+      const ok = await builtin("Bash", { command: "make garden", description: "Water the garden", ...(limit ? { timeout: Number(limit) } : {}) });
+      if (!ok) { text.push("bash refused"); continue; }
+      const over = new Promise((r) => setTimeout(r, Number(ms)).unref()), task = nid("b");
+      out({ type: "system", subtype: "task_started", task_id: task, tool_use_id: ok.id, is_backgrounded: false, session_id: session });
+      const went = await Promise.race([over.then(() => false), new Promise((r) => { slow = { id: ok.id, task, move: () => r(true) }; })]);
+      slow = null;
+      if (went) {
+        const dir = path.join(cfgDir, session, "tasks"), file = path.join(dir, task + ".output");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(file, "half of it\n");
+        let stop; const cut = new Promise((r) => { stop = () => r(true); });
+        moved.push({ id: ok.id, over, cut, stop, said, task, file, rest: lines.splice(at + 1) });
+        toolResult(ok.id, "Command was manually backgrounded by user with ID: " + task + ". Output is being written to: " + file + ". If it is still running after 30m in the background, it will be stopped and you will be notified.", false);
+      } else toolResult(ok.id, said, false);
     } else if (cmd === "@left") {
       // a command that leaves a program running and is over at once: the program's starter is gone too
       const ok = await builtin("Bash", { command: "node server.mjs &", description: "Start the garden server" });
@@ -463,7 +507,7 @@ async function play(lines) {
   if (verdict && verdict !== "NONE") text.push("VERDICT: " + verdict);
   // the final message, streamed (partial messages) and then whole
   const mid = nid("msg");
-  out({ type: "stream_event", event: { type: "message_start", message: { id: mid, role: "assistant", model, content: [] } }, session_id: session, parent_tool_use_id: null });
+  out({ type: "stream_event", event: { type: "message_start", message: { id: mid, role: "assistant", model: by, content: [] } }, session_id: session, parent_tool_use_id: null });
   const content = [];
   if (think.length) {
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: think.join("\n") } }, session_id: session, parent_tool_use_id: null });
@@ -477,13 +521,15 @@ async function play(lines) {
   content.push({ type: "text", text: full });
   out({ type: "assistant", message: { id: mid, type: "message", role: "assistant", model, content, stop_reason: "end_turn", usage: { input_tokens: 120, output_tokens: 30 } }, session_id: session, parent_tool_use_id: null });
   tot.input += 120; tot.output += 30;
-  const cost = Math.round((tot.input * 3 + tot.cacheRead * 0.3 + tot.output * 15) / 1000) / 1000;
+  // (like the real CLI: the tokens are this turn's, the cost and the list of models are this program's from its start)
+  for (const k of ["input", "output", "cacheRead"]) whole[k] += tot[k];
+  const cost = Math.round(whole.input * 3 + whole.cacheRead * 0.3 + whole.output * 15) / 1e6;
   // (how full the plan is, as the real CLI says it with an answer)
   const plan = path.join(cfgDir || ".", "fake-event.json");
   if (existsSync(plan)) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(readFileSync(plan, "utf8")), uuid: randomUUID(), session_id: session });
   out({ type: "result", subtype: "success", is_error: false, result: full, session_id: session, num_turns: 1, duration_ms: 1234, total_cost_usd: cost,
     usage: { input_tokens: tot.input, cache_read_input_tokens: tot.cacheRead, cache_creation_input_tokens: 0, output_tokens: tot.output },
-    modelUsage: { [model]: { inputTokens: tot.input, outputTokens: tot.output, cacheReadInputTokens: tot.cacheRead, cacheCreationInputTokens: 0, costUSD: cost, contextWindow: 1000000, maxOutputTokens: 64000 } } });
+    modelUsage: { [model]: { inputTokens: whole.input, outputTokens: whole.output, cacheReadInputTokens: whole.cacheRead, cacheCreationInputTokens: 0, costUSD: cost, contextWindow: 1000000, maxOutputTokens: 64000 } } });
   if (argv.includes("--prompt-suggestions")) {
     await new Promise((r) => setTimeout(r, 700));
     if (next !== null && !closed && process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION === "true") out({ type: "prompt_suggestion", suggestion: next, uuid: randomUUID(), session_id: session });

@@ -231,7 +231,7 @@ impl Shared {
         let words = query_words(q);
         let rows = self.list_sessions();
         let mut targets: Vec<Value> = if scope == "session" {
-            vec![rows.into_iter().find(|r| Some(str_of(r, "id")) == id).ok_or("unknown session")?]
+            vec![rows.into_iter().find(|r| Some(str_of(r, "id")) == id).ok_or(crate::chats::GONE)?]
         } else {
             rows.into_iter().filter(|r| archived || r["archived"] != json!(true)).collect()
         };

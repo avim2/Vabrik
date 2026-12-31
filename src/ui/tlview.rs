@@ -144,6 +144,8 @@ pub struct TlState {
 
 /// what a click in the timeline asks the window to do
 pub enum TlAct {
+    /// the event with this number: to its place in the chat
+    Spot(u64),
     Sub(String),
     Chat(String),
     Board(String),
@@ -419,6 +421,7 @@ struct Detail {
 }
 #[derive(Clone)]
 enum TlActKey {
+    Spot(u64),
     Sub(String),
     Chat(String),
     Board(String),
@@ -544,6 +547,9 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
         _ => Mk::Sign,
     };
     det.glyph = Some(k);
+    if let Some(n) = e["n"].as_u64().filter(|_| sub.is_some() || run.is_some()) {
+        det.links.push(("Show in the chat".into(), "spot", TlActKey::Spot(n)));
+    }
     det.border = alpha(mark_color(k), 0.6);
     let tool = str_of(d, "tool").to_string();
     let waited = d["waitedMs"].as_u64();
@@ -1686,7 +1692,12 @@ impl App {
                 view.drag = Drag::None;
             }
             if fresp.double_clicked() {
-                if let Some(si) = fresp.interact_pointer_pos().and_then(span_at) {
+                // (a mark: to where it happened)
+                if let Some(mi) = fresp.interact_pointer_pos().and_then(near) {
+                    if let Some(n) = log.events[m.marks[mi].ev]["n"].as_u64() {
+                        acts.push(TlAct::Spot(n));
+                    }
+                } else if let Some(si) = fresp.interact_pointer_pos().and_then(span_at) {
                     let s = &m.spans[si];
                     let t1 = if s.open { now_rel } else { s.t1 };
                     let pad = ((t1 - s.t0) * 0.08).max(0.05);
@@ -1859,6 +1870,10 @@ impl App {
         }
         for a in acts {
             match a {
+                TlAct::Spot(n) => {
+                    let p = pid.to_string();
+                    self.op(Op::Proj(super::projui::POp::Spot), move |be| be.spot(&p, n));
+                }
                 TlAct::Sub(s) => self.select(&s),
                 TlAct::Chat(s) => self.select(&s),
                 TlAct::Board(t) => {
@@ -1883,6 +1898,7 @@ impl App {
 
 fn key_act(a: TlActKey) -> TlAct {
     match a {
+        TlActKey::Spot(n) => TlAct::Spot(n),
         TlActKey::Sub(s) => TlAct::Sub(s),
         TlActKey::Chat(s) => TlAct::Chat(s),
         TlActKey::Board(t) => TlAct::Board(t),

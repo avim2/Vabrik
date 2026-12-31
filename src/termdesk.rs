@@ -4,8 +4,8 @@
 // only a phone needs, and with the two things that only a program on this PC can name: a folder and files by their place.
 //
 // What is different from a phone, all of it because nothing leaves this PC: projects that are not shown on other devices are here, and
-// so is what stays on this PC. What is the same: no key, no sign-in, no pairing, no other PC, nothing about where a project's work may
-// run. A program that Vabrik runs for a model never gets this far (ask.rs, `outside`).
+// so is what stays on this PC. What is the same: no key, no sign-in, no pairing, no other PC, nothing about on which computers a project's
+// work may run. A program that Vabrik runs for a model never gets this far (ask.rs, `outside`).
 use crate::core::Shared;
 use crate::freedom::Freedom;
 use crate::phone::Watch;
@@ -114,7 +114,7 @@ impl Shared {
                 Some(json!({"t": p["name"], "used": used(&r).round() as u64}))
             }).collect::<Vec<_>>()})),
             "send" => match words("sid") {
-                Some(sid) if self.phone_sid_visible(sid) => self.chat_send(sid, words("text").unwrap_or(""), &paths),
+                Some(sid) if self.phone_sid_visible(sid) => self.person_send(sid, words("text").unwrap_or(""), &paths),
                 _ => Err("That chat is not there any more.".into()),
             },
             "chat_new" => self.screen_chat(words("pid"), words("folder"), req, words("text").unwrap_or(""), &paths),
@@ -143,7 +143,7 @@ impl Shared {
         let id = self.chat_new(pid, folder.filter(|_| pid.is_none()), Some(&req["model"]), thinking, free)?;
         // (`vabrik ask -c` in that folder goes on with it as well)
         self.chat_put(&id, |r| r["asked"] = json!(folder.unwrap_or("")));
-        if let Err(e) = self.chat_send(&id, text, paths) {
+        if let Err(e) = self.person_send(&id, text, paths) {
             let _ = self.session_delete(&id, true);
             return Err(e);
         }

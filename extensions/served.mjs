@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } fr
 import path from "node:path";
 import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, denied, gitAsk } from "./shared.mjs";
 import * as ft from "./filetools.mjs";
-import { makeSteer } from "./steer.mjs";
+import { makeSteer, LEAVE_MS } from "./steer.mjs";
 
 export { kill };
 export const rd = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
@@ -74,7 +74,7 @@ async function sendCheck(kind, text, more) {
 // what the owner writes while a turn runs (steer.mjs)
 const steer = makeSteer({ out, to: provider, check: (j) => sendCheck("prompt", j.text, { files: j.scan }),
   show: (m) => { flush(); out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
-const settled = () => { steer.close(); out({ type: "agent_settled", aborted }); };
+const settled = () => { steer.close(); left.clear(); gone.clear(); out({ type: "agent_settled", aborted }); };
 
 // ---------------------------------------------------------------- the tools
 const { policy, webAllowed, inside, real, judge } = makeRules(conf, CWD, STATE);
@@ -95,6 +95,28 @@ const FILE_NAMES = new Set(FILE_TOOLS.map((t) => t.name));
 const OD = new Set((conf.odTools || []).filter(isOdTool));
 const box = makeToolbox(conf, ask);
 const toolList = async () => [...FILE_TOOLS, ...odToolList(OD), ...(await box.list())];
+// commands that go on beside the model since the owner wrote: name -> what comes of it
+const left = new Map();
+let lefts = 0;
+/// the owner wrote, and it could not be taken in for a moment; or `over`
+const written = async (over) => { while (!over() && !(steer.since && Date.now() - steer.since >= LEAVE_MS)) await new Promise((r) => setTimeout(r, 200)); };
+async function beside(run, name) {
+  let over = false;
+  run.then(() => { over = true; });
+  await Promise.race([run, written(() => over || aborted)]);
+  if (over || aborted) { left.delete(name); return await run; }
+  name ||= "c" + ++lefts;
+  left.set(name, run);
+  return { text: "The owner has written to you, so this command goes on beside you, as " + name + ". Answer the owner first. For what the command prints, run this with the same tool: " + WAIT + " " + name + " (it waits until the command is done). Do not start the command again." };
+}
+const WAIT = "vabrik-wait", waits = (c) => /^\s*vabrik-wait\s+(c\d+)\s*$/.exec(String(c ?? ""))?.[1];
+/// for a model that ended although something of its own still goes on: what to say to it, once for each
+function unread() {
+  const l = [...left.keys()];
+  left.forEach((run, k) => gone.set(k, run)); left.clear();
+  return l.length ? "(Vabrik: " + l.join(", ") + " went on beside you while you answered the owner. Get what came of it with " + WAIT + " " + l[0] + ", then finish your work.)" : "";
+}
+const gone = new Map();
 let denyReads = [], stopTurn = null, unfit = null, running = new Set();
 const content = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
 
@@ -103,7 +125,9 @@ async function fileTool(name, a, id) {
   const raw = a?.path;
   if (EDITS.has(name) && (typeof raw !== "string" || !raw.trim())) return content("path is missing", true);
   if (name === "bash" && !String(a?.command ?? "").trim()) return content("command is missing", true);
-  let j = judge(name, raw, a?.command, denyReads);
+  const w = name === "bash" ? waits(a.command) : null, on = w ? left.get(w) || gone.get(w) : null;
+  if (w && !on) return content("There is no command " + w + " beside you.", true);
+  let j = w ? {} : judge(name, raw, a?.command, denyReads);
   if (j.git && (await ask("select", "H1APPROVE:" + JSON.stringify(gitAsk(a?.command, CWD)), { options: ["Allow", "Deny"] })) === "Allow") j = judge(name, raw, a?.command, denyReads, true);
   if (j.deny) return content(j.deny, true);
   if (j.ask) {
@@ -120,7 +144,8 @@ async function fileTool(name, a, id) {
     else if (name === "find" || name === "grep") r = await ft.search({ kind: name, root: j.abs, base: CWD, pattern: a.pattern, glob: a.glob, ignoreCase: !!a.ignore_case }, skip);
     else if (name === "edit") r = ft.edit(j.abs, a);
     else if (name === "write") r = ft.write(j.abs, a);
-    else r = await ft.run(String(a.command), { cwd: CWD, bash: conf.bash, seconds: a.timeout, env: childEnv(), running });
+    else if (w) r = await beside(on, w);
+    else r = await beside(ft.run(String(a.command), { cwd: CWD, bash: conf.bash, seconds: a.timeout, env: childEnv(), running }));
   } catch (e) { r = { text: String(e?.message || e), isError: true }; }
   // what the tool found goes to the maker only after Vabrik's scan
   const ck = await sendCheck("tool-result", "[" + name + "] " + r.text, { files: name === "read" && !r.isError ? [j.abs] : [] });
@@ -200,7 +225,7 @@ function say(text, stopReason, errorMessage) {
 }
 
 
-return { steer, settled, set behind(v) { behind = v; }, out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
+return { steer, settled, unread, set behind(v) { behind = v; }, out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
   get sid() { return sid; }, set sid(v) { sid = v; },
   get thread() { return thread; }, set thread(v) { thread = v; },
   get file() { return file; }, set file(v) { file = v; },

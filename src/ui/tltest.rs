@@ -138,13 +138,29 @@ impl App {
                 let sel = self.tl_view(&real).sel;
                 wait!(sel == Some(Sel::Mark(n)) && probe_rect("tl:pop").is_some() && probe_rect("tl:pop:sub").is_some(), 6.0, "UI: clicking a mark opens its popover with Open sub-agent page");
                 settle!(10);
-                self.ut_click("tl:pop:sub", PointerButton::Primary);
+                self.ut_shoot("timeline-spot.png");
+                self.ut_click("tl:pop:spot", PointerButton::Primary);
                 Some(stage + 1)
             }
             5 => {
                 let sub = self.tls("sub");
-                wait!(self.cur.as_deref() == Some(sub.as_str()), 6.0, "UI: the popover's link opens the sub-agent's page");
-                self.ut_check("UI: the popover's Open sub-agent page goes to that sub-agent", true, sub);
+                let real = self.tls("real");
+                let n = self.tlx("subn") as u64;
+                let sid = self.find_sub(&sub).map(|x| str_of(&x.1, "sid").to_string()).unwrap_or_default();
+                let lit = self.flash.as_ref().filter(|f| f.sid == sid && !f.scroll).map(|f| (f.uid, f.part));
+                wait!(self.cur.as_deref() == Some(sub.as_str()) && lit.is_some(), 10.0, "UI: a mark's \"Show in the chat\" opens the page of that work and goes to the place");
+                if frames == 8 {
+                    self.ut_shoot("timeline-spot-chat.png");
+                }
+                settle!(12);
+                let call = self.tl_events(&real).iter().find(|e| e["n"].as_u64() == Some(n)).map(|e| str_of(&e["d"], "toolId").to_string()).unwrap_or_default();
+                let at = self.convs.get(&sid).and_then(|c| c.items.iter().find(|i| Some(i.uid) == lit.map(|l| l.0)).cloned());
+                let right = at.is_some_and(|i| match (&i.kind, lit.and_then(|l| l.1)) {
+                    (convo::Kind::Asst(p), Some(k)) => call.is_empty() || matches!(p.get(k), Some(convo::Part::Tool(t)) if t.id == call),
+                    (convo::Kind::User(_), _) => call.is_empty(),
+                    _ => false,
+                });
+                self.ut_check("UI: a mark's \"Show in the chat\" goes to the very call in the chat of that work", right, format!("{} {:?} {}", sub, lit, call));
                 // a wide window for the rest (the mock's size), then two seeded runs
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 940.0)));
                 let real = self.tls("real");

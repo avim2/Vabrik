@@ -686,7 +686,7 @@ pub fn write_new(shut: &Shut, beside: &Path, name: &str, b: &[u8], chat: &str, m
 /// One tool on a folder, as a model on this PC gets it. Nothing is kept in Vabrik's own state
 pub fn command(args: &[String]) -> i32 {
     let [dir, name, ask, more @ ..] = args else {
-        println!("--tool <folder> <{}> <JSON> [--sees] [--picture <file>]", names().join("|"));
+        println!("--tool <folder> <{}> <JSON> [--sees] [--picture <file>] [--to <file>]", names().join("|"));
         return 2;
     };
     let Ok(ask) = serde_json::from_str::<Value>(ask) else {
@@ -709,6 +709,10 @@ pub fn command(args: &[String]) -> i32 {
         std::thread::sleep(std::time::Duration::from_secs(5));
     };
     let _ = std::fs::remove_dir_all(&state);
+    // (started without a terminal there is nobody to print for)
+    if let Some(to) = more.iter().position(|x| x == "--to").and_then(|p| more.get(p + 1)) {
+        let _ = std::fs::write(to, match &r.1 { Ok(a) => a.text.clone(), Err(e) => format!("(an error) {}", e) });
+    }
     println!("(offered here: {}; {:.1} s)", r.0.join(", "), began.elapsed().as_secs_f64());
     match r.1 {
         Ok(a) => {

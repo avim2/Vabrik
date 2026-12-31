@@ -245,6 +245,8 @@ pub struct PhoneApp {
     files: files::Files,
     /// opened stretches of work in the chat
     open: HashSet<String>,
+    /// the way from a dot of the timeline to its place in a chat (chat.rs)
+    spot: Option<chat::Spot>,
     /// the view goes to the end of the chat, wherever it was
     to_end: bool,
     at_top: bool,
@@ -489,6 +491,7 @@ impl PhoneApp {
             query_at: 0.0,
             files: Default::default(),
             open: HashSet::new(),
+            spot: None,
             to_end: false,
             at_top: false,
             at_end: true,
@@ -549,6 +552,9 @@ impl PhoneApp {
         self.screen = s;
         self.drawer = false;
         self.sheet_off = true;
+        if !matches!((&self.spot, &self.screen), (Some(x), Screen::Session(sid)) if x.sid == *sid) {
+            self.spot = None;
+        }
     }
     fn go(&mut self, s: Screen) {
         if self.screen != s {
@@ -612,7 +618,11 @@ impl PhoneApp {
                     self.tx = None;
                 }
                 self.early.clear();
-                ask(format!("transcript:{}", sid), "transcript", json!({"sid": sid, "watch": true}));
+                let mut a = json!({"sid": sid, "watch": true});
+                if let Some(x) = self.spot.as_ref().filter(|x| x.sid == sid) {
+                    a["spot"] = json!({"pid": x.pid, "n": x.n});
+                }
+                ask(format!("transcript:{}", sid), "transcript", a);
             }
             Screen::Needs => ask("needs".into(), "needs", json!({})),
             Screen::Board(pid) => ask(format!("board:{}", pid), "board", json!({"pid": pid})),
@@ -736,7 +746,7 @@ impl PhoneApp {
             _ => {}
         }
         if kind == "act" {
-            let ok = r.is_ok();
+            let ok = r.as_ref().is_ok_and(|v| !v["ask"].is_string());
             if let Some(text) = self.files_sent(&key, ok) {
                 // it did not go: the words are back in the box, before what was typed since
                 let place = key.split_once('@').map(|(_, p)| p.to_string()).unwrap_or_default();
@@ -775,7 +785,15 @@ impl PhoneApp {
             }
         };
         match kind.as_str() {
-            "projects" => self.projects = Some(v),
+            "projects" => {
+                // the one that is open may have been deleted, at the PC or by another phone
+                let open = if let Screen::Project(p) = &self.screen { self.project(p).map(|_| p.clone()) } else { None };
+                self.projects = Some(v);
+                if open.is_some_and(|p| self.project(&p).is_none()) {
+                    self.go_root(Screen::Home);
+                    self.toast("That project is not there any more.", true);
+                }
+            }
             "needs" => {
                 self.notices_left(&v);
                 self.needs = Some(v);
@@ -790,6 +808,11 @@ impl PhoneApp {
                 }
             }
             "transcript" => self.set_talk(&v),
+            // (its maker is not in the project yet: until the yes the chat has the model from before)
+            "set" if v["ask"].is_string() => {
+                self.on_done(&format!("chatset@{}", key), &v);
+                self.load();
+            }
             "set" => {
                 if let Some(t) = self.tx.as_mut().filter(|t| t.sid == key) {
                     t.set(&v);
@@ -861,7 +884,22 @@ impl PhoneApp {
                 }
             }
             "setdo" => {}
+            "chatset" => {
+                let at = key.split_once('@').map_or("", |x| x.1);
+                if let Some(t) = self.tx.as_mut().filter(|t| t.sid == at) {
+                    t.set(v);
+                }
+            }
             "look" => self.look_was = None,
+            // a dot of the timeline: to where that happened
+            // (whoever has gone on to another page meanwhile stays there)
+            "dot" if !matches!(&self.screen, Screen::Timeline(p) if key.split_once('@').and_then(|x| x.1.split_once('/')).is_some_and(|x| x.0 == p)) => {}
+            "dot" => {
+                let pid = key.split_once('@').and_then(|x| x.1.split_once('/')).map_or("", |x| x.0);
+                self.spot = Some(chat::Spot { sid: s(v, "sid").into(), pid: pid.into(), n: v["n"].as_u64().unwrap_or(0), kind: s(v, "k").into(), say: s(v, "say").into(), came: None });
+                self.go(Screen::Session(s(v, "sid").into()));
+                self.to_end = false;
+            }
             // the chat hears of it by itself; loading it again would show the message twice on a PC without numbers
             "send" | "stop" | "queue" => {}
             "pause" => self.net.call("projects", "projects", json!({})),
@@ -958,6 +996,18 @@ impl PhoneApp {
         let mut t = Talk::of(v).after(self.tx.take());
         for e in std::mem::take(&mut self.early) {
             t.on(&e);
+        }
+        let now = self.now();
+        // (read again after a while without the PC: the place is where it is now, and nobody is taken there a second time)
+        if let Some(x) = self.spot.as_mut().filter(|x| x.sid == t.sid) {
+            let first = x.came.is_none();
+            x.came = x.came.or(Some(now));
+            if t.here.is_none() {
+                self.spot = None;
+            }
+            if first && t.here.is_none() {
+                self.toast(if t.far { "That is further back than this page goes. The PC's window shows it." } else { "That place is not in this chat any more." }, false);
+            }
         }
         self.tx = Some(t);
     }

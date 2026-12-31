@@ -32,7 +32,7 @@ function childEnv() {
   return env;
 }
 const V = serveAll({ conf, provider: "codex", childEnv });
-const { steer, settled, out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
+const { steer, settled, unread, out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
 
 // ---------------------------------------------------------------- the CLI
 const toml = (s) => JSON.stringify(String(s)); // a JSON string is a TOML basic string
@@ -152,7 +152,7 @@ async function turn(text, files, scan, before) {
   if (!ck.allow) throw new Error(ck.reason || "Vabrik blocked this send.");
   V.denyReads = Array.isArray(ck.denyReads) ? ck.denyReads : [];
   let turnId = "", end, declined = 0, base = null, total = null, stopped = false, webSeen = new Set();
-  const finished = new Promise((r) => { end = r; });
+  let finished = new Promise((r) => { end = r; });
   const stop = (why) => { if (stopped) return; stopped = true; if (cx) kill(cx.pid); end({ why }); };
   V.stopTurn = () => stop("(Vabrik stopped this turn after the tool result above.)");
   const strange = (what) => stop("!Vabrik stopped this turn: Codex used a tool of its own that must be off here (" + what + "). This Codex version may need a Vabrik update.");
@@ -221,10 +221,17 @@ async function turn(text, files, scan, before) {
   // (pictures go along by their place on this PC; it takes no other file with a message)
   const pics = (l) => l.filter((f) => f.mime.startsWith("image/")).map((f) => ({ type: "localImage", path: f.path }));
   const effort = (conf.levels || []).includes(thinking) ? thinking : "medium";
-  const t = await cx.request("turn/start", { threadId: V.thread, input: [{ type: "text", text: sent, text_elements: [] }, ...pics(files)], effort, summary: "auto" });
-  turnId = t.turn?.id || "";
+  const start = async (text, files) => { turnId = (await cx.request("turn/start", { threadId: V.thread, input: [{ type: "text", text, text_elements: [] }, ...pics(files)], effort, summary: "auto" })).turn?.id || ""; };
+  await start(sent, files);
   steer.open((m) => cx.request("turn/steer", { threadId: V.thread, expectedTurnId: turnId, input: [{ type: "text", text: m.job.text, text_elements: [] }, ...pics(m.job.files)] }));
-  const r = await finished;
+  let r = await finished;
+  // (it answered the owner and ended, while a command of its own went on: it is told so, and goes on: served.mjs)
+  for (let u; r.turn?.status === "completed" && !r.turn.error && !V.aborted && !stopped && (u = unread()); r = await finished) {
+    flush();
+    finished = new Promise((x) => { end = x; });
+    cx.done.then(() => end({ why: stopped || V.aborted ? "" : "!Codex ended without a result" }));
+    await start(u, []);
+  }
   steer.close();
   flush();
   usage(base, total);
@@ -277,6 +284,7 @@ function onRequest(r) {
       if (cx) kill(cx.pid);
       return reply(id, "abort", {});
     }
+    case "steer_off": return void steer.off(String(r.qid || ""), r.look === true).then((ok) => reply(id, "steer_off", { ok }));
     case "clear_queue": steer.close(); return reply(id, "clear_queue", {});
     case "aside": return void aside(id, r);
     case "compact": return reply(id, "compact", null, "Codex manages its own context (it compacts by itself).");

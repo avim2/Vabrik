@@ -56,6 +56,8 @@ impl Shared {
         let put = |a: Value| self.with_proj(pid, |r| crate::arch::esc_put(r, eid, a.clone()));
         put(json!({"text": ans, "at": now_ms(), "by": by}))?;
         let text = if e["kind"] == json!(STOPPED) { ans.to_string() } else { format!("About {} ({}): {}\n\n{}", eid, str_of(e, "kind"), one_line(str_of(e, "text"), 300), ans) };
+        // (what stands before it is the model's)
+        crate::byword::typed(sid, ans);
         if let Err(x) = self.chat_send(sid, &text, &[]) {
             // (it still waits)
             let _ = put(Value::Null);

@@ -7,6 +7,8 @@
 //              .gitignore names, folders that programs fill by themselves (points.rs NOT), other repositories inside, links. The
 //              worker is told which, and where they lie
 //   not for    a role on another PC and one in the cloud: only what was committed ever leaves this PC (nodes.rs, cloudwork.rs)
+//   a corner   `.scratch` in the copy, for what is only the worker's own (a script that tries something, a picture it looks at): its file
+//              tools reach no place outside the copy. Git never sees it, so nothing of it becomes part of the work; it goes with the copy
 // The worker's diff is counted from this commit, so it shows the worker's own changes only; a pull request is that diff on top of what
 // the host has (pulls.rs), so nothing of this commit goes there.
 use crate::util::*;
@@ -21,6 +23,25 @@ const BYTES: u64 = 500 << 20;
 const FILES: usize = 20_000;
 /// that many of the files left out are named to the worker
 const NAMED: usize = 12;
+
+/// the worker's own corner, and the line that keeps git from seeing it (it hides itself as well)
+const CORNER: &str = ".scratch";
+const UNSEEN: &str = "*\n";
+/// makes the corner in a copy that has no such folder of the project's own
+pub fn corner(copy: &Path) {
+    let d = copy.join(CORNER);
+    if !d.exists() && std::fs::create_dir(&d).is_ok() {
+        let _ = std::fs::write(d.join(".gitignore"), UNSEEN);
+    }
+}
+/// what the worker is told of it
+pub fn corner_say(copy: &Path) -> &'static str {
+    if std::fs::read_to_string(copy.join(CORNER).join(".gitignore")).is_ok_and(|t| t == UNSEEN) {
+        "What is only for yourself (a script that tries something, a picture you look at) goes into the folder .scratch there: your file tools reach no place outside your working folder, and nothing in .scratch becomes part of the work. "
+    } else {
+        ""
+    }
+}
 
 pub struct AsIs {
     pub commit: String,

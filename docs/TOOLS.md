@@ -164,6 +164,10 @@ that does not stand in it is refused. At most 60 rules of 240 letters; the owner
 
 ## check_page (`src/toolbox/page.rs`, `page/look.js`), 25 Dec 2026
 
+(31 Dec 2026: it failed in all 30 calls of a day in the owner's own Vabrik and in none of 459 trial calls. Windows had put `__COMPAT_LAYER=DetectorsAppHealth`
+into Vabrik's environment, which it does to programs it watches for troubles; Edge and Chrome start themselves anew when they see it, and the pipes are gone. Vabrik takes the variable
+out at its own start (`main.rs`), for everything it starts. Look at the environment of the real program before blaming a page.)
+
 A page is opened in the browser of the PC without a window, at 1280 and 390 px, and a script of ours says what a visitor would trip over. Tried with
 
 | What | Result |

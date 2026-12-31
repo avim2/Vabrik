@@ -300,7 +300,13 @@ impl PhoneApp {
         let k = key(sid, made, &f.id);
         let st = self.saves.state(&k);
         let p = ui.painter().clone();
+        // a web page opens in the app's own reader, with all that belongs to it: nothing has to be saved for that
+        let page = made && self.can("pagefile") && files::is_page(&f.name) && matches!(st, None | Some(Save::Here));
+        let whose = format!("sid:{}", sid);
+        let coming = page && self.read.get(&format!("{}|made-{}|0", whose, f.id)).is_some_and(|(whole, _)| !whole);
         let word = match &st {
+            _ if coming => "Opening",
+            _ if page => "Open",
             None => "Save",
             Some(Save::Going { .. }) => "Stop",
             Some(Save::Last) => "",
@@ -308,7 +314,8 @@ impl PhoneApp {
         };
         let t = galley(&p, word, strong(15.0), TEXT(), 160.0);
         let share = st == Some(Save::Here) && self.plat.can_share();
-        let side = if word.is_empty() { STEP } else { STEP + t.size().x + 36.0 } + if share { 44.0 } else { 0.0 };
+        let keep = page && st.is_none();
+        let side = if word.is_empty() { STEP } else { STEP + t.size().x + 36.0 } + if share || keep { 44.0 } else { 0.0 };
         let room = w - 74.0 - side - 12.0;
         // (a name has room for three lines; the end of a longer one is under the finger)
         let mut l = rich::block(&p, &f.name, strong(15.5), TEXT(), room);
@@ -346,6 +353,16 @@ impl PhoneApp {
             p.rect_filled(bar, 2.0, BG3());
             p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * part).max(4.0), 4.0)), 2.0, ACCENT());
         }
+        if keep {
+            let c = pos2(o.left() - 26.0, mid);
+            let sr = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), ui.id().with(("keep", &k)), Sense::click());
+            p.circle_filled(c, 20.0, if sr.is_pointer_button_down_on() { LINE() } else { BG3() });
+            icon(&p, Ic::Down, c, 20.0, TEXT());
+            sr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Save {}", f.name)));
+            if sr.clicked() {
+                return self.file_press(sid, made, f);
+            }
+        }
         if share {
             let c = pos2(o.left() - 26.0, mid);
             let sr = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), ui.id().with(("share", &k)), Sense::click());
@@ -357,7 +374,11 @@ impl PhoneApp {
             }
         }
         if main.clicked() {
-            self.file_press(sid, made, f);
+            match page {
+                true if coming => {}
+                true => self.open_page(&whose, &format!("made-{}", f.id), 0, &f.name),
+                false => self.file_press(sid, made, f),
+            }
         }
     }
     /// a touch on a file: it is fetched, the fetching is stopped, or what is here opens

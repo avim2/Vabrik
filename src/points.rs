@@ -653,6 +653,8 @@ impl Shared {
             left = s.back(&now, want, None)?;
         }
         if chat {
+            // (what was taken back orders nothing any more)
+            crate::byword::forget(sid);
             // the program behind the chat has it in its memory: it goes, and the next message starts another
             let _rests = self.chat_rests(sid);
             let copy = self.cfg.state_dir.join("points").join("cut").join(format!("{}.jsonl", rand_hex(8)));

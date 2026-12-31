@@ -57,7 +57,14 @@ fn since(ms: u64) -> String {
 }
 /// who sits where: the architect first, then its team in the order of the Team page
 pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
-    let model = |m: &Value| short_model(s(if m["model"].is_object() { &m["model"] } else { m }, "label")).to_string();
+    // ("Opus 5.6, High". The PC names the effort only where the model has levels)
+    let model = |m: &Value| {
+        let name = short_model(s(if m["model"].is_object() { &m["model"] } else { m }, "label"));
+        let l = level(s(m, if m["effort"].is_string() { "effort" } else { "thinking" }));
+        if name.is_empty() || l.is_empty() { name.to_string() } else { format!("{}, {}", name, l) }
+    };
+    // ("creative-director" is a name for programs)
+    let called = |role: &str| capital(&role.replace(['-', '_'], " "));
     let subs: Vec<&Value> = chats.iter().flat_map(|c| c["subs"].as_array().into_iter().flatten()).collect();
     let live: Vec<&&Value> = subs.iter().filter(|x| rank(s(x, "status")) > 0).collect();
     // the chat that is at work, or else the newest one
@@ -89,7 +96,7 @@ pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
         let top = mine.iter().max_by_key(|x| rank(s(x, "status")));
         let m = model(r);
         out.push(Seat {
-            name: capital(&role),
+            name: called(&role),
             note: if m.is_empty() { String::new() } else { Some(s(r, "state")).filter(|x| *x != "working").unwrap_or("").into() },
             model: if m.is_empty() { "nobody yet".into() } else { m },
             state: top.map_or(0, |x| rank(s(x, "status"))),
@@ -327,6 +334,13 @@ mod tests {
         assert_eq!((l[0].model.as_str(), l[0].doing.as_str(), l[0].to.clone()), ("Opus 5.6", "waits for its team", To::Chat("s-1".into())));
         assert!(l[1].time == "12 min" && l[1].doing == "Make the door" && l[1].to == To::Role("coder".into()) && matches!(&l[2].to, To::Work(x) if x["status"] == json!("waiting")));
         assert!(l[3].model == "nobody yet" && l[3].to == To::Role("painter".into()));
+        // how hard it thinks stands with the model, and a name of two words is written as one says it
+        let mut t = team();
+        (t["architect"]["thinking"], t["roles"][0]["thinking"], t["roles"][0]["role"], t["roles"][1]["effort"], t["roles"][2]["thinking"]) = (json!("xhigh"), json!("medium"), json!("creative-director"), json!(""), json!("high"));
+        t["roles"][1]["thinking"] = json!("high");
+        let l = seats(&t, &[]);
+        assert_eq!(l.iter().map(|x| (x.name.as_str(), x.model.as_str())).collect::<Vec<_>>(), [("Architect", "Opus 5.6, Extra"), ("Creative director", "Sonnet 5.6, Medium"), ("Judge", "Gemini 4 Neon"), ("Painter", "nobody yet")]);
+        assert_eq!(l[1].key, "creative-director");
         // nobody works: the newest chat
         assert_eq!(seats(&team(), &[json!({"id": "s-0", "updated": 9}), json!({"id": "s-2", "updated": 3})])[0].to, To::Chat("s-0".into()));
         assert_eq!(seats(&team(), &[])[0].to, To::Role(String::new()));

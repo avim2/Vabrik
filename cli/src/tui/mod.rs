@@ -625,6 +625,14 @@ impl App {
                     t.set(&v);
                 }
             }
+            // (a model of a maker that is not in the project yet: the question, over the page as it was)
+            "tab" if v["ask"].is_string() => {
+                let mut again = v["again"].clone();
+                if again.is_object() {
+                    again["yes"] = json!(true);
+                    self.pop.push(Pop::ask(s(&v, "ask"), if s(&v, "button").is_empty() { "Yes" } else { s(&v, "button") }, tag, s(&v, "op"), again));
+                }
+            }
             "tab" => {
                 if let Some((t, _)) = TABS.iter().find(|t| t.1 == of) {
                     self.failed.remove(t);

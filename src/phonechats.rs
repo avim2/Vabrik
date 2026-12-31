@@ -23,6 +23,9 @@ const WORDS_CAP: usize = 60_000;
 /// a transcript has this many entries, and about this many bytes, at most: the newest
 const ENTRIES: usize = 120;
 const ALL: usize = 1_500_000;
+/// ... and where the owner wants to see one place of it (spot.rs): from there on, up to so many
+const BACK_TO: usize = 900;
+const ALL_BACK_TO: usize = 6_000_000;
 /// a piece of a page, and of a picture (that is 180 KB as base64)
 const PAGE_PIECE: usize = 256 << 10;
 const PIC_PIECE: usize = 135_000;
@@ -159,7 +162,8 @@ impl Shared {
     fn phone_ctx(self: &Arc<Self>, sid: &str) -> Value {
         self.context_view(sid).map(|v| json!({"tokens": v["total"], "window": v["window"]})).unwrap_or(Value::Null)
     }
-    pub(crate) fn phone_transcript(self: &Arc<Self>, sid: &str) -> Result<Value, String> {
+    /// `spot`: {pid, n}, the event of the timeline whose place in it is wanted
+    pub(crate) fn phone_transcript(self: &Arc<Self>, sid: &str, spot: &Value) -> Result<Value, String> {
         let (h, mut v) = match self.sub_of_sid(sid) {
             Some((pid, s)) => self.phone_worker(sid, &pid, &s)?,
             None => (self.chat_history(sid)?, self.chat_view(sid)?),
@@ -168,10 +172,18 @@ impl Shared {
         let locked = self.phone_sid_locked(sid);
         let all = h["history"].as_array().cloned().unwrap_or_default();
         let n = all.len();
-        let mut room = ALL;
+        let here = Some(spot).filter(|s| s.is_object()).and_then(|s| self.spot_in(&all, s));
+        // (a few lines before it too, so that it does not stand at the very top)
+        let (most, mut room) = here.map_or((ENTRIES, ALL), |h| ((n - h.0 + 8).clamp(ENTRIES, BACK_TO), ALL_BACK_TO));
         let mut hist: Vec<Value> = vec![];
-        for e in all.iter().rev().take(ENTRIES) {
+        for (i, e) in all.iter().enumerate().rev().take(most) {
             let mut e = for_app(e);
+            if let Some((_, k)) = here.filter(|h| h.0 == i) {
+                match k {
+                    Some(k) if e["blocks"][k].is_object() => e["blocks"][k]["here"] = json!(true),
+                    _ => e["here"] = json!(true),
+                }
+            }
             if locked {
                 for_app_locked(&mut e);
             }
@@ -182,6 +194,7 @@ impl Shared {
             room = room.saturating_sub(size);
             hist.push(e);
         }
+        let far = here.is_some_and(|h| n - h.0 > hist.len());
         hist.reverse();
         let w = json!({"waiting": v["waiting"], "queue": v["queue"]});
         let mut w = for_app(&w);
@@ -198,6 +211,8 @@ impl Shared {
         v["seq"] = h["seq"].clone();
         v["approvals"] = json!(ap);
         v["total"] = json!(n);
+        // (it lies further back than what fits)
+        v["far"] = json!(far);
         v["locked"] = json!(locked);
         // (a place on this PC)
         v.as_object_mut().map(|m| m.remove("cwd"));
@@ -224,12 +239,18 @@ impl Shared {
     pub(crate) fn phone_chat_new(self: &Arc<Self>, who: &Who, req: &Value) -> Result<Value, String> {
         let text = str_of(req, "text").trim().to_string();
         let pid = req["pid"].as_str().filter(|p| !p.is_empty());
+        // (a model of a maker that is not in the project yet: the question first, before anything is taken or made)
+        if let Some(p) = pid.filter(|_| req["model"].is_object() && req["asks"] == json!(true)) {
+            if let Some(q) = self.phone_let_in(who, p, &req["model"], req, "chat_new", &["pid", "model", "thinking", "text", "files", "free", "auto", "plus", "asks"])? {
+                return Ok(q);
+            }
+        }
         let l = self.up_claim(who, &req["files"])?;
         let names = names_of(&l);
         let made = if text.is_empty() && l.is_empty() {
             Err("Write a message first.".to_string())
         } else {
-            self.chat_new(pid, None, Some(&req["model"]), req["thinking"].as_str(), Freedom::of(req)).inspect(|sid| self.phones.tell(who, sid, &text)).and_then(|sid| match self.chat_send(&sid, &text, &ids_of(&l)) {
+            self.chat_new(pid, None, Some(&req["model"]), req["thinking"].as_str(), Freedom::of(req)).inspect(|sid| self.phones.tell(who, sid, &text)).and_then(|sid| match self.person_send(&sid, &text, &ids_of(&l)) {
                 Ok(_) => Ok(sid),
                 Err(e) => {
                     let _ = self.session_delete(&sid, true);
@@ -259,6 +280,11 @@ impl Shared {
             let to = r.as_ref().map(|v| v["subagents"]["label"].as_str().unwrap_or("none").to_string());
             self.phone_log(who.fp, "chat_set", r.is_ok(), match &to { Ok(n) => format!("subagents of chat {}: {}", sid, n), Err(e) => format!("could not choose subagents for chat {}: {}", sid, e) });
             return Ok(json!({"sid": sid, "subagents": r?["subagents"]}));
+        }
+        // (an app from before 0.34.3 does not know the question: there the usual answer says where it is done)
+        let pid = self.chat_row(sid).map(|r| str_of(&r, "project").to_string()).unwrap_or_default();
+        if req["model"].is_object() && req["asks"] == json!(true) && let Some(q) = self.phone_let_in(who, &pid, &req["model"], req, "chat_set", &["sid", "model", "thinking", "free", "auto", "asks"])? {
+            return Ok(q);
         }
         let r = self.chat_set(sid, Some(&req["model"]), req["thinking"].as_str(), Freedom::of(req));
         match &r {
@@ -317,6 +343,11 @@ impl Shared {
             self.page_seen(pid, id);
         }
         Ok(v)
+    }
+    pub(crate) fn phone_made(&self, sid: &str, req: &Value) -> Result<Value, String> {
+        let id = str_of(req, "id");
+        let (whole, name) = self.phone_made_page(sid, id.strip_prefix("made-").unwrap_or(id))?;
+        Self::phone_html(&whole, req, json!({"title": name, "id": id, "n": 0}))
     }
     /// the piece of a page that a phone asks for
     fn phone_html(whole: &str, req: &Value, mut v: Value) -> Result<Value, String> {

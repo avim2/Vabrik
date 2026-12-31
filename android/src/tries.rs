@@ -31,10 +31,15 @@ impl PhoneApp {
                 muted(ui, s(e, "projectName"), 14.0);
             });
             ui.add(egui::Label::new(RichText::new(one_line(s(e, "text"), 600)).font(sans(16.0)).color(TEXT())).wrap());
+            let row: Vec<String> = list(&e["pics"]).iter().map(|p| s(p, "id").to_string()).collect();
             for p in list(&e["pics"]).iter().take(3) {
                 let n = |k: &str| p[k].as_u64().unwrap_or(1) as u32;
                 let a = Att { id: s(p, "id").into(), name: s(p, "name").into(), kind: "picture".into(), pic: true, size: (n("w"), n("h")), ..Default::default() };
                 self.wide_pic(ui, format!("seen:{}", sid), &a);
+                // (large, a finger goes through all that the card has)
+                if matches!(&self.sheet, Some(Sheet::Photo(of, id)) if of.starts_with("seen:") && *id == a.id) && self.near.with != row {
+                    self.near.with = row.clone();
+                }
             }
             let steps: Vec<String> = e["try"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(String::from).collect();
             if !steps.is_empty() {

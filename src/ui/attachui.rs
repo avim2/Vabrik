@@ -147,9 +147,12 @@ impl Open {
     }
 }
 /// a picture over the whole window: the mouse wheel makes it larger where the pointer is, holding the button moves it, a double click goes
-/// to its own size and back; + and - and 0 do it by hand. A click beside it, or Esc, closes it. (closed, show it in Explorer)
-pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
-    let (mut shut, mut show) = (false, false);
+/// to its own size and back; + and - and 0 do it by hand. A click beside it, or Esc, closes it. (closed, show it in Explorer, one further)
+/// `among`: which one it is of those that belong together, and how many they are. The arrows go from one to the next: buttons, and keys
+pub fn large(ctx: &egui::Context, a: &Value, among: Option<(usize, usize)>) -> (bool, bool, isize) {
+    let (mut shut, mut show, mut go) = (false, false, 0);
+    let among = among.filter(|x| x.1 > 1);
+    let ends = among.map_or((true, true), |(n, all)| (n == 0, n + 1 == all));
     let id = egui::Id::new(("att-large", str_of(a, "path")));
     let mut o = ctx.data(|d| d.get_temp::<Open>(id)).unwrap_or_else(|| Open::of(ctx, a));
     let ppp = ctx.pixels_per_point();
@@ -203,10 +206,31 @@ pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
                 ctx.set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
             }
         }
+        // (the keys also work while it is looked at closely: the next one begins as a whole)
+        for (n, key, end) in [(-1, Key::ArrowLeft, ends.0), (1, Key::ArrowRight, ends.1)] {
+            if !end && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                go = n;
+            }
+        }
         ui.add_space(GAP);
         ui.horizontal(|ui| {
             ui.add_space(((room.x - o.row) / 2.0).max(0.0));
             let row = ui.horizontal(|ui| {
+                if let Some((n, all)) = among {
+                    egui::Frame::new().fill(BG3()).corner_radius(SHEET).show(ui, |ui| {
+                        let b = icon_button(ui, !ends.0, ic::LEFT, false, "The picture before this one. The left arrow key does it too");
+                        probe("picture:before", &b);
+                        if b.clicked() {
+                            go = -1;
+                        }
+                        ui.add_sized(vec2(48.0, 20.0), egui::Label::new(egui::RichText::new(format!("{} of {}", n + 1, all)).font(sans(12.5)).color(TEXT())).selectable(false));
+                        let b = icon_button(ui, !ends.1, ic::RIGHT, false, "The next picture. The right arrow key does it too");
+                        probe("picture:next", &b);
+                        if b.clicked() {
+                            go = 1;
+                        }
+                    });
+                }
                 if o.tex.is_some() {
                     // (on a ground of their own, as the buttons have: what lies under the veil still shows a little)
                     egui::Frame::new().fill(BG3()).corner_radius(SHEET).show(ui, |ui| {
@@ -247,8 +271,8 @@ pub fn large(ctx: &egui::Context, a: &Value) -> (bool, bool) {
         });
     });
     shut |= r.should_close();
-    ctx.data_mut(|d| if shut { d.remove::<Open>(id) } else { _ = d.insert_temp(id, o) });
-    (shut, show)
+    ctx.data_mut(|d| if shut || go != 0 { d.remove::<Open>(id) } else { _ = d.insert_temp(id, o) });
+    (shut, show, go)
 }
 /// how wide a file's chip is
 pub const CHIP_W: f32 = 216.0;

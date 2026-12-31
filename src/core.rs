@@ -2499,11 +2499,12 @@ impl Shared {
         if text.trim().is_empty() && files.is_empty() {
             return Err("empty".into());
         }
-        self.prompt_with(id, &mut || Some((text.to_string(), files.to_vec())))
+        self.prompt_with(id, None, &mut || Some((text.to_string(), files.to_vec())))
     }
     /// the same for a message that may have waited for its model (chats.rs): `take` gives it when the model is there, or
-    /// None when the owner took it back meanwhile
-    pub(crate) fn prompt_with(self: &Arc<Self>, id: &str, take: &mut dyn FnMut() -> Option<(String, Vec<String>)>) -> Result<Value, String> {
+    /// None when the owner took it back meanwhile. `qid`: its number in the queue, when it goes to a model at work (the maker's program
+    /// says it again once the model has it; by its number, as the same words may be on their way twice)
+    pub(crate) fn prompt_with(self: &Arc<Self>, id: &str, qid: Option<&str>, take: &mut dyn FnMut() -> Option<(String, Vec<String>)>) -> Result<Value, String> {
         let lid = self.chat_ready(id)?;
         let kind = self.lock().lives.get(&lid).map(|l| (l.kind.clone(), l.streaming)).ok_or("pi exited")?;
         match kind {
@@ -2514,7 +2515,7 @@ impl Shared {
             _ => {}
         }
         let r = match take() {
-            Some((text, files)) => self.prompt_now(id, lid, text.trim(), &files),
+            Some((text, files)) => self.prompt_now(id, lid, text.trim(), &files, qid),
             None => Ok(json!({"ok": true, "disposition": "taken back"})),
         };
         if !matches!(&r, Ok(v) if v["disposition"] != json!("taken back")) {
@@ -2576,7 +2577,7 @@ impl Shared {
         }
         e
     }
-    fn prompt_now(self: &Arc<Self>, id: &str, lid: u64, text: &str, files: &[String]) -> Result<Value, String> {
+    fn prompt_now(self: &Arc<Self>, id: &str, lid: u64, text: &str, files: &[String], qid: Option<&str>) -> Result<Value, String> {
         let (kind, streaming0, cwd, far) = {
             let c = self.lock();
             let l = c.lives.get(&lid).ok_or("pi exited")?;
@@ -2618,7 +2619,7 @@ impl Shared {
             extra["streamingBehavior"] = json!("steer");
             // (the makers' programs: extensions/steer.mjs)
             let c = self.lock();
-            steer = crate::queue::going_in(&c, id, text);
+            steer = qid.map(String::from);
             if steer.is_some() && c.lives.get(&lid).and_then(|l| l.card_id.as_deref()).is_some_and(crate::claude::is_cli_card) {
                 extra["steer"] = json!(steer);
             }
@@ -2628,16 +2629,23 @@ impl Shared {
         }
         // what the owner ran here since the last message (shorts.rs)
         let from = now_ms();
-        let mut head = self.short_head(id, text)?;
-        if let Some(q) = steer.as_deref().filter(|_| head.is_some()) {
-            head = head.filter(|_| crate::queue::carries(&mut self.lock(), id, q, from));
+        let (mut head, own) = self.short_head(id, text)?;
+        if let Some(q) = steer.as_deref() {
+            if !head.is_empty() && !crate::queue::carries(&mut self.lock(), id, q, from) {
+                head.clear();
+            }
+        }
+        head.extend(own);
+        // (the model itself answers what comes in the middle of its work, unless that was done beside it: aside.rs)
+        if crate::queue::by_owner(text) && steer.as_deref().is_some_and(|q| !crate::aside::answered(&self.lock().index["chats"][id]["asides"], q)) {
+            head.push(crate::aside::MEANWHILE.into());
         }
         // (and of the owner's commands that run when a chat begins: hooks.rs)
         if let Some(h) = if streaming0 { None } else { self.hooks_first(id) } {
             extra["message"] = json!(format!("{}{}", crate::shorts::front(&h), str_of(&extra, "message")));
         }
-        if let Some(h) = &head {
-            extra["message"] = json!(format!("{}{}", h, str_of(&extra, "message")));
+        if !head.is_empty() {
+            extra["message"] = json!(format!("{}{}", crate::shorts::front(&head.join("\n")), str_of(&extra, "message")));
         }
         // the files as they are now, to go back to; and what went back before is told to the model (points.rs)
         if !streaming0 {
@@ -2659,7 +2667,7 @@ impl Shared {
         self.mind_now(id);
         let r = self.request(lid, "prompt", extra, 15000)?;
         self.taste_heard(id, text);
-        if head.is_some() && steer.is_none() {
+        if !head.is_empty() && steer.is_none() {
             self.short_told(id, from);
         }
         if !streaming0 && self.lock().index["chats"][id]["note"].is_string() {
@@ -2857,6 +2865,7 @@ impl Shared {
         if crate::abreast::owes(&self.lock(), id) {
             self.stop_subs_of(id);
         }
+        crate::byword::forget(id);
         let mut c = self.lock();
         if let Some(&lid) = c.by_sid.get(id) {
             close_live(&mut c, lid);

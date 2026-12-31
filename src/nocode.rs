@@ -164,6 +164,11 @@ impl Shared {
         }
         Ok(dir)
     }
+    /// the model a new project begins with when none was named. It is asked for a folder of its own beside the other projects, as the new one
+    /// gets it: asked for the workspace itself, one project in there that stays on this PC would keep every company out of all new ones
+    pub(crate) fn project_first(&self) -> Result<Value, String> {
+        Ok(self.chat_first(&self.cfg.workspace.join("a new project, not made yet"))?.0)
+    }
     /// a project out of one wish: "What do you want to make?" The folder, the team and the models are Vabrik's choice, all on the model
     /// of the last chat, so its words go to no company that the owner did not choose; and its first chat begins with the wish.
     /// Gives {pid, sid}
@@ -177,7 +182,7 @@ impl Shared {
         let name = Some(name_of(want)).filter(|n| n.chars().any(char::is_alphanumeric)).unwrap_or("My project".into());
         let m = match model.filter(|m| m.is_object()) {
             Some(m) => m.clone(),
-            None => self.chat_first(&self.cfg.workspace)?.0,
+            None => self.project_first()?,
         };
         let p = str_of(&m, "provider").to_string();
         if p == "node" {
@@ -221,7 +226,7 @@ impl Shared {
         if !self.nocode_all() {
             self.nocode_chat(&sid, true);
         }
-        self.chat_send(&sid, want, &[])?;
+        self.person_send(&sid, want, &[])?;
         Ok(json!({"pid": pid, "sid": sid}))
     }
     /// work went into the folder of a project by itself: the newest chat with its architect gets it as part of its last answer, with the

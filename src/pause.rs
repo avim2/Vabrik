@@ -191,7 +191,7 @@ impl Shared {
         self.project_get(pid)
     }
     /// what the team left running (a game it was trying out, a server) ends with it
-    fn pause_programs(self: &Arc<Self>, pid: &str) {
+    pub(crate) fn pause_programs(self: &Arc<Self>, pid: &str) {
         let sids: Vec<String> = {
             let c = self.lock();
             let Some(r) = c.projects.recs.get(pid) else { return };

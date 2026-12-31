@@ -320,6 +320,9 @@ fn ready_ones(list: &[Value]) -> impl Iterator<Item = &Value> {
     of(false).chain(of(true))
 }
 
+/// said to the person who asked for something of it
+pub const GONE: &str = "This chat is not on this PC any more.";
+
 impl Shared {
     // ---------------------------------------------------------------- the menu of models
     fn card_names_load(&self) -> std::collections::HashMap<String, String> {
@@ -678,15 +681,16 @@ impl Shared {
         let cat = self.chat_catalogue();
         let list = cat["list"].as_array().cloned().unwrap_or_default();
         let ready = |m: &Value| list.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"] && r["ready"] == json!(true));
-        let mut why = "There is no model yet. Load one on the Models page, or sign in to Claude, Gemini, Codex or Devin.".to_string();
+        // (what is told is why the first one could not: that is the one the person chose)
+        let mut why = None;
         let first = ready(&cat["last"]).into_iter().map(|r| (r, str_of(&cat["last"], "thinking")));
         for (r, t) in first.chain(list.iter().filter(|r| r["now"] == json!(true) && r["draws"] != json!(true)).chain(ready_ones(&list)).map(|r| (r, str_of(r, "def")))) {
             match self.may_answer(None, cwd, r) {
                 Ok(_) => return Ok((json!({"provider": r["provider"], "id": r["id"]}), t.to_string())),
-                Err(e) => why = e,
+                Err(e) => why = why.or(Some(e)),
             }
         }
-        Err(why)
+        Err(why.unwrap_or("There is no model yet. Load one on the Models page, or sign in to Claude, Gemini, Codex or Devin.".into()))
     }
     /// where a chat without a project and without a folder of its own works
     pub(crate) fn chats_folder(&self) -> PathBuf {
@@ -830,7 +834,7 @@ impl Shared {
         let c = self.lock();
         let l = c.by_sid.get(id).and_then(|x| c.lives.get(x));
         if row.is_none() && l.is_none() {
-            return Err("unknown session".into());
+            return Err(GONE.into());
         }
         let row = row.unwrap_or(Value::Null);
         // a research chat, a role of a team: whatever its child has
@@ -877,7 +881,7 @@ impl Shared {
                 return Ok(self.live_history(l, &m));
             }
         }
-        let row = self.chat_row(id).ok_or("unknown session")?;
+        let row = self.chat_row(id).ok_or(GONE)?;
         let seq = self.txseq.load(Ordering::SeqCst);
         let mut h = to_history(&self.cfg, &file_msgs(Path::new(str_of(&row, "file"))));
         self.finish(&mut h, row["project"].as_str(), None);
@@ -1039,7 +1043,7 @@ impl Shared {
         Ok(json!({"ok": true, "disposition": "waiting"}))
     }
     pub(crate) fn chat_go(self: &Arc<Self>, id: &str) {
-        let r = self.prompt_with(id, &mut || {
+        let r = self.prompt_with(id, None, &mut || {
             let mut c = self.lock();
             let w = &mut c.index["chats"][id]["waiting"];
             if !w.is_object() {

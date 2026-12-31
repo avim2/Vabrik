@@ -3,6 +3,7 @@
 // and on every phone, until it is its turn:
 //   the turn ends well           the first one goes, as a turn of its own; then the next
 //   Stop, or the turn failed     they stay where they are, and wait for the owner
+//   "Answer my messages at once" (aside.rs; on at first) does the same with every message by itself: the model answers and goes on
 //   "Send now"                   the model takes it in at its next step and goes on with its work (Pi by itself, the makers' programs
 //                                through extensions/steer.mjs). Only what a program cannot take in so (files, for Gemini and Devin)
 //                                stops it, and then goes
@@ -50,10 +51,9 @@ pub(crate) fn goes_in(c: &Core, id: &str, m: &Value) -> bool {
     let maker = live(c, id).map(|l| crate::chats::provider(l.card_id.as_deref())).unwrap_or_default();
     steers(c, id) && !(matches!(maker, "gemini" | "devin") && m["files"].as_array().is_some_and(|f| !f.is_empty()))
 }
-/// the number of the message that is on its way in with these words: the maker's program says it again when the model has it
-pub(crate) fn going_in(c: &Core, id: &str, text: &str) -> Option<String> {
-    let l = c.index["chats"][id]["queue"].as_array()?;
-    l.iter().find(|m| m["now"] == json!("in") && str_of(m, "text").trim() == text.trim()).map(|m| str_of(m, "id").to_string())
+/// a person wrote this. What Vabrik sends by itself (a repair, a hook's result, a team's report, a task of the clock) waits for its turn
+pub(crate) fn by_owner(text: &str) -> bool {
+    crate::timed::sent(text).is_none() && !crate::abreast::marked(text) && crate::pullfix::marked(text).is_none() && crate::hooks::marked(text).is_none()
 }
 /// it did not go in after all (Vabrik's check held it back): it waits as before
 pub(crate) fn held(c: &mut Core, id: &str, qid: &str) -> bool {
@@ -134,9 +134,20 @@ impl Shared {
             Ok(q) => q,
             Err(e) => return Some(Err(e)),
         };
-        // answered at once, on the side (aside.rs). What comes with files is for the one that works
-        if files.is_empty() && crate::aside::wanted(&self.cfg) {
-            let _ = self.aside(id, text, Some(&qid));
+        // answered at once, by the model that works: it hears the message at its next step, which comes soon (abreast.rs, steer.mjs), and
+        // goes on. Where it cannot take one in, the answer comes from beside the work (aside.rs)
+        if by_owner(text) && crate::aside::wanted(&self.cfg) {
+            let m = json!({"files": files});
+            // (what Gemini says in the middle of a turn is seen only when the turn is over: its program gives one text at the end)
+            let heard = |c: &Core| goes_in(c, id, &m) && live(c, id).is_some_and(|l| crate::chats::provider(l.card_id.as_deref()) != "gemini");
+            let now = heard(&self.lock());
+            if now {
+                if self.queue_now(id, &qid).is_ok() && files.is_empty() {
+                    self.aside_late(id, text, &qid);
+                }
+            } else if files.is_empty() {
+                let _ = self.aside(id, text, Some(&qid));
+            }
         }
         Some(Ok(json!({"ok": true, "disposition": "queued"})))
     }
@@ -219,7 +230,7 @@ impl Shared {
             (str_of(&m, "text").to_string(), m["files"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
         };
         self.queue_said(id);
-        let r = self.session_prompt_with(id, &text, &files);
+        let r = self.prompt_with(id, Some(qid), &mut || Some((text.clone(), files.clone())));
         if let Err(e) = r {
             let mut c = self.lock();
             held(&mut c, id, qid);
@@ -229,6 +240,44 @@ impl Shared {
             return Err(e);
         }
         ok()
+    }
+    /// one on its way in is taken back before the model has it, and waits as before. False: too late. `look`: only whether it could be
+    pub(crate) fn queue_off(self: &Arc<Self>, id: &str, qid: &str, look: bool) -> bool {
+        let (lid, maker, text) = {
+            let c = self.lock();
+            let Some(m) = c.index["chats"][id]["queue"].as_array().and_then(|l| l.iter().find(|m| str_of(m, "id") == qid && m["now"] == json!("in"))) else { return false };
+            let Some((lid, l)) = c.by_sid.get(id).and_then(|l| c.lives.get(l).map(|x| (*l, x))) else { return false };
+            (lid, l.card_id.as_deref().is_some_and(crate::claude::is_cli_card), str_of(m, "text").to_string())
+        };
+        if maker {
+            let r = self.request(lid, "steer_off", json!({"qid": qid, "look": look}), 6000);
+            if !r.is_ok_and(|r| r["data"]["ok"] == json!(true)) {
+                return false;
+            }
+        } else if !look {
+            // (Pi gives back all it has not taken in; the others go to it again)
+            let Ok(r) = self.request(lid, "clear_queue", json!({}), 6000) else { return false };
+            let l: Vec<String> = r["data"]["steering"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
+            let others: Vec<String> = {
+                let mut c = self.lock();
+                let l: Vec<String> = list(&mut c, id).into_iter().flatten().filter(|m| m["now"] == json!("in") && str_of(m, "id") != qid && l.iter().any(|t| t.contains(str_of(m, "text")))).map(|m| str_of(m, "id").to_string()).collect();
+                l.iter().for_each(|q| drop(held(&mut c, id, q)));
+                l
+            };
+            others.iter().for_each(|q| drop(self.queue_now(id, q)));
+            if !l.iter().any(|t| t.contains(&text)) {
+                return false;
+            }
+        }
+        if look {
+            return true;
+        }
+        let mut c = self.lock();
+        let ok = held(&mut c, id, qid);
+        self.save_index(&c);
+        drop(c);
+        self.queue_said(id);
+        ok
     }
     /// taken out of the queue: its words and files are given back, for the box or for nothing
     pub fn queue_take(self: &Arc<Self>, id: &str, qid: &str) -> Result<Value, String> {

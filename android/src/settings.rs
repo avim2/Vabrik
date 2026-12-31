@@ -171,7 +171,15 @@ impl PhoneApp {
     }
     /// the PC did it (or wants a yes first, which on_done asks for): the page as it is now
     pub(super) fn set_done(&mut self, at: &str, v: &Value) {
-        if v["page"].is_object() {
+        if let Some(pid) = v["gone"].as_str() {
+            // a whole project went, and every page of it with it
+            let of = format!("|{}", pid);
+            self.sets.retain(|k, _| !k.ends_with(&of));
+            if let Some(l) = self.projects.as_mut().and_then(|p| p["list"].as_array_mut()) {
+                l.retain(|x| s(x, "id") != pid);
+            }
+            self.go_root(Screen::Home);
+        } else if v["page"].is_object() {
             self.sets.insert(at.into(), v["page"].clone());
         } else if self.screen == self.set_screen(at) {
             // what the page was about is gone
@@ -208,7 +216,7 @@ impl PhoneApp {
             if main.is_some() { primary_b(b) } else { danger_b(b) }
         } else if main == Some(true) {
             primary_b(t)
-        } else if sure && !small && main.is_none() && x["soft"] != json!(true) {
+        } else if (sure && !small && main.is_none() && x["soft"] != json!(true)) || x["red"] == json!(true) {
             danger_b(t) // (`main` false: it asks twice, and is still nothing to be afraid of)
         } else {
             Button::new(RichText::new(t).font(strong(15.0)))

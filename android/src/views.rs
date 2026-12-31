@@ -13,7 +13,7 @@ fn file_name(p: &str) -> &str {
     p.rsplit(['\\', '/']).next().unwrap_or(p)
 }
 /// the question a card asks
-fn card_title(c: &Value) -> String {
+pub(super) fn card_title(c: &Value) -> String {
     let path = ["path", "file_path"].iter().find_map(|k| c["input"][*k].as_str()).map(file_name).unwrap_or("");
     match (s(c, "tool").to_lowercase().as_str(), path) {
         ("edit" | "multiedit", p) if !p.is_empty() => format!("Change {}?", p),
@@ -24,6 +24,8 @@ fn card_title(c: &Value) -> String {
         ("schedule", _) => "Plan this for later?".into(),
         ("skill", _) => "Save this as a skill?".into(),
         ("swarm", _) => "Start a big round?".into(),
+        // (another maker comes in with it: that is the question)
+        ("team_plan", _) if !s(&c["input"], "letIn").is_empty() => s(&c["input"], "what").into(),
         ("team_plan", _) => "Work with this team?".into(),
         ("apps", _) => format!("Let it do this in {}?", c["input"]["app"].as_str().unwrap_or("a connected service")),
         ("screen", _) => match (s(&c["input"], "kind"), c["input"]["app"].as_str().unwrap_or("a program")) {
@@ -66,32 +68,39 @@ pub(super) enum Hold {
     Two,
     Side,
 }
-/// the dots of a lane as they are drawn, from left to right: where, and the colour of one that stands out (None: a small step). `at`: what the
-/// lane has, as (where, colour). Dots that would lie on each other become one, and that is the strongest
-fn dots(mut at: Vec<(f32, Option<Color32>)>) -> Vec<(f32, Option<Color32>)> {
+/// a dot of a lane: where, the colour of one that stands out (None: a small step), and the number of its event (0: a PC from before 0.3.4)
+type Dot = (f32, Option<Color32>, u64);
+/// the dots of a lane as they are drawn, from left to right. Dots that would lie on each other become one, and that is the strongest
+fn dots(mut at: Vec<Dot>) -> Vec<Dot> {
     /// the middles of two large ones are at least so far apart; a small one from a large one; two small ones
     const LARGE: f32 = 12.0;
     const BESIDE: f32 = 7.5;
     const SMALL_ONES: f32 = 5.0;
     let rank = |c: Color32| if c == BAD() { 3 } else if c == WAIT() { 2 } else { 1 };
     at.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut large: Vec<(f32, Color32)> = vec![];
-    for (x, c) in at.iter().filter_map(|(x, c)| Some((*x, (*c)?))) {
+    let mut large: Vec<(f32, Color32, u64)> = vec![];
+    for (x, c, n) in at.iter().filter_map(|(x, c, n)| Some((*x, (*c)?, *n))) {
         match large.last_mut() {
-            Some(l) if x - l.0 < LARGE => if rank(c) > rank(l.1) { l.1 = c },
-            _ => large.push((x, c)),
+            Some(l) if x - l.0 < LARGE => if rank(c) > rank(l.1) { (l.1, l.2) = (c, n) },
+            _ => large.push((x, c, n)),
         }
     }
-    let mut v: Vec<(f32, Option<Color32>)> = vec![];
+    let mut v: Vec<Dot> = vec![];
     let mut last = f32::MIN;
-    for x in at.iter().filter(|d| d.1.is_none()).map(|d| d.0) {
+    for (x, n) in at.iter().filter(|d| d.1.is_none()).map(|d| (d.0, d.2)) {
         if x - last >= SMALL_ONES && large.iter().all(|l| (l.0 - x).abs() >= BESIDE) {
-            v.push((x, None));
+            v.push((x, None, n));
             last = x;
         }
     }
-    v.extend(large.into_iter().map(|(x, c)| (x, Some(c))));
+    v.extend(large.into_iter().map(|(x, c, n)| (x, Some(c), n)));
     v
+}
+/// the dot under a finger at `x`: the nearest within its reach, and one that stands out before a small step beside it
+fn dot_at(l: &[Dot], x: f32) -> Option<u64> {
+    const REACH: f32 = 15.0;
+    let far = |d: &Dot| (d.0 - x).abs() + if d.1.is_none() { 4.0 } else { 0.0 };
+    l.iter().filter(|d| d.2 > 0 && (d.0 - x).abs() <= REACH).min_by(|a, b| far(a).total_cmp(&far(b))).map(|d| d.2)
 }
 /// "31 tool calls", "2 tests passed"
 fn count_of(n: u64, k: &str) -> String {
@@ -112,7 +121,13 @@ mod tests {
     #[test]
     fn dots_keep_clear_of_each_other() {
         let _turn = crate::theme::turn();
-        let v = dots(vec![(100.0, Some(OK())), (104.0, Some(BAD())), (109.0, Some(WAIT())), (130.0, Some(OK())), (103.0, None), (120.0, None), (122.0, None), (125.5, None), (10.0, None), (12.0, None), (15.0, None)]);
+        let one = |l: Vec<(f32, Option<Color32>)>| l.into_iter().enumerate().map(|(i, (x, c))| (x, c, i as u64 + 1)).collect::<Vec<Dot>>();
+        let l = one(vec![(100.0, Some(OK())), (104.0, Some(BAD())), (109.0, Some(WAIT())), (130.0, Some(OK())), (103.0, None), (120.0, None), (122.0, None), (125.5, None), (10.0, None), (12.0, None), (15.0, None)]);
+        let d = dots(l);
+        // (a finger finds the one it is nearest to, and the one that stands out before a small step beside it; far from all of them none)
+        assert_eq!([98.0, 109.0, 121.0, 60.0, 11.0].map(|x| dot_at(&d, x)), [Some(2), Some(2), Some(6), None, Some(9)]);
+        assert_eq!(dot_at(&[(5.0, None, 0)], 5.0), None, "a PC from before says no number");
+        let v: Vec<(f32, Option<Color32>)> = d.iter().map(|d| (d.0, d.1)).collect();
         assert_eq!(v, [(10.0, None), (15.0, None), (120.0, None), (100.0, Some(BAD())), (130.0, Some(OK()))]);
     }
 }
@@ -353,7 +368,7 @@ impl PhoneApp {
             let busy = self.busy.contains(&req);
             buttons(ui, |ui| {
                 let (own, team) = (s(&c["own"], "yes"), s(c, "tool") == "team_plan");
-                if (if own.is_empty() { primary(ui, !busy, if asks { s(&c["plain"], "yes") } else if plain { "Yes, this once" } else if team { "Start" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
+                if (if own.is_empty() { primary(ui, !busy, if asks { s(&c["plain"], "yes") } else if plain { "Yes, this once" } else if team && !s(&c["input"], "letIn").is_empty() { "Let it in" } else if team { "Start" } else { "Allow once" }) } else { fit(ui, !busy, danger_b(own)) }).clicked() {
                     self.answer(&sid, &req, "once");
                 }
                 let t = if plain {
@@ -368,7 +383,7 @@ impl PhoneApp {
                 if c["always"].is_object() && !asks && fit(ui, !busy, Button::new(RichText::new(t).font(strong(15.0)))).clicked() {
                     self.answer(&sid, &req, "always");
                 }
-                if fit(ui, !busy, if plain { Button::new(RichText::new(if asks { s(&c["plain"], "no") } else { "No" }).font(strong(15.0))) } else if team { Button::new(RichText::new("Not like this").font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
+                if fit(ui, !busy, if plain { Button::new(RichText::new(if asks { s(&c["plain"], "no") } else { "No" }).font(strong(15.0))) } else if team { Button::new(RichText::new(if s(&c["input"], "letIn").is_empty() { "Not like this" } else { "No" }).font(strong(15.0))) } else if own.is_empty() { danger_b("Deny") } else { Button::new(RichText::new("Deny").font(strong(15.0))) }).clicked() {
                     self.answer(&sid, &req, "deny");
                 }
             });
@@ -684,7 +699,8 @@ impl PhoneApp {
             });
         }
         let roles = list(&self.teams.get(pid).cloned().unwrap_or(Value::Null)["roles"]);
-        let (mut press, mut whole) = (None, false);
+        // (`lead`: this PC can say where a dot belongs)
+        let (mut press, mut whole, mut dot, mut lead) = (None, false, None, false);
         let held = self.part_hold != Hold::None;
         let pale = over(DESK(), ACCENT2(), 0.35);
         /// how high the times above the lines are
@@ -694,7 +710,7 @@ impl PhoneApp {
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = HAIR;
             let (times, _) = ui.allocate_exact_size(vec2(w, TIMES), Sense::hover());
-            for l in &lanes {
+            for (nth_lane, l) in lanes.iter().enumerate() {
                 let top = ui.cursor().top();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(s(l, "role")).font(strong(14.0)).color(TEXT()));
@@ -738,9 +754,17 @@ impl PhoneApp {
                         from = q1;
                     }
                 }
-                let at = list(&l["marks"]).iter().map(|m| (m[0].as_f64().unwrap_or(0.0), m[1].as_str().unwrap_or(""))).filter(|m| m.0 >= a && m.0 <= b).map(|m| (x(m.0), mark_col(m.1))).collect();
-                for (x, col) in dots(at) {
-                    let c = pos2(x, r.center().y);
+                let at = list(&l["marks"]).iter().map(|m| (m[0].as_f64().unwrap_or(0.0), m[1].as_str().unwrap_or(""), m[2].as_u64().unwrap_or(0))).filter(|m| m.0 >= a && m.0 <= b).map(|m| (x(m.0), mark_col(m.1), m.2)).collect();
+                let dots = dots(at);
+                for (x, col, n) in &dots {
+                    let (c, col) = (pos2(*x, r.center().y), *col);
+                    lead |= *n > 0;
+                    #[cfg(test)]
+                    self.spots.borrow_mut().insert(format!("dot:{}", n), Rect::from_center_size(c, vec2(8.0, 8.0)));
+                    // (it is on its way there)
+                    if *n > 0 && self.busy.contains(&format!("dot@{}/{}", pid, n)) {
+                        p.circle_stroke(c, 8.0, Stroke::new(1.6, TEXT()));
+                    }
                     match col {
                         None => _ = p.circle_filled(c, 1.8, alpha(TEXT(), 0.8)),
                         Some(col) => {
@@ -749,13 +773,18 @@ impl PhoneApp {
                         }
                     }
                 }
-                // (a press on a lane: what this one did, and its chat)
+                // (a press on a dot: where that happened. On the rest of a lane: what this one did, and its chat)
                 let role = if s(l, "role") == "architect" { "" } else { s(l, "role") };
-                if role.is_empty() || roles.iter().any(|r| s(r, "role") == role) {
-                    let b = ui.interact(Rect::from_min_max(pos2(r.left(), top), r.max), egui::Id::unique(("lane", pid, role)), Sense::click());
+                let known = role.is_empty() || roles.iter().any(|r| s(r, "role") == role);
+                if known || dots.iter().any(|d| d.2 > 0) {
+                    let b = ui.interact(Rect::from_min_max(pos2(r.left(), top), r.max).expand2(vec2(5.0, 0.0)), egui::Id::unique(("lane", pid, l["role"].as_str(), nth_lane)), Sense::click());
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("What the {} did", s(l, "role"))));
                     if b.clicked() && !held {
-                        press = Some(role.to_string());
+                        match b.interact_pointer_pos().filter(|p| p.y >= r.top() - 2.0).and_then(|p| dot_at(&dots, p.x)) {
+                            Some(n) => dot = Some(n),
+                            None if known => press = Some(role.to_string()),
+                            None => {}
+                        }
                     }
                 }
                 ui.add_space(TIGHT);
@@ -807,7 +836,7 @@ impl PhoneApp {
                 ui.painter().galley(pos2(r.left() + 17.0, r.center().y - g.size().y / 2.0), g, MUTED());
             }
         });
-        muted(ui, "Pinch to zoom, then drag sideways. Press a line to see what that one did. Dots: tool calls, approvals, tests, merges.", 13.0);
+        muted(ui, if lead { "Press a dot to go to where it happened, a name to see what that one did. Pinch to zoom, then drag sideways. Dots: tool calls, approvals, tests, merges." } else { "Pinch to zoom, then drag sideways. Press a line to see what that one did. Dots: tool calls, approvals, tests, merges." }, 13.0);
         ui.add_space(TIGHT);
         ui.horizontal_wrapped(|ui| {
             for c in list(&t["counts"]) {
@@ -817,6 +846,9 @@ impl PhoneApp {
         });
         if let Some(role) = press {
             self.open_sheet(Sheet::Role(pid.into(), role));
+        }
+        if let Some(n) = dot {
+            self.act(&format!("dot@{}/{}", pid, n), "timeline", json!({"pid": pid, "at": n}));
         }
     }
 

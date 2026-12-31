@@ -166,9 +166,16 @@ impl Shared {
             json!({"provider": m["provider"], "id": m["id"], "label": r.map(|r| r["label"].clone()).unwrap_or(m["id"].clone()), "levels": r.map(|r| r["levels"].clone()).unwrap_or(json!([])),
                 "note": r.map(|r| r["note"].clone()).filter(|n| n != "team roles only").unwrap_or(json!(""))})
         };
+        // what stands on its card: the level it works at. Nothing for a model without levels
+        let effort = |levels: &Value, t: &Value, m: &Value| {
+            let has = |l: &Value| levels.as_array().is_some_and(|a| a.contains(l));
+            let own = cat.iter().find(|r| r["provider"] == m["provider"] && r["id"] == m["id"]).map(|r| r["def"].clone()).unwrap_or_default();
+            if has(t) { t.clone() } else if has(&own) { own } else { json!("") }
+        };
         let head = |m: &Value, t: &Value| {
             let mut v = model(m);
             v["thinking"] = t.clone();
+            v["effort"] = effort(&v["levels"], t, m);
             v
         };
         let busy = |role: &str| rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| str_of(s, "role").eq_ignore_ascii_case(role) && matches!(str_of(s, "status"), "working" | "queued" | "waiting")));
@@ -184,15 +191,31 @@ impl Shared {
                     "write" => "write",
                     _ => "read",
                 };
-                json!({"role": r["name"], "about": r["job"], "levels": m["levels"], "model": m, "thinking": r["thinking"], "may": may, "state": state})
+                json!({"role": r["name"], "about": r["job"], "effort": effort(&m["levels"], &r["thinking"], &r["model"]), "levels": m["levels"], "model": m, "thinking": r["thinking"], "may": may, "state": state})
             })
             .collect();
         let mut auto: Vec<Value> = self.policies_view(Some(pid))["list"].as_array().into_iter().flatten().map(|p| json!({"title": p["title"], "say": p["effect"]})).collect();
-        let by_itself = rec["queue"]["mode"] == json!("auto");
-        auto.insert(0, json!({"title": "Finished work", "say": if by_itself { if crate::judged::on(&rec) && crate::judged::judge_of(&rec, &Value::Null).is_some() { "Is put into the folder by itself when the judge approves it and its tests pass." } else { "Is put into the folder by itself when its tests pass." } } else { "Waits for you to apply it." }}));
+        let way = crate::mqueue::way(&rec);
+        let by_itself = way == crate::mqueue::Way::Itself;
+        auto.insert(0, json!({"title": "Finished work", "say": if by_itself { if crate::judged::on(&rec) && crate::judged::judge_of(&rec, &Value::Null).is_some() { "Is put into the folder by itself when the judge approves it and its tests pass." } else { "Is put into the folder by itself when its tests pass." } } else if way == crate::mqueue::Way::AsChat { crate::mqueue::AS_CHAT } else { "Waits for you to apply it." }}));
         auto.insert(1, json!({"title": "Pull requests", "say": if rec["pullConf"]["auto"] == json!(true) { "Tested and signed-off work goes out as a pull request by itself." } else { "Only when you press the button." }}));
         let arch = crate::notes::arch_of(&rec);
         Ok(json!({"architect": head(arch, &rec["thinking"]), "dispatcher": if rec["dispatcher"].is_object() { head(&rec["dispatcher"], &rec["dispatcher"]["thinking"]) } else { Value::Null }, "roles": roles, "auto": auto}))
+    }
+    /// a model was chosen whose maker is not in the project yet: the question for the device, or its owner's yes to it (byword.rs).
+    /// `keep`: what of the request comes again with the yes
+    pub(crate) fn phone_let_in(self: &Arc<Self>, who: &Who, pid: &str, m: &Value, req: &Value, op: &str, keep: &[&str]) -> Result<Option<Value>, String> {
+        let Some(q) = self.byword_ask(pid, m) else { return Ok(None) };
+        if req["yes"] == json!(true) {
+            self.byword_yes(pid, m, str_of(req, "seen"))?;
+            self.phone_log(who.fp, op, true, format!("let {} into project {}", str_of(&q, "maker"), pid));
+            return Ok(None);
+        }
+        let mut again = json!({"seen": q["mark"]});
+        for k in keep.iter().filter(|k| !req[**k].is_null()) {
+            again[*k] = req[*k].clone();
+        }
+        Ok(Some(json!({"ask": q["ask"], "button": q["button"], "op": op, "again": again})))
     }
     /// another model or effort for the architect or a role. The boundary decides, as in the window
     pub(crate) fn phone_team_set(self: &Arc<Self>, who: &Who, pid: &str, req: &Value) -> Result<Value, String> {
@@ -200,6 +223,9 @@ impl Shared {
         let (m, t) = (&req["model"], req["thinking"].as_str());
         let role = str_of(req, "role").trim();
         let what = if req["architect"] == json!(true) { "the architect".to_string() } else { format!("the role \"{}\"", one_line(role, 40)) };
+        if let Some(q) = self.phone_let_in(who, pid, m, req, "team_set", &["pid", "model", "thinking", "role", "architect"])? {
+            return Ok(q);
+        }
         let r = (|| {
             if !m.is_object() && t.is_none() {
                 return Err("Choose a model or an effort.".to_string());
@@ -333,8 +359,13 @@ impl Shared {
                     "testing" | "failed" => return Err(self.phone_why(pid, &s, it.as_ref())),
                     _ => {}
                 }
-                self.sub_apply(id)?;
-                Ok(json!({"toast": format!("Applied: {}", name)}))
+                // (a folder that changed since makes one more test: the device does not wait for that)
+                let (me, sub, (tx, rx)) = (self.clone(), id.to_string(), std::sync::mpsc::channel());
+                std::thread::spawn(move || tx.send(me.sub_apply(&sub)));
+                match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                    Ok(r) => r.map(|_| json!({"toast": format!("Applied: {}", name)})),
+                    Err(_) => Ok(json!({"toast": "Your folder has changed since, so this is tested once more. It goes in by itself when that passes."})),
+                }
             }
             "reject" => {
                 let (state, name, _) = piece()?;
@@ -558,14 +589,19 @@ impl Shared {
     }
     fn phone_project_make(self: &Arc<Self>, req: &Value) -> Result<(String, String), String> {
         let name = one_line(str_of(req, "name"), 80);
-        let m = if req["model"].is_object() { req["model"].clone() } else { self.chat_first(&self.cfg.workspace)?.0 };
+        let m = if req["model"].is_object() && !crate::ladder::is(&req["model"]) { req["model"].clone() } else { self.project_first()? };
         let p = str_of(&m, "provider").to_string();
         if p == "node" {
             return Err("A model on another PC can take a role in a project's team, but not lead it.".into());
         }
         let b = if crate::projects::is_cloud_provider(&p) { json!({"mode": "cloud-ok", "providers": [p]}) } else { json!({"mode": "local-only", "providers": []}) };
         let dir = self.fresh_folder(&name)?;
-        let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b)).and_then(|v| match req["aim"].as_str() {
+        let made = self.project_create(&name, &dir.to_string_lossy(), &m, Some(&b));
+        let made = made.and_then(|v| match req["thinking"].as_str().filter(|l| !l.is_empty()) {
+            Some(l) => self.project_update(str_of(&v, "id"), &json!({"thinking": l})),
+            None => Ok(v),
+        });
+        let made = made.and_then(|v| match req["aim"].as_str() {
             Some(a) if p != crate::service::PROVIDER => self.project_auto(str_of(&v, "id"), Some(true), Some(a)),
             _ => Ok(v),
         });

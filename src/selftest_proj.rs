@@ -242,7 +242,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     );
     let _ = be.project_set_roster(&pid, &[]);
     let r = be.project_add_role(&pid, &json!({"name": "G", "model": {"provider": "gemini", "id": "gemini-neon"}, "maxCopies": 1, "permission": "read"}));
-    t.check("cloud role from a provider the boundary does not list refused", r.as_ref().err().map(|e| e.contains("does not list Gemini")).unwrap_or(false), format!("{:?}", r));
+    t.check("cloud role from a provider the boundary does not list refused", r.as_ref().err().map(|e| e.contains("Gemini is not let into this project")).unwrap_or(false), format!("{:?}", r));
     let _ = be.project_update(&pid, &json!({"boundary": {"mode": "cloud-ok", "providers": ["claude", "gemini"]}}));
     let r = be.project_add_role(&pid, &json!({"name": "G", "model": {"provider": "gemini", "id": "gemini-neon"}, "maxCopies": 1, "permission": "read"}));
     t.check("Gemini: an unknown Gemini model is refused", r.as_ref().err().map(|e| e.contains("Unknown Gemini model")).unwrap_or(false), format!("{:?}", r));
@@ -400,7 +400,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     t.check("sub-agent diff shows the new file", d.as_ref().map(|d| str_of(d, "diff").contains("+written by fake model")).unwrap_or(false), format!("{:?}", d));
     std::fs::write(repo.join("qd-test.txt"), "the owner's own text\n").ok();
     let a = be.sub_apply(&cid);
-    t.check("Apply refused when the file changed since the branch was made", a.as_ref().err().map(|e| e.contains("Apply refused")).unwrap_or(false), format!("{:?}", a));
+    t.check("Apply refused when the file changed since the branch was made", a.as_ref().err().map(|e| e.starts_with(crate::chain::REFUSED)).unwrap_or(false), format!("{:?}", a));
     let _ = std::fs::remove_file(repo.join("qd-test.txt"));
     let a = be.sub_apply(&cid);
     t.check("Apply copies the change into the folder", a.is_ok() && std::fs::read_to_string(repo.join("qd-test.txt")).unwrap_or_default() == "written by fake model\n", format!("{:?}", a));

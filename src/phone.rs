@@ -76,7 +76,7 @@ const SLOW_MAX: usize = 4;
 /// what is only there for a chat of the owner's, not for the work of a role or a subagent (its page is for reading)
 const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "suggest"];
 /// what this PC can do beyond the first version ("can" in the first line)
-const CAN: [&str; 22] = ["autoteam", "role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+const CAN: [&str; 23] = ["pagefile", "autoteam", "role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 22] = ["suggest", "made_more", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -595,12 +595,14 @@ impl Shared {
                 if !self.phone_sid_visible(&sid) {
                     return Err(hidden);
                 }
+                // (the place a dot of the timeline leads to: only of a project that this device may see)
+                let spot = if self.phone_pid_visible(str_of(&req["spot"], "pid")) { req["spot"].clone() } else { Value::Null };
                 if req["watch"] == json!(false) {
-                    return self.phone_transcript(&sid);
+                    return self.phone_transcript(&sid, &spot);
                 }
                 // followed from before the transcript is read, so that nothing falls between the two
                 let was = watch.set(Some((sid.clone(), 0)));
-                match self.phone_transcript(&sid) {
+                match self.phone_transcript(&sid, &spot) {
                     Ok(v) => {
                         watch.set(Some((sid.clone(), v["seq"].as_u64().unwrap_or(0))));
                         // the owner has it in front of them
@@ -687,7 +689,7 @@ impl Shared {
                     let names = names_of(&l);
                     // (before it goes out: the answer may be quicker than this thread)
                     self.phones.tell(who, &sid, &text);
-                    match self.chat_send(&sid, &text, &ids_of(&l)) {
+                    match self.person_send(&sid, &text, &ids_of(&l)) {
                         Ok(v) => Ok((v, names)),
                         Err(e) => {
                             self.phones.a().remove(&sid);
@@ -772,6 +774,13 @@ impl Shared {
             }
             // (all there are, for the list in the menu)
             "pages" if pid.is_empty() && sid.is_empty() => Ok(json!({"list": self.weaves(true)})),
+            // (a web page that stands as a card under an answer: made.rs)
+            "page" if str_of(req, "id").starts_with("made-") => {
+                if !self.phone_sid_visible(&sid) {
+                    return Err(hidden);
+                }
+                self.phone_made(&sid, req)
+            }
             "pages" | "page" => {
                 let place = if pid.is_empty() { self.phone_sid_place(&sid) } else { (Some(pid.clone()), String::new()) };
                 // a page that a chat without a project made: of that chat, if this device may see it
@@ -948,6 +957,10 @@ impl Shared {
             "timeline" => {
                 if !self.phone_pid_visible(&pid) {
                     return Err(hidden);
+                }
+                // (a dot was pressed: which chat it belongs to)
+                if let Some(n) = req["at"].as_u64() {
+                    return self.spot_chat(&pid, n);
                 }
                 let part = req["part"].as_array().map(|p| (p.first().and_then(Value::as_f64).unwrap_or(0.0), p.get(1).and_then(Value::as_f64).unwrap_or(0.0)));
                 self.phone_timeline(&pid, req["nth"].as_u64(), part)
@@ -1134,9 +1147,10 @@ impl Shared {
             .take(if part.is_some() { 32 } else { 16 })
             .map(|l| {
                 let spans: Vec<Value> = l.spans.iter().rev().filter_map(|&i| m.spans.get(i)).filter(|s| s.t1 >= from && s.t0 <= to).take(if part.is_some() { 200 } else { 60 }).map(|s| json!([s.t0, s.t1, format!("{:?}", s.k).to_lowercase(), s.open, cap(&s.label, 60)])).collect();
+                let num = |k: &crate::timeline::Mark| evs.get(k.ev).map(|e| e["n"].clone()).unwrap_or_default();
                 let marks: Vec<Value> = match part {
-                    Some((a, b)) => m.few_marks(l, a, b).into_iter().map(|k| json!([(k.t * 100.0).round() / 100.0, k.k.legend()])).collect(),
-                    None => l.marks.iter().rev().take(80).filter_map(|&i| m.marks.get(i)).map(|k| json!([k.t, k.k.legend()])).collect(),
+                    Some((a, b)) => m.few_marks(l, a, b).into_iter().map(|k| json!([(k.t * 100.0).round() / 100.0, k.k.legend(), num(k)])).collect(),
+                    None => l.marks.iter().rev().take(80).filter_map(|&i| m.marks.get(i)).map(|k| json!([k.t, k.k.legend(), num(k)])).collect(),
                 };
                 json!({"role": l.role, "model": labels.get(&l.model).unwrap_or(&l.model), "cloud": l.cloud, "sys": l.sys, "spans": spans, "marks": marks, "waits": l.waits})
             })

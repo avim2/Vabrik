@@ -226,10 +226,14 @@ pub struct ChainUi {
 pub enum Confirm {
     DeleteSession { id: String, title: String },
     DeleteChain { id: String, title: String },
+    /// a project goes (gone.rs). `mark`: what the question named
+    DeleteProject { pid: String, text: String, mark: String },
     /// the owner's "Override: apply without review" on an always-verify model's work
     OverrideApply { sub: String, model: String },
     /// another local model takes the place of the one that is at work
     SwapModel { id: String },
+    /// a maker that a chosen model belongs to is not in the project yet (byword.rs)
+    LetIn { pid: String, text: String, mark: String, yes: String, again: projui::LetAgain },
     /// Open on a file that would run (policy "Open may launch runnable files", one confirmation per file)
     OpenRunnable { pid: String, path: String, text: String },
 }
@@ -298,6 +302,8 @@ pub struct App {
     side_open: bool,
     /// a sent picture that is shown large
     large: Option<Value>,
+    /// ... and those that belong together with it, in their order (convo.rs, beside)
+    large_with: Vec<Value>,
     /// the last lines of a model that broke off, over a page that has no message box
     crash_shown: bool,
     /// a window that was opened again shows what the last one showed
@@ -653,6 +659,7 @@ impl App {
             pick: Default::default(),
             side_open: false,
             large: None,
+            large_with: vec![],
             crash_shown: false,
             back_to: None,
             place: None,
@@ -1192,7 +1199,7 @@ impl App {
 
     // ---------------------------------------------------------------- actions
     pub fn select(&mut self, id: &str) {
-        self.flash = None;
+        (self.flash, self.pj.spot) = (None, None);
         self.pages_away();
         if self.select_proj(id) {
             self.sync_search_scope();
@@ -1227,7 +1234,7 @@ impl App {
 
     pub fn send_prompt(&mut self, sid: String, text: String, files: Vec<String>) {
         let (s2, t2, f2) = (sid.clone(), text.clone(), files.clone());
-        self.op(Op::Prompt { sid, text, files }, move |be| be.chat_send(&s2, &t2, &f2));
+        self.op(Op::Prompt { sid, text, files }, move |be| be.person_send(&s2, &t2, &f2));
     }
     /// words that did not go out, in the box again (above what stands there)
     fn words_back(&mut self, text: String, files: Vec<String>) {
@@ -1339,19 +1346,44 @@ impl App {
         self.chain_due = Some(self.now() + 0.3);
     }
 
-    fn locate_hit(&mut self, hit: &Value, words: Vec<Vec<char>>) {
+    pub(super) fn locate_hit(&mut self, hit: &Value, words: Vec<Vec<char>>) {
         let sid = str_of(hit, "sid").to_string();
-        let found = self.convs.get(&sid).and_then(|c| c.locate(hit, &words));
+        // (from a dot of the timeline: spot.rs)
+        let spot = hit["n"].is_u64();
+        let found = self.convs.get(&sid).and_then(|c| if spot { c.spot(hit) } else { c.locate(hit, &words) });
         match found {
             Some((uid, part)) => {
                 self.flash = Some(Flash { sid, uid, part, words, until: self.now() + 4.0, scroll: true });
                 self.ctx.request_repaint_after(std::time::Duration::from_millis(4100));
             }
+            None if spot => self.toast = Some(("That place is not in this chat any more.".into(), self.now() + 6.0)),
             None => {
                 self.toast = Some(("Opened the chat, but that text is not in the page (the conversation changed since it was saved).".into(), self.now() + 6.0));
                 self.ctx.request_repaint_after(std::time::Duration::from_millis(6100));
             }
         }
+    }
+
+    /// a dot of the timeline: its chat, or its role's page, at the place where it happened
+    pub(super) fn open_spot(&mut self, v: &Value) {
+        let sid = str_of(v, "sid").to_string();
+        if let Some(sub) = v["sub"].as_str() {
+            // (its page reads the chat anew: the place is looked up when that is here)
+            self.select(sub);
+            self.pj.spot = Some((sub.to_string(), v.clone()));
+            return;
+        }
+        if self.convs.contains_key(&sid) {
+            self.select(&sid);
+            self.locate_hit(v, vec![]);
+        } else {
+            self.flash = None;
+            self.pages_away();
+            self.cur = Some(sid.clone());
+            self.sync_search_scope();
+            self.open_now(&sid, Some((v.clone(), vec![])));
+        }
+        self.schedule_chain_check();
     }
 
     pub fn open_hit(&mut self, i: usize, close: bool) {
@@ -2120,14 +2152,18 @@ impl App {
             }
         }
         if let Some(a) = self.large.clone() {
-            let (shut, show) = attachui::large(ctx, &a);
+            let at = self.large_with.iter().position(|f| str_of(f, "path") == str_of(&a, "path"));
+            let (shut, show, go) = attachui::large(ctx, &a, at.map(|n| (n, self.large_with.len())));
+            if let Some(f) = at.and_then(|n| n.checked_add_signed(go)).filter(|_| go != 0 && !shut).and_then(|n| self.large_with.get(n)) {
+                self.large = Some(f.clone());
+            }
             if show {
                 let (id, sid) = (str_of(&a, "id").to_string(), str_of(&a, "sid").to_string());
                 // (one that a model made is a card of its chat, not a file that was attached)
                 self.op(Op::Alert, move |be| if sid.is_empty() { be.attach_reveal(&id) } else { be.made_open(&sid, &id, true) });
             }
             if shut {
-                self.large = None;
+                (self.large, self.large_with) = (None, vec![]);
             }
         }
         if self.crash_shown {
@@ -2208,6 +2244,43 @@ impl App {
             return;
         }
         let Some(c) = &self.confirm else { return };
+        if let Confirm::LetIn { pid, text, mark, yes, again } = c {
+            let (pid, text, mark, again) = (pid.clone(), text.clone(), mark.clone(), again.clone());
+            let (head, more) = text.split_once("\n\n").unwrap_or((&text, ""));
+            let mut choice = None;
+            let r = egui::Modal::new(egui::Id::new("confirm-let")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.add(egui::Label::new(RichText::new(head).font(bold(16.0)).color(TEXT())).wrap());
+                ui.add_space(TIGHT);
+                ui.add(egui::Label::new(RichText::new(more).color(TEXT())).wrap());
+                ui.add_space(GAP);
+                ui.horizontal(|ui| {
+                    let yb = primary(ui, true, if yes.is_empty() { "Let it in" } else { yes });
+                    uitest::probe("confirm:let", &yb);
+                    if yb.clicked() {
+                        choice = Some(true);
+                    }
+                    let nb = button(ui, true, "Cancel");
+                    uitest::probe("confirm:letnot", &nb);
+                    if nb.clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            if r.should_close() && choice.is_none() {
+                choice = Some(false);
+            }
+            if let Some(yes) = choice {
+                self.confirm = None;
+                match again {
+                    again if yes => self.let_do(&pid, again, Some(mark)),
+                    projui::LetAgain::Chat { sid, .. } => self.view_load(&sid),
+                    projui::LetAgain::Next { .. } => (self.pick.next.model, self.pick.next.thinking) = (None, None),
+                    _ => {}
+                }
+            }
+            return;
+        }
         if let Confirm::OpenRunnable { pid, path, text } = c {
             let (pid, path, text) = (pid.clone(), path.clone(), text.clone());
             let mut choice = None;
@@ -2238,7 +2311,12 @@ impl App {
             }
             return;
         }
+        let mut goes = None;
         let (text, id, chain, over) = match c {
+            Confirm::DeleteProject { pid, text, mark } => {
+                goes = Some(mark.clone());
+                (text.clone(), pid.clone(), false, false)
+            }
             Confirm::DeleteSession { id, title } => (format!("Delete \"{}\"? This cannot be undone.", title), id.clone(), false, false),
             Confirm::DeleteChain { id, title } => (
                 format!("Discard the chain \"{}\"? Its record and plan are removed (a running chain is stopped). The work copy on disk and your folder are not touched.", title),
@@ -2252,7 +2330,7 @@ impl App {
                 false,
                 true,
             ),
-            Confirm::OpenRunnable { .. } | Confirm::SwapModel { .. } => return,
+            Confirm::OpenRunnable { .. } | Confirm::SwapModel { .. } | Confirm::LetIn { .. } => return,
         };
         if over {
             let mut choice = None;
@@ -2286,7 +2364,7 @@ impl App {
         }
         let mut choice = None;
         let r = egui::Modal::new(egui::Id::new("confirm")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {
-            ui.set_max_width(420.0);
+            ui.set_max_width(if goes.is_some() { 460.0 } else { 420.0 });
             ui.add(egui::Label::new(RichText::new(&text).color(TEXT())).wrap());
             ui.add_space(GAP);
             ui.horizontal(|ui| {
@@ -2305,6 +2383,12 @@ impl App {
         }
         if let Some(yes) = choice {
             self.confirm = None;
+            if let Some(mark) = goes {
+                if yes {
+                    self.project_gone(&id, mark);
+                }
+                return;
+            }
             if yes {
                 if self.cur.as_deref() == Some(id.as_str()) {
                     self.cur = None;

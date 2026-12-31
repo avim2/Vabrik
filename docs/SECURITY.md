@@ -44,7 +44,8 @@
    off until they switch it on, for everything or for one project, on the PC or on their phone: up to three models, in their order. Vabrik
    proposes none for it. Then what one declines goes to the next, in the task's own words, each model once, and the chat and the record say who
    declined and who took it over. Each model is asked as if the owner had chosen it: the data boundary, the secrets check and the cards hold for it.
-   No model can switch it on, change it, or hand a declined task on by itself, and a maker's own fallback stays off. Never where work stays
+   No model can switch it on, change it, or hand a declined task on by itself, and a maker's own fallback stays off
+   (Claude's: `cliEnv` and `switchModelsOnFlag` in `extensions/claude-rpc.mjs`, since 0.3.4; should another model answer all the same, the chat names it). Never where work stays
    on this PC (`pass_list`): not in a private folder, nor in a chat that names one, and a checker with hidden checks is replaced by nobody. Without the
    list, or when all of it declined, only the owner gives the task to another model, by hand, with the refusal in view. Tests: "Declined: ..." in part `SUBS`.
    Work that ends with a no is told to the owner on every device ("stopped", `src/halts.rs`); "Carry on" there is a message to the architect and lifts no refusal: the declined task is handed to nobody again.
@@ -116,7 +117,8 @@
 9. **Between devices:** pairing with a one-time code, both keys pinned, encrypted end to end. Listening is off until switched
    on and binds one chosen address. The relay sees only encrypted data. We never change the firewall; where a rule of it blocks Vabrik, My PCs says so and opens Windows' own list (`src/letin.rs`).
    **What a phone or a controlling PC may do** is a fixed list (`PHONE_OPS` in `src/phone.rs`; `src/phonefiles.rs`, `src/phonechats.rs`, `src/phonework.rs`, `src/phoneset.rs`, `src/phonevoice.rs`): see the projects
-   that are shown to it, start and stop runs, start chats with or without a project, choose a chat's model, effort, subagents and "edit files without
+   that are shown to it, delete one of them (a question first that names what goes and what stays, `src/gone.rs`; a yes counts for that very question only, the project's folder is never
+   touched, and no model has a way to it; test: part `GONE`), start and stop runs, start chats with or without a project, choose a chat's model, effort, subagents and "edit files without
    asking" (within the project's boundary, like the window), send messages, send at once or take back one that waits in a chat's queue, answer cards and escalations, read the pages that models published,
    see small copies of the pictures of a chat, and send files of its own along. It may also change the model and effort of a project's
    team, read finished work and apply it, throw it away, commit, push or make a pull request of it, add to the board, ask the Research
@@ -126,7 +128,7 @@
    updates, what models may do, the models of this PC and model mode, the notes on models, and of a project its name, roles, brief, memory, rules, policies, test command,
    repository, plans, playbooks and pages; and it can read what each helper was asked and reported, the scores, and the names of the other PCs. The PC describes those pages itself (`src/phoneset.rs`) and takes only what stands on them: a switch, a choice, words, a button.
    **What stays at the PC**: signing in, keys and codes, pairing and the network, folders and files by their place, showing a project on other
-   devices, where its work may run, runnable files, a send that the secrets check stopped, and giving a declined task to another role by hand (the list for declined tasks is among the settings, rule 3). A model can be added from a device by its web address only: files of this PC and their places are neither asked for nor shown there. A project whose
+   devices, on which computers its work may run (a company comes in by the owner's word or one press: rule 52), runnable files, a send that the secrets check stopped, and giving a declined task to another role by hand (the list for declined tasks is among the settings, rule 3). A model can be added from a device by its web address only: files of this PC and their places are neither asked for nor shown there. A project whose
    material stays on this PC has no settings on a device, hidden or shown. The commands
    that such a folder keeps (`.claude\commands`) are neither offered nor told to a device (`src/phoneask.rs`). Model mode (`src/mode.rs`) says what it would stop before it stops
    anything (a device hears how many, not their names), asks again when that has changed, and never ends a running test session.
@@ -388,6 +390,10 @@ What the owner writes while a model works (`src/queue.rs`, `extensions/steer.mjs
 back stands in the queue again. Claude's and Codex's own programs take it in. For Gemini its gate gives the words as the answer to the next step, which is done after
 that. Devin gets them behind the result of its next tool, under a mark made anew at every start and named only in its instructions, so that a file or a page cannot
 pass for the owner. Test: part `MID`.
+A command that goes on in the background because the owner wrote keeps the time limit and the folder it was started with, passed its rules and its card before it began, and ends with
+Stop. What it printed comes to the model as a tool's result and never as the owner's words, through the same check as every result; Claude may read the one file its own program
+names for it: that very command's own file, never a link. A model that ended its turn meanwhile, or whose command ran into its time limit, is told only that, in words marked as Vabrik's. Only what a person
+wrote goes in at once; what Vabrik sends by itself (a repair with a reviewer's words, a hook's result, a task of the clock) waits for a turn of its own.
 
 19. **Paid services** (`src/service.rs`, `src/ui/serviceui.rs`) are off until the owner adds one with a key of their own, at the PC.
     - **The key** is typed by the owner, locked for this Windows account (`app\state\service\keys.dat`, as the key of rule 16), and in no
@@ -648,7 +654,7 @@ What does not hold: any other program that runs as this Windows account can ask 
     - A new chat in the cloud says no to what cannot go along: files of this PC, "Don't remember this chat", subagents, a style.
     - Its chat is fetched into a copy of the project that belongs to Vabrik, never into the owner's folder. No project settings are read there and nothing is sent.
     - What it changed is handled like a worker's work: a copy and a branch of its own, merged and tested beside the folder, and into the folder only by Apply (or by
-      the project's own setting "Apply it automatically"). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
+      the project's own setting "Apply it automatically"; the chat's mode alone never does it, rule 54). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
       knows which Claude it was, one such mark on any Claude locks it.
     - A role of the team may have places there (`src/cloudwork.rs`). The owner gives them, a number for each role, and only while the switch is on; in "I don't write
       code" the switch gives one to each role that writes with Claude, and the warning says so. The architect then sends a task there by itself. Everything above
@@ -725,9 +731,10 @@ What does not hold: any other program that runs as this Windows account can ask 
     Tests: `updates/away_test.py` and the self-test's part UPD ("a model is deleted only by its own row, and never while it is at work").
 45. **The team that sets itself up** (`src/autoteam.rs`; the owner, 30 Dec 2026). Where the owner switches it on for a project (off in projects that exist), its architect
     names the roles, their models, their numbers and the test command with one tool, `team_plan`, and changes them while the work goes on. What it cannot do, in code:
-    - Another company, a paid service, another PC, a role's place in the cloud, the permission mode, or the limits of a plan. The tool has no part for them, and a
-      model outside of the project's boundary is refused. A folder that stays on this PC keeps its local models and gets no test command.
-    - Touch a role that the owner set or changed, bring back one they took out, or replace their test command (also not after they emptied it). Whose a role is, is decided
+    - A paid service, another PC, a role's place in the cloud, the permission mode, or the limits of a plan. The tool has no part for them. A folder that stays on this PC
+      keeps its local models and gets no test command. Another company comes in by the owner's word or press only (rule 52).
+    - Touch a role that the owner set or changed, bring back one they took out, or replace their test command (also not after they emptied it), unless the owner's own message
+      names the role and what is to happen with it: then its model changes, and nothing else of it. Whose a role is, is decided
       where a roster is saved (`autoteam::hand`), not by what a model, a file or a playbook says of itself.
     - Go past the table of Quick, Good and Best (roles, copies, how strong a model, how hard it thinks), or leave a team that can change files without somebody who looks at it.
     - In Manual and Edits nothing changes before the owner's yes to a card that shows all of it. In Auto a card comes when the test command is one that Auto would ask about,
@@ -785,6 +792,38 @@ What does not hold: any other program that runs as this Windows account can ask 
     - If it declines, nobody else is asked, and the work is signed off without it. No answer within ten minutes: it is stopped. What it says is information for the architect and starts nothing.
     - Once for each message of the owner, twice at "Best". A switch for each project, off unless the architect sets up the team (Good and Best).
       (Part `PLAYED`, the unit tests of `played.rs`.)
+52. **A company comes into a project by its owner's word** (`src/byword.rs`; the owner, 31 Dec 2026: who wrote "hire Astra" was sent to a page at the PC, and a phone had no way at
+    all). Until then the ticks under "Where work may run" were the only place. Now an order in the chat does it, or one press on a question. What holds, in code:
+    - The program reads the word, never a model. Only what a person typed counts: the last four messages of that chat, and what they typed as the answer to a model's question.
+      They are kept as they left the person's hands (`person_send`, called only by the message box, the phone and the terminal), not read back from the chat's file: a worker's report,
+      a file, a page, a schedule, a hook, a line of a change, what is quoted, and the text Vabrik puts in front of a message are not among them. After a restart, what stands in the
+      chat's file can name a model, never order one; the same holds for an answer that they only picked from a model's list.
+    - Without a card only on an order that leaves no doubt ("hire Astra", "use ChatGPT Astra as the judge"), for the role it was said for, in Auto and above. A question, a no, a
+      condition, a name that is also an everyday word, or a later message with a doubt makes a card. Manual and Edits have their card anyway.
+    - Always with a card: a project that has only models of this PC so far, Devin (some of its plans count by use), a company that the owner took out or switched off, and a project in
+      which a model lately declined a task: nobody else gets it in silence.
+    - Never: a folder that stays on this PC, a paid service, another PC, the cloud, a company nobody is signed in to.
+    - What a yes means stands on the card and on the question: whose model it is, and that this company gets the tasks it works on and the files it reads here. A yes holds only for exactly
+      that question. It stands in the chat as the first line, in the project's list of what was sent, and Undo takes the company out again with its role.
+    - By hand (a role, the architect, a chat; at the PC and on a paired phone) the same question comes in place of a refusal. No request of a model reaches it.
+      (Unit tests of `byword.rs` and `autoteam.rs`, the parts `AUTO` and `PHONE`, window part TEAM.)
+
+53. **What a role made opens from its card on the owner's phone, also when the role is over** (`src/made.rs` `made_find`, `phone_made_page`; the owner, 31 Dec 2026). A role's chat is in
+    no list once it is over, so its files said "unknown session". They are looked up in the role's own chat now, and, once its copy of the folder is cleared away, as the same file in the
+    project's folder; what is nowhere any more says so. Nothing else became reachable: only files that an answer of that chat names and that lie where such files may lie, never from a folder
+    that stays on this PC or a project hidden on other devices, a page only in the reader without a network and only with what lies in its own folder, no secret place.
+    A dot of the timeline leads to its chat (`src/spot.rs`) by the same two questions: may this device see the project, may it see the chat. (Parts `ARCH` "judged: a page ...", `PHONE`.)
+
+54. **Finished work goes into the folder by itself in Auto+ and "Works by itself"** (`src/mqueue.rs` `way`, `mq_goes_in`).
+    Until then every finished branch waited for the owner's Apply unless a project was set otherwise, although the architect of such a chat may change the same files itself. What holds, in code:
+    - The mode of the chat that handed the work out decides, and only where the owner has chosen nothing. "I click Apply" and "Apply it automatically" (Work > Merge queue, or the project's
+      settings on the phone) hold in every mode.
+    - It is the same way as before: merged onto the folder's state, its tests and the hidden checks passed, the judge's APPROVE where the team has a judge. A REJECT, a model marked always verify
+      that nobody has reviewed, and failing checks keep it out.
+    - Not by itself: what a company's cloud made, a repair of a pull request, anything in a project that stays on this PC or in a folder without Auto+.
+    - Nothing of the owner's is overwritten. A folder that changed since is taken as it is: the work is merged onto it and tested once more (three times at most), and where both changed the same
+      lines it goes back to its task. The same now holds for a pressed Apply, which used to end in a refusal. A file that has the new content already counts as applied.
+    (Part `RULES`: "merge queue: nobody chose ...", "Apply: ...".)
 
 ## What needs no guarding
 

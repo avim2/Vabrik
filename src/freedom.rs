@@ -1665,8 +1665,9 @@ impl Shared {
         self.freedom_sweep();
         v
     }
-    /// cards that wait and that their chat may now do without: they go ahead
+    /// cards that wait and that their chat may now do without: they go ahead, and so does finished work (mqueue.rs)
     pub fn freedom_sweep(self: &Arc<Self>) -> usize {
+        self.mq_mode();
         let hits: Vec<(String, String, &'static str)> = {
             let c = self.lock();
             let mut v = vec![];

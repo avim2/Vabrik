@@ -94,7 +94,7 @@ pub const CHAPTERS: &[Chapter] = &[
             a.msg = "/".into();
             a.focus_msg = true;
         }),
-        ready(look(Go::Chat, "msgbox", "While it works", "You can keep writing. A question is answered while it works, anything else is queued."), |a| a.msg.clear()),
+        ready(look(Go::Chat, "msgbox", "While it works", "Keep writing. The model answers you from what it knows by then, and goes on with its work."), |a| a.msg.clear()),
     ] },
     Chapter { id: "models", name: "Models", about: "What fits this PC, and any model of your own", project: false, steps: &[
         look(Go::Setup, "setuppc", "This PC", "Vabrik looks at your graphics card, memory and drive. What fits comes from that."),
@@ -266,6 +266,9 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Proj(Tab::Rules), "tab:policies|page", "Permissions", "New: a project's permissions have a tab of their own. One page says what runs by itself, the other what models may do."),
 ]), ("2026-12-31 j", &[
     look(Go::Proj(Tab::Home), "checkin:kept|page", "Try what they made", "New: when a team is done, a card shows what it made. Open it, look, and say \"Good\" or what to change."),
+]), ("2026-12-31 k", &[
+    look(Go::Chat, "msgbox", "Talk while it works", "New: write while a model works. It answers you itself, from all it knows by then, and goes on."),
+    look(Go::Proj(Tab::Home), "projdelete|page", "Delete a project", "New: this deletes a project. It asks first and says what goes. The folder with your files stays."),
 ])];
 
 /// a card holds two short sentences, not more

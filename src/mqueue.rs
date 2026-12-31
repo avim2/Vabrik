@@ -6,8 +6,10 @@
 // owner's Apply; auto mode: Vabrik applies it at once (still only when nothing else locks it: a REJECT, an unreviewed
 // always-verify model, failing hidden checks). A conflict or a failure bounces the item back to its board task (blocked,
 // with the reason; a retry starts from the applied state the queue built), and after 2 bounces to the architect.
+// Where the owner has chosen neither, the mode of the chat that handed the work out decides: in Auto+ and "Works by itself" it goes in
+// by itself, elsewhere it waits.
 // Applying one item re-queues the other green items (they were merged onto a state that no longer is the folder's).
-use crate::chain::{chain_apply_record, git};
+use crate::chain::{NOTHING, chain_apply_record, git};
 use crate::core::Shared;
 use crate::util::*;
 use serde_json::{json, Value};
@@ -17,6 +19,38 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 pub const MODES: [&str; 2] = ["click", "auto"];
+/// how finished work comes into the folder: when the owner presses Apply, by itself, or as the chat's mode has it (nothing was chosen)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Way {
+    Click,
+    Itself,
+    AsChat,
+}
+impl Way {
+    pub fn word(self) -> &'static str {
+        match self {
+            Way::Click => "click",
+            Way::Itself => "auto",
+            Way::AsChat => "chat",
+        }
+    }
+}
+/// (a record from before has "click" whether somebody chose it or not)
+pub fn way(rec: &Value) -> Way {
+    match (str_of(&rec["queue"], "mode"), rec["queue"]["by"].is_string()) {
+        ("auto", _) => Way::Itself,
+        (_, true) => Way::Click,
+        _ => Way::AsChat,
+    }
+}
+/// what "as the chat's mode has it" means, in the window and on a phone
+pub const AS_CHAT: &str = "In Auto+ and \"Works by itself\" it goes into the folder by itself, once its tests and the judge are through. In the other modes it waits for you.";
+/// how the note of finished work begins that could not go in by itself
+const STAYS: &str = "not applied automatically: ";
+/// so often a piece is tested anew because the folder changed under it
+const AGAIN: u64 = 3;
+/// so long a new piece waits for finished work that is on its way into the folder
+const SETTLE_MS: u64 = 180_000;
 pub const BOUNCES_TO_ARCHITECT: u64 = 2;
 const KEEP_ITEMS: usize = 200;
 const ACTIVE: [&str; 3] = ["queued", "merging", "testing"];
@@ -158,7 +192,73 @@ impl Shared {
         self.emit_projects();
         self.tl_mq(pid, &item, "", "queued");
         self.mq_kick(pid);
-        Some(format!("(Merge queue: {} queued as {}; Vabrik merges it onto the folder's current state, runs the tests there, and it can be applied only if green.)", sid, qid))
+        let then = if self.mq_goes_in(pid, sub) { "and it goes into the folder by itself if they pass" } else { "and it can be applied only if they pass" };
+        Some(format!("(Merge queue: {} queued as {}; Vabrik merges it onto the folder's current state, runs the tests there, {}.)", sid, qid, then))
+    }
+
+    /// does this finished work go into the folder without the owner's Apply? (What a company's cloud made does so only where the owner has
+    /// chosen it, and nothing does in a project that stays on this PC: `free_here`)
+    pub(crate) fn mq_goes_in(&self, pid: &str, s: &Value) -> bool {
+        // (a project made out of one wish, or one that is set to do everything, has a way of its own: what is signed off goes in there, and is
+        // committed with it. pullfix.rs, `finish_here`)
+        let (w, own) = self.lock().projects.recs.get(pid).map_or((Way::Click, false), |r| (way(r), crate::pullfix::here(r)));
+        match w {
+            Way::AsChat if own => false,
+            Way::Itself => true,
+            Way::Click => false,
+            Way::AsChat => s["cloudRun"].is_null() && s["inCloud"] != json!(true) && self.free_here(pid, str_of(s, "parent")) >= crate::freedom::Freedom::Alone,
+        }
+    }
+    /// the folder changed after this one was tested: it is merged and tested once more on what the folder holds now. `want`: the owner has
+    /// pressed Apply, so it goes in when that passes
+    fn mq_again(self: &Arc<Self>, pid: &str, qid: &str, want: bool) -> bool {
+        let Some(it) = self.mq_item(pid, qid).filter(|i| i["again"].as_u64().unwrap_or(0) < AGAIN) else { return false };
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        if let Some(w) = it["work"].as_str() {
+            self.mq_drop_work(&folder, Path::new(w));
+        }
+        self.mq_set(pid, qid, |i| {
+            i["again"] = json!(i["again"].as_u64().unwrap_or(0) + 1);
+            i["want"] = json!(want || i["want"] == json!(true));
+            i["state"] = json!("queued");
+            (i["applied_state"], i["work"]) = (Value::Null, Value::Null);
+            i["note"] = json!("The folder changed meanwhile, so it is tested once more.");
+        });
+        self.mq_kick(pid);
+        true
+    }
+    /// is the folder another one than the one this was merged onto?
+    fn mq_moved(&self, pid: &str, it: &Value) -> bool {
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        let tree = |c: &str| git(&self.cfg, &["rev-parse", &format!("{}^{{tree}}", c)], &folder).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        let was = str_of(it, "applied_state");
+        !was.is_empty() && snapshot(&self.cfg, &folder, str_of(it, "id")).and_then(|c| Ok(tree(&c)? != tree(was)?)).unwrap_or(false)
+    }
+    /// A new piece begins with what the folder holds. Finished work that goes in by itself is let in first: a coder who began five seconds too
+    /// early once wrote for a quarter of an hour on files that were old by then
+    pub(crate) fn mq_settled(&self, pid: &str, stop: &dyn Fn() -> bool) {
+        let end = now_ms() + SETTLE_MS;
+        while now_ms() < end && !stop() {
+            let on_its_way: Vec<Value> = {
+                let c = self.lock();
+                let Some(r) = c.projects.recs.get(pid).filter(|r| way(r) != Way::Click) else { return };
+                let moving = |i: &&Value| i["pull"].is_null() && (ACTIVE.contains(&str_of(i, "state")) || i["state"] == json!("ready") && !str_of(i, "note").starts_with(STAYS) && now_ms().saturating_sub(i["ended"].as_u64().unwrap_or(0)) < 5000);
+                let items = r["queue"]["items"].as_array().into_iter().flatten().filter(moving);
+                items.filter_map(|i| r["subs"].as_array()?.iter().find(|s| s["id"] == i["sub"] && crate::judged::waits(r, s).is_none()).cloned()).collect()
+            };
+            if !on_its_way.iter().any(|s| self.mq_goes_in(pid, s)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+    /// a chat's mode was changed: what is ready and needs nobody any more in the new one goes in
+    pub(crate) fn mq_mode(self: &Arc<Self>) {
+        let l: Vec<String> = self.lock().projects.recs.iter().filter(|(_, r)| way(r) == Way::AsChat && r["queue"]["items"].as_array().is_some_and(|a| a.iter().any(|i| i["state"] == json!("ready")))).map(|(p, _)| p.clone()).collect();
+        if !l.is_empty() {
+            let me = self.clone();
+            std::thread::spawn(move || l.iter().for_each(|p| me.mq_auto_next(p)));
+        }
     }
 
     /// one worker per project processes the queue in order
@@ -308,13 +408,15 @@ impl Shared {
         });
         let fix = it["pull"].is_string();
         self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready{}.", qid, sub, if fix { " for its pull request" } else { " to apply" })}));
-        let mode = self.lock().projects.recs.get(pid).map(|r| str_of(&r["queue"], "mode").to_string()).unwrap_or_default();
-        if mode == "auto" && !fix {
+        let want = self.mq_item(pid, qid).is_some_and(|i| i["want"] == json!(true));
+        let piece = self.find_sub(&sub).map(|x| x.1).unwrap_or_default();
+        if !fix && (want || self.mq_goes_in(pid, &piece)) {
             // (code goes in by itself only when somebody has judged it: judged.rs)
-            let waits = self.lock().projects.recs.get(pid).and_then(|r| r["subs"].as_array()?.iter().find(|s| s["id"] == json!(sub)).and_then(|s| crate::judged::waits(r, s)));
-            match waits.map_or_else(|| self.mq_apply_as(pid, qid, "vabrik (auto)"), Err) {
+            let waits = self.lock().projects.recs.get(pid).filter(|_| !want).and_then(|r| r["subs"].as_array()?.iter().find(|s| s["id"] == json!(sub)).and_then(|s| crate::judged::waits(r, s)));
+            match waits.map_or_else(|| self.mq_apply_as(pid, qid, if want { "owner" } else { "vabrik (auto)" }), Err) {
                 Ok(_) => {}
-                Err(e) => self.mq_set(pid, qid, |i| i["note"] = json!(format!("not applied automatically: {}", e))),
+                Err(e) if e.starts_with(crate::chain::REFUSED) && self.mq_again(pid, qid, want) => {}
+                Err(e) => self.mq_set(pid, qid, |i| (i["note"], i["want"]) = (json!(format!("{}{}", STAYS, e)), Value::Null)),
             }
         }
         self.pulls_next(pid);
@@ -399,6 +501,7 @@ impl Shared {
             eid = Some(e);
         }
         self.mq_set(pid, qid, |i| {
+            i["want"] = Value::Null;
             i["state"] = json!("bounced");
             i["reason"] = json!(why);
             i["ended"] = json!(now_ms());
@@ -432,7 +535,11 @@ impl Shared {
         }
         let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).unwrap_or_default();
         let mut r = json!({"cwd": folder, "state": "done", "applied": s["applied"], "result": {"ok": true, "work": it["work"], "root": it["applied_state"]}});
-        let applied = chain_apply_record(&self.cfg, &mut r)?;
+        let applied = match chain_apply_record(&self.cfg, &mut r) {
+            // (merged onto the folder it changes nothing: all of it is there)
+            Err(e) if e == NOTHING => json!({"at": now_ms(), "files": []}),
+            a => a?,
+        };
         self.sub_mark_applied(pid, &sub, &applied);
         let work = PathBuf::from(str_of(&it, "work"));
         self.mq_drop_work(Path::new(&folder), &work);
@@ -442,7 +549,18 @@ impl Shared {
             i["state"] = json!("applied");
             i["appliedAt"] = json!(now_ms());
             i["appliedBy"] = json!(by2);
+            (i["want"], i["note"]) = (Value::Null, Value::Null);
         });
+        // (it had been sent back once, and fits now: its task waits for nothing any more)
+        if let Some(tid) = it["task"].as_str() {
+            let _ = self.with_proj(pid, |r| {
+                let sent_back = format!("merge queue {} bounced", qid);
+                if let Some(t) = crate::board::task_mut(r, tid).filter(|t| t["status"] == json!("blocked") && t["history"].as_array().and_then(|h| h.last()).is_some_and(|h| h.to_string().contains(&sent_back))) {
+                    crate::board::set_status(t, "review", "vabrik", "it fits the folder now and went in");
+                }
+                Ok(())
+            });
+        }
         // the other green items were merged onto a state that is no longer the folder's: back into the queue
         let others: Vec<(String, String)> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready") && i["pull"].is_null()).map(|i| (str_of(i, "id").to_string(), str_of(i, "work").to_string())).collect())).unwrap_or_default();
         for (o, w) in others {
@@ -465,17 +583,36 @@ impl Shared {
         let qid = str_of(&it, "id").to_string();
         let limit = self.lock().projects.recs.get(pid).and_then(crate::testrun::test_conf).map(|(_, s)| s).unwrap_or(60) * 2000 + 120_000;
         let end = now_ms() + limit;
-        loop {
-            let st = self.mq_item(pid, &qid).map(|i| str_of(&i, "state").to_string()).unwrap_or_default();
-            if !ACTIVE.contains(&st.as_str()) || now_ms() > end {
-                break;
+        // (`want` stands until it is in, or it is known why not)
+        let settle = || {
+            while now_ms() < end && self.mq_item(pid, &qid).is_some_and(|i| ACTIVE.contains(&str_of(&i, "state")) || i["want"] == json!(true)) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        settle();
+        // (a person's own press is always good for another try)
+        self.mq_set(pid, &qid, |i| i["again"] = json!(0));
+        let mut again = false;
+        let mut it = self.mq_item(pid, &qid)?;
+        // (it did not fit, and the owner has changed the folder since: it may fit now)
+        if it["state"] == json!("bounced") && self.mq_moved(pid, &it) && self.mq_again(pid, &qid, true) {
+            again = true;
+            settle();
+            it = self.mq_item(pid, &qid)?;
         }
-        let it = self.mq_item(pid, &qid)?;
+        if it["state"] == json!("ready") {
+            match self.mq_apply_as(pid, &qid, "owner") {
+                // (the folder changed since: fitted in and tested once more, and then it goes in without a second press)
+                Err(e) if e.starts_with(crate::chain::REFUSED) && self.mq_again(pid, &qid, true) => again = true,
+                r => return Some(r),
+            }
+            settle();
+            it = self.mq_item(pid, &qid)?;
+        }
         Some(match str_of(&it, "state") {
-            "ready" => self.mq_apply_as(pid, &qid, "owner"),
-            "bounced" => Err(format!("Apply refused: the merge queue bounced this work ({}): {}", qid, str_of(&it, "reason"))),
+            "applied" if again => Ok(json!({"ok": true, "item": qid})),
+            "ready" => Err(format!("{}{}", crate::chain::REFUSED, str_of(&it, "note").trim_start_matches(STAYS).trim_start_matches(crate::chain::REFUSED))),
+            "bounced" => Err(format!("{}this work was sent back ({}): {}", crate::chain::REFUSED, qid, str_of(&it, "reason"))),
             "applied" => Err(format!("This work was already applied ({}).", local_datetime_string(it["appliedAt"].as_u64().unwrap_or(0)))),
             "discarded" => return None,
             st if ACTIVE.contains(&st) => Err(format!("The merge queue is still testing this work ({}); try again in a moment.", qid)),
@@ -483,16 +620,18 @@ impl Shared {
         })
     }
 
-    /// the owner's queue setting: "click" (each green item waits for Apply) or "auto" (applied when green)
+    /// the owner's queue setting: "click" (each green item waits for Apply), "auto" (applied when green) or "chat" (as the chat's mode has it)
     pub fn project_queue_mode(self: &Arc<Self>, pid: &str, mode: &str) -> Result<Value, String> {
-        if !MODES.contains(&mode) {
-            return Err("The queue mode is click or auto.".into());
-        }
+        let (mode, by) = match mode {
+            "chat" => ("click", Value::Null),
+            m if MODES.contains(&m) => (m, json!("owner")),
+            _ => return Err("The queue mode is chat, click or auto.".into()),
+        };
         self.with_proj(pid, |r| {
             if !r["queue"].is_object() {
                 r["queue"] = json!({"mode": "click", "items": []});
             }
-            r["queue"]["mode"] = json!(mode);
+            (r["queue"]["mode"], r["queue"]["by"]) = (json!(mode), by);
             Ok(())
         })?;
         // switching to auto applies what is already green
@@ -502,18 +641,20 @@ impl Shared {
 
     /// what is green and needs nobody any more goes in where the owner has set that
     pub(crate) fn mq_auto_next(self: &Arc<Self>, pid: &str) {
-        let next = {
+        let ready: Vec<(String, Value)> = {
             let c = self.lock();
-            c.projects.recs.get(pid).filter(|r| r["queue"]["mode"] == json!("auto")).and_then(|r| {
-                let sub = |i: &Value| r["subs"].as_array()?.iter().find(|s| s["id"] == i["sub"]);
-                let i = r["queue"]["items"].as_array()?.iter().find(|i| i["state"] == json!("ready") && i["pull"].is_null() && sub(i).is_none_or(|s| crate::judged::waits(r, s).is_none()))?;
-                Some(str_of(i, "id").to_string())
-            })
+            let Some(r) = c.projects.recs.get(pid).filter(|r| way(r) != Way::Click) else { return };
+            let sub = |i: &Value| r["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == i["sub"]));
+            let l = r["queue"]["items"].as_array().into_iter().flatten().filter(|i| i["state"] == json!("ready") && i["pull"].is_null() && sub(i).is_none_or(|s| crate::judged::waits(r, s).is_none()));
+            l.map(|i| (str_of(i, "id").to_string(), sub(i).cloned().unwrap_or_default())).collect()
         };
+        let next = ready.into_iter().find(|(_, s)| self.mq_goes_in(pid, s)).map(|x| x.0);
         // (the others go round once more after it: they were merged onto a state that is no longer the folder's)
         if let Some(q) = next {
-            if let Err(e) = self.mq_apply_as(pid, &q, "vabrik (auto)") {
-                self.mq_set(pid, &q, |i| i["note"] = json!(format!("not applied automatically: {}", e)));
+            if let Err(e) = self.mq_apply_as(pid, &q, "vabrik (auto)")
+                && !(e.starts_with(crate::chain::REFUSED) && self.mq_again(pid, &q, false))
+            {
+                self.mq_set(pid, &q, |i| i["note"] = json!(format!("{}{}", STAYS, e)));
             }
         }
     }
@@ -544,7 +685,7 @@ impl Shared {
         self.mq_set(pid, qid, |i| {
             i["state"] = json!("queued");
             i["applied_state"] = Value::Null;
-            i["pullTried"] = Value::Null;
+            (i["pullTried"], i["again"], i["want"]) = (Value::Null, Value::Null, Value::Null);
             i["note"] = json!("re-queued by the owner");
             i["reason"] = Value::Null;
             i["holdout"] = Value::Null;

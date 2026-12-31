@@ -259,8 +259,8 @@ impl Shared {
         });
         Ok(out)
     }
-    /// what stands in front of the next message
-    pub(crate) fn short_head(&self, id: &str, text: &str) -> Result<Option<String>, String> {
+    /// what stands in front of the next message: what the model has not heard of yet, and what belongs to this very message
+    pub(crate) fn short_head(&self, id: &str, text: &str) -> Result<(Vec<String>, Vec<String>), String> {
         let ran = self.lock().index["chats"][id]["ran"].clone();
         let l: Vec<String> = ran.as_array().into_iter().flatten().map(|r| format!("The owner ran this in the folder:\n{}It said:\n{}", barred(str_of(r, "cmd")), barred(if str_of(r, "out").trim().is_empty() { "(nothing)" } else { str_of(r, "out") }))).collect();
         let mut l = l;
@@ -268,6 +268,7 @@ impl Shared {
             let q = if q.is_empty() { String::new() } else { format!("{}The answer was:\n", barred(&q)) };
             format!("{}\n{}{}", what, q, barred(&a))
         }));
+        let news = std::mem::take(&mut l);
         // the skills that are named in it (a word with a $ that is none stays what it is)
         let named = atnames::names(text, '$');
         if !named.is_empty() {
@@ -281,7 +282,7 @@ impl Shared {
                 l.push(format!("The owner wants this done with the skill \"{}\". Its instructions (further files of it, if it names any, are in {}):\n{}", s.name, s.dir.display(), barred(&crate::skills::words(s)?)));
             }
         }
-        Ok((!l.is_empty()).then(|| front(&l.join("\n"))))
+        Ok((news, l))
     }
     /// `from`: when it was put together
     pub(crate) fn short_told(&self, id: &str, from: u64) {

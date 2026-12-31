@@ -98,7 +98,7 @@ impl Drop for Gone {
 struct Window<'a> {
     to: File,
     from: Receiver<Value>,
-    _kid: Kid,
+    kid: Kid,
     _profile: Gone,
     h: &'a Here<'a>,
     n: u64,
@@ -140,7 +140,7 @@ impl<'a> Window<'a> {
                 }
             }
         });
-        let mut w = Window { to, from, _kid: kid, _profile: gone, h, n: 0, end: Instant::now() + Duration::from_secs(secs), page: Value::Null, session: String::new(), held: vec![], heard: Heard::default(), loaded: false };
+        let mut w = Window { to, from, kid, _profile: gone, h, n: 0, end: Instant::now() + Duration::from_secs(secs), page: Value::Null, session: String::new(), held: vec![], heard: Heard::default(), loaded: false };
         w.page = loop {
             let l = w.call("Target.getTargets", json!({}))?;
             if let Some(t) = l["targetInfos"].as_array().into_iter().flatten().find(|t| t["type"] == json!("page")) {
@@ -173,8 +173,15 @@ impl<'a> Window<'a> {
         }
         let mut b = m.to_string().into_bytes();
         b.push(0);
-        self.to.write_all(&b).map_err(|_| "The browser ended.".to_string())?;
+        if self.to.write_all(&b).is_err() {
+            return Err(self.ended());
+        }
         Ok(self.n)
+    }
+    /// it is gone, and nobody told it to go
+    fn ended(&self) -> String {
+        let code = self.kid.ended().map(|c| format!(" with code {}", c)).unwrap_or_default();
+        format!("The browser of this PC closed by itself{}, so the page was not looked at. That is no fault of the page. If it happens again, say so to the owner.", code)
     }
     /// say something and wait for the answer; what the browser asks meanwhile is answered
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -203,7 +210,7 @@ impl<'a> Window<'a> {
             Ok(v) if v["id"].is_u64() => Ok(Some(v)),
             Ok(v) => self.event(&v).map(|_| None),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err("The browser ended.".into()),
+            Err(RecvTimeoutError::Disconnected) => Err(self.ended()),
         }
     }
     fn wait(&mut self, t: Duration) -> Result<(), String> {
@@ -464,7 +471,7 @@ fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[Step]) -> Result<Ans
     if seen.iter().any(|v| v["empty"] == json!(true)) {
         out += "- The page is empty: there is no text, picture or control on it.\n";
     }
-    let head: Vec<&str> = [("title", "a title"), ("lang", "a language (<html lang>)")].iter().filter(|k| str_of(&seen[0], k.0).is_empty()).map(|k| k.1).chain((seen[0]["phone"] == json!(false)).then_some("the line <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">, without which phones show it tiny")).collect();
+    let head: Vec<&str> = [("title", "title"), ("lang", "language (<html lang>)")].iter().filter(|k| str_of(&seen[0], k.0).is_empty()).map(|k| k.1).chain((seen[0]["phone"] == json!(false)).then_some("line <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">, without which phones show it tiny")).collect();
     if !head.is_empty() && ending(&f.path) != "svg" {
         out += &format!("- It has no {}.\n", head.join(", no "));
     }

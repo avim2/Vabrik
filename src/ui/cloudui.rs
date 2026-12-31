@@ -117,7 +117,7 @@ impl App {
             }
             muted(ui, "Claude works on a task on its maker's computers, also while this PC is off. The work comes back as a branch on GitHub, and waits here until you apply it.", 12.5);
             if local {
-                muted(ui, "This project does not allow Claude's models. You can change that under \"Where work may run\" on the Settings page of the project.", 12.5);
+                muted(ui, "This project does not allow Claude's models. You can change that under \"Where work may run\" on the project's Team page.", 12.5);
                 return;
             }
             if !on {

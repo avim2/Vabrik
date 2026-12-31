@@ -215,7 +215,10 @@ impl App {
                 self.op(Op::Alert, move |be| be.freedom_from_card(&s2));
             }
             convo::Action::Show { id } => self.op(Op::Alert, move |be| be.attach_reveal(&id)),
-            convo::Action::Look { file } => self.large = Some(file),
+            convo::Action::Look { file } => {
+                self.large_with = self.convs.get(sid).map(|c| convo::beside(&self.ctx, c, &self.be.cfg.state_dir, sid, &file)).unwrap_or_default();
+                self.large = Some(file);
+            }
             convo::Action::Made { id, show } => {
                 let s2 = sid.to_string();
                 self.op(Op::Alert, move |be| be.made_open(&s2, &id, show));

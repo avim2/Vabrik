@@ -200,7 +200,17 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, 
     let (s, _) = got(&evs, &c);
     t.check("Tools: grep outside of the chat's folder asks the owner first", cards(&evs) == 1 && !s.contains("'outside'"), format!("{} {}", cards(&evs), s));
 
-    // ---- check_page (toolbox/page.rs), where a browser is
+    // ---- check_page (toolbox/page.rs), where a browser is. Started by Windows itself, which may watch it for troubles (main.rs)
+    #[cfg(windows)]
+    if crate::pagewin::find_browser().is_some() {
+        let d = ab.join("watched");
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("index.html"), "<!doctype html><html lang=\"en\"><title>x</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><p style=\"font-size:20px\">Hello there</p></html>");
+        let mut c = std::process::Command::new(crate::util::my_exe().unwrap_or_default());
+        c.args(["--tool", &d.to_string_lossy(), "check_page", r#"{"file":"index.html"}"#]).env("__COMPAT_LAYER", "DetectorsAppHealth");
+        let o = c.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|e| e.to_string());
+        t.check("Tools: a page is looked at also when Windows watches Vabrik for troubles", o.contains("no fault found"), o);
+    }
     let site = ab.join("site");
     let _ = (std::fs::create_dir_all(&site), std::fs::create_dir_all(ab.join("new-site")));
     let _ = std::fs::write(site.join("index.html"), "<!doctype html><html lang=\"en\"><title>Shop</title><meta name=\"viewport\" content=\"width=device-width\"><h1>Shop</h1><img src=\"../beside.svg\" alt=\"x\"><div style=\"width:120px;overflow:hidden\"><button id=\"pay\" style=\"width:200px;height:40px\">Pay now</button></div>");

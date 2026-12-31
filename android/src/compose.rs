@@ -210,7 +210,7 @@ impl PhoneApp {
         }
         if let Screen::Session(sid) = self.screen.clone() {
             let Some(t) = self.tx.as_mut() else { return };
-            let mut a = json!({"sid": sid});
+            let mut a = json!({"sid": sid, "asks": true});
             if t.model.as_ref() != Some(&p.model) {
                 a["model"] = json!({"provider": p.model.provider, "id": p.model.id});
             }
@@ -236,6 +236,10 @@ impl PhoneApp {
         Some(Pick { model: Model::of(m)?, thinking: s(r, "thinking").into(), levels: words(&r["levels"]), free: String::new() })
     }
 
+    /// the model of the box, when it can lead a new project. (Left to Vabrik, or one that makes pictures: the PC takes one)
+    fn leads(&self) -> Option<Pick> {
+        self.pick().filter(|p| !self.draws() && !["vabrik", "node", ""].contains(&p.model.provider.as_str()))
+    }
     /// what is written goes to a model that makes pictures
     fn draws(&self) -> bool {
         self.makes().is_some()
@@ -590,6 +594,7 @@ impl PhoneApp {
                 let p = if kind == "pid" { self.picks.get(place).cloned() } else { self.pick() };
                 if let Some(p) = p.filter(|p| !p.model.id.is_empty()) {
                     a["model"] = json!({"provider": p.model.provider, "id": p.model.id});
+                    a["asks"] = json!(true);
                     if !p.thinking.is_empty() {
                         a["thinking"] = json!(p.thinking);
                     }
@@ -687,10 +692,16 @@ impl PhoneApp {
                 if self.ask_line_with(ui, "New project", "What is it called?", "Create", false, Self::project_choice) {
                     let t = std::mem::take(&mut self.field);
                     let mut v = json!({"name": t});
+                    if let Some(p) = self.leads() {
+                        (v["model"], v["thinking"]) = (json!({"provider": p.model.provider, "id": p.model.id}), json!(p.thinking));
+                    }
                     if let (Some(n), true) = (self.team_aim, self.can("autoteam")) {
                         v["aim"] = json!(AIMS[n.min(2)].0);
                     }
                     self.act("project", "project_new", v);
+                }
+                if let Some(p) = self.leads() {
+                    muted(ui, format!("{} is its architect. You can change that later.", p.model.label), 14.0);
                 }
                 muted(ui, format!("A new empty folder of that name is made on {}, and everything in the project stays in it.", self.pc_name()), 14.0);
             }
@@ -706,6 +717,13 @@ impl PhoneApp {
                 ui.add_space(STEP);
                 buttons(ui, |ui| {
                     if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() && self.now() - self.sheet_at > settings::TWICE {
+                        // (the message that waited for this goes now: out of its box, with its files)
+                        if op == "chat_new" && let (Some((_, place)), Some(text)) = (key.split_once('@'), a["text"].as_str()) {
+                            self.file_ids(key, place, text);
+                            if self.drafts.get(place).is_some_and(|d| d.trim() == text.trim()) {
+                                self.drafts.remove(place);
+                            }
+                        }
                         self.act(key, op, a.clone());
                         self.sheet_off = true;
                     }
@@ -1049,6 +1067,16 @@ impl PhoneApp {
             self.open_sheet(Sheet::Ask(format!("Delete \"{}\"? It cannot be brought back.", title), "chat_delete".into(), json!({"sid": sid}), format!("gone@{}", sid), String::new()));
         }
     }
+    /// a picture large, with those that belong to it: a finger to the side goes from one to the next
+    pub(super) fn photo_open(&mut self, of: String, id: String, row: Vec<String>) {
+        self.open_sheet(Sheet::Photo(of, id));
+        self.near.with = row;
+    }
+    /// ... those of the open chat
+    pub(super) fn photo_in_chat(&mut self, of: String, id: String) {
+        let row = self.tx.as_ref().filter(|t| of.split_once(':').is_some_and(|x| x.1 == t.sid)).map(|t| t.beside(&of, &id)).unwrap_or_default();
+        self.photo_open(of, id, row);
+    }
     /// a picture as large as the screen: two fingers make it larger and move it, two taps go to a part of it and back, and one tap goes
     /// back to the whole picture, or away from it (zoom.rs)
     fn photo(&mut self, ctx: &egui::Context, screen: Rect, t: f32, of: &str, id: &str) {
@@ -1066,6 +1094,16 @@ impl PhoneApp {
         // (as many points as it has in this room)
         let room = screen.shrink2(vec2(8.0, if row { 112.0 } else { 60.0 }));
         let whole = |px: Vec2| px * (room.width() / px.x).min(room.height() / px.y);
+        // the ones beside it: asked for once this one is here, so that they are there when a finger pulls them in
+        let at = self.near.with.iter().position(|x| x == id);
+        let near = |d: isize| at.and_then(|n| n.checked_add_signed(d)).and_then(|n| self.near.with.get(n)).cloned();
+        let sides = [near(-1), near(1)];
+        let mut beside = [None, None];
+        for (n, s) in sides.iter().enumerate() {
+            if let Some(s) = s.as_deref().filter(|_| large.is_some() || why.is_some()) {
+                beside[n] = here(self.pic(of, s, pics::LARGE)).or(here(self.pic(of, s, pics::SMALL)));
+            }
+        }
         // looked at more closely than the large one has dots: the PC has more of them, when it had to make that one smaller
         let (mut tex, mut going) = (large.or(small), large.is_none() && why.is_none() && self.can("pics"));
         if let Some((_, px)) = large.filter(|(_, px)| px.max_elem() >= pics::LARGE as f32 && self.can("sharp")) {
@@ -1075,15 +1113,31 @@ impl PhoneApp {
                 tex = here(p).or(tex);
             }
         }
+        let mut turn = None;
         egui::Area::new(egui::Id::NULL.with("photo")).order(egui::Order::Foreground).fade_in(false).fixed_pos(screen.min).show(ctx, |ui| {
             let r = ui.allocate_rect(screen, Sense::click_and_drag());
             ui.set_opacity(t);
+            let step = screen.width() + 16.0;
+            let aside = self.near.aside(ui, &r, step, (sides[0].is_none(), sides[1].is_none()));
+            let off = vec2(self.near.row.off, 0.0);
+            for n in (0..2).filter(|n| sides[*n].is_some() && if *n == 0 { off.x > 0.0 } else { off.x < 0.0 }) {
+                let c = screen.center() + off + vec2(if n == 0 { -step } else { step }, 0.0);
+                match beside[n] {
+                    Some((tex, px)) => egui::Image::new((tex, whole(px))).corner_radius(SMALL).paint_at(ui, Rect::from_center_size(c, whole(px))),
+                    None => icon(ui.painter(), Ic::Photo, c, 34.0, MUTED()),
+                }
+            }
+            if let Some(n) = at.filter(|_| self.near.with.len() > 1 && !self.near.zoom.on()) {
+                let top = self.plat.insets().0 / ctx.pixels_per_point();
+                ui.painter().text(pos2(screen.center().x, screen.top() + top + 24.0), egui::Align2::CENTER_CENTER, format!("{} of {}", n + 1, self.near.with.len()), strong(14.0), MUTED());
+            }
+            turn = aside.and_then(|d| sides[usize::from(d > 0)].clone());
             if let Some((tex, px)) = tex {
                 let whole = whole(px);
                 let free = Rect::from_min_max(screen.min, screen.max - vec2(0.0, if row { 100.0 } else { 0.0 }));
                 self.sheet_off |= self.near.fingers(ui, &r, whole, free, (3.0 * px.x / (whole.x * ctx.pixels_per_point())).max(5.0));
                 let z = self.near.zoom;
-                let b = Rect::from_center_size(screen.center() + z.mid, whole * z.k * (0.94 + 0.06 * t));
+                let b = Rect::from_center_size(screen.center() + z.mid + off, whole * z.k * (0.94 + 0.06 * t));
                 let mut on = ui.new_child(egui::UiBuilder::new().max_rect(screen));
                 // (the row below keeps its own ground)
                 on.set_clip_rect(if z.k > 1.0 { free } else { screen });
@@ -1105,6 +1159,12 @@ impl PhoneApp {
                 self.photo_row(ui, pos2(screen.center().x, screen.bottom() - 58.0), sid, made, f);
             }
         });
+        // the next one is there: it is the open picture now, seen as a whole
+        if let Some(id) = turn {
+            self.sheet = Some(Sheet::Photo(of.into(), id));
+            self.near = Near { with: std::mem::take(&mut self.near.with), row: self.near.row, ..Default::default() };
+            ctx.request_repaint();
+        }
     }
 }
 /// a second tap within this time belongs to the first (egui's own rule)
@@ -1113,12 +1173,38 @@ const TWICE: f64 = 0.3;
 #[derive(Default)]
 pub(super) struct Near {
     pub zoom: crate::zoom::Zoom,
+    /// the pictures that belong together with it, in their order (nothing: it is alone), and how far they are pulled aside
+    pub with: Vec<String>,
+    pub row: crate::zoom::Row,
     /// a tap that may be the first of two
     tap: Option<f64>,
     /// two fingers were on it since the last press: when the first of them leaves, that is no tap
     two: bool,
 }
 impl Near {
+    /// one finger to the side, while the whole picture is shown. Some: the one before (-1) or the next (1) has come in.
+    /// `ends`: there is none before it, none after it
+    fn aside(&mut self, ui: &Ui, r: &egui::Response, step: f32, ends: (bool, bool)) -> Option<i32> {
+        if self.with.len() < 2 {
+            return None;
+        }
+        let (dt, two, speed) = ui.input(|i| (i.stable_dt, i.multi_touch().is_some(), i.pointer.velocity().x));
+        if two || self.two || self.zoom.on() {
+            self.row = Default::default();
+            return None;
+        }
+        let mut out = None;
+        if r.dragged() {
+            out = Some(self.row.pull(r.drag_delta().x, step, ends)).filter(|n| *n != 0);
+        } else if r.drag_stopped() {
+            self.row.leave(speed, step, ends);
+        }
+        if self.row.on() {
+            ui.ctx().request_repaint();
+            out = out.or(self.row.tick(dt, step, STILL.load(std::sync::atomic::Ordering::Relaxed)));
+        }
+        out
+    }
     /// true: it is to be closed. `whole`: the size of the whole picture; `free`: where it can be seen
     fn fingers(&mut self, ui: &Ui, r: &egui::Response, whole: Vec2, free: Rect, most: f32) -> bool {
         let from = r.rect.center();
@@ -1129,7 +1215,7 @@ impl Near {
             (self.two, self.tap) = (true, None);
         } else {
             self.two &= !pressed;
-            if r.dragged() {
+            if r.dragged() && (self.zoom.on() || self.with.len() < 2) {
                 self.zoom.moved(r.drag_delta());
             }
         }

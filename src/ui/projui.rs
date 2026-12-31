@@ -53,8 +53,24 @@ pub struct NewProj {
     pub aim: crate::autoteam::Aim,
 }
 
+/// what was chosen when a question about its maker came up (byword.rs): it is done after the yes
+#[derive(Clone)]
+pub enum LetAgain {
+    /// the team: as it is written on the page, and as it is saved
+    Roles { draft: Vec<Value>, save: Vec<Value> },
+    /// the architect or the dispatcher
+    Patch(Value),
+    /// the model of an open chat, and of one that is not there yet
+    Chat { sid: String, model: Value },
+    Next { dir: String, model: Value },
+}
 #[derive(Default)]
 pub struct ProjUi {
+    /// each with its number, which comes back with the question: two choices may be on their way at once
+    pub letting: Vec<(u64, String, LetAgain)>,
+    let_n: u64,
+    /// a dot of the timeline led to the page of this role's work: the place in its chat, until that is here
+    pub spot: Option<(String, Value)>,
     /// rows of several members with one role that the owner has opened (group_key)
     pub groups: std::collections::HashSet<String>,
     /// each whole, with its board, its pieces of work and its files: that can be megabytes. So a page that needs one while it draws takes a
@@ -152,6 +168,8 @@ pub enum POp {
     /// something of a project was saved. `roles`: the roles, when it was them
     Saved { pid: String, roles: Option<Vec<Value>> },
     Git { pid: String, n: u64 },
+    /// where a dot of the timeline belongs (spot.rs)
+    Spot,
     GitAct { pid: String },
     /// the cloud (cloudui.rs): on, off, run, say:<run>
     Cloud { pid: String, what: String },
@@ -160,6 +178,8 @@ pub enum POp {
     SubAct { sub: String },
     Note { pid: String },
     Paused { pid: String },
+    /// the question before a project goes, or that it is gone (gone.rs)
+    Gone { pid: String },
     /// the answer to a step that can be tried (checkinui.rs)
     Tried { eid: String, good: bool },
     ModelNote { key: String },
@@ -482,6 +502,7 @@ impl App {
             POp::Saved { pid, roles } => {
                 self.pj.busy.remove(&pid);
                 match r {
+                    Ok(v) if v["ask"].is_string() => self.let_ask(&v),
                     Ok(v) => {
                         // (only roles that were saved are done with: what is being written on them stays when anything else is saved, and
                         // when more was written meanwhile)
@@ -503,6 +524,17 @@ impl App {
             }
             // (that it is paused, or goes on, is in sight by itself)
             POp::Tried { eid, good } => self.checkin_done(&eid, good, r),
+            POp::Gone { pid } => {
+                self.pj.busy.remove(&pid);
+                match r {
+                    Ok(v) if v["ask"].is_string() => self.confirm = Some(super::Confirm::DeleteProject { pid, text: str_of(&v, "ask").into(), mark: str_of(&v, "mark").into() }),
+                    Ok(v) => {
+                        let t = format!("\"{}\" is deleted. Its folder is still there.", str_of(&v, "name"));
+                        (self.toast_good, self.toast) = (t.clone(), Some((t, self.now() + 8.0)));
+                    }
+                    Err(e) => self.toast = Some((e, self.now() + 8.0)),
+                }
+            }
             POp::Paused { pid } => {
                 if let Err(e) = r {
                     self.pj.note.insert(pid, (e, true));
@@ -546,6 +578,11 @@ impl App {
                 }
                 self.load_git(&pid);
             }
+            POp::Spot => match r {
+                // (who has gone on to another page meanwhile stays there)
+                Ok(v) => if self.timeline_shown() { self.open_spot(&v) },
+                Err(e) => self.toast = Some((e, self.now() + 6.0)),
+            },
             POp::SubOpen { sub } => {
                 if let Ok(v) = &r {
                     if v["sub"]["kind"] == json!(crate::subagents::NAME) {
@@ -560,7 +597,13 @@ impl App {
                         c.working = v["streaming"] == json!(true);
                         c.loaded = true;
                         self.convs.insert(sid.to_string(), c);
+                        if let Some((_, v)) = self.pj.spot.take_if(|x| x.0 == sub) {
+                            self.locate_hit(&v, vec![]);
+                        }
                     }
+                }
+                if r.is_err() {
+                    self.pj.spot = None;
                 }
                 self.pj.subs.insert(sub, Some(r));
             }
@@ -727,6 +770,7 @@ impl App {
         let max_h = (ui.available_height() * 0.34).min(ui.available_height() - 190.0).clamp(68.0, 280.0);
         let mut beside: Option<String> = None;
         let mut rest: Option<(String, bool)> = None;
+        let mut gone: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("projects").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for p in &list {
@@ -791,6 +835,12 @@ impl App {
                         rest = Some((pid.clone(), held));
                         ui.close();
                     }
+                    let b = ui.button("Delete");
+                    probe("menu:delete", &b);
+                    if b.clicked() {
+                        gone = Some(pid.clone());
+                        ui.close();
+                    }
                 });
                 if resp.clicked() && ui.input(|i| i.modifiers.command) {
                     beside = Some(pid.clone());
@@ -805,6 +855,9 @@ impl App {
         });
         if let Some(p) = beside {
             self.beside_open(Some(&p), None);
+        }
+        if let Some(p) = gone {
+            self.project_gone_ask(&p);
         }
         match rest {
             Some((p, true)) => self.pause_end(&p),
@@ -1159,6 +1212,74 @@ impl App {
         }
     }
 
+    /// "Delete" was pressed: the program says what goes and what stays, and that is the question
+    fn project_gone_ask(&mut self, pid: &str) {
+        let p = pid.to_string();
+        self.pj.busy.insert(p.clone());
+        self.op(Op::Proj(POp::Gone { pid: p.clone() }), move |be| be.project_gone_ask(&p));
+    }
+    /// yes to it: what is open of it closes
+    /// what was chosen is done, unless its maker is not in the project yet: then the question comes first (byword.rs). `yes`: its mark
+    pub(super) fn let_do(&mut self, pid: &str, again: LetAgain, yes: Option<String>) {
+        let p = pid.to_string();
+        // (the team may have got another role while the question stood there)
+        let again = match again {
+            LetAgain::Roles { draft, .. } if yes.is_some() => LetAgain::Roles { save: self.roles_now(pid, &draft), draft },
+            x => x,
+        };
+        let (models, op): (Vec<Value>, Op) = match &again {
+            LetAgain::Roles { draft, save } => (save.iter().flat_map(|r| [r["model"].clone(), r["helpers"].clone()]).collect(), Op::Proj(POp::Saved { pid: p.clone(), roles: Some(draft.clone()) })),
+            LetAgain::Patch(v) => (vec![v["architect"].clone(), v["dispatcher"].clone()], Op::Proj(POp::Saved { pid: p.clone(), roles: None })),
+            LetAgain::Chat { sid, model } => (vec![model.clone()], Op::Pick(super::pickui::PickOp::Set { sid: sid.clone() })),
+            LetAgain::Next { model, .. } => (vec![model.clone()], Op::Pick(super::pickui::PickOp::May)),
+        };
+        if matches!(again, LetAgain::Roles { .. } | LetAgain::Patch(_)) {
+            self.pj.busy.insert(p.clone());
+        }
+        self.pj.let_n += 1;
+        let n = self.pj.let_n;
+        self.pj.letting.push((n, p.clone(), again.clone()));
+        let l = self.pj.letting.len();
+        self.pj.letting.drain(..l.saturating_sub(20));
+        self.op(op, move |be| {
+            let r = be.byword_first(&p, &models, yes.as_deref(), |be| match &again {
+                LetAgain::Roles { save, .. } => be.project_set_roster(&p, save),
+                LetAgain::Patch(v) => be.project_update(&p, v),
+                LetAgain::Chat { sid, model } => be.chat_set(sid, Some(model), None, None),
+                LetAgain::Next { dir, model } => be.may_answer(Some(&p), &crate::util::resolve(&be.cfg.workspace, dir), model).map(|_| Value::Null),
+            });
+            r.map(|mut v| {
+                if v["ask"].is_string() {
+                    v["let"] = json!(n);
+                }
+                v
+            })
+        });
+    }
+    /// the roles as they are written on the page, with what changed in the project meanwhile
+    fn roles_now(&self, pid: &str, draft: &[Value]) -> Vec<Value> {
+        match (self.pj.bases.get(pid), self.proj_rc(pid)) {
+            (Some(b), Some(p)) if *b != p["roster"] => crate::autoteam::merge(draft, b, &p["roster"]),
+            _ => draft.to_vec(),
+        }
+    }
+    /// the question that came back in place of what was chosen
+    pub(super) fn let_ask(&mut self, q: &Value) {
+        if let Some(i) = self.pj.letting.iter().position(|x| json!(x.0) == q["let"]) {
+            let (_, pid, again) = self.pj.letting.remove(i);
+            self.confirm = Some(super::Confirm::LetIn { pid, text: str_of(q, "ask").into(), mark: str_of(q, "mark").into(), yes: str_of(q, "button").into(), again });
+        }
+    }
+    pub(super) fn project_gone(&mut self, pid: &str, mark: String) {
+        let of = |id: &str| id == pid || self.find_sub(id).is_some_and(|x| x.0 == pid) || self.sessions.iter().any(|r| r["id"] == json!(id) && r["project"] == json!(pid));
+        if self.cur.as_deref().is_some_and(of) {
+            self.start_page();
+        }
+        let p = pid.to_string();
+        self.pj.busy.insert(p.clone());
+        self.op(Op::Proj(POp::Gone { pid: p.clone() }), move |be| be.project_gone(&p, &mark));
+    }
+
     // ---------------------------------------------------------------- project page
     /// the head of a project's pages: who leads it, what it may use, and the tabs. It stays put while the page scrolls
     pub(super) fn project_head(&mut self, ui: &mut egui::Ui, pid: &str) {
@@ -1188,6 +1309,11 @@ impl App {
                     self.pick.place = Some(pid.into());
                 }
                 self.pause_button(ui, &p);
+                let b = icon_button(ui, !self.pj.busy.contains(pid), ic::DELETE, false, "Delete this project. You are asked first, and its folder stays");
+                probe("projdelete", &b);
+                if b.clicked() {
+                    self.project_gone_ask(pid);
+                }
                 // where its text may go, and which PCs may work on it (nodes.rs)
                 if p["boundary"]["mode"] == json!("local-only") {
                     chip(ui, "local models only", None).on_hover_text(if p["forcedLocal"] == json!(true) { "Locked by where the folder is: nothing from this project goes to a cloud model" } else { "Nothing from this project goes to a cloud model" });
@@ -1432,9 +1558,7 @@ impl App {
             if k != before || th != th0 {
                 let (pv, id) = k.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
                 let patch = json!({"architect": {"provider": pv, "id": id}, "thinking": th});
-                let p2 = pid.clone();
-                self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &patch));
+                self.let_do(&pid, LetAgain::Patch(patch), None);
             }
         }));
         setting(ui, "Dispatcher", "Optional: a second model that hands out the jobs, so the architect only plans and decides.", "The architect writes the plan once and gives it to the dispatcher. The dispatcher hands each job to a role and reads the reports. It comes back to the architect when the plan has to change, a review rejects the work, a job fails three times, a role refuses, or everything is done. Worth it for long plans with many jobs, or when the architect is an expensive model: the dispatcher can be a cheaper one. Without a dispatcher, the architect hands out every job itself.", |ui| ui.horizontal(|ui| {
@@ -1468,9 +1592,7 @@ impl App {
                     json!({"provider": pv, "id": id, "thinking": th})
                 };
                 let patch = json!({"dispatcher": disp});
-                let p2 = pid.clone();
-                self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &patch));
+                self.let_do(&pid, LetAgain::Patch(patch), None);
             }
         }));
     }
@@ -1646,13 +1768,8 @@ impl App {
                 let b = primary(ui, !self.pj.busy.contains(&pid), "Save roles");
                 probe("saveroster", &b);
                 if b.clicked() {
-                    let r2 = match self.pj.bases.get(&pid) {
-                        Some(b) if *b != p["roster"] => crate::autoteam::merge(&roster, b, &p["roster"]),
-                        _ => roster.clone(),
-                    };
-                    let p2 = pid.clone();
-                    self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: Some(roster.clone()) }), move |be| be.project_set_roster(&p2, &r2));
+                    let r2 = self.roles_now(&pid, &roster);
+                    self.let_do(&pid, LetAgain::Roles { draft: roster.clone(), save: r2 }, None);
                 }
                 if button(ui, true, "Undo changes").clicked() {
                     self.pj.drafts.remove(&pid);
@@ -2417,7 +2534,13 @@ impl App {
             heading(ui, &format!("Changes ({})", changed.len()));
         }
         if s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) {
-            muted(ui, format!("On its own branch {} (made from {}). Nothing reaches the folder until you press Apply.", str_of(&s["worktree"], "branch"), str_of(&s["worktree"], "base").chars().take(8).collect::<String>()), 12.0);
+            use crate::mqueue::Way;
+            let when = match self.proj(&pid).map_or(Way::Click, |p| crate::mqueue::way(&p)) {
+                Way::Itself if !cloud => "It goes into the folder by itself once its tests and the judge are through.",
+                Way::AsChat if !cloud => "In Auto+ and \"Works by itself\" it goes into the folder once its tests and the judge are through, otherwise when you press Apply.",
+                _ => "Nothing reaches the folder until you press Apply.",
+            };
+            muted(ui, format!("On its own branch {} (made from {}). {when}", str_of(&s["worktree"], "branch"), str_of(&s["worktree"], "base").chars().take(8).collect::<String>()), 12.0);
             match self.pj.diffs.get(sub).cloned() {
                 None => {
                     if s["status"] == json!("done") && ui.button("Show the diff").clicked() {
@@ -2551,7 +2674,8 @@ impl App {
                 let sid2 = sid.clone().unwrap();
                 let home = self.be.cfg.workspace.clone();
                 let state = self.be.cfg.state_dir.clone();
-                let mut rc = convo::Rc { sid: &sid2, home: &home, state: &state, flash: None, actions: vec![], back: false, nocode: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
+                let flash = self.flash.as_mut().filter(|f| f.sid == sid2);
+                let mut rc = convo::Rc { sid: &sid2, home: &home, state: &state, flash, actions: vec![], back: false, nocode: false, busy_approvals: &self.busy_approvals, screen_h, now, orch_unverified: None, flags: vec![], spoken: None };
                 convo::render(ui, conv, &mut rc);
                 actions = rc.actions;
             }
@@ -2598,7 +2722,7 @@ fn think_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, lv
         }
     }).response.on_hover_text("How long this model may think before it answers");
 }
-fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
+pub(super) fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
     cat.iter().find(|m| mkey(m) == key).and_then(|m| m["levels"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 

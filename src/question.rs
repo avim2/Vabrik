@@ -139,6 +139,10 @@ impl Shared {
         let d = self.own_card(lid, &json!({"id": req, "tool": NAME, "input": card, "at": now_ms()}), None);
         // (a phone app from before has only Allow and Deny under it: its Allow leaves it to the model)
         let a = if d == "allow" { Some(json!({"picks": [], "words": ""})) } else { d.strip_prefix("said:").and_then(|t| serde_json::from_str::<Value>(t).ok()) };
+        if let Some(a) = &a {
+            let sid = self.lock().lives.get(&lid).and_then(|l| l.id.clone()).unwrap_or_default();
+            crate::byword::answered(&sid, &card, a);
+        }
         json!({"text": told(&card, a.as_ref()), "answer": a})
     }
     /// the question that is open in this chat, if there is one: its number. (Of several the oldest)

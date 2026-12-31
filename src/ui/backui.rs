@@ -344,7 +344,7 @@ impl App {
         let along = self.att_out();
         self.op(Op::Back(BackOp::Again { sid: s.clone(), text: text.clone() }), move |be| {
             let v = be.point_back(&s, at, true, files)?;
-            be.chat_send(&s, &text, &along)?;
+            be.person_send(&s, &text, &along)?;
             Ok(v)
         });
         true

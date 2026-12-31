@@ -142,6 +142,9 @@ fn kind(name: &str) -> Option<bool> {
     let e = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     if WARE.contains(&e.as_str()) { Some(true) } else { PAPER.contains(&e.as_str()).then_some(false) }
 }
+fn page(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
 fn ms(t: std::io::Result<SystemTime>) -> u64 {
     t.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -256,6 +259,27 @@ impl Shared {
     }
     /// ... for every answer of a chat ("made"). A file that several answers to one message name has its card under the last of them
     pub(crate) fn made_dress(&self, sid: &str, h: &mut [Value], cwd: &Path, pid: Option<&str>) {
+        self.made_dress_from(sid, h, cwd, pid, None);
+    }
+    /// ... of the work of a role. It made them in a copy of its own; once that is cleared away (tidy.rs) they are in the project's folder, if
+    /// the work was taken over
+    pub(crate) fn made_dress_sub(&self, pid: &str, s: &Value, h: &mut [Value]) {
+        let (cwd, moved) = self.made_place(pid, s);
+        let p = Some(pid).filter(|p| *p != crate::chats::PLAIN);
+        self.made_dress_from(str_of(s, "sid"), h, &cwd, p, moved.as_deref().map(|c| (c, cwd.as_path())));
+    }
+    /// where a role works or worked, and its copy when that is gone
+    fn made_place(&self, pid: &str, s: &Value) -> (PathBuf, Option<PathBuf>) {
+        let copy = PathBuf::from(str_of(&s["worktree"], "path"));
+        // (thrown away: what the project's folder has under the same name is not what this role made)
+        if copy.is_dir() || s["worktree"]["discarded"] == json!(true) {
+            return (if copy.is_absolute() { copy } else { self.cfg.state_dir.join("worktrees").join("gone") }, None);
+        }
+        let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+        (folder, Some(copy).filter(|c| c.is_absolute()))
+    }
+    /// `moved`: what an answer names in the first folder is looked for in the second
+    fn made_dress_from(&self, sid: &str, h: &mut [Value], cwd: &Path, pid: Option<&str>, moved: Option<(&Path, &Path)>) {
         let mut asked = 0;
         let since: Vec<u64> = h
             .iter()
@@ -279,6 +303,13 @@ impl Shared {
             if t.trim().is_empty() {
                 continue;
             }
+            let t = match moved {
+                Some((a, b)) => {
+                    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+                    t.replace(&*a, &b).replace(&a.replace('\\', "/"), &b)
+                }
+                None => t,
+            };
             if left == 0 {
                 break;
             }
@@ -346,10 +377,54 @@ impl Shared {
         });
     }
     /// the file behind a card of this chat, looked up again
+    /// (the owner, 31 Dec 2026, of a role's file that said "unknown session": "the error message should be clearer or something to make this
+    /// interaction smoother/clearer". The work of a role is no chat of the list once it is over)
     pub(crate) fn made_find(&self, sid: &str, id: &str) -> Result<Value, String> {
-        let h = self.chat_history(sid)?;
-        let f = h["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().into_iter().flatten()).find(|f| f["id"] == json!(id)).cloned();
-        f.ok_or("This file is not on the PC any more, or it is not a file of this chat.".to_string())
+        let sub = self.sub_of_sid(sid).or_else(|| self.find_sub(sid).ok());
+        let h = match &sub {
+            Some((_, s)) => self.chat_history(sid).or_else(|_| self.sub_open(str_of(s, "id")))?,
+            None => self.chat_history(sid)?,
+        };
+        let all = || h["history"].as_array().into_iter().flatten().flat_map(|e| e["made"].as_array().into_iter().flatten());
+        if let Some(f) = all().find(|f| f["id"] == json!(id)) {
+            return Ok(f.clone());
+        }
+        if sub.as_ref().is_some_and(|(_, s)| s["worktree"]["discarded"] == json!(true)) {
+            return Err("This work was thrown away, and its files with it.".into());
+        }
+        let Some((folder, Some(copy))) = sub.map(|(pid, s)| self.made_place(&pid, &s)) else {
+            return Err("This file is not on the PC any more, or it is not a file of this chat.".into());
+        };
+        // (its card came while the copy was there: the same file, where it is now)
+        let tops = (realpath(&folder).unwrap_or(folder), copy.parent().and_then(|p| realpath(p).ok()).and_then(|p| Some(p.join(copy.file_name()?))).unwrap_or(copy));
+        let same = |f: &&Value| Path::new(str_of(f, "path")).strip_prefix(&tops.0).is_ok_and(|r| number(&tops.1.join(r)) == id);
+        all().find(same).cloned().ok_or("This file was in the role's own copy of the project, and that copy is cleared away. What was taken over is in the project's folder.".into())
+    }
+    /// a web page that a model made, as one text for the reader of a device (onefile.rs): the page's files are not over there
+    pub(crate) fn phone_made_page(&self, sid: &str, id: &str) -> Result<(String, String), String> {
+        if self.phone_sid_locked(sid) {
+            return Err("The folder of this chat stays on the PC, so its files can only be opened there.".into());
+        }
+        let f = self.made_find(sid, id)?;
+        if f["stays"] == json!(true) {
+            return Err("This file comes from a folder that stays on the PC.".into());
+        }
+        let (p, name) = (PathBuf::from(str_of(&f, "path")), str_of(&f, "name").to_string());
+        if !page(&name) {
+            return Err("Only a web page can be opened this way. Save the file instead.".into());
+        }
+        // (of the folders it may lie in, the closest one: what it names further out stays out)
+        let sub = self.sub_of_sid(sid).or_else(|| self.find_sub(sid).ok());
+        let (cwd, pid) = match &sub {
+            Some((pid, s)) => (self.made_place(pid, s).0, Some(pid.clone()).filter(|p| p != crate::chats::PLAIN)),
+            None => self.chat_row(sid).map(|r| (PathBuf::from(str_of(&r, "cwd")), r["project"].as_str().map(String::from))).unwrap_or_default(),
+        };
+        let near = self.made_roots(&cwd, pid.as_deref()).into_iter().filter_map(|r| realpath(&r).ok()).filter(|r| inside(&p, r)).max_by_key(|r| r.components().count());
+        let root = near.or(p.parent().map(Path::to_path_buf)).ok_or("This file is not on the PC any more.")?;
+        let rel = p.strip_prefix(&root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        let may = |x: &Path| x.strip_prefix(&root).is_ok_and(|r| !crate::egress::secret_place(r)) && !self.forced_local(x);
+        let (html, _) = crate::onefile::whole(&root, &rel, &may)?;
+        Ok((crate::pages::wrapped(&name, &name, &html, false), name))
     }
     /// the window's buttons. A file that would run is only shown where it lies
     pub fn made_open(&self, sid: &str, id: &str, show: bool) -> Result<Value, String> {

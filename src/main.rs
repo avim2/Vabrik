@@ -31,6 +31,7 @@ mod freedom;
 mod gamekit;
 mod gemini;
 mod gitbash;
+mod gone;
 mod google;
 mod handover;
 mod hooks;
@@ -76,6 +77,7 @@ mod running;
 mod runs;
 mod aside;
 mod keeps;
+mod byword;
 mod ladder;
 mod second;
 mod twomakers;
@@ -121,6 +123,7 @@ mod score;
 mod search;
 mod seen;
 mod spectrum;
+mod spot;
 mod finds;
 mod judged;
 mod stands;
@@ -216,6 +219,11 @@ fn control_main(args: &[String]) -> i32 {
 }
 
 fn main() {
+    // Windows watches some programs it starts for troubles with this version of Windows, and says so in this word. A browser that finds it starts
+    // itself anew and leaves the pipes behind over which we talk to it: check_page failed all day long in such a Vabrik (31 Dec 2026). It is
+    // about this program alone, so nothing that is started from here hears of it.
+    // SAFETY: the first thing that happens here, there is no other thread yet
+    unsafe { std::env::remove_var("__COMPAT_LAYER") };
     let args: Vec<String> = std::env::args().skip(1).collect();
     // this same program once more, only to open files that others made (toolbox/apart.rs)
     if args == [toolbox::apart::READ] {

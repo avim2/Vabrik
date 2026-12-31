@@ -708,7 +708,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
         s.push_str(crate::twomakers::told(rec));
         s.push_str("Weaves (the owner's name for the pages you publish): when the owner should look at something (a report, a comparison, a chart, a mock-up, a small tool), publish it with publish_page(title, content or file) instead of pasting it into the chat: Markdown for text, one self-contained HTML file for anything drawn or interactive (inline styles and scripts, data: pictures; it opens in a window without any network, so it loads nothing from outside; in a project that must stay on this PC its scripts, links and forms are off too). The same title makes a new version. In the chat, say in a line what the page shows.\n");
     }
-    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder, which begins with what the folder holds then, committed or not; the owner reviews the diff and applies it. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch (only a judge asked about one piece gets a copy with it): to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
+    s.push_str("Rules: if a role declines a task, that is final: tell the owner and stop; never give the same task to another role or model. Writer roles in a git folder work on their own branch, in their own copy of the folder, which begins with what the folder holds then, committed or not. Finished work comes into the folder when the owner applies it; where this chat is on Auto+ or \"Works by itself\", or the owner has set it so, it goes in by itself once its tests and the judge are through, about a minute after the report. Never copy it there yourself, and do not ask the owner to press Apply when it goes in by itself. In briefs, name files by paths relative to the project folder. A read-only role reads the folder as it is, without a writer's unapplied branch (only a judge asked about one piece gets a copy with it): to have a change reviewed, put its diff (from the writer's report) and \"review of <sub-agent id>\" in the question; the reviewer must end with VERDICT: APPROVE or VERDICT: REJECT, and a REJECT keeps the work locked. Commits and pushes are the owner's buttons: commands that commit, push or fetch are refused. Only while the owner has this chat on Auto+ do they go through; then use them when the owner asked for it, not on your own.\n");
     s
 }
 
@@ -730,10 +730,11 @@ pub(crate) fn brief(project: &str, role: &str, task: &str, files: &[String], kin
     let mut b = String::new();
     if let Some((main, cwd, branch, note)) = copy {
         b.push_str(&format!(
-            "Your working folder is {}: your own copy of the project on the branch {}. {}The project folder {} is not yours to change: wherever this brief names a path in it, use the same path relative to your working folder.\n\n",
+            "Your working folder is {}: your own copy of the project on the branch {}. {}{}The project folder {} is not yours to change: wherever this brief names a path in it, use the same path relative to your working folder.\n\n",
             cwd.display(),
             branch,
             note,
+            crate::asis::corner_say(cwd),
             main.display()
         ));
     }
@@ -1117,7 +1118,7 @@ impl Shared {
                     return Err(format!("This project is local-only{}: a cloud model ({}, {}) cannot be added as {}.", why, label, provider_name(p), what));
                 }
                 if !boundary["providers"].as_array().map(|a| a.iter().any(|x| x == &json!(p))).unwrap_or(false) {
-                    return Err(format!("This project's data boundary does not list {}.", provider_name(p)));
+                    return Err(format!("{} is not let into this project yet. Tick it on the project's Team page on the PC, under \"Where work may run\".", provider_name(p)));
                 }
                 if p == "claude" {
                     return crate::claude::card(&id).ok_or_else(|| format!("Unknown Claude model \"{}\".", id));
@@ -1310,6 +1311,7 @@ impl Shared {
         let v = self.with_proj(pid, |r| {
             r["name"] = json!(name);
             crate::cloud::bound(r, b);
+            crate::byword::taken(r, &rec["boundary"]);
             r["architect"] = mref_for(&card);
             r["dispatcher"] = disp;
             r["thinking"] = json!(th);
@@ -1330,7 +1332,7 @@ impl Shared {
         let _ = std::fs::remove_file(crate::notes::notes_md(&self.cfg, pid));
         let _ = std::fs::remove_file(crate::arch::disp_roster_file(&self.cfg, pid));
         let _ = std::fs::remove_file(crate::arch::disp_notes_file(&self.cfg, pid));
-        for f in [crate::board::memory_file(&self.cfg, pid), crate::board::board_file(&self.cfg, pid), crate::board::disp_board_file(&self.cfg, pid)] {
+        for f in [crate::board::memory_file(&self.cfg, pid), crate::board::board_file(&self.cfg, pid), crate::board::disp_board_file(&self.cfg, pid), crate::policies::policy_file(&self.cfg, pid)] {
             let _ = std::fs::remove_file(f);
         }
         crate::pages::forget(&self.cfg, pid);
@@ -2005,7 +2007,8 @@ impl Shared {
                         }
                     }
                     if o["worktree"].is_object() {
-                        text.push_str(&format!("(Its changes are on the branch {}; the owner reviews the diff and decides whether to apply them. The project folder does not have them until then.{})\n", str_of(&o["worktree"], "branch"), if keeps && o["board"].is_string() { format!(" What you give {} next with board_id {} begins with these files; every other task begins with the folder.", str_of(o, "role"), str_of(o, "board")) } else { String::new() }));
+                        let goes = self.mq_goes_in(pid, o);
+                        text.push_str(&format!("(Its changes are on the branch {}; {}.{})\n", str_of(&o["worktree"], "branch"), if goes { "they go into the project folder by themselves as soon as they are tested there, usually within a minute: do not copy them, and do not ask the owner to apply them" } else { "the owner reviews the diff and decides whether to apply them. The project folder does not have them until then" }, if keeps && !goes && o["board"].is_string() { format!(" What you give {} next with board_id {} begins with these files; every other task begins with the folder.", str_of(o, "role"), str_of(o, "board")) } else { String::new() }));
                         let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder")));
                         let d = folder.and_then(|f| git(&self.cfg, &["diff", "--no-color", "--no-ext-diff", str_of(&o["worktree"], "base"), str_of(&o["worktree"], "branch"), "--"], &f).ok());
                         if let Some(d) = d.map(|d| String::from_utf8_lossy(&d).into_owned()).filter(|d| !d.trim().is_empty()) {
@@ -2327,6 +2330,8 @@ impl Shared {
         let mut cwd = if writer && is_git {
             // a retry of a bounced merge-queue item starts from the applied state the queue built (mqueue.rs)
             let (mut left, mut out) = (vec![], 0);
+            // (finished work that goes in by itself is in first)
+            self.mq_settled(&sp.pid, &stop);
             // (the next try of a rejected piece: its files, on what the folder holds now where the two fit together: judged.rs)
             let on = sp.after.as_deref().filter(|_| sp.base.is_none()).and_then(|a| self.goes_from(&sp.pid, a, &folder));
             let base = match on.as_ref().map(|o| o.0.as_str()).or(sp.base.as_deref()).filter(|b| git(&self.cfg, &["cat-file", "-e", &format!("{}^{{commit}}", b)], &folder).is_ok()) {
@@ -2353,6 +2358,7 @@ impl Shared {
             if let Some(f) = sp.from.as_ref().or(on.as_ref().map(|o| &o.1)) {
                 git(&self.cfg, &["read-tree", "-u", "--reset", f], &path).map_err(|e| format!("its files from before could not be taken over: {}", e))?;
             }
+            crate::asis::corner(&path);
             tried = on.map(|o| o.1);
             wt = Some((path.clone(), branch.clone(), base.clone()));
             let wv = json!({"path": path.to_string_lossy(), "branch": branch, "base": base, "left": left, "out": out});
@@ -2868,12 +2874,20 @@ impl Shared {
     }
     /// a sub-agent's transcript: from its live child while it runs, else from its session file. The last tasks that a role
     /// remembers stand before it: they are one conversation
-    pub fn sub_open(self: &Arc<Self>, sub: &str) -> Result<Value, String> {
-        let (_, s) = self.find_sub(sub)?;
+    pub fn sub_open(&self, sub: &str) -> Result<Value, String> {
+        let (pid, s) = self.find_sub(sub)?;
+        // (the pictures it looked at, and the cards of the files it made: for the owner they are a part of its answers)
+        let whole = |msgs: Vec<Value>| {
+            let mut h = crate::core::to_history(&self.cfg, &msgs);
+            self.made_dress_sub(&pid, &s, &mut h);
+            crate::seen::dress(&self.cfg.state_dir, str_of(&s, "sid"), &mut h);
+            h
+        };
         let before: Vec<Value> = s["earlier"].as_array().into_iter().flatten().rev().take(12).filter_map(Value::as_str).filter_map(|i| self.find_sub(i).ok()).collect::<Vec<_>>().into_iter().rev().flat_map(|(_, x)| self.sub_said(&x)).collect();
         let lid = self.lock().projects.sub_lids.get(sub).copied();
         if let Some(lid) = lid {
             if let Ok(m) = self.request(lid, "get_messages", json!({}), 15000) {
+                let hist = whole(before.iter().cloned().chain(m["data"]["messages"].as_array().cloned().unwrap_or_default()).collect());
                 let c = self.lock();
                 if let Some(l) = c.lives.get(&lid) {
                     let approvals: Vec<Value> = l
@@ -2882,12 +2896,12 @@ impl Shared {
                         .map(|(r, p)| crate::core::card_event(&Value::Null, r, p))
                         .collect();
                     return Ok(json!({"id": l.id, "sub": s, "streaming": l.streaming, "approvals": approvals,
-                        "history": crate::core::to_history(&self.cfg, &before.into_iter().chain(m["data"]["messages"].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>())}));
+                        "history": hist}));
                 }
             }
         }
         let msgs: Vec<Value> = before.into_iter().chain(self.sub_said(&s)).collect();
-        Ok(json!({"id": s["sid"], "sub": s, "streaming": false, "approvals": [], "history": crate::core::to_history(&self.cfg, &msgs)}))
+        Ok(json!({"id": s["sid"], "sub": s, "streaming": false, "approvals": [], "history": whole(msgs)}))
     }
 
     fn sub_record_for_apply(&self, sub: &str) -> Result<(String, Value, Value), String> {

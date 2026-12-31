@@ -132,10 +132,14 @@ pub fn asks(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
     let _ = be.session_delete(&none, true);
 
     // ---- beside the work
+    // (the model that works hears nothing in the middle of its step here, so the answer comes from beside: the other way is in "MID")
     let on = be.aside_set(true);
+    let late = crate::aside::LATE_MS.swap(300, std::sync::atomic::Ordering::Relaxed);
     let k = ev.mark();
-    let _ = be.chat_send(&c, "Long one\n@sleep 6000\n@say WORK", &[]);
+    let _ = be.chat_send(&c, "Long one\n@sleep 9000\n@say WORK", &[]);
     let busy = ev.wait(20000, |v| v["t"] == json!("working") && v["on"] == json!(true) && v["sid"] == json!(c)).is_some();
+    // (what comes before the program is up is heard with the first words)
+    std::thread::sleep(std::time::Duration::from_millis(1200));
     let n = lines(&log).len();
     let _ = be.chat_send(&c, "How far are you?\n@say ASKED\n@say Half of it is done.", &[]);
     let a = wait_until(20000, || !asides(be, &c).is_empty());
@@ -164,6 +168,7 @@ pub fn asks(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
     let l = asides(be, &c);
     t.check("beside the work: a message that is taken back leaves its answer, which says so", l.len() == 2 && l[1]["off"].is_u64(), format!("{:?}", l));
     let _ = be.aside_set(false);
+    crate::aside::LATE_MS.store(late, std::sync::atomic::Ordering::Relaxed);
     let end = ev.wait(30000, |v| v["sid"] == json!(c) && v["t"] == json!("working") && v["on"] == json!(false)).is_some();
     let h = be.chat_history(&c).map(|h| flat(&h)).unwrap_or_default();
     let whole = h.iter().filter(|x| *x == "A WORK").count() == 1 && !h.iter().any(|x| x.starts_with("U ") && x.contains("How far"));

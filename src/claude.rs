@@ -109,6 +109,8 @@ pub fn deny_rules() -> String {
     let named = NAMED.iter().flat_map(|n| NAMED_ENDS.map(|e| format!("**/*{}*.{}", n, e)));
     for p in SECRETS.map(String::from).into_iter().chain(named) {
         for t in ["Read", "Edit", "Write"] {
+            // (everything in `.git` is closed, its name is not: `ls -R . -I .git` only says what to leave out, and was refused)
+            let p = if t == "Read" && p == "**/.git/**" { "**/.git/*" } else { &p };
             d.push(format!("{}({})", t, p));
         }
     }
@@ -360,6 +362,8 @@ mod tests {
             assert!(!a.iter().any(|s| s.contains("dangerously") || s.contains("bypassPermissions")));
             let d = after(a, "--disallowedTools");
             assert!(d.contains("Bash(git commit:*)") && d.contains("Bash(git push:*)") && d.contains("WebFetch") && d.contains("Read(**/.env)"));
+            // (what is in `.git` is closed; that a command names it, to leave it out, is not reading it)
+            assert!(d.contains("Read(**/.git/*)") && !d.contains("Read(**/.git/**)") && d.contains("Edit(**/.git/**)") && d.contains("Write(**/.git/**)"));
             // (a file of code may be about tokens and passwords)
             assert!(d.contains("Read(**/*token*.txt)") && !d.contains("*token*)") && !d.contains("*password*)"));
             assert!(!a.contains(&"--allowedTools".to_string()));

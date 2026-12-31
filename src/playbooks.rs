@@ -387,7 +387,7 @@ pub fn from_project(rec: &Value, name: &str, description: &str, notes: &std::col
         "architect": arch, "dispatcher": rec["dispatcher"], "boundary": rec["boundary"], "roster": roster, "contracts": contracts,
         "rules": rules, "policies": if rec["policies"].is_object() { rec["policies"].clone() } else { json!({}) },
         "testing": if crate::tested::on(rec) { Value::Null } else { json!("off") }, "tests": if rec["tests"].is_object() && !crate::tested::found(rec) { json!({"cmd": rec["tests"]["cmd"], "timeoutS": rec["tests"]["timeoutS"]}) } else { Value::Null },
-        "holdoutCmd": rec["holdoutCmd"], "queueMode": rec["queue"]["mode"], "judging": if crate::judged::on(rec) { Value::Null } else { json!("off") }, "notesRefs": refs,
+        "holdoutCmd": rec["holdoutCmd"], "queueMode": match crate::mqueue::way(rec) { crate::mqueue::Way::AsChat => Value::Null, w => json!(w.word()) }, "judging": if crate::judged::on(rec) { Value::Null } else { json!("off") }, "notesRefs": refs,
         "flow": rec["playbook"]["flow"].as_array().cloned().unwrap_or_default(), "notes": "",
         "saved": now_ms(), "from": rec["name"],
     })
@@ -693,7 +693,9 @@ impl Shared {
         let roster2 = roster.clone();
         let disp2 = disp.clone();
         self.with_proj(pid, |r| {
+            let had = r["boundary"].clone();
             crate::cloud::bound(r, boundary.clone());
+            crate::byword::taken(r, &had);
             r["architect"] = arch_ref.clone();
             r["thinking"] = json!(th);
             r["dispatcher"] = disp2.clone();
@@ -720,7 +722,8 @@ impl Shared {
                 if !r["queue"].is_object() {
                     r["queue"] = json!({"mode": "click", "items": []});
                 }
-                r["queue"]["mode"] = json!(q);
+                // (a playbook from before says "click" also where nobody had chosen it)
+                (r["queue"]["mode"], r["queue"]["by"]) = (json!(q), if q == "auto" { json!("owner") } else { Value::Null });
             }
             // Vabrik's default rules: kept only where the playbook lists them (removing one only takes a yes away)
             crate::rules::ensure_defaults(r);

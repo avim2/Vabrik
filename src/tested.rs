@@ -256,7 +256,7 @@ impl Shared {
         Ok(())
     }
     /// what the chat that sent the piece out may do without a card
-    fn free_here(&self, pid: &str, chat: &str) -> Freedom {
+    pub(crate) fn free_here(&self, pid: &str, chat: &str) -> Freedom {
         let c = self.lock();
         let Some(r) = c.projects.recs.get(pid) else { return Freedom::Manual };
         let f = self.freedom_of(&c, Some(&LiveKind::Orch { pid: pid.into() }), chat);

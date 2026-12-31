@@ -253,6 +253,7 @@ impl Shared {
             Ok(_) => {
                 let w = json!({"path": path.to_string_lossy(), "runs": runs, "branch": branch});
                 self.sub_update(pid, id, |s| s["look"] = w);
+                crate::asis::corner(&path);
                 Some(path)
             }
             Err(e) => {

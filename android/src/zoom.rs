@@ -6,6 +6,53 @@ use eframe::egui::{vec2, Rect, Vec2};
 /// how fast it goes to a size that was chosen with a double tap or a button (a third of the way is left after a fourteenth of a second)
 const PACE: f32 = 14.0;
 
+/// Several pictures in a row, and one finger that goes from one to the next. Only while the whole picture is shown: a closer look moves the picture itself
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Row {
+    /// how far the row is pulled aside, in points
+    pub off: f32,
+    /// on its way: to the one before (-1), to the next (1), or back to this one (0)
+    to: Option<i32>,
+}
+/// a quick flick is enough (points in a second), or a pull over this part of the width
+const FLICK: f32 = 350.0;
+const PART: f32 = 0.28;
+impl Row {
+    /// the finger moves by `d`. At an end the row gives way only a little. A pull that begins while it is on its way first gets there: that way
+    pub fn pull(&mut self, d: f32, step: f32, ends: (bool, bool)) -> i32 {
+        let turned = self.to.take().unwrap_or(0);
+        self.off += turned as f32 * step;
+        let shut = if self.off + d > 0.0 { ends.0 } else { ends.1 };
+        self.off = (self.off + if shut { d * 0.3 } else { d }).clamp(-step, step);
+        turned
+    }
+    /// the finger is gone, with this speed
+    pub fn leave(&mut self, speed: f32, step: f32, ends: (bool, bool)) {
+        let far = if speed.abs() > FLICK { -speed.signum() } else if self.off.abs() > step * PART { -self.off.signum() } else { 0.0 };
+        // (back over its own place it only comes to rest)
+        let to = if far * self.off > 0.0 { 0 } else { far as i32 };
+        self.to = Some(if to < 0 && ends.0 || to > 0 && ends.1 { 0 } else { to });
+    }
+    /// goes to a neighbour by itself (a button, a key)
+    pub fn go(&mut self, to: i32) {
+        self.to = Some(to);
+    }
+    pub fn on(&self) -> bool {
+        self.to.is_some() || self.off != 0.0
+    }
+    /// between two pictures of the screen. Some: it got to that neighbour. `still`: nothing glides here
+    pub fn tick(&mut self, dt: f32, step: f32, still: bool) -> Option<i32> {
+        let to = self.to?;
+        let end = -to as f32 * step;
+        self.off += (end - self.off) * if still { 1.0 } else { 1.0 - (-dt.clamp(0.0, 0.1) * 20.0).exp() };
+        if (end - self.off).abs() < 1.0 {
+            *self = Row::default();
+            return Some(to).filter(|t| *t != 0);
+        }
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom {
     /// 1: the whole picture
@@ -81,6 +128,35 @@ mod tests {
     }
     const WHOLE: Vec2 = vec2(400.0, 300.0);
 
+    #[test]
+    fn a_finger_goes_from_one_picture_to_the_next() {
+        let rest = |r: &mut Row| (0..200).find_map(|_| if r.on() { r.tick(0.016, 400.0, false) } else { None });
+        let (mid, first, last) = ((false, false), (true, false), (false, true));
+        // far enough, or quick enough; else it comes back
+        for (d, speed, ends, want) in [(-150.0, 0.0, mid, Some(1)), (150.0, 0.0, mid, Some(-1)), (-60.0, 0.0, mid, None), (-60.0, -900.0, mid, Some(1)), (60.0, 900.0, mid, Some(-1)),
+            (-150.0, 900.0, mid, None), (150.0, 900.0, first, None), (-390.0, -900.0, last, None)] {
+            let mut r = Row::default();
+            r.pull(d, 400.0, ends);
+            r.leave(speed, 400.0, ends);
+            assert_eq!((rest(&mut r), r.off), (want, 0.0), "{} {} {:?}", d, speed, ends);
+        }
+        // at an end it gives way, and only a little
+        let mut r = Row::default();
+        r.pull(100.0, 400.0, first);
+        assert!(r.off > 10.0 && r.off < 50.0);
+        // a second pull while it is on its way: it counts as there, and nothing jumps
+        let mut r = Row::default();
+        r.pull(-200.0, 400.0, mid);
+        r.leave(0.0, 400.0, mid);
+        r.tick(0.016, 400.0, false);
+        let was = r.off;
+        assert_eq!(r.pull(-5.0, 400.0, mid), 1);
+        assert!((r.off - (was + 400.0 - 5.0)).abs() < 0.01);
+        // nothing glides: at once
+        let mut r = Row::default();
+        r.go(1);
+        assert_eq!(r.tick(0.016, 400.0, true), Some(1));
+    }
     #[test]
     fn what_is_under_the_finger_stays_there() {
         let mut z = Zoom::default();

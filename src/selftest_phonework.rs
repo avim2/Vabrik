@@ -36,6 +36,19 @@ pub fn work_along(t: &mut T, a: &Backend, s: &PhoneSession, fb: &Path, hidden: &
     );
     t.check("phone project: with a local model it stays on this PC; with a maker's model it is open to that maker and no other", p1["boundary"]["mode"] == json!("local-only") && p2["boundary"] == json!({"mode": "cloud-ok", "providers": ["claude"]}), format!("{} {}", p1["boundary"], p2["boundary"]));
 
+    // (no model named: the last choice leads it, though a project beside it stays on this PC. The owner, 31 Dec 2026: every new one was refused)
+    let was = std::mem::replace(&mut a.lock().index["last"], json!({"provider": "claude", "id": claude["id"], "thinking": "low"}));
+    let f = call("project_new", json!({"name": "Fish pond"})).and_then(|v| a.project_get(str_of(&v, "pid")));
+    let g = call("project_new", json!({"name": "Fish pond", "model": claude, "thinking": "low"})).and_then(|v| a.project_get(str_of(&v, "pid")));
+    let there = a.chat_first(&cfg.workspace).map(|x| x.0);
+    a.lock().index["last"] = was;
+    t.check(
+        "phone project: a project that stays on this PC does not keep a company out of a new one beside it",
+        p1["boundary"]["mode"] == json!("local-only") && f.as_ref().is_ok_and(|p| p["architect"]["id"] == claude["id"] && p["boundary"]["providers"] == json!(["claude"])) && there.as_ref().map_or(true, |m| m["provider"] == json!("local")),
+        format!("{:?} {:?}", f.as_ref().map(|p| p["architect"].clone()), there),
+    );
+    t.check("phone project: it is led by the model and the effort of the phone's box", g.as_ref().is_ok_and(|p| p["architect"]["id"] == claude["id"] && p["thinking"] == json!("low")), format!("{:?}", g.map(|p| (p["architect"].clone(), p["thinking"].clone()))));
+
     let rows = call("projects", json!({})).unwrap_or_default();
     let lead = |id: &str| rows["list"].as_array().into_iter().flatten().find(|p| p["id"] == json!(id)).map(|p| (p["architect"].clone(), p["model"].clone())).unwrap_or_default();
     let sub = |m: Value, saved: Value| a.name_of(&m, &saved);
@@ -61,14 +74,33 @@ pub fn work_along(t: &mut T, a: &Backend, s: &PhoneSession, fb: &Path, hidden: &
     let yes = call("team_set", json!({"pid": cid, "role": "Coder", "model": claude, "thinking": "low"}));
     let arch = call("team_set", json!({"pid": cid, "architect": true, "thinking": "max"}));
     let who = call("team_set", json!({"pid": cid, "role": "painter", "thinking": "low"}));
+    // a maker that is not in the project yet: the question, and one press on it
+    let of = |k: &str| a.lock().projects.recs.get(&pid).map(|r| r[k].clone()).unwrap_or_default();
+    let (was, roles) = (of("boundary"), of("roster"));
+    let q = no.clone().unwrap_or_default();
+    let mut again = q["again"].clone();
+    again["yes"] = json!(true);
+    let mut other = again.clone();
+    other["seen"] = json!("0123");
+    let other = call(str_of(&q, "op"), other);
+    let shut = of("boundary") == was && of("roster") == roles;
+    let done = call(str_of(&q, "op"), again);
+    t.check(
+        "phone team: a model of a maker that is not in the project: a question that names maker and project, a yes to another question does nothing, and one press lets it in and sets the role",
+        str_of(&q, "ask").contains("Let Claude into \"Bird feeder\"?") && str_of(&q, "ask").contains("only models on this PC") && str_of(&q, "button") == "Let it in" && shut && other.is_err() && done.is_ok()
+            && of("boundary")["providers"] == json!(["claude"]) && of("boundary")["mode"] == json!("cloud-ok") && of("roster")[0]["model"] == claude,
+        format!("{} {:?} {:?}", q, other, done),
+    );
+    let _ = a.project_set_roster(&pid, roles.as_array().map(|l| l.as_slice()).unwrap_or_default());
+    let _ = a.project_update(&pid, &json!({"boundary": was}));
     t.check(
         "phone team: who is in it, with model, effort and what each may do, and what runs by itself in words",
         v["architect"]["label"].is_string() && v["roles"].as_array().is_some_and(|r| r.len() == 2 && r[0]["may"] == json!("write") && r[1]["may"] == json!("test") && r[0]["model"]["label"].is_string()) && v["auto"].as_array().is_some_and(|a| a.len() > 5 && a.iter().all(|x| !str_of(x, "title").is_empty() && !str_of(x, "say").is_empty())),
         v.to_string(),
     );
     t.check(
-        "phone team: another model or effort for a role or the architect, inside the project's boundary only",
-        err_has(&no, "stays on this PC") && err_has(&no2, "stays on this PC") && yes.as_ref().is_ok_and(|v| v["roles"][0]["model"]["label"] == json!("Sonnet 5.5") && v["roles"][0]["thinking"] == json!("low")) && arch.as_ref().is_ok_and(|v| v["architect"]["thinking"] == json!("max") && v["architect"]["label"] == json!("Sonnet 5.5")) && err_has(&who, "no role"),
+        "phone team: another model or effort for a role or the architect; one of a maker that is not in the project only after a question",
+        no.as_ref().is_ok_and(|v| v["ask"].is_string()) && no2.as_ref().is_ok_and(|v| v["again"]["architect"] == json!(true)) && yes.as_ref().is_ok_and(|v| v["roles"][0]["model"]["label"] == json!("Sonnet 5.5") && v["roles"][0]["thinking"] == json!("low")) && arch.as_ref().is_ok_and(|v| v["architect"]["thinking"] == json!("max") && v["architect"]["label"] == json!("Sonnet 5.5")) && err_has(&who, "no role"),
         format!("{:?} {:?} {:?} {:?} {:?}", no, no2, yes, arch, who),
     );
 
