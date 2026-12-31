@@ -264,6 +264,8 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Updates, "exam:go:|page", "An exam for a model", "New: ten small jobs that Vabrik checks by itself. They show what a model is good at before you give it real work."),
     look(Go::Proj(Tab::Queue), "queue:tryout|page", "Tried out first", "New: before a team says it is done, a model that built nothing of it uses the result as you would. Here you switch it on."),
     look(Go::Proj(Tab::Rules), "tab:policies|page", "Permissions", "New: a project's permissions have a tab of their own. One page says what runs by itself, the other what models may do."),
+]), ("2026-12-31 j", &[
+    look(Go::Proj(Tab::Home), "checkin:kept|page", "Try what they made", "New: when a team is done, a card shows what it made. Open it, look, and say \"Good\" or what to change."),
 ])];
 
 /// a card holds two short sentences, not more

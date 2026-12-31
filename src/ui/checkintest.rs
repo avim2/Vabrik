@@ -45,6 +45,13 @@ impl App {
                 let p = self.be.project_create("Lantern meadow", &dir.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), None).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
                 let s = self.be.project_session_new(&p).map(|v| str_of(&v, "id").to_string()).unwrap_or_default();
                 *IDS.lock().unwrap() = (p.clone(), s.clone());
+                // (a page that can be opened, and more steps than a card shows at once)
+                let ok = ok && std::fs::write(dir.join("index.html"), "<h1>Lantern meadow</h1>").is_ok();
+                let steps = ["Open index.html", "Walk to the pond", "Catch a firefly", "Look at the score", "Wait for the night", "Go back to the gate"];
+                let _ = self.be.with_proj(&p, |r| {
+                    r["try"] = json!(steps);
+                    Ok(())
+                });
                 let said = self.ut_step("You can walk through the meadow with the arrow keys and catch fireflies.", "The moths that come at night.");
                 self.ut_check("UI: check-in: (setup) a team has something that can be tried", ok && !s.is_empty() && said.contains("wait for no answer"), said);
                 self.select(&p);
@@ -96,10 +103,22 @@ impl App {
             }
             8 => {
                 wait!(ut_still("checkin:good") && probe_rect("checkin:box").is_none(), "UI: check-in: \"Cancel\" closes the box");
-                self.open_inbox();
+                self.ut_check("UI: check-in: of many steps the first ones stand there", words().contains("How you see that it works") && words().contains("3 more") && !words().contains("6. Go back"), String::new());
+                self.ut_click("checkin:steps", PointerButton::Primary);
                 next
             }
             9 => {
+                wait!(words().contains("6. Go back to the gate") && ut_still("checkin:open"), "UI: check-in: a press shows all of the steps");
+                self.ut_click("checkin:open", PointerButton::Primary);
+                next
+            }
+            10 => {
+                let said = std::fs::read_to_string(crate::made::made_said(&self.be.cfg)).unwrap_or_default();
+                wait!(said.trim_end().ends_with(&format!("{}index.html", std::path::MAIN_SEPARATOR)) && el > 0.4, "UI: check-in: \"Open it\" opens the page");
+                self.open_inbox();
+                next
+            }
+            11 => {
                 wait!(self.desk.inbox && ut_still("checkin:good") && el > 0.8, "UI: check-in: it stands under \"For you\" too");
                 let (w, f) = (words(), cleantest::faults(ctx));
                 // (in the whole run other chats wait for the owner: then the page is longer than the window, and its top is out of sight)
@@ -109,15 +128,23 @@ impl App {
                 self.ut_click("checkin:good", PointerButton::Primary);
                 next
             }
-            10 => {
+            12 => {
                 wait!(checkin::open(&rec).is_none() && probe_rect("checkin").is_none(), "UI: check-in: \"Good\" takes the card away");
                 self.desk.inbox = false;
                 self.select(&pid);
+                self.pj.tab = Tab::Home;
+                next
+            }
+            13 => {
+                wait!(ut_still("checkin:again") && el > 0.8, "UI: check-in: after \"Good\" the project's page keeps a line that opens it");
+                let (w, f) = (words(), cleantest::faults(ctx));
+                self.ut_check("UI: check-in: that line says what it is, and the page is whole with it", w.contains("catch fireflies") && !w.contains("Can be tried now") && f.is_empty(), format!("{:?}", f));
+                self.ut_shoot("try-kept.png");
                 self.pj.tab = Tab::Team;
                 self.scroll_probe = Some("tests:section".into());
                 next
             }
-            11 => {
+            14 => {
                 wait!(ut_still("checkin:switch") && el > 0.8, "UI: check-in: the switch stands among the project's settings");
                 let f = cleantest::faults(ctx);
                 self.ut_check("UI: check-in: off at first, and the settings are whole with it", !checkin::waits(&rec) && f.is_empty(), format!("{:?}", f));
@@ -125,21 +152,21 @@ impl App {
                 self.ut_click("checkin:switch", PointerButton::Primary);
                 next
             }
-            12 => {
+            15 => {
                 wait!(checkin::waits(&rec), "UI: check-in: a press switches it on");
                 let said = self.ut_step("The moths come out at night.", "The score.");
                 self.ut_check("UI: check-in: with it the team rests at the next step", said.contains("this answer waited for them"), said);
                 self.pj.tab = Tab::Home;
                 next
             }
-            13 => {
+            16 => {
                 wait!(ut_still("checkin:good") && words().contains("The team rests until you answer") && el > 0.8, "UI: check-in: its card says that the team rests");
                 let f = cleantest::faults(ctx);
                 self.ut_check("UI: check-in: the page is whole then", f.is_empty() && checkin::held(&rec), format!("{:?}", f));
                 self.ut_shoot("try-rests.png");
                 next
             }
-            14 => {
+            17 => {
                 // (the picture is of the frame after; the switch lets the team go, so that no model is asked in this test)
                 wait!(el > 0.5, "UI: check-in: (setup) the picture");
                 let off = self.be.project_checkin_wait(&pid, false);
@@ -152,7 +179,7 @@ impl App {
                 self.pj.tab = Tab::Team;
                 next
             }
-            15 => {
+            18 => {
                 wait!(ut_still("role:0:track") && el > 1.0, "UI: a role's card says how its model does");
                 let (w, f) = (words(), cleantest::faults(ctx));
                 self.ut_check("UI: ... in one line, only where enough is known", w.contains("So far in code work: 18 of 22 right at the first try, about 6 minutes each.") && probe_rect("role:1:track").is_none() && f.is_empty(), format!("{:?} {}", f, w));

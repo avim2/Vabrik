@@ -105,10 +105,66 @@ pub fn played_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     crate::played::WAIT_MS.store(600_000, std::sync::atomic::Ordering::SeqCst);
     t.check("played: a refusal, no clear answer or no answer in time: the work is signed off, the architect says so, and nobody else is asked", l.iter().all(|x| x.0), format!("{:?}", l));
 
+    // ---- a team that sets itself up: with the last piece comes a card, though nobody named a step
+    let card = || crate::checkin::open(&proj(&be, &pid)).cloned().unwrap_or_default();
+    let before = card().is_null();
+    let _ = std::fs::create_dir_all(dir.join("js"));
+    let _ = std::fs::write(dir.join("index.html"), "<h1>Frogs</h1><script src=\"js/hop.js\"></script><img src=\".env.png\">");
+    let _ = (std::fs::write(dir.join("js").join("hop.js"), "let frogs = 'hop'"), std::fs::write(dir.join(".env.png"), "NOT THIS"));
+    let _ = be.with_proj(&pid, |r| {
+        (r["auto"], r["brief"]) = (json!({"on": true, "aim": "good"}), json!("**What it is**\n- A pond with frogs, for children. (my choice)"));
+        Ok(())
+    });
+    let up = said("Let it be a pond for children.", 7);
+    let text = work("The reeds");
+    // (its notice may still be on its way)
+    let _ = ev.wait(4000, |x| x["t"] == json!("checkin"));
+    let (e, m) = (card(), ev.mark());
+    t.check(
+        "played: when all of it is there, a card comes by itself: what it is, the steps, and the page to open",
+        before && up && str_of(&e, "text") == "A pond with frogs, for children." && e["file"] == json!("index.html") && e["try"] == json!(["Open index.html", "Press Start"]) && text.contains("The owner has a card with \"Open it\" for index.html."),
+        format!("{} {} {}", before, e, text),
+    );
+    // (the stand-in looks at nothing: two pictures as if it had, the second with more on it)
+    let sub = str_of(&sub_by(&be, &pid, str_of(&last(), "sub")), "sid").to_string();
+    let (a, b) = (ab.join("a.png"), ab.join("b.png"));
+    let made = super::checkin_t::picture(&a, 40, 30) && super::checkin_t::picture(&b, 640, 400);
+    let kept = [(&b, "x-1"), (&a, "x-2")].iter().all(|(f, c)| !crate::seen::keep(&be.cfg.state_dir, &sub, c, crate::seen::Look::File(f.to_path_buf())).is_empty());
+    let _ = work("The lilies");
+    let e2 = card();
+    let _ = ev.wait(600, |_| false);
+    let again = ev.since(m).iter().filter(|v| v["t"] == json!("checkin")).count();
+    let own = crate::seen::path(&be.cfg.state_dir, &sid, str_of(&e2["pics"][0], "id")).is_some();
+    t.check(
+        "played: the next piece is on the same card, with the picture of the visitor that shows the most",
+        made && kept && e2["id"] == e["id"] && e2["pics"].as_array().is_some_and(|a| a.len() == 1) && e2["pics"][0]["w"] == json!(640) && own && again == 0,
+        format!("{} {} {} {}", made, kept, e2, again),
+    );
+    let opened = be.checkin_open(&pid);
+    let said_open = std::fs::read_to_string(crate::made::made_said(&be.cfg)).unwrap_or_default();
+    let phone = be.phone_open_escalations().into_iter().find(|x| x["id"] == e["id"]).unwrap_or_default();
+    let page = be.phone_page(&pid, &json!({"id": "play", "n": 0, "at": 0})).unwrap_or_default();
+    let html = str_of(&page, "text");
+    t.check(
+        "played: \"Open it\" opens the page on this PC, and a phone gets it as one text, without a file that looks like a secret",
+        opened.is_ok() && said_open.trim_end().ends_with(&format!("open {}", dir.join("index.html").display())) && phone["play"] == json!(true) && phone["try"][1] == json!("Press Start") && page["title"] == json!("Frogs") && page["of"] == json!(html.len())
+            && html.contains("let frogs = 'hop'") && html.contains("default-src 'none'") && !html.contains(&crate::attach::base64(b"NOT THIS")),
+        format!("{:?} {} {} {}", opened, said_open, phone, html.chars().take(1500).collect::<String>()),
+    );
+    let good = be.esc_answer(&pid, str_of(&e, "id"), e2["rev"].as_u64(), "Good", "owner");
+    let stays = card().is_null() && crate::checkin::last(&proj(&be, &pid)).is_some_and(|x| x["id"] == e["id"]) && be.checkin_open(&pid).is_ok();
+    let _ = std::fs::rename(dir.join("index.html"), dir.join("old.txt"));
+    let gone = be.checkin_open(&pid);
+    t.check("played: after \"Good\" it can still be opened, and a page that is gone is said to be gone", good.is_ok() && stays && gone.as_ref().is_err_and(|x| x.contains("not there any more")), format!("{:?} {} {:?}", good, stays, gone));
+    let _ = be.with_proj(&pid, |r| {
+        r["auto"] = Value::Null;
+        Ok(())
+    });
+
     // ---- nothing that can be opened
     let _ = std::fs::remove_file(dir.join("index.html"));
     brief("TRIPPY");
-    let (up, was) = (said("Write down how frogs live.", 7), visits());
+    let (up, was) = (said("Write down how frogs live.", 8), visits());
     let text = work("A text");
     t.check("played: where there is nothing to open, nobody is asked", up && visits() == was && text.starts_with("Signed off") && !text.contains("used"), &text);
     desk_end(&be, pids);

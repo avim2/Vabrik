@@ -89,6 +89,7 @@ mod core;
 mod notes;
 mod os;
 mod notices;
+mod onefile;
 mod own;
 mod passon;
 mod pause;

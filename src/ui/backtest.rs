@@ -249,9 +249,9 @@ impl App {
                 use crate::freedom::Freedom;
                 // (Edits, Auto, and then the question)
                 let now = self.chosen().free;
-                // (a click that missed the box on a busy PC: once more, as a person would)
+                // (the chat was read in again behind the click, and the box was left: once more, as a person would, at whatever mode it stands)
                 static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                if el > 5.0 && now == Freedom::Manual && ut_still("msgbox") && !AGAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if el > 5.0 && !self.plus_asks() && ut_still("msgbox") && !AGAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     self.ut_click("msgbox", PointerButton::Primary);
                     MODE.store(0, std::sync::atomic::Ordering::SeqCst);
                 }

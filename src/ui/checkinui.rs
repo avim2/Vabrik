@@ -1,4 +1,5 @@
-// The card of a step that can be tried (checkin.rs): under "For you", on the project's first page, and the switch among its settings
+// The card of a step that can be tried (checkin.rs): under "For you", on the project's first page, and the switch among its settings.
+// What can be opened has "Open it" and the steps to try, and keeps a line on that page once the card is answered
 use super::theme::*;
 use super::uitest::probe;
 use super::projui::POp;
@@ -9,12 +10,17 @@ use eframe::egui::{self, Frame, RichText, Ui};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// so many steps stand on a card without a press
+const STEPS: usize = 4;
+
 #[derive(Default)]
 pub struct Checkins {
     /// what the person writes, per card, and which of its words that is about. An entry = its box is open
     text: HashMap<String, (u64, String)>,
     /// the cards whose answer is on its way
     busy: HashSet<String>,
+    /// the cards whose steps all stand there
+    steps: HashSet<String>,
 }
 
 impl App {
@@ -41,6 +47,7 @@ impl App {
         let (mut say, free): (Option<(u64, String)>, bool) = (None, !self.checkin.busy.contains(&eid));
         let rev = e["rev"].as_u64().unwrap_or(0);
         let mut show: Option<Value> = None;
+        let mut open = false;
         let r = Frame::new().fill(BG3()).corner_radius(BOX).inner_margin(pad(PAD, PAD)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = GAP;
@@ -52,7 +59,7 @@ impl App {
             });
             let r = ui.add(egui::Label::new(RichText::new(str_of(&e, "text")).font(sans(14.5)).color(TEXT())).wrap());
             probe("checkin:text", &r);
-            let pics: Vec<(Value, String)> = e["pics"].as_array().into_iter().flatten().filter_map(|x| Some((x.clone(), crate::seen::path(&self.be.cfg.state_dir, str_of(&e, "sid"), str_of(x, "id"))?.to_string_lossy().into_owned()))).collect();
+            let pics = self.checkin_pics(&e);
             if !pics.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
@@ -65,6 +72,25 @@ impl App {
                         }
                     }
                 });
+            }
+            let tries: Vec<&str> = e["try"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
+            if !tries.is_empty() {
+                // (a few are read at a glance; more of them only when somebody wants them)
+                let all = tries.len() <= STEPS || self.checkin.steps.contains(&eid);
+                ui.label(RichText::new("How you see that it works").font(sans(12.5)).color(MUTED()));
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = TIGHT;
+                    for (n, t) in tries.iter().enumerate().take(if all { tries.len() } else { STEPS - 1 }) {
+                        ui.add(egui::Label::new(RichText::new(format!("{}. {}", n + 1, t)).font(sans(13.5)).color(TEXT())).wrap());
+                    }
+                });
+                if !all {
+                    let b = button(ui, true, &format!("{} more", tries.len() - STEPS + 1));
+                    probe("checkin:steps", &b);
+                    if b.clicked() {
+                        self.checkin.steps.insert(eid.clone());
+                    }
+                }
             }
             let next = str_of(&e, "next");
             let more = [str_of(&e, "tests").to_string(), if next.is_empty() { String::new() } else { format!("Next: {}", next) }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
@@ -82,6 +108,11 @@ impl App {
                 ui.spacing_mut().item_spacing.x = GAP;
                 match self.checkin.text.get(&eid).cloned() {
                     None => {
+                        if e["file"].is_string() {
+                            let b = primary(ui, true, "Open it").on_hover_text("Opens it in your browser");
+                            probe("checkin:open", &b);
+                            open = b.clicked();
+                        }
                         let b = button(ui, free, "Good");
                         probe("checkin:good", &b);
                         if b.clicked() {
@@ -112,11 +143,53 @@ impl App {
         if let Some(f) = show {
             self.large = Some(f);
         }
+        if open {
+            let pid = pid.clone();
+            self.op(Op::Alert, move |be| be.checkin_open(&pid));
+        }
         if let Some((rev, t)) = say {
             // (to begin an architect's turn can take seconds)
             self.checkin.busy.insert(eid.clone());
             self.op(Op::Proj(POp::Tried { eid: eid.clone(), good: t == "Good" }), move |be| be.esc_answer(&pid, &eid, Some(rev), &t, "owner"));
         }
+    }
+    /// its pictures: (what is known of one, where it lies)
+    fn checkin_pics(&self, e: &Value) -> Vec<(Value, String)> {
+        let at = |x: &Value| Some(crate::seen::path(&self.be.cfg.state_dir, str_of(e, "sid"), str_of(x, "id"))?.to_string_lossy().into_owned());
+        e["pics"].as_array().into_iter().flatten().filter_map(|x| Some((x.clone(), at(x)?))).collect()
+    }
+    /// the last thing that could be opened, once its card is answered: a line on the project's page
+    pub(super) fn checkin_kept(&mut self, ui: &mut Ui, p: &Value) {
+        let Some(e) = checkin::last(p).filter(|e| !e["answer"].is_null()).cloned() else { return };
+        let pid = str_of(p, "id").to_string();
+        let pic = self.checkin_pics(&e).into_iter().next();
+        let r = Frame::new().fill(BG2()).corner_radius(BOX).inner_margin(pad(PAD, GAP)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = PAD;
+                if let Some((x, f)) = &pic {
+                    let r = attachui::thumb(ui, &json!({"small": f, "name": x["name"]}), egui::vec2(72.0, 48.0));
+                    if r.clicked() {
+                        self.large = Some(json!({"id": "", "kind": "picture", "name": x["name"], "path": f}));
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = button(ui, true, "Open it").on_hover_text("Opens it in your browser");
+                    probe("checkin:again", &b);
+                    if b.clicked() {
+                        let pid = pid.clone();
+                        self.op(Op::Alert, move |be| be.checkin_open(&pid));
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = TIGHT;
+                        ui.add(egui::Label::new(RichText::new(str_of(&e, "text")).font(sans(14.0)).color(TEXT())).truncate());
+                        muted(ui, format!("Made {}", ago(e["at"].as_u64().unwrap_or(0))), 12.5);
+                    });
+                });
+            });
+        });
+        probe("checkin:kept", &r.response);
+        ui.add_space(GAP);
     }
     /// the answer to a card has arrived, or could not
     pub(super) fn checkin_done(&mut self, eid: &str, good: bool, r: Result<Value, String>) {

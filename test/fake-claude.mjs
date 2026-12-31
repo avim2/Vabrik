@@ -216,7 +216,9 @@ async function rpc(method, params) {
 }
 async function callMcp(name, args, toolUseId) {
   const r = await rpc("tools/call", { name, arguments: args, _meta: { "claudecode/toolUseId": toolUseId } });
-  return { text: (r.content || []).map((c) => c.text || "").join("\n"), isError: !!r.isError, pics: (r.content || []).filter((c) => c.type === "image" && /^iVBOR/.test(c.data)).length };
+  return { text: (r.content || []).map((c) => c.text || "").join("\n"), isError: !!r.isError, pics: (r.content || []).filter((c) => c.type === "image" && /^iVBOR/.test(c.data)).length,
+    // (as Claude Code hands a tool's pictures on in its own stream)
+    shown: (r.content || []).filter((c) => c.type === "image").map((c) => ({ type: "image", source: { type: "base64", media_type: c.mimeType, data: c.data } })) };
 }
 
 // ---- stream-json output helpers
@@ -249,10 +251,10 @@ function parallelReads(files) {
     toolResult(ids[i], c, false);
   });
 }
-function toolResult(id, text, isError) {
+function toolResult(id, text, isError, shown = []) {
   const m = String(text).match(/sub-[0-9a-f]{10}/g);
   if (m) lastSub = m[m.length - 1];
-  out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: Array.isArray(text) ? text : [{ type: "text", text: String(text) }], is_error: !!isError }] }, session_id: session, parent_tool_use_id: null });
+  out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: Array.isArray(text) ? text : [{ type: "text", text: String(text) }, ...shown], is_error: !!isError }] }, session_id: session, parent_tool_use_id: null });
 }
 async function builtin(name, input) {
   const id = toolUse(name, input);
@@ -264,7 +266,7 @@ async function builtin(name, input) {
 async function od(tool, args) {
   const id = toolUse("mcp__vabrik__" + tool, args);
   const r = await callMcp(tool, args, id);
-  toolResult(id, r.text, r.isError);
+  toolResult(id, r.text, r.isError, r.shown);
   return r;
 }
 const sub = (s) => s.replace(/\$SUB/g, lastSub);

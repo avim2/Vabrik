@@ -371,7 +371,7 @@ impl Shared {
     }
 
     /// tests open nothing: they read what would have been
-    fn made_note(&self, what: &str, p: &Path) -> Result<Value, String> {
+    pub(crate) fn made_note(&self, what: &str, p: &Path) -> Result<Value, String> {
         use std::io::Write;
         let f = std::fs::File::options().append(true).create(true).open(made_said(&self.cfg));
         f.and_then(|mut f| writeln!(f, "{} {}", what, p.display())).map(|_| json!({"ok": true})).map_err(|e| e.to_string())

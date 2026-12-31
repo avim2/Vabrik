@@ -2,6 +2,18 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.2, 31 December 2026
+
+New
+- When a team is done, a card shows what it made, with a picture and the button "Open it"
+- Below it stands how you see that it works, step by step. Say "Good", or what to change
+- On the phone "Open it" shows the page or small game right there
+- The newest one stays on the project's page, so you find it again after your answer
+- A team that sets itself up brings the card by itself, once the last piece is signed off
+
+Fixed
+- What a GPT or Devin model looks at shows as a picture in its chat, as with Claude
+
 ## 0.3.1, 31 December 2026
 
 New

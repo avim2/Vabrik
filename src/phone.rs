@@ -1083,7 +1083,8 @@ impl Shared {
                     let open = self.phone_open(str_of(&r, "id")).is_ok();
                     let text = if open { cap(str_of(&e, "text"), TEXT_CAP) } else { "Look at it in Vabrik on the PC.".into() };
                     out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": text, "from": e["from"], "at": e["at"], "ownerMay": true, "held": crate::checkin::held(&r),
-                        "next": if open { e["next"].clone() } else { Value::Null }, "tests": if open { e["tests"].clone() } else { Value::Null }, "rev": e["rev"], "pics": if open { e["pics"].clone() } else { json!([]) }}));
+                        "next": if open { e["next"].clone() } else { Value::Null }, "tests": if open { e["tests"].clone() } else { Value::Null }, "rev": e["rev"], "pics": if open { e["pics"].clone() } else { json!([]) },
+                        "try": if open { e["try"].clone() } else { Value::Null }, "play": open && e["file"].is_string()}));
                 } else if e["answer"].is_null() {
                     out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": cap(str_of(&e, "text"), TEXT_CAP), "from": e["from"],
                         "run": e["run"], "step": e["step"], "at": e["at"], "ownerMay": e["kind"] != json!("done")}));

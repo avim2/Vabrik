@@ -289,6 +289,11 @@ impl Shared {
         // (a chat without a project: only its own, and phone.rs has looked whether this device may see the chat)
         let own = pid == crate::chats::PLAIN;
         let rec = if own { self.lock().projects.recs.get(pid).cloned().ok_or("That weave was removed.")? } else { self.phone_open(pid)? };
+        // (what a team made and can be tried: checkin.rs)
+        if !own && str_of(req, "id") == crate::checkin::PLAY {
+            let (whole, name) = self.checkin_whole(pid)?;
+            return Self::phone_html(&whole, req, json!({"title": name, "id": crate::checkin::PLAY, "n": 0}));
+        }
         let (id, title, sid) = (str_of(req, "id"), str_of(req, "title"), str_of(req, "sid"));
         let mine = |p: &Value| !own || !sid.is_empty() && str_of(p, "sid") == sid && !self.page_locked(&rec, p);
         let pg = rec["pages"].as_array().into_iter().flatten().filter(|p| mine(p)).find(|p| if id.is_empty() { str_of(p, "title").eq_ignore_ascii_case(title) } else { str_of(p, "id") == id }).ok_or("That weave was removed.")?;
@@ -307,13 +312,19 @@ impl Shared {
             return Err("That part of the weave does not exist. Open the weave again.".into());
         }
         let whole = self.page_wrapped(&rec, id, &text);
-        let at = req["at"].as_u64().unwrap_or(0) as usize;
-        let p = piece(&whole, at, PAGE_PIECE)?;
-        if at + p.len() == whole.len() {
+        let v = Self::phone_html(&whole, req, json!({"title": pg["title"], "id": id, "n": n}))?;
+        if v["at"].as_u64().unwrap_or(0) as usize + str_of(&v, "text").len() == whole.len() {
             self.page_seen(pid, id);
         }
+        Ok(v)
+    }
+    /// the piece of a page that a phone asks for
+    fn phone_html(whole: &str, req: &Value, mut v: Value) -> Result<Value, String> {
+        let at = req["at"].as_u64().unwrap_or(0) as usize;
+        let p = piece(whole, at, PAGE_PIECE)?;
         let sum: String = sha2::Sha256::digest(whole.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect();
-        Ok(json!({"kind": "html", "title": pg["title"], "id": id, "n": n, "text": p, "at": at, "of": whole.len(), "sum": sum}))
+        (v["kind"], v["text"], v["at"], v["of"], v["sum"]) = (json!("html"), json!(p), json!(at), json!(whole.len()), json!(sum));
+        Ok(v)
     }
 
     // ---------------------------------------------------------------- pictures

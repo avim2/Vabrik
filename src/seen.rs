@@ -73,6 +73,17 @@ fn all(d: &Path) -> Vec<String> {
     l.sort();
     l
 }
+/// the picture of a chat that shows the most (its file is the largest): a first look at an empty page is a small one
+pub fn fullest(state: &Path, sid: &str) -> Option<PathBuf> {
+    let d = dir(state, sid);
+    all(&d).iter().map(|n| d.join(n)).filter_map(|p| Some((std::fs::metadata(&p).ok()?.len(), p))).max().map(|x| x.1)
+}
+/// the last look of a chat at a page as a PC shows it (check_page: 1280 wide), not at a picture file
+pub fn page(state: &Path, sid: &str) -> Option<PathBuf> {
+    let d = dir(state, sid);
+    let wide = |n: &String| read_name(n).is_some_and(|(_, v)| v["w"] == json!(1280));
+    all(&d).iter().filter(|n| wide(n)).map(|n| d.join(n)).filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).max().map(|x| x.1)
+}
 /// one by its number, if it is one of this chat
 pub fn path(state: &Path, sid: &str, id: &str) -> Option<PathBuf> {
     let ok = read_name(id).is_some() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) && !id.contains("..");
@@ -179,6 +190,21 @@ mod tests {
         dress(&s, "chat-1", &mut h);
         assert!(h[0]["pics"][0]["id"] == json!(id) && h[1]["pics"].is_null() && h[2]["pics"].is_null());
         assert_eq!(all(&dir(&s, "chat-1")).len(), 2);
+        let _ = std::fs::remove_dir_all(&s);
+    }
+    #[test]
+    fn the_last_look_at_a_page_is_the_newest_wide_one() {
+        let s = std::env::temp_dir().join(format!("vabrik-seen-p-{}", std::process::id()));
+        let d = dir(&s, "c");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(page(&s, "c").is_none());
+        let t = std::time::SystemTime::now();
+        for (n, ago) in [("aa-0-1280x800.jpg", 40), ("bb-0-1280x2000.jpg", 20), ("cc-0-390x650.jpg", 5), ("dd-0-512x512.png", 1)] {
+            std::fs::write(d.join(n), "x").unwrap();
+            let f = std::fs::File::options().write(true).open(d.join(n)).unwrap();
+            f.set_modified(t - std::time::Duration::from_secs(ago)).unwrap();
+        }
+        assert!(page(&s, "c").unwrap().ends_with("bb-0-1280x2000.jpg"));
         let _ = std::fs::remove_dir_all(&s);
     }
     #[test]

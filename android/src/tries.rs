@@ -36,6 +36,13 @@ impl PhoneApp {
                 let a = Att { id: s(p, "id").into(), name: s(p, "name").into(), kind: "picture".into(), pic: true, size: (n("w"), n("h")), ..Default::default() };
                 self.wide_pic(ui, format!("seen:{}", sid), &a);
             }
+            let steps: Vec<String> = e["try"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(String::from).collect();
+            if !steps.is_empty() {
+                ui.label(RichText::new("How you see that it works").font(sans(14.0)).color(MUTED()));
+                for (n, t) in steps.iter().enumerate() {
+                    ui.add(egui::Label::new(RichText::new(format!("{}. {}", n + 1, t)).font(sans(15.0)).color(TEXT())).wrap());
+                }
+            }
             let next = s(e, "next");
             let more = [s(e, "tests").to_string(), if next.is_empty() { String::new() } else { format!("Next: {}", next) }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
             if !more.is_empty() {
@@ -58,6 +65,13 @@ impl PhoneApp {
                     self.esc_text.remove(&eid);
                 }
             } else {
+                if e["play"] == json!(true) {
+                    let whose = format!("pid:{}", s(e, "pid"));
+                    let coming = self.read.get(&format!("{}|play|0", whose)).is_some_and(|(whole, _)| !whole);
+                    if buttons(ui, |ui| primary(ui, !coming, if coming { "Opening" } else { "Open it" }).clicked()) {
+                        self.open_page(&whose, "play", 0, s(e, "projectName"));
+                    }
+                }
                 let (good, change, open) = buttons(ui, |ui| (button(ui, free, "Good").clicked(), button(ui, free, "Change this").clicked(), !sid.is_empty() && button(ui, true, "Open the chat").clicked()));
                 if good {
                     say = Some("Good".into());

@@ -145,7 +145,7 @@ async function callTool(name, args) {
     for (const p of o?.pictures ?? []) r.content.push({ type: "image", data: p.data, mimeType: p.mimeType });
     if (o?.stop) stopTurn?.();
   }
-  showResult(id, name, r.content[0].text, r.isError);
+  showResult(id, name, r.content[0].text, r.isError, r.content.slice(1));
   if (behind) r.content.push(...behind().map((text) => ({ type: "text", text })));
   return r;
 }
@@ -188,10 +188,11 @@ function showCall(id, name, args) {
   flush(tc);
   out({ type: "tool_execution_start", toolCallId: id, toolName: name, args });
 }
-function showResult(id, name, text, isError) {
+// (`pics`: what the model was shown beside the words. Vabrik keeps them for the owner: src/seen.rs. The chat's file has the words only)
+function showResult(id, name, text, isError, pics = []) {
   const r = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text }], isError: !!isError, timestamp: Date.now() };
   keep(r);
-  out({ type: "tool_execution_end", toolCallId: id, toolName: name, result: { content: r.content }, isError: !!isError });
+  out({ type: "tool_execution_end", toolCallId: id, toolName: name, result: { content: [...r.content, ...pics] }, isError: !!isError });
 }
 function say(text, stopReason, errorMessage) {
   const m = assistant(text ? [{ type: "text", text }] : [], stopReason, errorMessage ? { errorMessage } : { [okKey]: true });

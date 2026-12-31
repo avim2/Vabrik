@@ -177,7 +177,10 @@
     **What can be tried** (`checkin.rs`) goes to a phone with its words and up to three pictures, which an architect names and which must lie in the project's own
     folder, wherever links lead. Another computer is not even asked whether it has one, and a part of the project that stays on this PC gives none. Of a
     folder that stays on this PC a phone hears only that there is something. A phone whose app is older than these cards gets none, since it would show it as
-    a question that waits. What the person says about one goes to the architect as their message, never as the answer to something else that it asked
+    a question that waits. What the person says about one goes to the architect as their message, never as the answer to something else that it asked.
+    "Open it" is a person's press, at the PC or on the phone; no model can press it. It opens only a page (`.html`) that lies in the project's own folder, looked at
+    again at that moment: at the PC in the person's own browser, on the phone as one text (`src/onefile.rs`) in the closed reader of the weaves, without a way out.
+    What the page names outside of the folder, on the internet, or in a place for secrets is left out of that text. A program is never started by it
     (part `CHECKIN`, and the unit tests of `checkin.rs` and `pause.rs`).
 11. **The model of the Research page can only search and open web pages:** no files, no commands, no other tool. It opens only
     addresses that a search, an opened page or the owner's question gave it, never one on this PC or the home network, whatever a

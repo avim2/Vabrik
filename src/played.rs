@@ -95,7 +95,7 @@ fn trips(report: &str) -> Option<Vec<String>> {
     listed(report, "TRIP", "NOTHING IN THE WAY", TRIPS)
 }
 /// is anything of the work still open, or not in the folder yet?
-fn open(rec: &Value) -> bool {
+pub(crate) fn open(rec: &Value) -> bool {
     let of = |k: &str, l: &[&str]| rec[k].as_array().into_iter().flatten().any(|t| l.contains(&str_of(t, "status")) || l.contains(&str_of(t, "state")));
     of("board", &["planned", "queued", "running", "review", "blocked"]) || rec["queue"]["items"].as_array().into_iter().flatten().any(|i| matches!(str_of(i, "state"), "ready" | "testing" | "bounced"))
         || rec["subs"].as_array().into_iter().flatten().any(|s| matches!(str_of(s, "status"), "queued" | "working" | "waiting"))

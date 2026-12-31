@@ -659,7 +659,7 @@ const SCENES: &[Scene] = &[
     ("try", |a| {
         let pic = |id: &str| json!({"id": id, "name": "meadow.png", "w": 1280, "h": 720});
         a.answer_as("needs", json!({"cards": [], "escalations": [{"id": "e-7", "pid": "p-1", "sid": "s-1", "projectName": "Family site", "kind": "checkin", "rev": 5, "at": now_ms() - 60_000, "ownerMay": true, "held": false,
-            "text": "You can open the album and turn its pages with a finger.", "next": "The page with the family tree.", "tests": "Its tests pass.", "pics": [pic("0123456789abcdef-0-1280x720.png")]}]}));
+            "text": "You can open the album and turn its pages with a finger.", "next": "The page with the family tree.", "tests": "Its tests pass.", "play": true, "try": ["Open the album", "Turn a page with your finger", "Press a picture: it grows"], "pics": [pic("0123456789abcdef-0-1280x720.png")]}]}));
         a.open_sheet(Sheet::Needs);
     }),
     // a long command: what is not shown is said, and one tap away

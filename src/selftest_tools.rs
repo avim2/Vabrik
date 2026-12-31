@@ -411,6 +411,10 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, 
             n == (prov != "gemini") as usize && cards(&evs) == 0 && said(&evs, &sid).contains("plain.") && (prov != "gemini" || handed().contains("quiet")),
             format!("{} {}", n, said(&evs, &sid)),
         );
+        // (and the owner sees in the opened step what the model saw)
+        let kept = || std::fs::read_dir(crate::seen::dir(&cfg.state_dir, &sid)).into_iter().flatten().count();
+        let mine = crate::selftest::wait_until(3000, || kept() == n);
+        t.check(&format!("Tools: what {} was shown is kept for the owner as well", prov), mine, format!("{} of {}", kept(), n));
         for f in ["shown", "token"] {
             let evs = turn(be, ev, &sid, &format!("{} look_closer {}", word, json!({"file": format!("{}.{}", f, end)})), &[], false);
             let s = said(&evs, &sid);
