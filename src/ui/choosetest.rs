@@ -10,8 +10,8 @@ static WAS: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
 
 impl App {
     pub(super) fn ut_choose(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == CHOOSE_STAGE.to_string());
-        let end = if only { END_STAGE } else { cleantest::CLEAN_STAGE };
+        let only = crate::ui::uitest::alone(|v| v == CHOOSE_STAGE.to_string());
+        let end = if only { END_STAGE } else { examtest::EXAM_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {

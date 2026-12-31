@@ -339,7 +339,10 @@ pub fn cloud_team_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     ask("delegate", json!({"role": "coder", "task": "Add basil", "cloud": true}));
     let dirty = wait_until(30_000, || answered().contains("not committed"));
     let _ = wait_until(20_000, idle);
-    g(&["checkout", "-q", "--", "plants.txt"]);
+    let _ = wait_until(10_000, || {
+        g(&["checkout", "-q", "--", "plants.txt"]);
+        std::fs::read_to_string(dir.join("plants.txt")).is_ok_and(|t| !t.contains("shade"))
+    });
     ask("delegate", json!({"role": "painter", "task": "Paint the fence", "cloud": true}));
     let nowhere = wait_until(30_000, || answered().contains("has no place in the cloud"));
     let _ = wait_until(20_000, idle);

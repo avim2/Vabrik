@@ -54,10 +54,17 @@ pub fn offer_in(cfg: &Config, cwd: &str, most: usize) -> Value {
     }
     v
 }
-/// is a tool on as long as nobody touched its switch? All but the memory of a project: what it brings was not worth its tokens when it
-/// was measured (docs/TOOLS.md), so the owner switches it on where they want it
+/// is a tool on as long as nobody touched its switch? All but two, by what was measured (docs/TOOLS.md): what the memory of a project
+/// brings was not worth its tokens, and the scout saves some of the plan but makes a person wait longer. The owner switches them on
 pub fn at_first(tool: &str) -> bool {
-    tool != super::known::TOOL.name
+    ![super::known::TOOL.name, super::scout::TOOL.name].contains(&tool)
+}
+/// what stands beside the switch of a tool whose name does not say what a person gains and gives for it
+pub fn say(tool: &str) -> &'static str {
+    match tool {
+        t if t == super::scout::TOOL.name => "On: a model on this PC looks through the files first and hands the lines that matter to the company's model. That one reads about a fifth less, so your plan lasts longer, but each such question takes about 20 seconds more. Off: it looks by itself.",
+        _ => "",
+    }
 }
 /// what was loaded for the scout alone: the model, its start, and when it was used last
 static LENT: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);

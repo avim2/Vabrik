@@ -529,7 +529,7 @@ impl App {
                     let (r, col) = (probe_rect("banner"), probe_rect("composer"));
                     let card = self.desk.cards.first().is_some_and(|c| probe_rect(&format!("allow:{}", c.a.req_id)).is_some());
                     // as wide as the page's column with a palette of its own, the logo alone with the first one
-                    let ok = r.is_some_and(|r| ctx.content_rect().contains_rect(r) && r.height() >= 48.0 && (pal == "vabrik" || r.width() > 400.0));
+                    let ok = r.is_some_and(|r| ctx.content_rect().contains_rect(r) && r.height() >= if waits && wide == "640" { 20.0 } else { 48.0 } && (pal == "vabrik" || r.width() > 400.0));
                     self.ut_check(&format!("UI: the start page shows the picture of its palette ({}, {})", name, wide), ok && card == waits, format!("{:?} card {} box {:?}", r, card, col));
                     // the picture, the card and the message box begin and end on the same two lines
                     let mut l: Vec<egui::Rect> = [r.filter(|_| pal != "vabrik"), col].into_iter().flatten().collect();

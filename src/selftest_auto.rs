@@ -230,5 +230,57 @@ pub fn auto_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         empty_first && up && card(300).is_null() && r["roster"][0]["maxCopies"] == json!(1) && r["roster"][0]["thinking"] != json!("high"),
         format!("{:?} {} {} {}", w.err(), empty_first, up, r["roster"]),
     );
+
+    // ---- three words become a brief (fillin.rs)
+    clear();
+    let brief = |b: &str, by: Value| {
+        let _ = be.with_proj(&pid, |r| {
+            (r["brief"], r["briefBy"], r["try"], r["briefProposals"]) = (json!(b), by, Value::Null, json!([]));
+            Ok(())
+        });
+    };
+    let write = |c: &str, text: &str| {
+        let a = json!({"text": text, "reason": "There is none yet", "try": ["1. Open index.html", "2. Press Start"]});
+        be.chat_send(c, &format!("Go.\n@call propose_brief {}\n@say over now", a), &[])
+    };
+    brief("", Value::Null);
+    let c = chat(Freedom::Auto);
+    let _ = write(&c, "# A pond\n- Frogs jump\n- It is calm (my choice)");
+    let done = over(&c, 1);
+    let r = rec();
+    let who = read();
+    t.check(
+        "brief: without one the architect is told to write it, and it is taken at once with the steps to try",
+        done && who.contains("This project has no brief yet") && str_of(&r, "brief").starts_with("# A pond") && r["briefBy"] == json!("architect") && r["try"] == json!(["Open index.html", "Press Start"]) && text(&c).contains("Taken: the first brief"),
+        format!("{} {} {} {}", done, r["brief"], r["try"], text(&c).chars().take(500).collect::<String>()),
+    );
+    let _ = write(&c, "# A pond at night\n- Frogs sleep");
+    let again = over(&c, 2) && str_of(&rec(), "brief").starts_with("# A pond at night") && text(&c).contains("Taken: the new brief");
+    t.check("brief: its own it may write anew, and what was before is kept", again && rec()["briefHistory"].as_array().is_some_and(|l| l.iter().any(|h| str_of(h, "before").starts_with("# A pond\n"))), format!("{}", rec()["briefHistory"]));
+    // a person changes it: from then on it is theirs
+    let _ = be.project_brief_set(&pid, "A pond. No frogs.");
+    let _ = write(&c, "Frogs after all");
+    let held = over(&c, 3);
+    let r = rec();
+    t.check(
+        "brief: one that a person wrote or changed is never written over, only a change is proposed",
+        held && r["brief"] == json!("A pond. No frogs.") && r["briefBy"] == json!("owner") && r["briefProposals"][0]["status"] == json!("open") && r["briefProposals"][0]["try"][1] == json!("Press Start"),
+        format!("{} {} {}", held, r["brief"], r["briefProposals"]),
+    );
+    // where every step is asked about, this one is too; and without the switch nothing is different from before
+    brief("", Value::Null);
+    let c = chat(Freedom::Manual);
+    let _ = write(&c, "A pond");
+    let waits = over(&c, 1) && str_of(&rec(), "brief").is_empty() && rec()["briefProposals"][0]["status"] == json!("open");
+    let _ = be.brief_proposal_decide(&pid, str_of(&rec()["briefProposals"][0], "id"), true);
+    let taken = rec()["brief"] == json!("A pond") && rec()["briefBy"] == json!("owner") && rec()["try"][0] == json!("Open index.html");
+    brief("", Value::Null);
+    let _ = be.project_auto(&pid, Some(false), None);
+    let c = chat(Freedom::Auto);
+    let n = read().matches("This project has no brief yet").count();
+    let _ = write(&c, "A pond");
+    let off = over(&c, 1) && str_of(&rec(), "brief").is_empty() && read().matches("This project has no brief yet").count() == n;
+    t.check("brief: in Manual, and where the architect does not set up the team, the person decides as before", waits && taken && off, format!("{} {} {} {}", waits, taken, off, rec()["briefProposals"]));
+
     desk_end(&be, pids);
 }

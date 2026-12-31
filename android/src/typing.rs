@@ -9,7 +9,7 @@
 // Each order has a number, and the field says with everything it tells which order it has carried out last. What it says about an
 // older one is not used: it was typed before the field knew. Such typing is not lost: an order names the text it was made from, and
 // when the field has gone on since, it puts the two changes together (`merge`). So nothing is lost or doubled, however fast.
-use eframe::egui::{self, text::CCursor, text::CCursorRange, text_edit::TextEditState, Id, Response, Ui};
+use eframe::egui::{self, text::CCursor, text::CCursorRange, text_edit::TextEditState, Id, Response, Sense, Ui};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// what is written in a field: decides which keyboard comes, and whether it suggests and corrects
@@ -135,8 +135,9 @@ struct Bar {
     /// what is chosen, in letters
     from: usize,
     to: usize,
-    /// the finger is still down: it must not choose anything else
+    /// the finger is still down, and where it came down and the word there: moved on, it takes the words up to it
     down: bool,
+    first: Option<(egui::Pos2, usize, usize)>,
     place: egui::Rect,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -262,12 +263,22 @@ impl Typing {
         // (chosen text is drawn in the colour of its own ground: a lighter ground, or it cannot be read)
         let ground = ui.visuals().selection.bg_fill;
         ui.visuals_mut().selection.bg_fill = ground.gamma_multiply(0.5);
+        // (a finger on the text belongs to `finger` below; egui would take the focus from a field it did not touch itself)
+        let fingers = kind.lines() && ctx.input(|i| i.has_touch_screen());
+        let mine = fingers && ctx.data(|d| d.get_temp::<egui::Rect>(id.with("finger"))).is_some_and(|x| ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| x.contains(p)));
+        let leave = |to| ctx.options_mut(|o| std::mem::replace(&mut o.input_options.surrender_focus_on, to));
+        let before = mine.then(|| leave(egui::SurrenderFocusOn::Never));
         let mut r = draw(ui, text);
+        before.map(leave);
         ui.visuals_mut().selection.bg_fill = ground;
+        let (mut hold, mut chosen) = (r.long_touched() || r.secondary_clicked(), r.double_clicked() || r.triple_clicked() || r.drag_stopped());
+        if fingers {
+            (r, hold, chosen) = self.finger(ui, id, text, r);
+        }
         if ui.visuals().text_cursor.blink != blink {
             ui.visuals_mut().text_cursor.blink = blink;
         }
-        if self.held(&ctx, id, text, kind, &r, news) {
+        if self.held(ui, id, text, kind, &r, (hold, chosen, news)) {
             r.mark_changed();
         }
 
@@ -307,19 +318,69 @@ impl Typing {
         r
     }
 
+    /// A finger on a field of several lines, as every Android field has it: drawn over the text it moves the list around it (a long
+    /// message goes up and down), a tap puts the cursor there, two taps choose the word, three the paragraph. egui's own field chooses
+    /// letters as soon as a finger moves on it, so a long message could not be gone back in. Gives how the field was touched, whether
+    /// the finger was held, and whether something was chosen
+    fn finger(&self, ui: &mut Ui, id: Id, text: &str, r: Response) -> (Response, bool, bool) {
+        let ctx = ui.ctx().clone();
+        let Some((letters, at)) = ctx.data(|d| d.get_temp::<Letters>(letters(id))) else {
+            let (hold, chosen) = (r.long_touched() || r.secondary_clicked(), r.double_clicked() || r.triple_clicked() || r.drag_stopped());
+            return (r, hold, chosen);
+        };
+        let over = ui.interact(r.rect, id.with("finger"), Sense::CLICK | Sense::DRAG);
+        ctx.data_mut(|d| d.insert_temp(id.with("finger"), over.interact_rect));
+        let moving = id.with("moves");
+        if over.drag_started() {
+            if let Some(list) = crate::flick::around(&ctx) {
+                ctx.set_dragged_id(list);
+                ctx.data_mut(|d| d.insert_temp(moving, true));
+            }
+        }
+        let hold = over.long_touched() || over.secondary_clicked();
+        let mut chosen = false;
+        if ctx.input(|i| !i.pointer.any_down()) && ctx.data_mut(|d| d.remove_temp::<bool>(moving)).is_some() {
+            // (what was chosen before the list moved can be used again)
+            chosen = ctx.memory(|m| m.has_focus(id));
+        }
+        if let Some(p) = over.interact_pointer_pos().filter(|_| hold || over.clicked()) {
+            let n = letters.cursor_from_pos(p - at).index.0;
+            let (from, to) = match () {
+                _ if over.triple_clicked() => paragraph(text, n),
+                _ if over.double_clicked() => word(text, n),
+                _ => (n, n),
+            };
+            // (a finger held on what is chosen already leaves it as it is)
+            let (a, b) = cursor(&ctx, id, text);
+            if !(hold && ctx.memory(|m| m.has_focus(id)) && (a.min(b)..a.max(b)).contains(&n)) {
+                set_cursor(&ctx, id, from, to);
+            }
+            chosen |= from != to;
+            ctx.memory_mut(|m| m.request_focus(id));
+            if !hold {
+                ui.scroll_to_rect(letters.pos_from_cursor(CCursor::new(n)).translate(at.to_vec2()), None);
+            }
+        }
+        (r.union(over), hold, chosen)
+    }
+
     /// A finger held on the text chooses the word below it and shows what can be done with it, as every Android field does; so do a
-    /// double tap and a finger drawn over the text. True: the text was changed
-    fn held(&self, ctx: &egui::Context, id: Id, text: &mut String, kind: Kind, r: &Response, typed: bool) -> bool {
+    /// double tap and, in a field of one line, a finger drawn over the text. `how`: held, chosen, typed. True: the text was changed
+    fn held(&self, ui: &mut Ui, id: Id, text: &mut String, kind: Kind, r: &Response, how: (bool, bool, bool)) -> bool {
+        let ctx = &ui.ctx().clone();
+        let (hold, chosen, typed) = how;
+        let seen = r.rect.intersect(ui.clip_rect());
         let mut bar = lock(&self.shared.st).bar.take_if(|b| b.id == id).filter(|_| !typed);
         let all = text.chars().count();
         let (from, to) = cursor(ctx, id, text);
         let down = ctx.input(|i| i.pointer.any_down());
-        if r.long_touched() || r.secondary_clicked() {
+        if hold {
             let (from, to) = if from == to && kind != Kind::Secret { word(text, to) } else { (from.min(to), from.max(to)) };
-            bar = Some(Bar { id, from, to, down, place: egui::Rect::NOTHING });
+            let first = ctx.input(|i| i.pointer.interact_pos()).filter(|_| down).map(|p| (p, from, to));
+            bar = Some(Bar { id, from, to, down, first, place: egui::Rect::NOTHING });
             self.send(Order::Buzz);
-        } else if from != to && (r.double_clicked() || r.triple_clicked() || r.drag_stopped()) {
-            bar = bar.or(Some(Bar { id, from: from.min(to), to: from.max(to), down: false, place: egui::Rect::NOTHING }));
+        } else if from != to && chosen {
+            bar = bar.or(Some(Bar { id, from: from.min(to), to: from.max(to), down: false, first: None, place: egui::Rect::NOTHING }));
         }
         let Some(mut b) = bar else { return false };
         b.to = b.to.min(all);
@@ -338,10 +399,23 @@ impl Typing {
             }
             ctx.memory_mut(|m| m.request_focus(id));
         }
-        // (the finger that is still down would choose anew from where it stands)
+        // the finger that is still down goes on: whole words, and the list goes with it
+        if let (true, Some((p0, w0, w1)), Some(p), Some((letters, l))) = (b.down, b.first, at, ctx.data(|d| d.get_temp::<Letters>(letters(id)))) {
+            if p0.distance(p) > 8.0 {
+                b.first = Some((egui::Pos2::new(f32::INFINITY, 0.0), w0, w1));
+                let n = letters.cursor_from_pos(p - l).index.0.min(all);
+                let (a, z) = word(text, n);
+                (b.from, b.to) = (w0.min(a), w1.max(z));
+                if !seen.contains(p) {
+                    ui.scroll_to_rect(letters.pos_from_cursor(CCursor::new(n)).translate(l.to_vec2()), None);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        // (otherwise it would choose anew from where it stands)
         set_cursor(ctx, id, b.from, b.to);
         let screen = ctx.content_rect();
-        let line = ctx.output(|o| o.ime.map(|i| i.cursor_rect)).filter(|c| screen.intersects(*c)).unwrap_or(r.rect);
+        let line = ctx.output(|o| o.ime.map(|i| i.cursor_rect)).filter(|c| screen.intersects(*c) && seen.expand(4.0).intersects(*c)).unwrap_or(seen);
         let above = line.top() - screen.top() > 110.0;
         let pos = if above { egui::pos2(line.center().x, line.top() - 10.0) } else { egui::pos2(line.center().x, line.bottom() + 26.0) };
         let mut hit = None;
@@ -461,6 +535,18 @@ fn word(text: &str, at: usize) -> (usize, usize) {
     }
     (from, to)
 }
+/// the lines around a place, up to the next line that was begun by hand
+fn paragraph(text: &str, at: usize) -> (usize, usize) {
+    let c: Vec<char> = text.chars().collect();
+    let at = at.min(c.len());
+    let from = c[..at].iter().rposition(|x| *x == '\n').map_or(0, |i| i + 1);
+    (from, c[at..].iter().position(|x| *x == '\n').map_or(c.len(), |i| at + i))
+}
+/// how the text of a field is laid out, and where on the screen: kept by who draws it (rich.rs)
+type Letters = (Arc<egui::Galley>, egui::Pos2);
+pub fn letters(id: Id) -> Id {
+    id.with("letters")
+}
 fn cursor(ctx: &egui::Context, id: Id, text: &str) -> (usize, usize) {
     let n = text.chars().count();
     let r = TextEditState::load(ctx, id).and_then(|s| s.cursor.char_range());
@@ -537,6 +623,98 @@ mod tests {
             self.say(shared);
         }
     }
+
+    /// a long message goes up and down under a finger, and it can be gone back into: the field, its keyboard and the list around it
+    #[test]
+    fn a_long_message_goes_with_the_finger_and_is_mended_above() {
+        let b = Bench::new();
+        let id = Id::unique("long");
+        let (ctx, t, phone) = (b.ctx.clone(), b.t.clone(), b.phone.clone());
+        let mut text: String = (1..=30).map(|n| format!("Line{} has a word{}", n, if n < 30 { "\n" } else { "" })).collect();
+        let (mut time, mut at, mut top) = (1.0, 0.0, 0.0);
+        let mut frame = |events: Vec<egui::Event>, focus: bool, text: &mut String| {
+            time += 0.02;
+            let input = egui::RawInput { time: Some(time), events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0))), ..Default::default() };
+            let mut o = ctx.clone().run_ui(input, |ui| {
+                if focus {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                ui.add_space(200.0);
+                top = ui.cursor().top();
+                let area = egui::ScrollArea::vertical().id_salt("box").min_scrolled_height(150.0).max_height(150.0);
+                let out = crate::flick::list(ui, "box", area, |ui| t.field(ui, id, text, Kind::Message, |ui, s| crate::rich::edit(ui, s, egui::FontId::proportional(17.0), true, |e| e.id(id).desired_rows(1))));
+                at = out.state.offset().y;
+            });
+            o.textures_delta.clear();
+            phone.obey(&t.shared, 99);
+            (at, top)
+        };
+        let touch = |phase, y: f32| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: egui::pos2(60.0, y), force: None };
+        let to = |y: f32| egui::Event::PointerMoved(egui::pos2(60.0, y));
+        let press = |y: f32, pressed| egui::Event::PointerButton { pos: egui::pos2(60.0, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let down = |y: f32| vec![touch(egui::TouchPhase::Start, y), to(y), press(y, true)];
+        let up = |y: f32| vec![touch(egui::TouchPhase::End, y), press(y, false), egui::Event::PointerGone];
+        for n in 0..6 {
+            frame(vec![], n == 2, &mut text);
+        }
+        // a letter at the end: the field shows its end
+        b.phone.types(&b.t.shared, 0, "!");
+        let mut end = 0.0;
+        for _ in 0..40 {
+            end = frame(vec![], false, &mut text).0;
+        }
+        let all = text.chars().count();
+        assert!(end > 400.0 && text.ends_with("word!"), "{} {:?}", end, &text[text.len() - 8..]);
+        assert_eq!(cursor(&b.ctx, id, &text), (all, all));
+        // down goes the finger, and up goes the text; the cursor stays where it was and nothing is chosen
+        for _ in 0..4 {
+            frame(down(220.0), false, &mut text);
+            for y in [235.0, 260.0, 290.0, 320.0, 340.0] {
+                frame(vec![touch(egui::TouchPhase::Move, y), to(y)], false, &mut text);
+                assert_eq!(cursor(&b.ctx, id, &text), (all, all), "a finger that moves the text moves no cursor");
+            }
+            frame(up(340.0), false, &mut text);
+            for _ in 0..60 {
+                at_rest(frame(vec![], false, &mut text));
+            }
+        }
+        let (up_there, top) = frame(vec![], false, &mut text);
+        assert!(up_there < end - 300.0 && b.ctx.memory(|m| m.has_focus(id)), "{} of {}", up_there, end);
+        // a tap puts the cursor there, and what is typed then stands there
+        let y = top + 70.0;
+        frame(down(y), false, &mut text);
+        frame(up(y), false, &mut text);
+        for _ in 0..30 {
+            frame(vec![], false, &mut text);
+        }
+        let (a, z) = cursor(&b.ctx, id, &text);
+        assert!(a == z && a < all - 40 && b.ctx.memory(|m| m.has_focus(id)), "{} {}", a, z);
+        assert_eq!(lock(&b.phone.field).1.from, a, "the keyboard knows it too");
+        b.phone.types(&b.t.shared, 0, "#");
+        frame(vec![], false, &mut text);
+        assert_eq!(text.chars().position(|c| c == '#'), Some(a));
+        // held, the word is chosen, and it takes the words the finger goes to
+        for _ in 0..30 {
+            frame(vec![], false, &mut text);
+        }
+        frame(down(y), false, &mut text);
+        for _ in 0..60 {
+            frame(vec![], false, &mut text);
+        }
+        let (a, z) = cursor(&b.ctx, id, &text);
+        assert!(z > a && z - a < 9, "{} {}", a, z);
+        for d in [12.0, 24.0, 36.0, 50.0] {
+            frame(vec![touch(egui::TouchPhase::Move, y + d), to(y + d)], false, &mut text);
+        }
+        frame(up(y + 50.0), false, &mut text);
+        for _ in 0..5 {
+            frame(vec![], false, &mut text);
+        }
+        let (a2, z2) = cursor(&b.ctx, id, &text);
+        assert!(a2 == a && text.chars().skip(a2).take(z2 - a2).filter(|c| *c == '\n').count() >= 2, "{} {} then {} {}", a, z, a2, z2);
+        assert_eq!((paragraph("one\ntwo words\nx", 6), paragraph("one", 3), paragraph("", 0)), ((4, 13), (0, 3), (0, 0)));
+    }
+    fn at_rest(_: (f32, f32)) {}
 
     /// the very first swipe after a start moves a list
     #[test]

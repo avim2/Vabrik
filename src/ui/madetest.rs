@@ -117,7 +117,7 @@ impl App {
                 let _ = std::fs::remove_file(self.be.cfg.claude_config.join("fake-signed-in"));
                 self.start_page();
                 // (this part alone: QD_UITEST_FROM=983)
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == MADE_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == MADE_STAGE.to_string());
                 Some(if only { END_STAGE } else { pictest::PIC_STAGE })
             }
         }

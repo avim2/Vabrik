@@ -164,6 +164,8 @@ pub struct PhoneApp {
     signs: Option<bool>,
     /// the sheet is on its way down
     sheet_off: bool,
+    /// since when it is open: a double tap on what opened it is no answer to what it asks
+    sheet_at: f64,
     /// how close the open picture is looked at (compose.rs)
     /// chats that are the work of a role: known before the PC has answered, so that no box to write in comes and goes
     workers: std::collections::HashSet<String>,
@@ -247,6 +249,8 @@ pub struct PhoneApp {
     to_end: bool,
     at_top: bool,
     at_end: bool,
+    /// how high the list of the open page is, and whether it stands at its very end
+    stood: (f32, bool),
     /// the page itself says that the PC is not connected
     told_off: bool,
     /// the box gets the cursor with the next picture
@@ -431,6 +435,7 @@ impl PhoneApp {
             sheet: None,
             signs: None,
             sheet_off: false,
+            sheet_at: 0.0,
             workers: Default::default(),
             board_only: None,
             near: Default::default(),
@@ -487,6 +492,7 @@ impl PhoneApp {
             to_end: false,
             at_top: false,
             at_end: true,
+            stood: (0.0, false),
             told_off: false,
             focus: false,
             spots: Default::default(),
@@ -657,6 +663,7 @@ impl PhoneApp {
         self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
         self.sheet = Some(s);
         self.sheet_off = false;
+        self.sheet_at = self.now();
         self.near = Default::default();
         self.maker.clear();
     }

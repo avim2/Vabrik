@@ -195,7 +195,7 @@ impl App {
                 }
                 self.cat_load();
                 // (this part alone: QD_UITEST_FROM=1030)
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PIC_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == PIC_STAGE.to_string());
                 Some(if only { END_STAGE } else { bringtest::BRING_STAGE })
             }
         }

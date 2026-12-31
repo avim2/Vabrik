@@ -255,6 +255,62 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
         t.check("updates: one that the owner stopped, or that is done, waits for nothing", !crate::updates::card_taken(&json!({"card": true, "stopped": true})) && !crate::updates::card_taken(&json!({"card": true, "done": true})) && !crate::updates::card_taken(&json!({"why": "x"})) && crate::updates::card_taken(&json!({"card": true})), "");
     }
 
+    // while a setup downloads it needs no graphics card: it begins without model mode, and a chat's model starts beside it
+    {
+        let go = be.cfg.state_dir.join("updates").join("fake.go");
+        let _ = std::fs::remove_file(&go);
+        let _ = std::fs::remove_file(&flag);
+        let run = || be.updates_view()["setup"]["run"].clone();
+        let page = |p: &str| be.set_page(p, "").map(|v| v.to_string()).unwrap_or_default();
+        let who = crate::phonefiles::Who { fp: "test", key: "", cid: 0 };
+        let press = |k: &str| be.set_do(&who, "finds", "", k, &Value::Null, None);
+        let order = json!({"engine": "vulkan", "models": ["Good/Slow-20B-GGUF"]}).to_string();
+        let r = be.updates_run(&["setup", &order], false, true, "Setting up this PC");
+        let down = until(20000, || be.updates_job()["pct"] == json!(12) && !be.updates_testing());
+        let st = be.start_model("no-such-card");
+        t.check("updates: a setup downloads without model mode and beside a model that starts", r.is_ok() && down && st.is_err() && !free() && be.updates_job()["pct"] == json!(12), format!("{:?} {} {:?} {}", r, down, st, be.updates_job()));
+        // interrupted while it downloads (Vabrik closed): it goes on by itself, still without the card
+        be.updates_stop();
+        let (kept, p) = (crate::updates::card_taken(&run()), page("finds"));
+        t.check("updates: the phone shows a setup that was interrupted, with a way on and a way out", kept && p.contains("Setting up Slow-20B-GGUF") && p.contains("goes on by itself") && p.contains("goon") && p.contains("endsetup"), &p);
+        let on = wait_until(15000, || {
+            be.updates_tick();
+            be.updates_job()["pct"] == json!(12)
+        });
+        t.check("updates: a download that was interrupted goes on by itself, also with model mode off", on && !be.updates_testing(), format!("{}", be.updates_job()));
+        // it comes to its test while a model runs: that one keeps the card
+        be.lock().model.phase = "ready".into();
+        std::fs::write(&go, "").ok();
+        let test = until(20000, || be.updates_testing() || free());
+        be.updates_tick();
+        let room = until(20000, free) && run()["done"] != json!(true) && crate::updates::card_taken(&run());
+        let n = log().len();
+        std::thread::sleep(Duration::from_millis(1200));
+        be.updates_tick();
+        let waits = !log()[n..].iter().any(|x| x["args"] == json!(["setup"]));
+        t.check("updates: when a setup comes to its test while a model runs, it makes room and waits", test && room && waits, format!("{} {} {} {}", test, room, waits, run()));
+        be.lock().model.phase = "stopped".into();
+        std::fs::write(&flag, "").ok();
+        let done = wait_until(20000, || {
+            be.updates_tick();
+            run()["done"] == json!(true)
+        });
+        until(20000, free);
+        t.check("updates: once the card is free the setup goes on to its end", done && !page("finds").contains("endsetup"), format!("{}", run()));
+        // from the phone: go on, stop, end it
+        let _ = std::fs::remove_file(&go);
+        let _ = be.updates_run(&["setup", &order], false, true, "Setting up this PC");
+        until(20000, || be.updates_job()["pct"] == json!(12));
+        let halt = press("halt");
+        let (stays, p) = (!crate::updates::card_taken(&run()), page("finds"));
+        let next = press("goon");
+        let runs = until(20000, || be.updates_job()["pct"] == json!(12));
+        let _ = press("halt");
+        let end = press("endsetup");
+        until(20000, free);
+        t.check("updates: the phone stops a setup, goes on with it and ends it", halt.is_ok() && stays && p.contains("What was downloaded is kept") && next.is_ok() && runs && end.is_ok() && run()["ended"] == json!(true), format!("{:?} {} {:?} {} {:?} {}", halt, stays, next, runs, end, run()));
+    }
+
     // newer CLI models
     let bad = be.updates_model("claude", "claude-made-up-1", true).is_err();
     let v = be.updates_model("claude", "claude-opus-9-1", true).unwrap_or(json!({}));

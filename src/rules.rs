@@ -738,8 +738,8 @@ impl Shared {
             r["ruleProposals"].as_array_mut().unwrap().push(prop.clone());
             Ok(())
         });
-        self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("The {} proposed an approval rule ({}): {}. You decide on the project's Rules tab.", ctx.role, id, label)}));
-        json!({"text": format!("Proposed rule {}: {}. Nothing changes until the owner accepts it on the Rules tab.", id, label), "isError": false, "taskIds": []})
+        self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("The {} proposed an approval rule ({}): {}. You decide under the project's Permissions.", ctx.role, id, label)}));
+        json!({"text": format!("Proposed rule {}: {}. Nothing changes until the owner accepts it under Permissions.", id, label), "isError": false, "taskIds": []})
     }
 
     pub fn rule_proposal_decide(self: &Arc<Self>, pid: &str, id: &str, accept: bool) -> Result<Value, String> {

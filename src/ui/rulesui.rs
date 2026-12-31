@@ -1,6 +1,6 @@
 // The project page's Rules, Merge queue and Policies tabs, the hidden-checks section of a board task, and the owner's
 // Reassign dialog for a declined task (rules.rs, holdout.rs, mqueue.rs, policies.rs).
-use super::projui::{badge, POp};
+use super::projui::{badge, POp, Tab};
 use super::theme::*;
 use super::uitest::probe;
 use super::{App, Op};
@@ -48,8 +48,19 @@ impl App {
     }
 
     // ---------------------------------------------------------------- Rules
+    /// what else decides what a model may do, and where that is set: on both pages of "Permissions"
+    fn permits_else(&mut self, ui: &mut egui::Ui, pid: &str) {
+        muted(ui, "Every role works in its own copy of the project. Manual, Edits, Auto and Auto+ are chosen in each chat.", 12.0);
+        let b = button(ui, true, "What each role may do").on_hover_text("Read, write or run commands: set for each role under Team");
+        probe("permits:roles", &b);
+        if b.clicked() {
+            self.open_tab(pid, Tab::Team);
+        }
+        ui.add_space(GAP);
+    }
     pub(super) fn rules_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
+        self.permits_else(ui, &pid);
         let busy = self.pj.busy.contains(&pid);
         intro(ui, "What may happen without asking you.", "A card a rule covers is allowed without asking you, and logged below. Rules come from \"Always allow for this project\" on a card, from the defaults, or from the architect's proposals you accept. Never automatic, whatever the rules: git (push and every other git command), anything outside the project folder or the role's worktree, network tools, deletes outside the worktree, and anything a guard blocks.");
         ui.add_space(TIGHT);
@@ -219,6 +230,16 @@ impl App {
         if on && crate::second::alone(p) {
             muted(ui, "This project uses one maker only, so every piece is built once.", 12.0);
         }
+        // (played.rs)
+        let on = crate::played::on(p);
+        ui.horizontal(|ui| {
+            let b = toggle(ui, on, "Try it out before it is done").on_hover_text(crate::played::SAY);
+            probe("queue:tryout", &b);
+            if b.clicked() && !busy {
+                let p2 = pid.clone();
+                self.pop(&pid, "tryout", move |be| be.project_tryout(&p2, !on));
+            }
+        });
         // (stepup.rs)
         let on = crate::stepup::on(p);
         ui.horizontal(|ui| {
@@ -424,7 +445,11 @@ impl App {
                                 ui.spacing_mut().item_spacing = egui::vec2(TIGHT, HAIR);
                                 for t in crate::toolbox::all() {
                                     let on = v[t.name] == json!(true);
-                                    let c = toggle(ui, on, t.label);
+                                    let mut c = toggle(ui, on, t.label);
+                                    let say = crate::toolbox::way::say(t.name);
+                                    if !say.is_empty() {
+                                        c = c.on_hover_text(say);
+                                    }
                                     probe(&format!("policy:{}:{}:{}", place, key, t.name), &c);
                                     if c.clicked() {
                                         set = Some(json!({t.name: !on}));
@@ -498,6 +523,7 @@ impl App {
     }
     pub(super) fn policies_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
+        self.permits_else(ui, &pid);
         if !self.pj.policies.contains_key(&pid) {
             self.load_policies(&pid);
         }

@@ -66,6 +66,8 @@ pub struct Shared {
     pub sec_gone: Mutex<HashMap<String, HashSet<String>>>,
     /// what the owner kept back in a chat without a project, and one lock per project for the card about its files
     pub sec_kept: Mutex<HashMap<String, HashSet<String>>>,
+    /// the exam that is going on (exam.rs); null: none
+    pub(crate) exam: Mutex<Value>,
     pub sec_gate: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub sec_told: Mutex<HashMap<String, HashSet<String>>>,
     /// per chat: how many cards the owner said yes to by hand (freedom.rs offers Auto after some)
@@ -446,6 +448,7 @@ impl Shared {
             sec_waits: Mutex::new(HashMap::new()),
             sec_gone: Mutex::new(HashMap::new()),
             sec_kept: Mutex::new(HashMap::new()),
+            exam: Mutex::new(Value::Null),
             sec_gate: Mutex::new(HashMap::new()),
             sec_told: Mutex::new(HashMap::new()),
             by_hand: Mutex::new(HashMap::new()),

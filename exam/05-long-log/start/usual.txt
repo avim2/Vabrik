@@ -1,0 +1,4 @@
+Comes every day and means nothing:
+- sensor-4: "no answer, asked again" (its cable is long)
+- net: "lost the clock server"
+- motor: "stalled, started again after 2 s" in the night, when it is cold

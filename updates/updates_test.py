@@ -118,7 +118,10 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.endswith("/chat_template.jinja"):
             if not W.get("tpl"): return self.send(b"nothing here", 404)
             blob = b"{% for m in messages %}{{ m.content }}{% endfor %}"
-        elif "/resolve/" in u: f = u.rsplit("/", 1)[1]; blob = {"broken.gguf": EVIL, "old.gguf": NEWER, "z-image-turbo-Q8_0.gguf": PAINT, "mix.safetensors": MIX, "sdxl-swap.safetensors": LORA, "Qwen3-4B-Q4_K_M.gguf": PART, "ae.safetensors": PART + b"v", **{k.rsplit("/", 1)[-1]: v for k, v in LTX.items()}}.get(f, GOOD)
+        elif "/resolve/" in u:
+            t0 = time.time()
+            while W.get("slow") and time.time() - t0 < 60: time.sleep(0.05)
+            f = u.rsplit("/", 1)[1]; blob = {"broken.gguf": EVIL, "old.gguf": NEWER, "z-image-turbo-Q8_0.gguf": PAINT, "mix.safetensors": MIX, "sdxl-swap.safetensors": LORA, "Qwen3-4B-Q4_K_M.gguf": PART, "ae.safetensors": PART + b"v", **{k.rsplit("/", 1)[-1]: v for k, v in LTX.items()}}.get(f, GOOD)
         elif u.startswith("/tgz/"): blob = TG[u[5:]]
         elif "pi-coding-agent" in u:
             j = {"name": "@earendil-works/pi-coding-agent", "dist-tags": {"latest": "1.9.9"}, "time": {"1.1.0": day(30), "1.2.0": day(9), "1.3.0": day(3 if W["pi"] == "1.3.0" else 0.1), "1.9.9": day(0.1)}, "versions": {v: {"name": "@earendil-works/pi-coding-agent", "version": v, "dist": {"tarball": base + "/tgz/" + v, "integrity": "sha512-" + __import__("base64").b64encode(hashlib.sha512(TG[v]).digest()).decode()}} for v in TG}}; j["versions"]["1.9.9"] = {}
@@ -341,6 +344,17 @@ try:
     edit_state(half); put("qwen-mode.ps1", ""); run("auto", ALL); v = V(); r = v["setup"]["run"]; ok("a setup that has to wait says why, and that stays", not r["done"] and not r["stopped"] and "model mode is off" in r["why"] and v["hold"]["setup"] > time.time() * 1000 + 1.6e6, (r, v["hold"]))
     os.remove(J("qwen-mode.ps1")); run("auto", ALL); ok("by itself it tries again only after a while", not RUN()["done"], RUN()); edit_state(lambda s: s["hold"].update(setup=1)); run("auto", ALL); ok("and then it does, and the reason is gone", RUN()["done"] and not RUN()["why"], RUN())
     edit_state(half); edit_state(lambda s: s["hold"].update(setup=int(time.time() * 1000) + 10 ** 6)); ok("the owner's own click does not wait for that", run("setup") == 0 and RUN()["done"], RUN())
+    # a model is started or Vabrik closes while a setup downloads: the updater is ended through its stdin, and notes that it goes on
+    def cut():
+        """a setup that is ended in the middle of its download; then what it left behind"""
+        edit_state(half); edit_state(lambda s: (s["finds"][i].pop("model", None), s["setup"]["run"].update(card=False, why=""))); [os.remove(os.path.join(d, x)) for d, _, l in os.walk(J("models")) for x in l if x == gone]
+        W["slow"] = True; p = subprocess.Popen([sys.executable, os.path.join(HERE, "updates.py"), "setup"], env=dict(env, UPD_WATCH="1"), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); n = len(W["hits"]); t0 = time.time()
+        while time.time() - t0 < 30 and not any("/resolve/" in x for x in W["hits"][n:]): time.sleep(0.05)
+        a = json.load(open(J(r"st\state.json")))["setup"]["run"]; p.stdin.close(); p.wait(30); W["slow"] = False; return a, RUN()
+    gone = os.path.basename(F(V(), i).get("model") or F(V(), i)["parts"][0]["path"])
+    a, b = cut(); ok("a setup that is ended while it downloads is not over: it goes on by itself", a["step"] == "download" and not a.get("card") and b.get("card") and not b["done"] and not b["stopped"] and b["why"], (a, b))
+    run("setup-stop"); b = RUN(); ok("unless the owner pressed Stop", b["stopped"], b)
+    ok("and it goes on to its end when it is asked to", run("setup") == 0 and RUN()["done"] and not RUN().get("card") and F(V(), i)["status"] == "added", (RUN(), run.ev[-3:]))
     run("suggest"); ids = [x["id"] for x in V()["setup"]["suggest"]["list"]]
     def part(s): s["setup"]["run"].update(done=False, results={}, models=[i, b0]); s["finds"][i].update(status="testing"); s["finds"][b0] = dict(id=b0, name="Broken", maker="Trusted", parts=[], size=1, status="downloading", dir=r"models\trusted-broken")
     edit_state(part); c0 = crd(); ok("choosing again ends it; what is finished stays, what was begun is kept and rests", run("setup-end") == 0 and RUN()["done"] and RUN()["ended"] and F(V(), i)["status"] == "added" and crd() == c0 and F(V(), b0)["status"] == "paused", (RUN(), F(V(), i), F(V(), b0)))

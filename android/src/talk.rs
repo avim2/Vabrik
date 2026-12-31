@@ -110,6 +110,16 @@ pub struct Talk {
     by: String,
     /// the answers that began here, by the time of their message, and where they begin in `items`
     began: Vec<(u64, usize)>,
+    /// how high each of `items` was when it was last drawn (chat.rs)
+    pub high: Vec<High>,
+}
+/// how high a piece of the talk is, as long as its `stamp` stays what it was, and which piece comes after it
+type Stamp = (std::mem::Discriminant<Item>, usize, i32);
+#[derive(Default, Clone, Copy)]
+pub struct High {
+    pub stamp: Option<Stamp>,
+    pub h: f32,
+    pub next: usize,
 }
 
 fn g<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -279,7 +289,8 @@ impl Talk {
     }
     /// this picture takes the place of `old` (the link was gone, or the app was away)
     pub fn after(mut self, old: Option<Talk>) -> Talk {
-        let old = old.filter(|o| o.sid == self.sid);
+        let mut old = old.filter(|o| o.sid == self.sid);
+        self.high = old.as_mut().map(|o| std::mem::take(&mut o.high)).unwrap_or_default();
         // (not every model's program writes down that it was stopped)
         let last = |t: &Talk| t.items.iter().rev().find_map(|i| if let Item::User { text, .. } = i { Some(text.clone()) } else { None });
         if !self.working && old.as_ref().is_some_and(|o| o.is_stopped() && last(o) == last(&self)) {
@@ -309,6 +320,23 @@ impl Talk {
         if !self.is_stopped() {
             self.items.push(Item::Stopped);
         }
+    }
+    /// what the height of a piece depends on: how much is in it, and how wide it is. None: it still changes
+    pub fn stamp(&self, i: usize, width: f32) -> Option<Stamp> {
+        let size = match &self.items[i] {
+            Item::Text { text, flow, done } => (*done && !flow.going()).then_some(text.len())?,
+            Item::User { text, files } => text.len() + files.len(),
+            Item::Step { .. } => {
+                let l = self.items[i..].iter().map_while(|x| if let Item::Step { out, done, .. } = x { Some((out.len(), *done)) } else { None });
+                l.map(|(n, done)| done.then_some(n + 1)).sum::<Option<usize>>()?
+            }
+            Item::Source { .. } => self.items[i..].iter().take_while(|x| matches!(x, Item::Source { .. })).count(),
+            Item::Notice { text, .. } => text.len(),
+            Item::Asked { q, a } | Item::Aside { q, a, .. } => q.len() + a.len(),
+            Item::Made(l) => l.len(),
+            Item::Page { .. } | Item::By(_) | Item::Stopped | Item::Changed { .. } => 0,
+        };
+        Some((std::mem::discriminant(&self.items[i]), size, (width * 8.0) as i32))
     }
     fn is_stopped(&self) -> bool {
         self.items.iter().rev().take_while(|i| !matches!(i, Item::User { .. })).any(|i| matches!(i, Item::Stopped))

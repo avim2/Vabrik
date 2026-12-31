@@ -8,11 +8,13 @@ use crate::util::{ago, now_ms, str_of};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense};
 use serde_json::{json, Value};
 
-pub const GROUPS: [(&str, &str, &[(Tab, &str, &str)]); 5] = [
+pub const GROUPS: [(&str, &str, &[(Tab, &str, &str)]); 6] = [
     ("home", "Home", &[(Tab::Home, "Home", "tab:home")]),
     ("work", "Work", &[(Tab::Board, "Board", "tab:board"), (Tab::Queue, "Merge queue", "tab:queue"), (Tab::Timeline, "Timeline", "tab:timeline")]),
     ("files", "Files", &[(Tab::Files, "Files", "tab:files"), (Tab::Pages, "Weaves", "tab:pages"), (Tab::Git, "Git", "tab:git")]),
-    ("team", "Team", &[(Tab::Team, "Models and roles", "tab:team"), (Tab::Memory, "Memory", "tab:memory"), (Tab::Rules, "Approval rules", "tab:rules"), (Tab::Policies, "Policies", "tab:policies")]),
+    ("team", "Team", &[(Tab::Team, "Models and roles", "tab:team"), (Tab::Memory, "Memory", "tab:memory")]),
+    // (a place of its own: the owner, 30 Dec 2026)
+    ("permissions", "Permissions", &[(Tab::Rules, "What runs without asking", "tab:rules"), (Tab::Policies, "What models may do", "tab:policies")]),
     ("records", "Records", &[(Tab::Escalations, "Escalations", "tab:escalations"), (Tab::Sessions, "Chats and refusals", "tab:sessions"), (Tab::Egress, "Sent to the cloud", "tab:egress"), (Tab::Score, "Scores", "tab:score")]),
 ];
 
@@ -97,13 +99,16 @@ pub fn need_rows(ui: &mut egui::Ui, key: &str, need: Vec<Need>) -> Option<Go> {
 }
 
 impl App {
-    /// the two rows of tabs: five places, and the pages of the one that is open. Returns the first line's place
+    /// the two rows of tabs: six places, and the pages of the one that is open. Returns the first line's place
     pub(super) fn project_tabs(&mut self, ui: &mut egui::Ui, pid: &str, waiting: usize) -> egui::Rect {
         let g = group_of(self.pj.tab);
         let mut to: Option<Tab> = None;
         let line = ui
             .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = APART;
+                // (in a narrow window they stand closer, so that the last one is not cut off)
+                let words: f32 = GROUPS.iter().map(|g| ui.painter().layout_no_wrap(g.1.to_string(), display(14.5), TEXT()).size().x).sum();
+                // uneven: what is left of the width goes between them
+                ui.spacing_mut().item_spacing.x = ((ui.available_width() - words) / (GROUPS.len() - 1) as f32).clamp(GAP, APART);
                 for (i, (key, name, pages)) in GROUPS.iter().enumerate() {
                     let on = i == g;
                     let gl = ui.painter().layout_no_wrap(name.to_string(), display(14.5), TEXT());

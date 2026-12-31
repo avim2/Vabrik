@@ -303,9 +303,9 @@ export default function (pi: any) {
   reg({
     name: "propose_brief",
     label: "Propose brief change",
-    description: "Propose a new project brief (the full text). Only the owner can accept it; until then nothing changes.",
+    description: "Propose the project's brief (the full text): what the thing will be. The owner accepts it, unless you were told that it is yours to write.",
     promptSnippet: "Propose a change to the owner's project brief",
-    parameters: Type.Object({ text: Type.String({ description: "the full proposed brief" }), reason: Type.String() }),
+    parameters: Type.Object({ text: Type.String({ description: "the full proposed brief" }), reason: Type.String(), try: Type.Optional(Type.Array(Type.String(), { description: "short steps, in order, with which somebody sees that it works" })) }),
   });
   reg({
     name: "contract_set",

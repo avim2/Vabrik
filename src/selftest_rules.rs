@@ -794,7 +794,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     );
     t.check(
         "reassign: the new role does the task (its brief as the owner edited it)",
-        c2["status"] == json!("done") && Path::new(str_of(&c2["worktree"], "path")).join("r.txt").is_file(),
+        c2["status"] == json!("done") && Path::new(str_of(&c2["worktree"], "path")).join("r.txt").is_file() && crate::policies::since(&pr, &rf) == Some(("coder2".into(), "done".into())),
         c2.to_string(),
     );
     let rd = call_with(be, ev, lead(), json!({"tool": "delegate", "role": "coder2", "task": orig}), |_| Ans::Allow).0;

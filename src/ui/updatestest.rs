@@ -455,7 +455,7 @@ impl App {
     fn ut_updates_end(&mut self) -> u32 {
         self.pj.upd.open = false;
         // (this part alone: QD_UITEST_FROM=600)
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == UPD_STAGE.to_string() || v == RENEW_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == UPD_STAGE.to_string() || v == RENEW_STAGE.to_string());
         if only { END_STAGE } else { enginetest::ENG_STAGE }
     }
 }

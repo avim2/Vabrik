@@ -119,6 +119,30 @@ pub fn settled(text: &str) -> String {
     format!("{}{}", head, l)
 }
 
+/// what stands on the screen while `text` is still being written and `shown` of it is out. A row that is one blank too long is broken before its
+/// last word: that word would stand there first and hop to the next row with the word after it. So the blank that follows is laid out with it
+/// (and a sign without width behind it, since blanks at an end are cut off)
+pub fn so_far(text: &str, shown: &str) -> String {
+    let mut s = settled(shown);
+    let last = s.rsplit('\n').next().unwrap_or_default();
+    // (code does not break, and is left as it is)
+    let code = !shown.lines().filter(|l| l.trim_start().starts_with("```")).count().is_multiple_of(2);
+    if text[shown.len()..].starts_with([' ', '\t']) && last.trim().len() > 1 && !code {
+        s.push_str(" \u{200B}");
+    }
+    s
+}
+
+/// how one answer of a company's model came in on 30 Dec 2026: milliseconds since the piece before, and its letters
+#[cfg(test)]
+pub const REAL: [(u32, usize); 77] = [
+    (0, 15), (484, 8), (0, 15), (0, 26), (0, 13), (0, 14), (0, 3), (0, 20), (0, 23), (0, 22), (32, 28), (50, 16), (44, 12), (361, 23), (0, 4), (0, 6), (0,
+    2), (0, 12), (0, 10), (0, 10), (14, 8), (58, 9), (36, 23), (54, 24), (56, 16), (112, 6), (0, 22), (23, 24), (44, 11), (51, 22), (47, 12), (51, 14),
+    (44, 22), (231, 14), (0, 18), (0, 15), (0, 19), (0, 21), (49, 19), (50, 17), (48, 21), (51, 20), (54, 15), (46, 22), (49, 19), (145, 10), (0, 17), (0,
+    15), (25, 13), (42, 11), (54, 16), (50, 15), (53, 12), (51, 17), (55, 23), (49, 15), (51, 18), (57, 6), (31, 18), (49, 12), (48, 11), (48, 10), (48,
+    11), (48, 15), (50, 14), (47, 11), (49, 5), (48, 13), (48, 8), (43, 12), (42, 12), (45, 12), (49, 16), (52, 17), (51, 20), (55, 19), (46, 1),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,14 +176,6 @@ mod tests {
         assert!(stop <= 12, "a stop of {} pictures", stop);
         assert!(lag < 1.2, "{} s behind", lag);
     }
-    /// how one answer of a company's model came in on 30 Dec 2026: milliseconds since the piece before, and its letters
-    const REAL: [(u32, usize); 77] = [
-        (0, 15), (484, 8), (0, 15), (0, 26), (0, 13), (0, 14), (0, 3), (0, 20), (0, 23), (0, 22), (32, 28), (50, 16), (44, 12), (361, 23), (0, 4), (0, 6), (0,
-        2), (0, 12), (0, 10), (0, 10), (14, 8), (58, 9), (36, 23), (54, 24), (56, 16), (112, 6), (0, 22), (23, 24), (44, 11), (51, 22), (47, 12), (51, 14),
-        (44, 22), (231, 14), (0, 18), (0, 15), (0, 19), (0, 21), (49, 19), (50, 17), (48, 21), (51, 20), (54, 15), (46, 22), (49, 19), (145, 10), (0, 17), (0,
-        15), (25, 13), (42, 11), (54, 16), (50, 15), (53, 12), (51, 17), (55, 23), (49, 15), (51, 18), (57, 6), (31, 18), (49, 12), (48, 11), (48, 10), (48,
-        11), (48, 15), (50, 14), (47, 11), (49, 5), (48, 13), (48, 8), (43, 12), (42, 12), (45, 12), (49, 16), (52, 17), (51, 20), (55, 19), (46, 1),
-    ];
     #[test]
     fn a_real_answer_does_not_stop_after_its_first_words() {
         let all = "words of five or six letters ".repeat(80);
@@ -211,6 +227,15 @@ mod tests {
         assert_eq!(words("the quick brown fox", 9), "the quick");
         let zh = "\u{4f60}\u{597d}".repeat(40);
         assert_eq!(words(&zh, 50).chars().count(), 50);
+    }
+    #[test]
+    fn the_blank_after_the_last_word_is_there_already() {
+        assert_eq!(so_far("one two three", "one two"), "one two \u{200B}");
+        assert_eq!(so_far("one two\nthree", "one two"), "one two");
+        assert_eq!(so_far("one **two three** four", "one **two"), "one **two** \u{200B}");
+        assert_eq!(so_far("one two", "one two"), "one two");
+        assert_eq!(so_far("one\n- two", "one\n-"), "one\n");
+        assert_eq!(so_far("```\nlet a = 1;", "```\nlet a"), "```\nlet a");
     }
     #[test]
     fn an_unfinished_line_looks_finished() {

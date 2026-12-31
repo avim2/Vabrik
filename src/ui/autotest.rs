@@ -16,7 +16,7 @@ impl App {
             {"name": "judge", "job": "Looks at every piece", "why": "Plays each piece before it goes in"}]})
     }
     pub(super) fn ut_team(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == TEAM_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == TEAM_STAGE.to_string());
         let end = if only { END_STAGE } else { tastetest::TASTE_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -183,7 +183,43 @@ impl App {
                 form(self);
                 wait!(self.pj.dlg.as_ref().is_some_and(|d| d.aim == Aim::Quick) && ut_still("np:cancel"), "UI: team: Quick is one press");
                 self.ut_click("np:cancel", PointerButton::Primary);
-                Some(TEAM_STAGE + 19)
+                next
+            }
+            // ---- the brief that the architect wrote from a few words (fillin.rs)
+            18 => {
+                // (one stage with four steps: the numbers up to 2109 are all used)
+                static STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+                let step = STEP.load(std::sync::atomic::Ordering::SeqCst);
+                let to = |n: u8| STEP.store(n, std::sync::atomic::Ordering::SeqCst);
+                wait!(self.pj.dlg.is_none() && el > 0.4, "UI: brief: (setup) the form is closed");
+                if step == 0 {
+                    to(1);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 860.0)));
+                    self.select(&sid);
+                    let args = json!({"text": format!("**What it is**\nA game about paper boats, for children. (my choice)\n\n**What the first version can do**\n{}", (1..=14).map(|n| format!("- Boat number {n} sets off")).collect::<Vec<_>>().join("\n")), "try": ["Open index.html", "Press Start: a boat sets off"]});
+                    let said = format!("{}the first brief of this project.", crate::fillin::TAKEN);
+                    for mut v in [json!({"t": "toolcall", "args": args}), json!({"t": "tool_start", "args": args}), json!({"t": "tool_end", "text": said, "isError": false})] {
+                        (v["sid"], v["id"], v["name"]) = (json!(sid), json!("ui-brief"), json!(crate::fillin::NAME));
+                        self.be.emit(v);
+                    }
+                }
+                if step == 2 {
+                    wait!(words().contains("Boat number 14") && ut_still("brief:change:ui-brief"), "UI: brief: a press shows all of a long one");
+                    to(3);
+                    self.ut_click("brief:change:ui-brief", PointerButton::Primary);
+                }
+                if step >= 2 {
+                    wait!(self.pj.tab == Tab::Memory, "UI: brief: \"Change\" opens the brief");
+                    return next;
+                }
+                wait!(ut_still("brief:all:ui-brief") && el > 1.4, "UI: brief: the chat shows what it will be, with Change");
+                let (w, f) = (words(), cleantest::faults(ctx));
+                self.ut_check("UI: brief: what it is, what was decided for the person, and how one sees that it works", ["What it will be", "A game about paper boats, for children. (my choice)", "How you see that it works", "2. Press Start: a boat sets off", "Show all of it"].iter().all(|x| w.contains(x)) && !w.contains("Boat number 14") && f.is_empty(), format!("{:?} {}", f, w.chars().take(900).collect::<String>()));
+                self.ut_shoot("brief-chat.png");
+                to(2);
+                self.ut_click("brief:all:ui-brief", PointerButton::Primary);
+                ctx.request_repaint();
+                None
             }
             _ => {
                 wait!(el > 0.5, "UI: team: (setup) the end");

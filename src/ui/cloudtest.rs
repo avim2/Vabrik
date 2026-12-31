@@ -32,7 +32,7 @@ impl App {
         Ok(str_of(&p, "id").to_string())
     }
     pub(super) fn ut_cloud(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == CLOUD_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == CLOUD_STAGE.to_string());
         let end = if only { END_STAGE } else { picktest::PICK_STAGE };
         let pid = MADE.lock().unwrap().clone();
         let says = |w: &str| cleantest::words(ctx).iter().any(|x| x.contains(w));
@@ -353,7 +353,7 @@ impl App {
                 next
             }
             140 => {
-                wait!(says("Changes (1)") && probe_rect("subapply").is_some() && says("chives"), "UI: cloud, the team: its changes stand on its page when it is done");
+                wait!(says("Changes (1)") && probe_rect("subapply").is_some() && says("chives") && says("done"), "UI: cloud, the team: its changes stand on its page when it is done");
                 self.ut_check("UI: cloud, the team: its changes stand on its page when it is done", says("done"), format!("{:?}", cleantest::words(ctx)));
                 self.ut_shoot("cloud-worker2.png");
                 next

@@ -1,0 +1,16 @@
+import { expect, got, load } from "../check.mjs";
+const { free } = await load("free.mjs");
+const f = (l, a, b) => got(() => free(l.map(([from, to]) => ({ from, to, name: "x" })), a, b).map((r) => [r.from, r.to]));
+expect("inside each other", f([[60, 200], [90, 100]], 0, 240), [[0, 60], [200, 240]]);
+expect("in any order", f([[180, 200], [60, 120]], 0, 240), [[0, 60], [120, 180], [200, 240]]);
+expect("overlapping", f([[60, 120], [100, 150]], 0, 240), [[0, 60], [150, 240]]);
+expect("touching", f([[60, 120], [120, 150]], 0, 240), [[0, 60], [150, 240]]);
+expect("over before the day begins", f([[10, 50], [120, 130]], 100, 240), [[100, 120], [130, 240]]);
+expect("begins after the day has ended", f([[120, 130], [300, 320]], 100, 240), [[100, 120], [130, 240]]);
+expect("reaches in and out", f([[50, 110], [230, 300]], 100, 240), [[110, 230]]);
+expect("the whole day", f([[0, 500]], 100, 240), []);
+expect("nothing booked", f([], 100, 240), [[100, 240]]);
+expect("only later ones", f([[300, 320], [400, 500]], 100, 240), [[100, 240]]);
+const l = [{ from: 180, to: 200 }, { from: 60, to: 120 }], was = JSON.stringify(l);
+free(l, 0, 240);
+expect("the list that was given stays as it is", JSON.stringify(l), was);

@@ -124,10 +124,10 @@ pub const CHAPTERS: &[Chapter] = &[
         look(Go::Proj(Tab::Team), "role:2:remembers", "What it remembers", "On: one chat for all its tasks. Off: a fresh chat for each task, best for a role that judges others."),
         act(Go::Proj(Tab::Team), "saveroster", "Save", "Press Save roles.", |a| a.tour_saved()),
     ] },
-    Chapter { id: "rules", name: "House rules", about: "Notes, rules, policies and what leaves the PC", project: true, steps: &[
+    Chapter { id: "rules", name: "House rules", about: "Notes, permissions and what leaves the PC", project: true, steps: &[
         look(Go::Proj(Tab::Team), "cat:local/practice", "Notes about a model", "Write down what a model is good or bad at. The architect reads it before it gives out work."),
-        look(Go::Proj(Tab::Rules), "rules:list|page", "Approval rules", "What a role may do without a card. Vabrik suggests a rule when you allowed the same thing often."),
-        look(Go::Proj(Tab::Policies), "policies:list|page", "Policies", "What happens at certain moments: when work is applied, a test fails or a role declines."),
+        look(Go::Proj(Tab::Rules), "rules:list|page", "What runs without asking", "What a role may do without a card. Vabrik suggests a rule when you allowed the same thing often."),
+        look(Go::Proj(Tab::Policies), "policies:list|page", "What models may do", "The web, your notes, git, and what happens when a role declines. Both pages are under Permissions."),
         look(Go::Proj(Tab::Memory), "mem:brief", "Memory", "The brief every role gets, and what they found out. You can change and delete all of it."),
         look(Go::Proj(Tab::Egress), "page", "Sent to the cloud", "Every word that went to a company's model. It is empty here: this project stays on your PC."),
     ] },
@@ -260,6 +260,10 @@ pub const NEWS: &[(&str, &[Step])] = &[("2026-12-27", &[
     look(Go::Fly(Fly::Model), "pick:choose|fly", "Vabrik chooses", "New: it picks a model and an effort that fit your first message, says which and why, and you can change it."),
     look(Go::Proj(Tab::Queue), "queue:stepup|page", "Stuck? A stronger one", "New: when a piece fails again and again, a stronger model takes it over. It uses more of your plan. Here you switch it on."),
     look(Go::Proj(Tab::Queue), "queue:second+queue:two|page", "Two makers", "New: another maker's model reads the plan first, and two makers can build the piece that matters most. Each has a switch."),
+]), ("2026-12-31 i", &[
+    look(Go::Updates, "exam:go:|page", "An exam for a model", "New: ten small jobs that Vabrik checks by itself. They show what a model is good at before you give it real work."),
+    look(Go::Proj(Tab::Queue), "queue:tryout|page", "Tried out first", "New: before a team says it is done, a model that built nothing of it uses the result as you would. Here you switch it on."),
+    look(Go::Proj(Tab::Rules), "tab:policies|page", "Permissions", "New: a project's permissions have a tab of their own. One page says what runs by itself, the other what models may do."),
 ])];
 
 /// a card holds two short sentences, not more

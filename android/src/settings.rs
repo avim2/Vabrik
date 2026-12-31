@@ -141,6 +141,9 @@ fn again(x: &Value) -> &str {
     if t.is_empty() { "Tap again" } else { t }
 }
 
+/// two taps within this time are one double tap, in seconds
+pub(super) const TWICE: f64 = 0.5;
+
 impl PhoneApp {
     pub(super) fn set_ask(&mut self, page: &str, pid: &str) {
         self.set_asked = self.now();
@@ -214,6 +217,10 @@ impl PhoneApp {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
         if !fit(ui, true, b).clicked() {
+            return false;
+        }
+        // (the second tap of a double tap is no yes: the button asks in the same place)
+        if armed && self.set_sure.as_ref().is_some_and(|(_, at)| now - at < TWICE) {
             return false;
         }
         self.set_sure = (sure && !armed).then(|| (key.to_string(), now));

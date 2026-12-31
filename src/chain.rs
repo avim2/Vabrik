@@ -229,6 +229,8 @@ pub fn git(cfg: &Config, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(&cfg.git);
     cmd.arg("-c").arg("core.quotepath=off").args(args).current_dir(cwd).stdin(Stdio::null());
     apply_clean_env(&mut cmd, cfg);
+    // (a mere look at the folder takes no lock: a model or a person may be committing there in this moment, and theirs would fail)
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     hidden(&mut cmd);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {

@@ -4,6 +4,8 @@
 //   . Who wins: tests that pass beat tests that fail. When both pass (or there are none), a model that built neither reads both changes twice,
 //     the second time in turned order. Only when it says the same both times does that count; else the smaller change is taken
 //   . Only the winner goes on to the project's judge, the merge queue and the board. The other's branch stays, for the owner
+//   . Nobody waits for ever: once one of them is done and its tests pass, the other gets as long again, at least ten minutes. (The first real
+//     pair, 30 Dec 2026: one was done after 6 minutes, the other after 32, and lost)
 //   . If one of them declines, that is the answer, as it always is: the other's work is not used in its place
 //   . Only makers that the project may use anyway, and none whose plan is nearly used up. It costs about twice as much as one piece, and says so
 //     before it starts: only where the architect marks a piece, at most one for each message of the owner
@@ -24,6 +26,29 @@ pub const SAY: &str = "On: the architect may mark the one piece that matters mos
 /// how the one that compares both works is called on the timeline and in the records
 pub const NAME: &str = "choice of two";
 const DIFF: usize = 30_000;
+/// what the other one gets at least, once one of the two is done, in ms (a test makes it short)
+pub static WAIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10 * 60_000);
+/// until when a pair may work, by its key: only pairs of which one is done
+static UNTIL: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(vec![]);
+const LATE: &str = "The other maker was done with this piece first";
+
+/// one of a pair whose time is over: what is said of it. While its project rests (`rests` in ms), the time does not run
+pub fn late(pair: &Value, rests: u64) -> Option<String> {
+    let key = pair["key"].as_str()?;
+    let mut l = UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    let x = l.iter_mut().find(|x| x.0 == key)?;
+    x.1 += rests;
+    (now_ms() > x.1).then(|| format!("{}, and this one was not waited for any longer. What it had done until then stays on its branch.", LATE))
+}
+/// one of the two came to an end: from now on the time of the other one runs, if the work is good
+fn first_done(key: &str, s: &Value, took: u64) {
+    if s["status"] == json!("done") && s["worktree"].is_object() && !crate::tested::red(s) {
+        let mut l = UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+        if !l.iter().any(|x| x.0 == key) {
+            l.push((key.to_string(), now_ms() + took.max(WAIT_MS.load(SeqCst))));
+        }
+    }
+}
 
 pub fn on(rec: &Value) -> bool {
     rec["twoMakers"].as_bool().unwrap_or_else(|| crate::autoteam::on(rec) && Aim::of(rec) == Aim::Best)
@@ -46,7 +71,7 @@ fn best(rec: &Value, rows: &[Value], records: &[Value], used: Used, kind: &str, 
         .filter(|(_, r)| is_cloud_provider(str_of(r, "provider")) && str_of(r, "provider") != "devin" && used(r).unwrap_or(0.0) < LOW && !not(r))
         .min_by_key(|(n, r)| {
             let id = str_of(r, "id");
-            (near.contains(&str_of(r, "provider")), 3u8.saturating_sub(weight(id)), dear(id), r["fav"] == json!(false), missed(records, kind, r), (used(r).unwrap_or(40.0) / 20.0) as u64, *n)
+            (near.contains(&str_of(r, "provider")), 3u8.saturating_sub(crate::ladder::heavy(r)), dear(id), r["fav"] == json!(false), missed(records, kind, r), (used(r).unwrap_or(40.0) / 20.0) as u64, *n)
         })
         .map(|(_, r)| json!({"model": {"provider": r["provider"], "id": r["id"]}, "label": r["label"], "thinking": effort(r)}))
 }
@@ -170,9 +195,10 @@ impl Shared {
         // (both at once, also where the role has one place only)
         let kept = sp.role["maxCopies"].clone();
         let places = json!(kept.as_u64().unwrap_or(1) + 1);
-        let mut two = SubSpec { fresh: true, pair: json!({"no": 2}), ..sp.clone() };
+        let (key, from) = (rand_hex(6), now_ms());
+        let mut two = SubSpec { fresh: true, pair: json!({"no": 2, "key": key}), ..sp.clone() };
         (two.role["model"], two.role["thinking"]) = (other["model"].clone(), other["thinking"].clone());
-        sp.pair = json!({"no": 1});
+        sp.pair = json!({"no": 1, "key": key});
         (sp.role["maxCopies"], two.role["maxCopies"]) = (places.clone(), places);
         let name = |r: &Value| self.labels().get(&mkey(&r["model"])).cloned().unwrap_or_else(|| mkey(&r["model"]));
         self.emit(json!({"t": "notice", "sid": sp.parent, "level": "info", "text": format!("Two makers: {} and {} build the same piece at the same time, and the better work is taken. That uses about twice as much as one piece.", name(&sp.role), name(&two.role))}));
@@ -181,12 +207,14 @@ impl Shared {
             (s.role["maxCopies"], s.pair) = (kept.clone(), Value::Null);
             s
         };
-        let h = { let (me, mut s) = (self.clone(), two.clone()); std::thread::spawn(move || { let f = me.run_open(&mut s); (s, f) }) };
+        let h = { let (me, mut s, k) = (self.clone(), two.clone(), key.clone()); std::thread::spawn(move || { let f = me.run_open(&mut s); first_done(&k, &f, now_ms().saturating_sub(from)); (s, f) }) };
         let a = self.run_open(&mut sp);
+        first_done(&key, &a, now_ms().saturating_sub(from));
         let b = match h.join() {
             Ok((s, f)) => { two = s; f }
             Err(_) => json!({"status": "failed", "error": "the sub-agent thread failed"}),
         };
+        UNTIL.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.0 != key);
         if self.quitting.load(SeqCst) || self.stops_of(&sp.parent) != sp.stops {
             return (after(sp), a);
         }
@@ -214,7 +242,7 @@ impl Shared {
         }
         let done = |s: &Value| s["status"] == json!("done");
         let whole = |s: &Value| done(s) && s["worktree"].is_object();
-        let not = |s: &Value| if done(s) { "the other one changed nothing" } else { "the other one came to no end" };
+        let not = |s: &Value| if done(s) { "the other one changed nothing" } else if str_of(s, "error").starts_with(LATE) { "it was done first, and the other one was not waited for any longer" } else { "the other one came to no end" };
         match (whole(a), whole(b)) {
             (true, true) => {}
             (false, true) => return say(false, not(a)),
@@ -343,6 +371,29 @@ mod tests {
         let s = json!({"modelLabel": "Sonnet", "pair": {"with": "Astra", "why": "its tests pass and the other's fail"}});
         assert_eq!(line(&s).unwrap(), "Two makers: Sonnet and Astra each built this. Taken: Sonnet, because its tests pass and the other's fail.");
         assert!(line(&json!({"modelLabel": "Sonnet", "pair": {"no": 1}})).is_none());
+    }
+    #[test]
+    fn the_second_one_gets_as_long_again() {
+        let (p, q) = (json!({"no": 2, "key": "t-late"}), json!({"no": 2, "key": "t-soon"}));
+        let good = json!({"status": "done", "worktree": {"branch": "b"}});
+        // nothing runs while none is done, or when what is done is no good
+        first_done("t-late", &json!({"status": "failed", "worktree": {}}), 0);
+        first_done("t-late", &json!({"status": "done", "worktree": {}, "tested": {"state": "fail"}}), 0);
+        first_done("t-late", &json!({"status": "done"}), 0);
+        assert!(late(&p, 0).is_none() && late(&json!({"no": 1}), 0).is_none());
+        // as long again as the first one took, at least ten minutes; the first one that is done sets it
+        first_done("t-late", &good, 0);
+        let at = |k: &str| UNTIL.lock().unwrap().iter().find(|x| x.0 == k).map(|x| x.1).unwrap();
+        assert!(at("t-late") > now_ms() + 9 * 60_000 && at("t-late") <= now_ms() + 10 * 60_000);
+        first_done("t-soon", &good, 40 * 60_000);
+        assert!(at("t-soon") > now_ms() + 39 * 60_000);
+        let was = at("t-soon");
+        first_done("t-soon", &good, 0);
+        // (a pause is not counted)
+        assert!(late(&q, 5_000).is_none() && at("t-soon") == was + 5_000);
+        UNTIL.lock().unwrap().iter_mut().find(|x| x.0 == "t-late").unwrap().1 = now_ms() - 1;
+        assert!(late(&p, 0).unwrap().starts_with(LATE));
+        UNTIL.lock().unwrap().retain(|x| !x.0.starts_with("t-"));
     }
     #[test]
     fn a_pair_that_nobody_compared() {

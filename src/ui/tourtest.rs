@@ -279,7 +279,7 @@ impl App {
                 let away = |f: &str| std::path::Path::new(f) != left;
                 self.ut_check("UI: tutorial: ... and the next chat begins where it would have, not in the practice folder and not with its model",
                     away(&self.folder) && away(str_of(&kept, "folder")) && self.recent.iter().all(|r| away(r)) && now.id != crate::practice::CARD && last["id"] != json!(crate::practice::CARD), format!("{:?} {} {} {:?} {}", self.folder, kept, now.id, self.recent, last));
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == TOUR_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == TOUR_STAGE.to_string());
                 Some(if only { END_STAGE } else { svctest::SVC_STAGE })
             }
         }

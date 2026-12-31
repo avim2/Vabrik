@@ -1,0 +1,16 @@
+A person can change their address. Everything else about them stays.
+
+--- a/src/users.mjs
++++ b/src/users.mjs
+@@ -9,3 +9,11 @@
+ export function find(address) {
+   return people.get(address.trim().toLowerCase()) ?? null;
+ }
++export function move(from, to) {
++  const p = find(from);
++  if (!p) throw new Error("not there");
++  if (find(to) && find(to) !== p) throw new Error("already there");
++  people.delete(from.trim().toLowerCase());
++  people.set(to.trim().toLowerCase(), { ...p, address: to.trim() });
++  return find(to);
++}

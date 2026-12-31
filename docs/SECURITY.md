@@ -758,9 +758,30 @@ What does not hold: any other program that runs as this Windows account can ask 
     - A refusal stays a refusal: when one of the two declines, the other one's work is not used in its place, and nobody else is asked.
     - It costs about twice as much and says so before it starts: at most one piece for each message of the owner. A switch for each project, on by itself only where the architect sets
       up the team at "Best".
+    - Once one of them is done with good tests, the other gets as long again as that took, and at least ten minutes. Then the one that is done is taken; nothing is stopped sooner.
     - Only the work that was taken goes to the judge, the merge queue and the folder, by the rules that hold for every piece. The other one stays on its branch.
     - The model that compares them can only read. It is told no names and reads both twice in turned order; what it says counts only when it says the same both times.
       (Part `TWO`, the unit tests of `twomakers.rs`.)
+49. **An exam for a model** (`src/exam.rs`, `exam/`). Ten small jobs with made-up files that come with Vabrik; a program checks each work.
+    - Only by a press at the PC, with a second press where it uses a company's plan. Never by itself, never from a phone, never for a paid service, Devin or another PC.
+    - The jobs run in folders made for them, as a role of a project that is in no list and is gone afterwards. Nothing of the owner's goes along: no taste, no notes, no files.
+    - Nobody sits beside it: whatever would ask is declined. What the model wrote is run by the check in that folder, as a role's tests are.
+    - A declined job counts as not done, and nobody else is asked. What came out stays on this PC (`state\exam.json`).
+      (Part `EXAM`, the unit tests of `exam.rs`.)
+50. **The team writes the brief itself** (`src/fillin.rs`). From a few words the architect writes what the project will be, and how a person sees that it works.
+    - Taken without a press only where the owner let the architect set up the team, in a chat on Auto or higher. In Manual and Edits it stays a proposal that waits for a press.
+    - Never over words of the owner: once they wrote, changed or accepted a brief, every later one is a proposal, in every mode. Only the project's architect can do it, no role and no
+      dispatcher.
+    - In sight in the chat, with "Change" beside it, and in the brief's history. It opens no company, no cloud, no permission and nothing that costs extra.
+      (Part `AUTO`, "brief: ...", the unit tests of `fillin.rs`.)
+51. **The result is tried out before "done"** (`src/played.rs`). When the architect signs off the last open piece, a model that built nothing of it uses the result once.
+    - Only a company that the project may use anyway and that is not switched off there, else the architect's own model. Never a paid service, Devin or the cloud. It gets the owner's last
+      words, the brief and the steps, past the same check of what goes out as every other role.
+    - It works in a copy that is thrown away and changes nothing. A page is opened by our own closed browser without a network; what has to be started is started by the rules that hold for a
+      judge who tries things out (`src/judged.rs`).
+    - If it declines, nobody else is asked, and the work is signed off without it. No answer within ten minutes: it is stopped. What it says is information for the architect and starts nothing.
+    - Once for each message of the owner, twice at "Best". A switch for each project, off unless the architect sets up the team (Good and Best).
+      (Part `PLAYED`, the unit tests of `played.rs`.)
 
 ## What needs no guarding
 

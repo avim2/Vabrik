@@ -40,6 +40,12 @@ pub fn scout_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         };
         let new = |m: &Value| be.chat_new(None, Some(&dir.to_string_lossy()), Some(m), None, Some(Freedom::Auto)).unwrap_or_default();
         *answer.lock().unwrap() = "src/basket.rs | 2-6 | the price with the tax BIRCH3\nsrc/basket.rs | 900-950 | not there\nsrc/secret.rs | 1-9 | no such file\n.env | 1-1 | a key".into();
+        // ---- nobody switched it on: it is not there, whatever else is
+        let c = new(&claude());
+        let r = ask(&c);
+        let off = !crate::policies::defaults()["tools"]["scout"].as_bool().unwrap_or(true) && !r.contains("CEDAR5");
+        let on = be.app_policy_set("tools", &json!({"scout": true}));
+        t.check("scout: it is off until a person switches it on", off && on.is_ok(), one_line(&r, 500));
         // ---- no model on this PC: there is nobody to send
         let c = new(&claude());
         let r0 = ask(&c);

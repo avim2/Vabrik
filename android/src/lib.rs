@@ -13,6 +13,7 @@ mod droid;
 mod flick;
 pub mod flame;
 pub mod flow;
+pub mod glide;
 pub mod ink;
 pub mod lines;
 pub mod plain;

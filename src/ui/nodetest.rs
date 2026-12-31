@@ -6,9 +6,19 @@
 use super::*;
 use crate::ui::projui::Tab;
 
-const B_ADDR: &str = "127.0.0.1:47641";
-const A_PORT: &str = "47642";
-const R_ADDR: &str = "127.0.0.1:47655";
+// (this run's own, so that several can go at the same time)
+fn b_addr() -> &'static str {
+    static A: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("127.0.0.1:{}", crate::selftest::port(47641)));
+    &A
+}
+fn a_port() -> &'static str {
+    static A: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::selftest::port(47642).to_string());
+    &A
+}
+fn r_addr() -> &'static str {
+    static A: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("127.0.0.1:{}", crate::selftest::port(47655)));
+    &A
+}
 /// the relay program this test runs
 static RELAY: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// "the node stages are through" (END_STAGE ends the whole script)
@@ -91,7 +101,7 @@ impl App {
                 let v = self.nview();
                 self.ut_check("UI: My PCs: not listening by default, this PC's key fingerprint shown", v["listen"]["on"] == json!(false) && probe_rect("nodesmyfp").is_some() && str_of(&v["me"], "fp").len() == 39, v["listen"].to_string());
                 self.pj.nodes.bind = "127.0.0.1".into();
-                self.pj.nodes.port = A_PORT.into();
+                self.pj.nodes.port = a_port().into();
                 // (as if Windows' firewall had a rule against this program)
                 self.pj.nodes.stopped = (self.now() + 1e6, true);
                 self.ut_click("nodeslisten", PointerButton::Primary);
@@ -102,7 +112,7 @@ impl App {
                 wait!(probe_rect("nodesfire").is_some() && probe_rect("nodesfirelist").is_some(), 5.0, "UI: My PCs says when Windows' firewall stops Vabrik, with the way to its list");
                 settle!(20);
                 self.ut_shoot("nodes-firewall.png");
-                self.ut_check("UI: My PCs: Listen shows the address it listens on (loopback only here)", self.nview()["listen"]["addr"] == json!(format!("127.0.0.1:{}", A_PORT)), self.nview()["listen"].to_string());
+                self.ut_check("UI: My PCs: Listen shows the address it listens on (loopback only here)", self.nview()["listen"]["addr"] == json!(format!("127.0.0.1:{}", a_port())), self.nview()["listen"].to_string());
                 self.ut_click("nodesshowcode:node", PointerButton::Primary);
                 Some(stage + 1)
             }
@@ -111,7 +121,7 @@ impl App {
                 self.ut_check("UI: My PCs: the code shown says who it is for", self.nview()["code"]["for"] == json!("node"), self.nview()["code"]["for"].to_string());
                 let code = self.node_b("code", "code").map(|v| str_of(&v, "code").to_string()).unwrap_or_default();
                 self.set_nd("bcode", &code);
-                self.pj.nodes.pair_addr = B_ADDR.into();
+                self.pj.nodes.pair_addr = b_addr().into();
                 self.ut_click("nodespaircode", PointerButton::Primary);
                 self.ut_text(&code);
                 Some(stage + 1)
@@ -408,7 +418,7 @@ impl App {
                 let exe = crate::selftest::phone_t::relay_exe(&crate::util::find_llmroot());
                 let dir = self.ut.as_ref().unwrap().out.join("relay-ui");
                 let _ = std::fs::remove_dir_all(&dir);
-                let line = exe.as_ref().and_then(|e| std::process::Command::new(e).args(["setup", "--host", R_ADDR, "--dir"]).arg(&dir).output().ok()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                let line = exe.as_ref().and_then(|e| std::process::Command::new(e).args(["setup", "--host", r_addr(), "--dir"]).arg(&dir).output().ok()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
                 let run = exe.as_ref().and_then(|e| std::process::Command::new(e).args(["run", "--bind", "127.0.0.1", "--dir"]).arg(&dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok());
                 let ok = run.is_some() && line.starts_with("odrelay1/");
                 if let Some(c) = &run {
@@ -447,7 +457,7 @@ impl App {
                 if self.nview()["relay"]["state"] != json!("up") {
                     if el > 15.0 {
                         let alive = RELAY.lock().unwrap().as_mut().map(|c| format!("{:?}", c.try_wait())).unwrap_or_default();
-                        let port = std::net::TcpStream::connect_timeout(&R_ADDR.parse().unwrap(), std::time::Duration::from_secs(1)).map(|_| "answers".to_string()).unwrap_or_else(|e| e.to_string());
+                        let port = std::net::TcpStream::connect_timeout(&r_addr().parse().unwrap(), std::time::Duration::from_secs(1)).map(|_| "answers".to_string()).unwrap_or_else(|e| e.to_string());
                         let d = format!("{} | relay program: {} | its port: {} | log: {}", self.nview()["relay"], alive, port, self.nview()["log"]);
                         self.ut_check("UI: the pasted setup line connects this PC to the relay", false, d);
                         return self.relay_done();
@@ -462,7 +472,7 @@ impl App {
                 let v = self.nview();
                 self.ut_check(
                     "UI: the pasted setup line connects this PC to the relay; the secret is gone from the page",
-                    str_of(&v["relay"], "addr") == R_ADDR && self.pj.nodes.relay_line.is_empty() && !v.to_string().contains(&secret) && probe_rect("relaystate").is_some(),
+                    str_of(&v["relay"], "addr") == r_addr() && self.pj.nodes.relay_line.is_empty() && !v.to_string().contains(&secret) && probe_rect("relaystate").is_some(),
                     v["relay"].to_string(),
                 );
                 self.ut_shoot("nodes-relay.png");

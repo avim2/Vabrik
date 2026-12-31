@@ -24,19 +24,24 @@ pub static TOOL: Tool = Tool {
     parts: &[
         Part { name: "file", kind: "string", about: "The page: index.html", must: true, only: &[] },
         Part { name: "width", kind: "integer", about: "Only this width in px (else 1280 and 390)", must: false, only: &[] },
-        Part { name: "press", kind: "string", about: "Press this first, by its words, then look again: Menu. Several: Menu; Save", must: false, only: &[] },
+        Part { name: "press", kind: "string", about: "Do first: Menu; type Name = Ada; key Enter; hold Right 800; wait 2; at 200,300", must: false, only: &[] },
     ],
     writes: "",
     fits,
     run: ask,
 };
 /// where there is a page. A company's program asks once, before the work begins, so it is offered it too where a page may come: in a folder
-/// with nothing in it yet or with parts of one. (A model on this PC hears of it when it has written one: extensions\toolbox.ts)
+/// with nothing in it yet but a README and the like, or with parts of one: a team that begins there plans with it, instead of starting a
+/// browser of its own, which asks. (A model on this PC hears of it when it has written one: extensions\toolbox.ts)
 fn fits(h: &Here) -> bool {
     let has = |l: &[&str]| h.seen.iter().any(|f| l.contains(&ending(&f.path).as_str()));
-    (has(&["html", "htm"]) || (h.away && !h.cwd.as_os_str().is_empty() && (h.seen.is_empty() || has(&["css", "scss", "js", "ts", "jsx", "tsx", "vue", "svelte", "astro"])))) && there()
+    (has(&["html", "htm"]) || (h.away && !h.cwd.as_os_str().is_empty() && (bare(h) || has(&["css", "scss", "js", "ts", "jsx", "tsx", "vue", "svelte", "astro"])))) && there()
+}
+fn bare(h: &Here) -> bool {
+    h.seen.len() < 12 && h.seen.iter().all(|f| ["", "md", "txt", "json", "png", "jpg", "jpeg", "svg", "gitignore"].contains(&ending(&f.path).as_str()))
 }
 const LOOK: &str = include_str!("page/look.js");
+const WORDS: &str = "document.body?.innerText || ''";
 /// how long it may take in all, how long a page may take to load, and how long it gets to settle
 const SECS: u64 = 40;
 const LOAD: Duration = Duration::from_secs(8);
@@ -46,7 +51,9 @@ const MEMORY_MB: usize = 1_500;
 const PROGRAMS: u32 = 40;
 /// how many of one kind are told
 const EACH: usize = 6;
-const PRESSES: usize = 8;
+
+mod steps;
+use steps::Step;
 
 /// is there a browser that can draw? (asked before every turn, so only once)
 pub fn there() -> bool {
@@ -317,28 +324,6 @@ impl<'a> Window<'a> {
         }
         self.wait(SETTLE)
     }
-    /// press what has these words on it, as a visitor would. Back: did anything on the page change?
-    fn press(&mut self, words: &str) -> Result<bool, String> {
-        let find = format!(
-            r##"(() => {{ const w = {}.toLowerCase().replace(/\s+/g, " ").trim(), say = (e) => (e.innerText || e.value || e.getAttribute("aria-label") || e.title || e.querySelector("img")?.alt || "").toLowerCase().replace(/\s+/g, " ").trim();
-            const l = [...document.querySelectorAll("a,button,input,select,textarea,summary,label,[role],[onclick],[tabindex]")].filter((e) => {{ const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility === "visible"; }});
-            const e = (w.startsWith("#") && document.querySelector(CSS.escape ? "#" + CSS.escape(w.slice(1)) : w)) || l.find((e) => say(e) === w) || l.find((e) => say(e).startsWith(w)) || l.find((e) => say(e).includes(w));
-            if (!e) return {{ there: [...new Set(l.map(say).filter(Boolean))].slice(0, 25).map((s) => s.slice(0, 40)) }};
-            e.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }}); const b = e.getBoundingClientRect(); return {{ x: b.left + b.width / 2, y: b.top + b.height / 2 }}; }})()"##,
-            json!(words)
-        );
-        const NOW: &str = "[document.body?.innerText, document.documentElement.outerHTML.length, location.href, [...document.querySelectorAll('input,select,textarea,details,dialog')].map((e) => [e.value, e.checked, e.open]), scrollY, [...document.querySelectorAll('*')].slice(0, 3000).map((e) => e.getBoundingClientRect().height | 0)].map((v) => JSON.stringify(v)).join('|')";
-        let r = self.run(&find)?;
-        if let Some(l) = r["there"].as_array() {
-            return Err(format!("There is nothing to press with the words \"{}\". There is: {}.", code::one_line(words, 60), l.iter().filter_map(Value::as_str).map(|s| format!("\"{}\"", code::one_line(s, 40))).collect::<Vec<_>>().join(", ")));
-        }
-        let was = self.run(NOW)?;
-        for (kind, n) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 1)] {
-            self.call("Input.dispatchMouseEvent", json!({"type": kind, "x": r["x"], "y": r["y"], "button": if n == 0 { "none" } else { "left" }, "clickCount": n}))?;
-        }
-        self.wait(SETTLE + Duration::from_millis(200))?;
-        Ok(self.run(NOW)? != was)
-    }
     /// the address the page is at, without the place in it
     fn place(&mut self) -> Result<String, String> {
         Ok(self.run("location.href.split('#')[0]")?.as_str().unwrap_or("").to_string())
@@ -411,11 +396,13 @@ fn ask(q: &Value, h: &Here) -> Result<Answer, String> {
         Some(w) => return Err(format!("A width of {} px cannot be shown: 200 to 3840.", w)),
         None => vec![1280, 390],
     };
-    let press: Vec<String> = given(q, "press").split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(PRESSES).collect();
-    let mut w = Window::open(h, SECS)?;
+    let press = steps::read(&given(q, "press"))?;
+    // (a point is seen on a picture, and that is the first width's)
+    let widths = if steps::points(&press) { vec![widths[0]] } else { widths };
+    let mut w = Window::open(h, SECS + steps::secs(&press) * widths.len() as u64)?;
     look(&mut w, &f, &widths, &press)
 }
-fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[String]) -> Result<Answer, String> {
+fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[Step]) -> Result<Answer, String> {
     let url = pagewin::file_url(&f.path)?;
     let (mut seen, mut after, mut pictures): (Vec<Value>, Vec<String>, Vec<(&'static str, Vec<u8>)>) = (vec![], vec![], vec![]);
     for (i, width) in widths.iter().enumerate() {
@@ -424,17 +411,21 @@ fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[String]) -> Result<A
         for p in press {
             let old = w.heard.errors.len();
             let was = w.place()?;
-            let changed = w.press(p)?;
+            let words = w.run(WORDS)?;
+            let changed = w.act(p)?;
             let place = w.place()?;
             if place.starts_with("chrome-error:") {
-                after.push(format!("After pressing \"{}\" at {} px: it leads away, to a page that was not loaded.", code::one_line(p, 60), width));
+                after.push(format!("After {} at {} px: it leads away, to a page that was not loaded.", p.said(), width));
                 break;
             }
             let led = if place == was { String::new() } else { format!(" It leads to {}, which is what was looked at then.", code::one_line(place.rsplit('/').next().unwrap_or(""), 100)) };
             let now = w.run(LOOK)?;
             let new: Vec<&Value> = now["faults"].as_array().into_iter().flatten().filter(|f| !v["faults"].as_array().into_iter().flatten().any(|o| same(o, f))).collect();
             let errors: String = w.heard.errors[old..].iter().map(|e| format!("- Script error: {}\n", e)).collect();
-            after.push(format!("After pressing \"{}\" at {} px: {}{}\n{}{}", code::one_line(p, 60), width, if changed { if new.is_empty() && errors.is_empty() { "the page changed, no new fault." } else { "the page changed. New faults:" } } else { "nothing on the page changed." }, led, errors, told(&new)));
+            // (what it says now that it did not say before: how a form or a game answered. Once is enough)
+            let new_words = if i == 0 { steps::fresh(words.as_str().unwrap_or(""), w.run(WORDS)?.as_str().unwrap_or("")) } else { String::new() };
+            let new_words = if new_words.is_empty() { String::new() } else { format!("New words on it: {}\n", new_words) };
+            after.push(format!("After {} at {} px: {}{}\n{}{}{}", p.said(), width, if changed { if new.is_empty() && errors.is_empty() { "the page changed, no new fault." } else { "the page changed. New faults:" } } else { "nothing on the page changed." }, led, errors, told(&new), new_words));
             let first = v["faults"].clone();
             v = now;
             v["faults"] = first;
@@ -621,6 +612,25 @@ mod tests {
     }
     /// each made-up page has one known fault, or none: a clean page that is blamed counts like a fault that is missed
     #[test]
+    fn it_is_offered_where_a_page_may_come() {
+        if !there() {
+            return;
+        }
+        // (a team planned its own browser in a new project, because a README alone hid this tool from it)
+        for (files, want) in [(&["README.md", ".gitignore"][..], true), (&[], true), (&["README.md", "src/app.css"], true), (&["lib.rs", "README.md"], false), (&["bill.pdf"], false)] {
+            let d = test_dir("page-offer");
+            for f in files {
+                std::fs::create_dir_all(d.join("ws").join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join("ws").join(f), "x").unwrap();
+            }
+            std::fs::create_dir_all(d.join("ws")).unwrap();
+            let c = super::super::docs::sample::cfg(&d);
+            let got = in_folder(&c, &d.join("ws"), |h| as_model(h, 0, true, 1000, fits));
+            let _ = std::fs::remove_dir_all(&d);
+            assert_eq!(got, want, "{files:?}");
+        }
+    }
+    #[test]
     fn known_faults_are_found_and_clean_pages_stay_quiet() {
         let all = include_str!("page/samples.txt").replace('\r', "");
         page("page-samples", &[], 0, |h, d| {
@@ -718,6 +728,35 @@ mod tests {
             assert!(t.contains("After pressing \"Pay\" at 1280 px: nothing on the page changed.\n- Script error: ReferenceError: nothingHere is not defined"), "{t}");
         });
     }
+    /// a form is filled in and a small game played, as a visitor would: real keys, and the answer says what came of it
+    #[test]
+    fn a_form_is_filled_in_and_a_game_is_played() {
+        let form = whole("<h1>Order</h1><label for=\"n\">Your name</label><input id=\"n\" value=\"old\" style=\"height:32px\"><label>Size <select id=\"s\" style=\"height:32px\"><option>Small</option><option>Large</option></select></label><label>Day <input type=\"date\" id=\"d\" style=\"height:32px\"></label><button id=\"go\" style=\"height:32px\">Order it</button><p id=\"o\"></p><script>document.getElementById('go').onclick=()=>{o.textContent=n.value+' takes '+s.value+' on '+d.value};n.onkeydown=(e)=>{if(e.key==='Enter')o.textContent='Enter: '+n.value}</script>");
+        let game = whole("<h1>Catch</h1><p id=\"t\">Score 0</p><canvas id=\"c\" width=\"300\" height=\"200\"></canvas><script>let x=0,score=0,down=false,again=0;const g=c.getContext('2d');addEventListener('keydown',(e)=>{if(e.code==='ArrowRight'){down=true;if(e.repeat)again++}});addEventListener('keyup',()=>{down=false});c.onclick=(e)=>{t.textContent='Hit at '+Math.round(e.offsetX)+','+Math.round(e.offsetY)};setInterval(()=>{if(down)x+=5;if(x>=200&&!score){score=1;t.textContent='Score 1, held '+(again>3)}},20);const f=()=>{g.fillStyle='#fff';g.fillRect(0,0,300,200);g.fillStyle='#a00';g.fillRect(x,90,20,20);requestAnimationFrame(f)};f()</script>");
+        page("page-steps", &[("form.html", &form), ("game.html", &game)], 900, |h, _| {
+            let look = |f: &str, p: &str| ask(&json!({"file": f, "width": 1280, "press": p}), h).map(|a| a.text);
+            let t = look("form.html", "type your name = Ada; type Size = large; type Day = 2027-03-04; Order it").unwrap();
+            assert!(t.contains("After typing \"Ada\" into \"your name\" at 1280 px: the page changed") && t.contains("New words on it: Ada takes Large on 2027-03-04"), "{t}");
+            let t = look("form.html", "type #n = Bo; key Enter").unwrap();
+            assert!(t.contains("After the key Enter at 1280 px: the page changed") && t.contains("New words on it: Enter: Bo"), "{t}");
+            // what is not there is said, with what is
+            let t = look("form.html", "type Street = x").unwrap_err();
+            assert!(t.contains("There is no field called \"Street\". There is: \"your name\", \"size"), "{t}");
+            let t = look("form.html", "type Size = Huge").unwrap_err();
+            assert!(t.contains("it has no such choice, only Small, Large"), "{t}");
+            // held long enough the thing gets there and the key repeats; a short press only moves it
+            let t = look("game.html", "key Right; hold Right 1400; wait 0.2").unwrap();
+            assert!(t.contains("After the key Right at 1280 px: the page changed") && t.contains("After holding Right for 1.4 s at 1280 px: the page changed") && t.contains("New words on it: Score 1, held true"), "{t}");
+            assert!(t.contains("After waiting 0.2 s at 1280 px: nothing on the page changed."), "{t}");
+        });
+        // a point on the picture (and then only the width of the picture)
+        page("page-point", &[("p.html", &whole("<h1>Point</h1><p id=\"t\">None</p><button id=\"far\" style=\"position:absolute;left:40px;top:1500px;width:200px;height:60px\" onclick=\"t.textContent='far one'\">Far</button>"))], 900, |h, _| {
+            let t = ask(&json!({"file": "p.html", "press": "at 100,1530"}), h).unwrap().text;
+            assert!(t.contains("After pressing at 100,1530 at 1280 px: the page changed") && t.contains("New words on it: far one") && !t.contains("390 px"), "{t}");
+            let t = ask(&json!({"file": "p.html", "press": "at 5000,10"}), h).err().unwrap();
+            assert!(t.contains("5000,10 is not on the page"), "{t}");
+        });
+    }
     /// what a page shows goes to the model: a file the model may not read must not get into it, by whatever way the page asks
     #[test]
     fn a_page_gets_no_file_its_model_may_not_read() {
@@ -742,10 +781,10 @@ mod tests {
             };
             assert!(t("way/none.txt") == t("way/s.txt") && t("none.txt").contains("not there: none.txt"), "{}", t("way/none.txt"));
             // a new window with it, and the page itself going there
-            w.press("Window").unwrap();
+            w.act(&Step::Press("Window".into())).unwrap();
             assert!(w.heard.notes.iter().any(|n| n.contains("opens a new window")), "{:?}", w.heard.notes);
             assert_eq!(w.call("Target.getTargets", json!({})).unwrap()["targetInfos"].as_array().unwrap().iter().filter(|t| t["type"] == json!("page")).count(), 1);
-            w.press("Go there").unwrap();
+            w.act(&Step::Press("Go there".into())).unwrap();
             assert!(!w.run("document.documentElement.outerHTML").unwrap().to_string().contains("SECRET"));
             assert!(w.held.iter().all(|f| f.name.ends_with("p.html") || f.name.ends_with("in.svg")), "{:?}", w.held);
             drop(w);

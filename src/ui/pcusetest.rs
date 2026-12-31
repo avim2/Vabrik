@@ -7,7 +7,7 @@ static CHAT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 impl App {
     pub(super) fn ut_pcuse(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PC_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == PC_STAGE.to_string());
         let end = if only { END_STAGE } else { cloudtest::CLOUD_STAGE };
         const LAST: u32 = PC_STAGE + 49;
         macro_rules! wait {

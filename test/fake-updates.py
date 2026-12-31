@@ -69,10 +69,23 @@ elif a[0] == "suggest":
         dict(find("Good/Spark-4B-GGUF", "Spark-4B", "found", size=3 * GB, params=4 * GB), licence="mit", note="Fits whole on the graphics card.", proof=""), dict(find("Good/Whale-90B-GGUF", "Whale-90B", "found", size=120 * GB, params=90 * GB), note="Bigger than the graphics card: part of it runs from main memory, which is slower.", proof="")]}
     wr(v); say("state"); say("done", did=True)
 elif a[0] == "setup":
-    # the first one runs until it is stopped, the second has to wait, and goes on when asked
+    # the first one runs until it is stopped, the second has to wait, and goes on when asked. "Good/Slow-20B-GGUF" downloads until
+    # <fake.go> is there, then needs the card; as with the real one, what is interrupted notes that it goes on by itself
+    slow = "Good/Slow-20B-GGUF"; go = os.path.join(STATE, "fake.go")
+    if slow in (x or str((v.get("setup") or {}).get("run"))):
+        import threading
+        if x: o = json.loads(x); v.setdefault("setup", {})["run"] = {"engine": o["engine"], "models": o["models"], "library": [], "at": NOW, "step": "download", "done": False, "results": {}}
+        r = v["setup"]["run"]; r.update(why="", stopped=False, card=False); wr(v); say("state"); say("progress", text="Slow-20B: downloading", pct=12)
+        def gone():
+            while os.read(0, 1): pass
+            r.update(card=True, why="It made room for something else"); wr(v); note({"closed": 1}); os._exit(1)
+        threading.Thread(target=gone, daemon=True).start()
+        while r["step"] == "download" and not os.path.exists(go): time.sleep(0.05)
+        r.update(step="measure"); wr(v); say("state"); say("progress", text="Slow-20B: measuring its speed", pct=42); time.sleep(3)
+        r.update(done=True, step="done", results={slow: {"done": True, "ok": True, "card": "fake-endpoint"}}); wr(v); say("done", did=True); sys.exit(0)
     if x: o = json.loads(x); v["setups"] = v.get("setups", 0) + 1; v["setup"]["run"] = r = {"engine": o["engine"], "models": o["models"], "library": o.get("library", []), "at": NOW, "step": "measure", "done": False, "build": "llama.cpp-vulkan-b200", "results": {o["models"][0]: {"done": True, "ok": True, "measured": {"python_tps": 71.4, "prose_tps": 44.0, "prompt_reading_tps": 2100.0}, "ctx": 65536}}}
     else: r = v["setup"]["run"]; o = r; r.update(why="", stopped=False, card=False)
-    if x and v["setups"] == 2: r.update(why="another program is running a model on this PC (llama-server.exe, since 10:33)", card=True); wr(v); say("state"); say("wait", text=r["why"]); say("done", did=True); sys.exit(0)
+    if x and v["setups"] == 2: r.update(why="a model is running on this PC (llama-server.exe, since 10:33)", card=True); wr(v); say("state"); say("wait", text=r["why"]); say("done", did=True); sys.exit(0)
     wr(v); say("state"); say("progress", text="Spark-4B: measuring its speed", pct=42)
     if v["setups"] == 1: forever("Spark-4B: measuring its speed", 42)
     time.sleep(4)

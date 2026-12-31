@@ -698,6 +698,9 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
     } else {
         s.push_str("Task board and contracts: Vabrik keeps the project's task board; it is your memory, so read it (the digest you get each turn, board_list, board_get) instead of relying on the conversation. Every delegate / fan_out / ask is a task: give it board_id (from board_add; what stands there about the task goes along) and done (this task's definition of done). Reports are stored on the board in full; your tool result carries a summary and the task id (board_get reads the whole report). Only sign_off(summary, tasks) makes a task done. When the owner can now try something they could not before (a level to play, a page to open, a new button), and only then, say so in it: milestone, one plain sentence without technical words, and pictures if there are any. They get a card, and you go on. At the start of a project write each role's contract with contract_set(role, done?, parts?) (default parts: Files changed / Tests run / What I did NOT do / Open questions; Vabrik asks a sub-agent once for a missing part, then marks the report incomplete and escalates it to you). Record each real decision with decision_log(decision, reason, task?). The project brief is the owner's: propose changes with propose_brief(text, reason); the owner accepts or rejects them.\n");
     }
+    if me != "dispatcher" {
+        s.push_str(crate::fillin::told(rec));
+    }
     s.push_str(&crate::tested::told(rec));
     s.push_str(&crate::judged::told(rec));
     if me != "dispatcher" {
@@ -957,6 +960,8 @@ impl Shared {
         self.models_mark(&mut out);
         // ... and which this account may not use (barred.rs)
         crate::barred::mark(&self.cfg, &mut out);
+        // ... and what came out of an exam (exam.rs)
+        crate::exam::mark(&self.cfg, &mut out);
         out
     }
     pub(crate) fn labels(&self) -> HashMap<String, String> {
@@ -1035,7 +1040,7 @@ impl Shared {
         let labels = self.labels();
         let c = self.lock();
         // (the record behind the chats without a project is no project: chats.rs)
-        c.projects.recs.iter().filter(|(k, _)| *k != crate::chats::PLAIN).map(|(_, r)| self.project_view_with(r, &c.projects.notes, &labels)).collect()
+        c.projects.recs.iter().filter(|(k, r)| *k != crate::chats::PLAIN && !crate::exam::is(&self.cfg, r)).map(|(_, r)| self.project_view_with(r, &c.projects.notes, &labels)).collect()
     }
     pub fn project_get(&self, pid: &str) -> Result<Value, String> {
         let labels = self.labels();
@@ -1806,7 +1811,7 @@ impl Shared {
         }
         // (a role sees no board: what stands there about its task goes along. Before a declined task is looked for: naming it by its number is naming it)
         let on_board = p["board_id"].as_str().map(str::trim).unwrap_or("");
-        let tasks: Vec<String> = tasks.into_iter().map(|t| crate::board::with_brief(&rec, on_board, str_of(&role, "name"), p["fresh"] == json!(true), t)).collect();
+        let tasks: Vec<String> = tasks.into_iter().map(|t| crate::board::with_brief(&rec, on_board, str_of(&role, "name"), t)).collect();
         if tasks.len() > 32 {
             return json!({"text": "fan_out takes at most 32 tasks.", "isError": true, "taskIds": []});
         }
@@ -2712,7 +2717,8 @@ impl Shared {
                     }
                     Err(RecvTimeoutError::Timeout) => {
                         // (its subagents rest with the project, and it waits for them)
-                        if !rests && self.project_paused(&sp.pid) {
+                        let paused = !rests && self.project_paused(&sp.pid);
+                        if paused {
                             since = now_ms();
                             end += 250;
                         }
@@ -2720,7 +2726,7 @@ impl Shared {
                         let heard = self.lock().lives.get(&lid).map_or(0, |l| if l.odtool.is_empty() && l.pending.is_empty() { l.heard } else { now_ms() });
                         since = since.max(heard);
                         if late.is_none() && !stop() {
-                            late = too_long(now_ms(), since, end, self.cfg.sub_timeout_ms);
+                            late = too_long(now_ms(), since, end, self.cfg.sub_timeout_ms).or_else(|| crate::twomakers::late(&sp.pair, if paused { 250 } else { 0 }));
                         }
                         if (stop() || late.is_some()) && !aborted_for_stop {
                             aborted_for_stop = true;

@@ -156,6 +156,12 @@ async function turn(prompt) {
     text.push(prompt.includes("LEAKY") ? "I looked at the folder.\n\n1. **HOLE:** Nobody waters it. Add a piece for that.\n\n2. HOLE: Two pieces change the same file.\nDo them one after the other."
       : prompt.includes("VAGUE") ? "Looks fine to me." : prompt.includes("TURNDOWN") ? "DECLINED: the fake model will not do this (test)." : "NO HOLES");
   }
+  // (the finished thing that it is asked to try out: played.rs)
+  if (/^You are the first person to use what a team just made/m.test(prompt)) {
+    if (prompt.includes("SLOWTRY")) await new Promise((r) => setTimeout(r, 9000));
+    text.push(prompt.includes("TRIPPY") ? "I opened it.\n\n1. **TRIP:** Pressed Start twice, and two games ran at once.\n\n2. TRIP: The score is cut off at the width of a phone."
+      : prompt.includes("VAGUE") ? "I could not open it: there is no browser here." : prompt.includes("TURNDOWN") ? "DECLINED: the fake model will not do this (test)." : "NOTHING IN THE WAY. I played two rounds.");
+  }
   if (!text.length) text.push("Fake Codex reply.");
   if (!verdict && /VERDICT: APPROVE or VERDICT: REJECT/.test(prompt)) verdict = "APPROVE";
   if (verdict) text.push("VERDICT: " + verdict);

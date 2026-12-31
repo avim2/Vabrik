@@ -111,10 +111,21 @@ place we knew beforehand is among what came back.
 | the list of files first (the same 16, a first version written in Python) | 15 of 16 | about 2,300 tokens |
 | the same in Vabrik, with the second look (all 32, half of them never used before) | 26 of 32 | about 1,700 tokens |
 
+Whole questions, answered by a company's model with and without it: eleven questions about the source of egui (144 files) with 63 facts that a right answer holds,
+one answer each, 30 Dec 2026. Where the scout was asked, the input was a fifth smaller and the answer took about twice as long.
+
+| Model | Facts right without / with | Input tokens (also those from the cache) | Output tokens | Seconds for all eleven | Asked the scout in |
+|---|---|---|---|---|---|
+| Sonnet 5.6 | 62 / 63 | 1,515,869 / 1,227,373 | 31,327 / 25,710 | 270 / 434 | 8 |
+| Opus 5.6 | 61 / 63 | 1,073,010 / 975,710 | 20,336 / 18,635 | 240 / 275 | 2 |
+
+So it does no harm to the answers, but a person waits longer for a small saving: **it is off until the owner switches it on** (Permissions, "Tools for every model"),
+for whoever wants their plan to last longer.
+
 The scout looks through about 126,000 tokens for a question and takes about half a minute. In two of the six misses it named another place that answers as well. So it is
 offered as the first one to ask, not as the last word: its text says that it can miss a place. It takes a model that is loaded and has nothing to do, or loads one when the
 graphics card is free and lets it go after five minutes; it never waits for one or takes its place.
-Not measured: smaller models, folders of thousands of files, documents (it reads text files only), what a whole task costs with and without it.
+Not measured: smaller models, folders of thousands of files, documents (it reads text files only), whole pieces of work instead of questions.
 
 ## subagents (`src/subagents.rs`), 27 Dec 2026
 
@@ -165,6 +176,11 @@ The rules were tuned on these same pages, so the numbers say that it does what i
 On a page with more than 700 texts only the first 700 are looked at for colours and covers, and more than 1,500 are not looked at; the answer says so.
 What it does not judge: whether a page looks good, letters over pictures and gradients, what only shows while the mouse is over it, films.
 Not measured yet: how much better the pages get that a model builds with it.
+
+Since 30 Dec it can also do what a visitor does before it looks again (`page/steps.rs`), in one line: `Start; type Your name = Ada; key Enter; hold Right 800;
+wait 2; at 200,300`. Fields are found by their label, what stands in them while empty, or their name; choices by their words; keys are real keys that repeat when held.
+After each step it says whether the page changed (a drawing is compared by what is seen), which faults are new and which words are new, so a form or a small game
+answers in words. At most 12 steps, 5 s for one and 12 s for all. A thing that moves by itself always counts as changed. No mouse that is dragged, no upload.
 
 ## make_file (`src/toolbox/make.rs`, `make/`), 25 Dec 2026
 

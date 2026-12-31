@@ -250,7 +250,7 @@ fn words(k: Kind, l: &[&Did], now: bool) -> String {
         Kind::Sounds => plain("Looked at known sounds", "Looking at known sounds"),
         Kind::Ask => {
             let who: Vec<&str> = {
-                let mut w: Vec<&str> = l.iter().filter_map(|d| d.on.split(':').next()).filter(|t| !t.is_empty() && t.len() < 24).collect();
+                let mut w: Vec<&str> = l.iter().filter_map(|d| d.on.split(':').next()).filter(|t| !t.is_empty() && t.len() < 24 && !t.contains(['{', '"'])).collect();
                 w.dedup();
                 w
             };
@@ -549,6 +549,9 @@ mod tests {
     fn the_team_has_names() {
         let d = did("delegate", json!({"role": "coder", "task": "write the cart page"}));
         assert_eq!(say(std::slice::from_ref(&d), false), "Worked with the coder");
+        // (what a tool was given is no name of a role)
+        let raw = Did { on: "{\"why\":\"a game\"}".into(), ..d.clone() };
+        assert_eq!(say(&[raw], false), "Worked with the team");
         assert_eq!(one(&d), "Worked with the coder: write the cart page");
         assert_eq!(one(&did("bash", json!({"command": "npm test"}))), "Ran the tests: npm test");
         assert_eq!(one(&did("frobnicate", json!({}))), "Used frobnicate");

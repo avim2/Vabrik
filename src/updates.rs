@@ -46,6 +46,9 @@ struct Job {
     auto: bool,
     /// it may use the graphics card
     trial: bool,
+    /// a setup that the owner started, and whether it needs the graphics card at this moment: while it downloads it does not
+    setup: bool,
+    card: bool,
     pid: u32,
     stdin: Option<ChildStdin>,
     text: String,
@@ -58,6 +61,12 @@ const AGAIN: u64 = 20_000;
 /// the setup is not finished, nobody stopped it, and it waits for the graphics card
 pub fn card_taken(run: &Value) -> bool {
     run.is_object() && run["done"] != json!(true) && run["stopped"] != json!(true) && run["card"] == json!(true)
+}
+
+/// what of a setup is done without the graphics card: a chat with a local model runs beside it, and it does not wait for model mode
+const NO_CARD: [&str; 3] = ["engine", "download", "library"];
+fn needs_card(run: &Value) -> bool {
+    !run.is_object() || run["done"] == json!(true) || !NO_CARD.contains(&str_of(run, "step"))
 }
 
 pub const WHEN: [&str; 3] = ["away", "always", "ask"];
@@ -326,7 +335,9 @@ impl Shared {
             // the owner's click comes before what runs by itself; a download goes on later where it stopped
             self.updates_stop();
         }
-        if trial {
+        // (a setup by hand begins with what needs no graphics card, and waits for the card by itself when it comes to that)
+        let setup = !auto && matches!(args, ["setup", ..] | ["own-take", ..]);
+        if trial && !setup {
             if let Some(w) = self.updates_card_wait(&self.updates_settings(), auto) {
                 return Err(w);
             }
@@ -342,7 +353,7 @@ impl Shared {
         st.n += 1;
         let n = st.n;
         st.error = None;
-        st.job = Some(Job { n, what: what.into(), auto, trial, pid: ch.id(), stdin: ch.stdin.take(), text: String::new(), pct: None, since: now_ms() });
+        st.job = Some(Job { n, what: what.into(), auto, trial, setup, card: trial && !(setup && !needs_card(&setup_run(&self.cfg))), pid: ch.id(), stdin: ch.stdin.take(), text: String::new(), pct: None, since: now_ms() });
         drop(st);
         self.updates_emit(true);
         let me = self.clone();
@@ -366,7 +377,15 @@ impl Shared {
                             j.pct = ev["pct"].as_f64().map(|p| p.clamp(0.0, 100.0) as u64);
                         }
                     }
-                    "state" => reload = true,
+                    "state" => {
+                        reload = true;
+                        if setup {
+                            let card = needs_card(&setup_run(&me.cfg));
+                            if let Some(j) = me.upd().job.as_mut().filter(|j| j.n == n) {
+                                j.card = trial && card;
+                            }
+                        }
+                    }
                     "done" => did = ev["did"] == json!(true),
                     "error" => err = Some(str_of(&ev, "text").to_string()),
                     _ => continue,
@@ -463,7 +482,7 @@ impl Shared {
     }
     /// a job that may hold the graphics card runs now
     pub fn updates_testing(&self) -> bool {
-        self.upd().job.as_ref().is_some_and(|j| j.trial)
+        self.upd().job.as_ref().is_some_and(|j| j.card)
     }
     pub fn updates_shutdown(&self) {
         if let Some(j) = self.upd().job.as_mut() {
@@ -517,6 +536,11 @@ impl Shared {
             let st = self.upd();
             (st.job.is_some(), st.job.as_ref().is_some_and(|j| j.auto && j.trial))
         };
+        // (a model was started in the moment in which a setup went on from its download to its test)
+        if self.upd().job.as_ref().is_some_and(|j| j.setup && j.card) && self.lock().running() {
+            self.updates_yield();
+            return;
+        }
         // the owner is back: their PC is theirs again
         if auto_trial && str_of(&s, "when") == "away" && idle_ms() < 60000 {
             self.updates_stop();
@@ -556,13 +580,15 @@ impl Shared {
         if self.upd().again.is_none_or(|t| now_ms() < t) {
             return false;
         }
-        if !card_taken(&setup_run(&self.cfg)) {
+        let run = setup_run(&self.cfg);
+        if !card_taken(&run) {
             self.upd().again = None;
             return false;
         }
         self.upd().again = Some(now_ms() + self.again_ms());
         // (cheap to ask: the updater itself starts only when no model server runs)
-        self.foreign_servers(None) == 0 && self.updates_card_wait(s, false).is_none() && self.updates_run(&["setup"], false, true, "Setting up this PC").is_ok()
+        // (one that was interrupted while it downloaded does not need the card yet)
+        (!needs_card(&run) || self.foreign_servers(None) == 0 && self.updates_card_wait(s, false).is_none()) && self.updates_run(&["setup"], false, true, "Setting up this PC").is_ok()
     }
     /// the keeper (the app calls this once; tests call updates_tick themselves)
     pub fn updates_start(self: &Arc<Self>) {
@@ -572,6 +598,7 @@ impl Shared {
         if self.cfg.test_mode || HOLD.load(Ordering::Relaxed) {
             return;
         }
+        self.exam_clean();
         self.renew_begin();
         let tools = tool(&self.cfg).is_some();
         // the start of the app comes first

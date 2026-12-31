@@ -346,11 +346,8 @@ impl PhoneApp {
             let w = ui.available_width();
             let mics = if self.can_talk() && (!text.trim().is_empty() || working) { 48.0 } else { 0.0 };
             // as high as the words, up to six lines or so; then they scroll
-            let r = ScrollArea::vertical()
-                .id_salt(("box", &place))
-                .min_scrolled_height(150.0)
-                .max_height(150.0)
-                .show(ui, |ui| {
+            let area = ScrollArea::vertical().id_salt(("box", &place)).min_scrolled_height(150.0).max_height(150.0);
+            let r = crate::flick::list(ui, &format!("box {}", place), area, |ui| {
                     self.plat.text_field(ui, id, &mut text, Kind::Message, |ui, t| {
                         rich::edit(ui, t, sans(17.0), true, |e| e.id(id).hint_text(egui::RichText::new(&hint).line_height(Some(17.0 * rich::LEAD)).color(alpha(MUTED(), 0.85))).desired_rows(1).desired_width(w - 16.0).frame(Frame::new().inner_margin(Margin::symmetric(8, 8))))
                     })
@@ -450,8 +447,9 @@ impl PhoneApp {
             self.net.call(&format!("suggest:{}", t.sid), "suggest", json!({"sid": t.sid}));
         }
         let Some(say) = t.suggest.clone().filter(|_| empty && !t.working) else { return };
-        let l = rich::line(ui.painter(), &say, sans(15.0), MUTED(), ui.available_width() - 2.0 * STEP - 8.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(l.size().x + 2.0 * STEP, 40.0), Sense::click());
+        // (all of it: a tap sends nobody into the unknown)
+        let l = rich::block(ui.painter(), &say, sans(15.0), MUTED(), ui.available_width() - 2.0 * STEP - 8.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(l.size().x + 2.0 * STEP, (l.size().y + 2.0 * GAP).max(40.0)), Sense::click());
         let at = pos2(r.left() + STEP, r.center().y - l.size().y / 2.0);
         ui.painter().rect(r, 20.0, if resp.is_pointer_button_down_on() { BG3() } else { alpha(BG2(), 0.6) }, Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
         l.paint(ui.painter(), at);
@@ -707,7 +705,7 @@ impl PhoneApp {
                 rich::Text::new(say, sans(17.0), TEXT()).show(ui, say);
                 ui.add_space(STEP);
                 buttons(ui, |ui| {
-                    if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() {
+                    if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() && self.now() - self.sheet_at > settings::TWICE {
                         self.act(key, op, a.clone());
                         self.sheet_off = true;
                     }
@@ -1196,7 +1194,9 @@ pub(super) fn tile(ui: &mut Ui, ic: Ic, t: &str, new: u64, w: f32) -> egui::Resp
         p.rect_filled(b, half(b), ACCENT());
         p.galley(b.center() - g.size() / 2.0, g, BG());
     }
-    p.text(pos2(r.center().x, r.bottom() - 15.0), egui::Align2::CENTER_CENTER, t, sans(13.0), TEXT());
+    // (a long word is written smaller on a narrow phone)
+    let g = [13.0, 12.0, 11.0].map(|z| p.layout_no_wrap(t.to_string(), sans(z), TEXT())).into_iter().reduce(|a, b| if a.size().x <= w - 6.0 { a } else { b }).unwrap();
+    p.galley(pos2(r.center().x, r.bottom() - 15.0) - g.size() / 2.0, g, TEXT());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if new > 0 { format!("{}, {} new", t, new) } else { t.to_string() }));
     resp
 }

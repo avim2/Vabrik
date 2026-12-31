@@ -228,6 +228,7 @@ impl App {
             convo::Action::Taste(d) => self.taste_do(sid, d),
             convo::Action::Models => self.models_open(),
             convo::Action::Team => self.team_act(sid, None),
+            convo::Action::Brief => self.brief_act(sid),
             convo::Action::Unteam { id } => self.team_act(sid, Some(id)),
             convo::Action::Unplan { id } => {
                 if let Err(e) = self.be.timed_drop(&id) {

@@ -1,0 +1,18 @@
+A job in the queue may take at most `ms`; then its promise fails and the next job begins.
+The queue still runs one job after the other.
+
+--- a/src/queue.mjs
++++ b/src/queue.mjs
+@@ -1,9 +1,14 @@
+ // jobs run one after the other; add() gives a promise for the job's own result
+ export class Queue {
+   #last = Promise.resolve();
+-  add(job) {
+-    const run = this.#last.then(job);
++  add(job, ms = 30000) {
++    const late = new Promise((_, no) => setTimeout(() => no(new Error("too late")), ms));
++    const run = this.#last.then(() => Promise.race([job(), late]));
+     this.#last = run.catch(() => {});
+     return run;
+   }
+ }

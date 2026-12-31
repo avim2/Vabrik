@@ -49,7 +49,8 @@ page in a light palette too.
 - A notice of the phone leads to the thing it is about, and goes away by itself when that is seen or answered anywhere.
 - What the owner did on purpose is no error: after their own Stop the phone's chat says "You stopped this" in the small grey of a
   side note, not in red.
-- Two levels of tabs: Home, Work, Files, Team, Records. A new feature joins one of these; it does not get a tab of its own at the top.
+- Two levels of tabs: Home, Work, Files, Team, Permissions, Records. A new feature joins one of these; it does not get a tab of its own at
+  the top. (Permissions got one because people look for it when something was refused.) The phone uses the same names for the same pages.
 - Nothing may push the page down under the pointer: messages float.
 - The long explanation sits behind the small "i" or on hover. On the page there is one line.
 - A menu shows only what applies: a model's effort levels are that model's, not a general list.
@@ -94,7 +95,7 @@ page in a light palette too.
   can also be reached with the mouse.
 - The meter in the bar opens the panel at the right (`roomui.rs`): what fills the context, when room is made, "Compact now". A narrow window lays it over the chat.
 - Several helpers of one role stand under one row with their count and how they stand (`groups` in `projui.rs`); what waits for the owner is said first.
-- Text that is being written flows evenly, a whole word at a time (`Flow`, `settled`, nothing else). The view follows the end only if it was
+- Text that is being written flows evenly, a whole word at a time (`Flow`, `so_far`, nothing else), and a word that stands somewhere does not hop to the next row. The page above it moves evenly, never by a line at once: its end goes on while the last line fills, and the list follows that like something with weight (`android/src/glide.rs`, for the window and the phone; `nothing_trembles_while_an_answer_is_written` holds how much a picture may differ from the one before), and stands at once where a chat is opened. The view follows the end only if it was
   at the end.
 
 ## The flame

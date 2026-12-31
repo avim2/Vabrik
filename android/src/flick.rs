@@ -1,7 +1,7 @@
 // How a list runs on after the finger let it go. egui takes the speed over a whole tenth of a second (a very short flick counts as none), forgets
 // what speed is left when the next flick comes, and brakes a fast list as hard as a slow one. Here: the speed the finger had at its end, flicks in one direction add up, a fast list runs as far as Android's own
 // lists do and a slow one no shorter than before, and a finger on a list that runs only stops it.
-use eframe::egui::{scroll_area::ScrollAreaOutput, Event, Id, Rect, ScrollArea, Sense, Ui};
+use eframe::egui::{self, scroll_area::ScrollAreaOutput, Event, Id, Rect, ScrollArea, Sense, Ui};
 
 /// the speed is taken from the finger's last moments (seconds)
 const OVER: f64 = 0.05;
@@ -67,6 +67,14 @@ fn speed(marks: &[(f64, f32)], now: f64, dt: f64) -> f32 {
     ((y - y0) as f64 / t) as f32
 }
 
+/// the innermost list around what is being drawn, when it has more than it shows: a finger on a text field moves that one (typing.rs)
+pub fn around(ctx: &egui::Context) -> Option<Id> {
+    ctx.data(|d| d.get_temp(Id::NULL.with("list around"))).flatten()
+}
+fn inside(ctx: &egui::Context, to: Option<Id>) {
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with("list around"), to));
+}
+
 /// a list that goes up and down
 pub fn list<R>(ui: &mut Ui, key: &str, area: ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
     let id = ui.scope_id().with(("flick", key));
@@ -122,10 +130,15 @@ pub fn list<R>(ui: &mut Ui, key: &str, area: ScrollArea, add: impl FnOnce(&mut U
     // egui's own running on is off for this list, and on again for what stands in it
     let own = ui.spacing().scroll.kinetic;
     ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
+    let outer = around(&ctx);
+    if r.most > 0.5 && r.area.is_some() {
+        inside(&ctx, r.area);
+    }
     let out = area.show(ui, |ui| {
         ui.spacing_mut().scroll.kinetic = own;
         add(ui)
     });
+    inside(&ctx, outer);
     ui.spacing_mut().scroll.kinetic = own;
     // while it runs, a finger's press goes to this and not to what happens to be under it
     if r.speed.abs() > STOPS {
@@ -143,7 +156,7 @@ pub fn list<R>(ui: &mut Ui, key: &str, area: ScrollArea, add: impl FnOnce(&mut U
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{self, pos2, vec2, PointerButton, TouchPhase};
+    use eframe::egui::{pos2, vec2, PointerButton, TouchPhase};
 
     /// a list of 2,000 lines on a phone's screen, and a finger on it
     struct Bench {

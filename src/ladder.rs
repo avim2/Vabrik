@@ -40,6 +40,17 @@ pub fn weight(id: &str) -> u8 {
     }
 }
 
+/// the same for a row of a list: one that Vabrik does not know by name weighs what its exam says (exam.rs)
+pub fn heavy(r: &Value) -> u8 {
+    let (id, e) = (str_of(r, "id"), &r["exam"]);
+    let known = crate::claude::MODELS.iter().map(|m| m.0).chain(crate::codex::MODELS.iter().map(|m| m.0)).chain(crate::gemini::MODELS.iter().map(|m| m.0)).any(|k| k == id);
+    match (e[1].as_u64(), e[2].as_u64()) {
+        (Some(best), Some(n)) if !known && n > 0 && best * 10 >= n * 9 => 3,
+        (Some(best), Some(n)) if !known && n > 0 && best * 2 <= n => 1,
+        _ => weight(id),
+    }
+}
+
 /// what a message asks for
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Work {
@@ -121,10 +132,10 @@ pub struct Choice {
 pub fn dear(id: &str) -> bool {
     id.starts_with("claude-mythos") || id.starts_with("claude-fable")
 }
-/// how much of a kind of work a model got wrong here, in a thousand: something in between while too little is known
+/// how much of a kind of work a model got wrong here, in a thousand. Too little of it: what its exam says, and without one something in between
 pub fn missed(records: &[Value], kind: &str, r: &Value) -> u64 {
     let (right, all, _) = crate::track::count(records, kind, &mkey(r));
-    if all >= crate::track::LEAST { 1000 - (1000 * right / all) as u64 } else { 200 }
+    if all >= crate::track::LEAST { 1000 - (1000 * right / all) as u64 } else if let (Some(best), Some(n @ 1..)) = (r["exam"][1].as_u64(), r["exam"][2].as_u64()) { 1000 - 1000 * best.min(n) / n } else { 200 }
 }
 pub fn choose(work: Work, a: &Around) -> Option<Choice> {
     let (want, effort) = work.needs();
@@ -154,7 +165,7 @@ pub fn choose(work: Work, a: &Around) -> Option<Choice> {
     let far: Vec<(usize, &Value, f64)> = a.rows.iter().enumerate().filter(|(_, r)| ["claude", "codex", "gemini"].contains(&str_of(r, "provider"))).map(|(n, r)| (n, r, (a.used)(r).unwrap_or(UNKNOWN))).collect();
     let best = far.iter().filter(|x| x.2 < FULL).min_by_key(|(n, r, used)| {
         let want = if *used >= LOW { want.min(2) } else { want };
-        (r["fav"] == json!(false), weight(str_of(r, "id")).abs_diff(want), dear(str_of(r, "id")), missed(a.records, kind, r), (*used / 20.0) as u64, *n)
+        (r["fav"] == json!(false), heavy(r).abs_diff(want), dear(str_of(r, "id")), missed(a.records, kind, r), (*used / 20.0) as u64, *n)
     });
     let Some((_, r, used)) = best else {
         let r = here()?;

@@ -9,7 +9,7 @@ static PID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 impl App {
     pub(super) fn ut_judge(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == JUDGE_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == JUDGE_STAGE.to_string());
         let end = if only { END_STAGE } else { testedtest::TESTED_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -83,6 +83,7 @@ impl App {
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
                     r["board"] = json!([{"id": "t-0a0b0c", "title": "Draw the pond", "text": "Draw the pond", "status": "done", "role": "coder", "created": now_ms(), "updated": now_ms(), "subs": [], "notes": [],
                         "unjudged": {"why": "nobody has judged its last change (sub-a0b0c0d021)", "reason": "only a colour changed", "by": "architect", "at": now_ms()}}]);
+                    r["updated"] = json!(crate::util::now_ms() + 1);
                 }
                 self.be.emit_projects();
                 self.ut_check("UI: judging: (setup) the judge leaves the team", r.is_ok(), format!("{:?}", r.err()));
@@ -128,10 +129,13 @@ impl App {
                 let f = cleantest::faults(ctx);
                 self.ut_check("UI: two makers: with one maker it says that every piece is built once, and the page is whole", words().contains("This project uses one maker only, so every piece is built once.") && f.is_empty(), format!("{:?}", f));
                 self.ut_shoot("second-queue.png");
+                self.ut_click("queue:tryout", PointerButton::Primary);
                 next
             }
             13 => {
-                wait!(el > 0.4, "UI: second opinion: (setup) the picture");
+                // ... and the look at the result before "done" (played.rs)
+                wait!(self.proj(&pid).is_some_and(crate::played::on) && !self.pj.busy.contains(&pid) && el > 0.4, "UI: tried out: a press switches it on for this project");
+                let _ = self.be.project_tryout(&pid, false);
                 let _ = self.be.project_two(&pid, false);
                 let _ = self.be.project_second(&pid, false);
                 self.pj.tab = Tab::Board;

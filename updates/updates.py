@@ -837,7 +837,7 @@ def quiet():
     own = TEST and os.environ.get("UPD_IMAGE"); l = sysdep.running()
     if busy(l, own):
         n = next(x for x in ([own] if own else [SERVER, sysdep.exe("sd-server")]) if busy(l, x)); t = ps("(Get-Process -Name '%s' -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1).StartTime.ToString('HH:mm')" % os.path.splitext(n)[0], 20) if os.name == "nt" and re.fullmatch(r"[\w.-]+", n) else ""
-        raise Busy("another program is running a model on this PC (%s%s)" % (n, ", since " + t if re.fullmatch(r"\d\d:\d\d", t) else ""))
+        raise Busy("a model is running on this PC (%s%s)" % (n, ", since " + t if re.fullmatch(r"\d\d:\d\d", t) else ""))
     # a PC whose labs share the card has a switch for it (qwen-mode.ps1); any other PC has none and needs none
     if os.path.exists(os.path.join(LLM, "qwen-mode.ps1")) and not os.path.exists(os.path.join(LLM, "state", "qwen-mode.on")): raise Busy("model mode is off: the graphics card is kept for other work")
     c = hw.card(pc())
@@ -1326,6 +1326,12 @@ def watch_parent(fd):
         while os.read(fd, 1): pass
     except OSError: pass
     BUSY.acquire()
+    # a setup of the owner's that has to make room (a model was started, Vabrik was closed) is not over: it goes on by itself. After
+    # "Stop" the app writes down right after this that it stays stopped
+    try:
+        R = (st().get("setup") or {}).get("run")
+        if R and not R.get("done") and not R.get("stopped"): R.update(card=True, why="It made room for something else"); wr(os.path.join(STATE, "state.json"), st())
+    except Exception: pass
     sysdep.end_all()
 def main():
     a = sys.argv[1:]

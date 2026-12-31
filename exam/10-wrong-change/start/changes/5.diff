@@ -1,0 +1,15 @@
+Lists can be shown from the end: `page(list, n, size, true)` gives the newest rows first. The list that is given stays as it is.
+
+--- a/src/pages.mjs
++++ b/src/pages.mjs
+@@ -1,6 +1,8 @@
+ // one page of a list; page 1 is the first
+-export function page(list, n, size = 20) {
++export function page(list, n, size = 20, newest = false) {
+   const pages = Math.max(1, Math.ceil(list.length / size));
+   const at = Math.min(Math.max(1, n), pages);
+-  return { rows: list.slice((at - 1) * size, at * size), at, pages };
++  const end = list.length - (at - 1) * size;
++  const rows = newest ? list.slice(end - size, end).reverse() : list.slice((at - 1) * size, at * size);
++  return { rows, at, pages };
+ }

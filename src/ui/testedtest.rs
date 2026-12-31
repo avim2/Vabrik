@@ -9,7 +9,7 @@ static PID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 impl App {
     pub(super) fn ut_tested(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == TESTED_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == TESTED_STAGE.to_string());
         let end = if only { END_STAGE } else { kittest::KIT_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -33,6 +33,7 @@ impl App {
         let set = |me: &App, k: &str, v: Value| {
             if let Some(r) = me.be.lock().projects.recs.get_mut(&pid) {
                 r[k] = v;
+                r["updated"] = json!(crate::util::now_ms() + 1);
             }
             me.be.emit_projects();
         };

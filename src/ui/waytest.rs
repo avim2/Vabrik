@@ -10,7 +10,7 @@ static PID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 impl App {
     pub(super) fn ut_way(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == WAY_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == WAY_STAGE.to_string());
         let end = if only { END_STAGE } else { pausetest::PAUSE_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -40,6 +40,7 @@ impl App {
                 let one = json!({"id": SUB, "role": "coder", "task": "Draw the garden plan", "status": "done", "model": {"provider": "local", "id": "fake-endpoint"}, "modelLabel": "Fake model", "started": now_ms(), "ended": now_ms(), "report": "Drawn."});
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&p) {
                     r["subs"] = json!([one]);
+                    r["updated"] = json!(crate::util::now_ms() + 1);
                 }
                 self.be.emit_projects();
                 *PID.lock().unwrap() = p;
@@ -134,6 +135,7 @@ impl App {
                 self.start_page();
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
                     r["subs"] = json!([]);
+                    r["updated"] = json!(crate::util::now_ms() + 1);
                 }
                 self.be.emit_projects();
                 next

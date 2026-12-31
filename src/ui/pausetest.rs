@@ -15,7 +15,7 @@ impl App {
         super::super::atworkui::collect(&self.sessions, "", |p| self.paused(p)).iter().find(|a| a.page == which).map(|a| format!("{} {}", a.state, self.project_working_count(pid))).unwrap_or_default()
     }
     pub(super) fn ut_pause(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PAUSE_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == PAUSE_STAGE.to_string());
         let end = if only { END_STAGE } else { judgetest::JUDGE_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -46,6 +46,7 @@ impl App {
                 let one = |id: &str, role: &str, task: &str, st: &str, t: Value| json!({"id": id, "sid": null, "parent": sid, "role": role, "task": task, "status": st, "started": t, "model": {"provider": "local", "id": "fake-endpoint"}, "modelLabel": "Fake model"});
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&p) {
                     r["subs"] = json!([one(HAND, "coder", "Draw the garden plan", "working", json!(now_ms())), one(WAITS, "judge", "Look over the garden plan", "queued", Value::Null)]);
+                    r["updated"] = json!(crate::util::now_ms() + 1);
                 }
                 self.be.push_sessions();
                 self.be.emit_projects();
@@ -177,6 +178,7 @@ impl App {
                 wait!(el > 0.5, "UI: pause: (setup) the end");
                 if let Some(r) = self.be.lock().projects.recs.get_mut(&pid) {
                     r["subs"] = json!([]);
+                    r["updated"] = json!(crate::util::now_ms() + 1);
                 }
                 let _ = self.be.project_delete(&pid);
                 self.alert = None;

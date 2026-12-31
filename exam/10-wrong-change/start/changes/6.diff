@@ -1,0 +1,13 @@
+Removing something from the cart takes all lines of the same article, not only the first.
+When there is none, the same list comes back, as before: the page redraws only when it got another one.
+
+--- a/src/cart.mjs
++++ b/src/cart.mjs
+@@ -8,6 +8,5 @@
+ export function remove(lines, id) {
+-  const i = lines.findIndex((l) => l.id === id);
+-  if (i < 0) return lines;
+-  return [...lines.slice(0, i), ...lines.slice(i + 1)];
++  const rest = lines.filter((l) => l.id !== id);
++  return rest.length === lines.length ? lines : rest;
+ }

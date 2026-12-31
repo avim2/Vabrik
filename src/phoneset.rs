@@ -446,6 +446,16 @@ impl Shared {
         let n = list(&v["finds"]).iter().filter(|f| worth(f)).count();
         l.push(go("finds", "New models to try", if n > 0 { n.to_string() } else { String::new() }));
         l.push(go("own", "Add a model", ""));
+        // (what came out; one is started at the PC, where the plan it uses is signed in)
+        let x = self.exam_view();
+        let done: Vec<Value> = list(&x["list"]).iter().filter(|m| m["line"].is_string()).map(|m| line(str_of(m, "label"), "", format!("{}. {}", str_of(m, "line"), str_of(m, "more")))).collect();
+        if x["run"].is_object() || !done.is_empty() {
+            l.push(head("Exams"));
+            if x["run"].is_object() {
+                l.push(line(&format!("Exam of {}", str_of(&x["run"], "label")), &format!("{} of {}", x["run"]["done"], x["run"]["of"]), ""));
+            }
+            l.extend(done);
+        }
         let s = &v["settings"];
         l.push(head("By itself"));
         l.push(sw("set:check", "Keep things current", "Checks once a day. Off: nothing is downloaded or tested unless you start it here.", s["check"] == json!(true)));
@@ -584,6 +594,20 @@ impl Shared {
         l.push(note("PCs are connected and taken off at the PC, under My PCs."));
         json!({"title": "Your other PCs", "items": l})
     }
+    /// a setup that is not finished and that nothing works on now: which one, what it waits for, and the way on
+    fn unfinished(v: &Value) -> Option<Value> {
+        let run = &v["setup"]["run"];
+        if v["job"].is_object() || !run.is_object() || run["done"] == json!(true) {
+            return None;
+        }
+        let names: Vec<String> = list(&run["models"]).iter().filter_map(Value::as_str).map(|id| {
+            let known = list(&v["finds"]).iter().find(|f| f["id"] == json!(id)).map(|f| str_of(f, "name").to_string());
+            known.filter(|n| !n.is_empty()).unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_string())
+        }).collect();
+        let on = if crate::updates::card_taken(run) { "It goes on by itself as soon as it can." } else { "What was downloaded is kept." };
+        let why = Some(str_of(run, "why")).filter(|w| !w.is_empty()).map(|w| format!("{}. ", w.trim_end_matches('.'))).unwrap_or_default();
+        Some(card(vec![line(&format!("Setting up {}", if names.is_empty() { "this PC".into() } else { names.join(", ") }), "not finished", format!("{}{}", why, on)), act("goon", "Go on now"), sure("endsetup", "End this setup")]))
+    }
     fn set_finds(&self) -> Value {
         let v = self.updates_view();
         let idle = !v["job"].is_object();
@@ -591,6 +615,7 @@ impl Shared {
         if !idle {
             l.push(card(vec![line(str_of(&v["job"], "what"), v["job"]["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), str_of(&v["job"], "text")), act("halt", "Stop")]));
         }
+        l.extend(Self::unfinished(&v));
         l.extend(room(&v));
         let shown: Vec<&Value> = list(&v["finds"]).iter().filter(|f| worth(f)).take(20).collect();
         if shown.is_empty() {
@@ -632,6 +657,9 @@ impl Shared {
         let mut l = vec![note("Paste the link of a model's page on Hugging Face. The PC says how it would run there. A file you have is chosen at the PC."), words("link", "Link", "", if here || !is_link(link) { "" } else { link }, 300, 1)];
         if !idle {
             l.push(card(vec![line(str_of(&v["job"], "what"), v["job"]["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), str_of(&v["job"], "text")), act("halt", "Stop")]));
+        }
+        l.extend(Self::unfinished(&v));
+        if !idle {
         } else if let Some(e) = own["why"].as_str().filter(|_| is_link(link)) {
             l.push(warn(e));
         } else if m.is_object() && !here {
@@ -680,7 +708,7 @@ impl Shared {
         let m = self.updates_view()["own"]["look"].clone();
         let nth = |k: &str, n: &str| n.parse::<usize>().ok().and_then(|n| m[k].get(n).cloned()).filter(|_| !m["path"].is_string()).ok_or_else(gone);
         match key.split_once(':').unwrap_or((key, "")) {
-            ("halt", _) => self.set_update_do("halt", v),
+            ("halt" | "goon" | "endsetup", _) => self.set_update_do(key, v),
             ("link", _) => {
                 let t = v.as_str().unwrap_or("").trim();
                 if !is_link(t) {
@@ -745,6 +773,8 @@ impl Shared {
                 self.updates_stop();
                 return self.updates_hold().map(|_| Value::Null);
             }
+            ("goon", _) => return run(&["setup"], true, "Setting up this PC".into()),
+            ("endsetup", _) => return run(&["setup-end"], false, "Ending this setup".into()),
             ("ownread", _) => {
                 crate::own::read(&self.cfg);
                 return Ok(Value::Null);
@@ -946,7 +976,15 @@ impl Shared {
     fn set_policies(&self, pid: Option<&str>) -> Value {
         let v = self.policies_view(pid);
         let mut l = vec![];
-        if pid.is_some() {
+        if let Some(p) = pid {
+            // (one page for all of it: "Permissions", a button on the project's page)
+            let c = self.lock();
+            let n = c.projects.recs.get(p).map_or(0, |r| list(&r["ruleProposals"]).iter().filter(|x| x["status"] == json!("open")).count());
+            drop(c);
+            l.push(go("p:rules", "What runs without asking", if n > 0 { format!("{} to decide", n) } else { String::new() }));
+            l.push(go("p:roles", "What each role may do", ""));
+            l.push(note("Every role works in its own copy of the project. Manual, Edits, Auto and Auto+ are chosen in each chat."));
+            l.push(head("What models may do"));
             l.push(note("Only for this project. What you do not change here follows the settings for every project."));
         } else {
             l.push(note("For every project that has no choice of its own."));
@@ -991,7 +1029,7 @@ impl Shared {
                 "tools" => {
                     l.push(head(t));
                     for x in crate::toolbox::all() {
-                        l.push(sw(&format!("tools:{}", x.name), x.label, "", val[x.name] == json!(true)));
+                        l.push(sw(&format!("tools:{}", x.name), x.label, crate::toolbox::way::say(x.name), val[x.name] == json!(true)));
                     }
                     l.push(head("More"));
                 }
@@ -1001,7 +1039,7 @@ impl Shared {
                 l.push(act(&format!("default:{}", k), &format!("Back to the usual: {}", t)));
             }
         }
-        json!({"title": "What models may do", "items": l})
+        json!({"title": if pid.is_some() { "Permissions" } else { "What models may do" }, "items": l})
     }
 
     // ---------------------------------------------------------------- a project
@@ -1044,8 +1082,7 @@ impl Shared {
                 l.push(head("Its models"));
                 l.push(go("p:roles", "Roles", list(&rec["roster"]).len().to_string()));
                 l.push(go("p:memory", "Brief and memory", new(open("briefProposals"))));
-                l.push(go("p:rules", "What runs without asking", new(open("ruleProposals"))));
-                l.push(go("p:policies", "What models may do", ""));
+                l.push(go("p:policies", "Permissions", new(open("ruleProposals"))));
                 l.push(go("p:playbooks", "Playbooks", ""));
                 l.push(head("Its work"));
                 l.push(go("p:git", "Repository and pull requests", if rec["pullConf"]["auto"] == json!(true) { crate::pullfix::STEPS.iter().find(|s| s.0 == crate::pullfix::level(rec)).map_or("", |s| s.1) } else { "" }));
@@ -1069,6 +1106,7 @@ impl Shared {
                     l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
                 }
                 l.push(sw("second", "Another maker's model reads the plan first", crate::second::SAY, crate::second::on(rec)));
+                l.push(sw("tryout", "Try it out before it is done", crate::played::SAY, crate::played::on(rec)));
                 l.push(sw("two", "Two makers build the piece that matters most", crate::twomakers::SAY, crate::twomakers::on(rec)));
                 l.push(sw("stepup", "A stronger model takes over what keeps failing", crate::stepup::SAY, crate::stepup::on(rec)));
                 l.push(sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec)));
@@ -1236,7 +1274,13 @@ impl Shared {
                     l.push(note("None."));
                 }
                 for r in ref_.iter().rev().take(20) {
-                    l.push(line(&one_line(str_of(r, "task"), 160), capital(str_of(r, "role")), if r["passed"].is_object() { format!("{} took it over. {}", str_of(&r["passed"], "modelLabel"), one_line(str_of(r, "reason"), 300)) } else { one_line(str_of(r, "reason"), 300) }));
+                    let why = one_line(str_of(r, "reason"), 300);
+                    let what = match (r["passed"].is_object(), crate::policies::since(&rec, r)) {
+                        (true, _) => format!("{} took it over. {}", str_of(&r["passed"], "modelLabel"), why),
+                        (_, Some((who, how))) => format!("{}. {}", crate::policies::since_say(&who, &how), why),
+                        _ => why,
+                    };
+                    l.push(line(&one_line(str_of(r, "task"), 160), capital(str_of(r, "role")), what));
                 }
                 let (tried, esc): (Vec<Value>, Vec<Value>) = list(&rec["escalations"]).iter().cloned().partition(crate::checkin::is);
                 if !tried.is_empty() {
@@ -1447,6 +1491,7 @@ impl Shared {
             ("", "testing") => ok(self.project_testing(pid, on(v)?)),
             ("", "judging") => ok(self.project_judging(pid, on(v)?)),
             ("", "second") => ok(self.project_second(pid, on(v)?)),
+            ("", "tryout") => ok(self.project_tryout(pid, on(v)?)),
             ("", "two") => ok(self.project_two(pid, on(v)?)),
             ("", "stepup") => ok(self.project_stepup(pid, on(v)?)),
             ("", "checkin") => ok(self.project_checkin_wait(pid, on(v)?)),

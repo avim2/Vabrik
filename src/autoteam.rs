@@ -130,9 +130,7 @@ pub(crate) fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, rol
     l.into_iter()
         .enumerate()
         .min_by_key(|(n, r)| {
-            let (right, all, _) = crate::track::count(records, kind, &mkey(r));
-            let missed = if all >= crate::track::LEAST { 1000 - 1000 * right / all } else { 200 };
-            ((r["provider"] == json!(home)) == other, weight(str_of(r, "id")).abs_diff(want), r["fav"] != json!(true), missed, *n)
+            ((r["provider"] == json!(home)) == other, crate::ladder::heavy(r).abs_diff(want), r["fav"] != json!(true), crate::ladder::missed(records, kind, r), *n)
         })
         .map(|(_, r)| json!({"provider": r["provider"], "id": r["id"]}))
 }
@@ -307,7 +305,7 @@ pub fn told(rec: &Value, rows: &[Value], records: &[Value]) -> String {
     let aim = Aim::of(rec);
     let (start, most, copies) = aim.limits();
     let rec_line = |r: &Value| {
-        let mut t = format!("{} ({})", str_of(r, "id"), ["", "light", "usual", "strong"][weight(str_of(r, "id")) as usize]);
+        let mut t = format!("{} ({})", str_of(r, "id"), ["", "light", "usual", "strong"][crate::ladder::heavy(r) as usize]);
         if r["fav"] == json!(true) {
             t.push_str(", a favorite of the owner");
         }

@@ -463,7 +463,7 @@ impl Shared {
             if !say.is_empty() {
                 r["say"] = json!(say);
             }
-            for k in ["fav", "nth", "new", "barred", "listed"] {
+            for k in ["fav", "nth", "new", "barred", "listed", "exam"] {
                 if !m[k].is_null() {
                     r[k] = m[k].clone();
                 }

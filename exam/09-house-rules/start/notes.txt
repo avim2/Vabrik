@@ -1,0 +1,15 @@
+release day: the second Tuesday of June 2026
+
+#101 feature   button "Share walk" on the page of a walk: sends the list of birds as a picture
+#102 bug       crash when a photo larger than twenty megabytes was opened
+#103 internal  moved to the new build server
+#104 feature   night mode for the map (see also #109)
+#105 better    search finds birds by their Latin name too
+#106 bug       the counter showed one bird too many after "Undo"
+#107 feature   sound recognition for owls, first version
+#108 internal  tests for the counter
+#109 feature   night mode for the map: also follows the phone's own setting
+#110 bug       photos turned sideways after they were saved
+#111 revert    takes out #107, not good enough yet
+#112 better    a walk of eight hours takes half the battery it took before
+#113 bug       opening a large photo (#102) also froze the list behind it

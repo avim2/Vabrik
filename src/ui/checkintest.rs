@@ -15,7 +15,7 @@ impl App {
         self.be.checkin_put(&ToolCtx::lead(&self.be, &pid, &sid), &json!({"milestone": say, "next": next, "pictures": ["art/meadow.png", "art/moth.png"]}))
     }
     pub(super) fn ut_checkin(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == TRY_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == TRY_STAGE.to_string());
         let end = if only { END_STAGE } else { autotest::TEAM_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
@@ -76,7 +76,7 @@ impl App {
                 next
             }
             5 => {
-                wait!(el > 0.6, "UI: check-in: (setup) an empty press");
+                wait!(el > 0.6 && ut_still("checkin:box"), "UI: check-in: (setup) an empty press");
                 self.ut_check("UI: check-in: nothing is sent before something is written", checkin::open(&rec).is_some(), String::new());
                 self.ut_click("checkin:box", PointerButton::Primary);
                 next

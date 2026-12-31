@@ -249,7 +249,7 @@ impl Shared {
     }
     /// may the one who asks see it? This PC's own terminal is no other device
     pub(crate) fn phone_sees(&self, rec: &Value) -> bool {
-        crate::termdesk::here() || self.phone_show_of(rec)
+        !crate::exam::is(&self.cfg, rec) && (crate::termdesk::here() || self.phone_show_of(rec))
     }
     fn phone_can(&self) -> Vec<&'static str> {
         #[allow(unused_mut)]

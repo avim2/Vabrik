@@ -576,7 +576,7 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
                 }
                 Mk::Auto => {
                     det.lines.push((format!("Rule {}: {}", str_of(d, "rule"), str_of(d, "ruleLabel")), TEXT()));
-                    det.links.push(("Rules tab".into(), "rules", TlActKey::Tab(Tab::Rules)));
+                    det.links.push(("Permissions".into(), "rules", TlActKey::Tab(Tab::Rules)));
                 }
                 _ => {
                     let by = str_of(d, "by");

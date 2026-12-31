@@ -59,7 +59,7 @@ pub fn reader(rec: &Value, rows: &[Value], records: &[Value], used: &dyn Fn(&Val
         .filter(|(_, r)| is_cloud_provider(str_of(r, "provider")) && str_of(r, "provider") != home && str_of(r, "provider") != "devin" && used(r).unwrap_or(0.0) < LOW)
         .min_by_key(|(n, r)| {
             let id = str_of(r, "id");
-            (3u8.saturating_sub(weight(id)), dear(id), r["fav"] == json!(false), missed(records, "review", r), (used(r).unwrap_or(40.0) / 20.0) as u64, *n)
+            (3u8.saturating_sub(crate::ladder::heavy(r)), dear(id), r["fav"] == json!(false), missed(records, "review", r), (used(r).unwrap_or(40.0) / 20.0) as u64, *n)
         })
         .map(|(_, r)| {
             let l: Vec<String> = r["levels"].as_array().into_iter().flatten().map(js_string).collect();
@@ -67,7 +67,7 @@ pub fn reader(rec: &Value, rows: &[Value], records: &[Value], used: &dyn Fn(&Val
             (json!({"provider": r["provider"], "id": r["id"]}), effort)
         })
 }
-fn cut(t: &str, n: usize) -> String {
+pub(crate) fn cut(t: &str, n: usize) -> String {
     let s: String = t.trim().chars().take(n).collect();
     if t.trim().chars().count() > n { format!("{} (cut)", s) } else { s }
 }
@@ -84,7 +84,7 @@ fn pieces(rec: &Value, sid: &str, call: &[String], board: Option<&str>) -> Vec<V
     }
     l
 }
-fn quoted(t: &str) -> String {
+pub(crate) fn quoted(t: &str) -> String {
     t.lines().map(|l| format!("> {}", l)).collect::<Vec<_>>().join("\n")
 }
 /// what the reader is asked
@@ -115,13 +115,18 @@ fn question(wish: &str, plan: &str, l: &[Value]) -> String {
 }
 /// what it found. None: it gave no answer that can be used
 pub fn holes(report: &str) -> Option<Vec<String>> {
+    listed(report, "HOLE", "NO HOLES", HOLES)
+}
+/// the entries of a report that begin with a word and a colon ("HOLE: ..."), without their numbers and marks. None: neither one of them
+/// nor the words that say that there is nothing
+pub(crate) fn listed(report: &str, word: &str, none: &str, most: usize) -> Option<Vec<String>> {
     let mut l: Vec<String> = vec![];
     let mut open = false;
     for x in report.lines() {
         let t = x.trim().trim_start_matches(|c: char| c.is_ascii_digit() || "*-#.)•> ".contains(c)).replace("**", "");
         let t = t.trim();
         let up = t.to_uppercase();
-        if up.starts_with("HOLE:") || up.starts_with("HOLE ") && t[4..].trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':') {
+        if up.strip_prefix(word).is_some_and(|r| r.trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':')) {
             l.push(t.split_once(':').map_or("", |(_, r)| r).trim().to_string());
             open = true;
         } else if t.is_empty() {
@@ -135,8 +140,8 @@ pub fn holes(report: &str) -> Option<Vec<String>> {
         }
     }
     l.retain(|x| x.chars().count() > 8);
-    l.truncate(HOLES);
-    if l.is_empty() && !report.to_uppercase().contains("NO HOLES") {
+    l.truncate(most);
+    if l.is_empty() && !report.to_uppercase().contains(none) {
         return None;
     }
     Some(l.into_iter().map(|x| cut(&x, 900)).collect())
@@ -193,7 +198,7 @@ impl Shared {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(me.run_sub(spec)).ok());
         let fin = rx.recv_timeout(std::time::Duration::from_millis(WAIT_MS.load(SeqCst))).ok().or_else(|| {
-            self.second_stop(&ctx.pid, &ctx.parent);
+            self.stop_named(&ctx.pid, &ctx.parent, NAME);
             rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
         }).unwrap_or_default();
         let h = holes(str_of(&fin, "report")).filter(|_| fin["status"] == json!("done"));
@@ -243,11 +248,11 @@ impl Shared {
         }
     }
     /// it takes too long: the reader is stopped, and only it
-    fn second_stop(self: &Arc<Self>, pid: &str, sid: &str) {
+    pub(crate) fn stop_named(self: &Arc<Self>, pid: &str, sid: &str, name: &str) {
         let lids: Vec<u64> = {
             let mut c = self.lock();
             let ids: Vec<String> = c.projects.recs.get(pid).and_then(|r| r["subs"].as_array()).into_iter().flatten()
-                .filter(|s| s["role"] == json!(NAME) && s["parent"] == json!(sid) && matches!(str_of(s, "status"), "queued" | "working" | "waiting"))
+                .filter(|s| s["role"] == json!(name) && s["parent"] == json!(sid) && matches!(str_of(s, "status"), "queued" | "working" | "waiting"))
                 .map(|s| str_of(s, "id").to_string()).collect();
             c.projects.cancel.extend(ids.iter().cloned());
             ids.iter().filter_map(|i| c.projects.sub_lids.get(i).copied()).collect()

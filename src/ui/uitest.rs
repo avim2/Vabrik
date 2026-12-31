@@ -165,6 +165,8 @@ pub struct UiTest {
     steps: std::collections::VecDeque<(String, String)>,
     /// every stage this run has been at: a whole run must have been in each of its PARTS
     been: std::collections::BTreeSet<u32>,
+    /// the pages that the walk over all pages has looked at (cleantest.rs)
+    walked: std::collections::BTreeSet<usize>,
     stage: u32,
     t0: f64,
     frames: u32,
@@ -205,7 +207,7 @@ impl UiTest {
         self.t0 = -1.0;
     }
     pub fn new(out: PathBuf, proj: String, results: Arc<Mutex<Results>>) -> UiTest {
-        UiTest { out, proj, results, proj2: String::new(), steps: Default::default(), been: Default::default(), stage: 0, t0: -1.0, frames: 0, look: 0, notes: vec![], hands: None, handed: 0, hands_n: 0, s1: String::new(), s2: String::new(), req: String::new(), esc_at: 0.0, fx: vec![], mark: 0.0, tlx: HashMap::new(), tls: HashMap::new(), shot: None, node: None, proj3: String::new(), private3: String::new(), nrun: None, vdone: None, drops: vec![] }
+        UiTest { out, proj, results, proj2: String::new(), steps: Default::default(), been: Default::default(), walked: Default::default(), stage: 0, t0: -1.0, frames: 0, look: 0, notes: vec![], hands: None, handed: 0, hands_n: 0, s1: String::new(), s2: String::new(), req: String::new(), esc_at: 0.0, fx: vec![], mark: 0.0, tlx: HashMap::new(), tls: HashMap::new(), shot: None, node: None, proj3: String::new(), private3: String::new(), nrun: None, vdone: None, drops: vec![] }
     }
 }
 
@@ -279,6 +281,8 @@ mod smoothtest;
 mod tastetest;
 #[path = "choosetest.rs"]
 mod choosetest;
+#[path = "examtest.rs"]
+mod examtest;
 #[path = "checkintest.rs"]
 mod checkintest;
 #[path = "modetest.rs"]
@@ -297,6 +301,16 @@ const ROWS_STAGE: u32 = 19;
 const CHAIN_STAGE: u32 = 33;
 const PROJ_STAGE: u32 = 50;
 const END_STAGE: u32 = 349;
+/// a run in pieces that go side by side (docs: the verify skill): where a piece turns off, as "stage:stage,..." in QD_UITEST_WAY.
+/// The stage 349 is the end
+static WAY: std::sync::LazyLock<Vec<(u32, u32)>> = std::sync::LazyLock::new(|| {
+    let t = std::env::var("QD_UITEST_WAY").unwrap_or_default();
+    t.split(',').filter_map(|w| w.split_once(':')).filter_map(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).collect()
+});
+/// a part that was started alone (QD_UITEST_FROM) ends the run; one that a piece of a whole run begins with goes on to the next
+pub(in crate::ui) fn alone(it: impl FnOnce(String) -> bool) -> bool {
+    WAY.is_empty() && std::env::var("QD_UITEST_FROM").is_ok_and(it)
+}
 /// the parts of a whole run, each by its first stage
 const PARTS: &[(&str, u32)] = &[
     ("projects", PROJ_STAGE),
@@ -334,7 +348,17 @@ const PARTS: &[(&str, u32)] = &[
     ("use this PC", pcusetest::PC_STAGE),
     ("the cloud", cloudtest::CLOUD_STAGE),
     ("the models", picktest::PICK_STAGE),
+    ("the way back", waytest::WAY_STAGE),
+    ("pause", pausetest::PAUSE_STAGE),
+    ("judged", judgetest::JUDGE_STAGE),
+    ("tested", testedtest::TESTED_STAGE),
+    ("game kit", kittest::KIT_STAGE),
+    ("tries", checkintest::TRY_STAGE),
+    ("a team by itself", autotest::TEAM_STAGE),
+    ("taste", tastetest::TASTE_STAGE),
     ("smooth", smoothtest::SMOOTH_STAGE),
+    ("Vabrik chooses", choosetest::CHOOSE_STAGE),
+    ("exam", examtest::EXAM_STAGE),
     ("queue", queuetest::QUEUE_STAGE),
     ("clean", cleantest::CLEAN_STAGE),
     #[cfg(feature = "voice")]
@@ -543,6 +567,9 @@ impl App {
                 ut.t0 = now;
             }
             ut.frames += 1;
+            if let Some((_, to)) = WAY.iter().find(|w| w.0 == ut.stage) {
+                (ut.stage, ut.t0, ut.frames) = (*to, now, 1);
+            }
             ut.been.insert(ut.stage);
             (ut.stage, now - ut.t0)
         };
@@ -2509,7 +2536,7 @@ impl App {
                 }
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
                 let off = self.be.policy_effective(&cpid)["onDecline"]["on"] == json!(false) && probe_rect("policy:proj:onDecline:0").is_none();
-                wait!(self.ut_click("policy:proj:onDecline", PointerButton::Primary), 5.0, "UI: the switch for declined tasks", END_STAGE);
+                wait!(ut_still("policy:proj:onDecline") && self.ut_click("policy:proj:onDecline", PointerButton::Primary), 5.0, "UI: the switch for declined tasks", END_STAGE);
                 self.ut_check("UI: declined tasks go to nobody until the owner says so", off, String::new());
                 next!(917);
             }
@@ -3438,6 +3465,11 @@ impl App {
                     next!(s);
                 }
             }
+            examtest::EXAM_STAGE..=2169 => {
+                if let Some(s) = self.ut_exam(ctx, stage, el) {
+                    next!(s);
+                }
+            }
             smoothtest::SMOOTH_STAGE..=2189 => {
                 if let Some(s) = self.ut_smooth(ctx, stage, el) {
                     next!(s);
@@ -3541,6 +3573,14 @@ impl App {
             }
             _ => {
                 if self.ut.as_ref().unwrap().stage == END_STAGE {
+                    // (a piece of a run says where it was; whoever puts the pieces together looks that nothing is missing)
+                    let been = &self.ut.as_ref().unwrap().been;
+                    for (name, at) in PARTS {
+                        println!("{} {}", if been.contains(at) { "BEEN" } else { "NOT BEEN" }, name);
+                    }
+                    for (n, name) in cleantest::page_names().enumerate() {
+                        println!("{} page: {}", if self.ut.as_ref().unwrap().walked.contains(&n) { "BEEN" } else { "NOT BEEN" }, name);
+                    }
                     // (a part that nobody leads to is silent: without this a whole run passes without it)
                     if !std::env::vars().any(|(k, _)| k == "QD_UITEST_FROM" || (k.starts_with("QD_UITEST_") && k.ends_with("_ONLY"))) {
                         let missed: Vec<&str> = PARTS.iter().filter(|p| !self.ut.as_ref().unwrap().been.contains(&p.1)).map(|p| p.0).collect();

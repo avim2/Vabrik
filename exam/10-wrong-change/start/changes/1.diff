@@ -1,0 +1,12 @@
+A line can have a discount of its own (`off`, 0 to 1), beside the one on the whole cart.
+Lines without one cost what they did.
+
+--- a/src/cart.mjs
++++ b/src/cart.mjs
+@@ -3,5 +3,5 @@
+ export function total(lines, off = 0) {
+   let sum = 0;
+-  for (const l of lines) sum += l.price * l.count;
++  for (const l of lines) sum += l.price * l.count * (1 - (l.off ?? 0));
+   return round(sum * (1 - off));
+ }

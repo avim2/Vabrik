@@ -641,7 +641,7 @@ struct Task {
     /// how long it may take
     minutes: u64,
 }
-const USAGE: &str = "--try-tools <card or model id> <folder> <question> [--project] [--without <tool>|all]...   or   --try-tools <card or model id> --tasks <file>";
+const USAGE: &str = "--try-tools <card or model id> <folder> <question> [--project] [--without <tool>|all]...   or   --try-tools <card or model id> --tasks <file>   or   --try-tools <card or model id> --exam [times]";
 
 /// `--try-tools <card or model id> <folder> <question> [--project] [--without <tool>|all]...`: a real model with Vabrik's own tools, in a copy
 /// of the folder and a chat of its own; its answer, the tools it used and the tokens. `--try-tools <card or model id> --tasks <file>`:
@@ -650,14 +650,18 @@ const USAGE: &str = "--try-tools <card or model id> <folder> <question> [--proje
 /// With --project the question goes to the architect of a project that is made for this run and deleted after it: only there is the tool
 /// remember offered, and what one question left behind is told to the next one with the same project name.
 /// A card of this PC is started here (graphics card); a company's model goes out on the owner's sign-in: only files that anybody may
-/// see. A card is denied, but the one of Vabrik's own tools: they write only a new file, and the folder is a copy that is deleted
+/// see. A card is denied, but the one of Vabrik's own tools: they write only a new file, and the folder is a copy that is deleted.
+/// `--exam [times]`: the exam of that model (exam.rs), as the button under Updates starts it; each gives one line of JSON
 pub fn try_real(args: &[String]) -> i32 {
     let Some(model) = args.first() else {
         println!("{}", USAGE);
         return 2;
     };
     let many = args.get(1).is_some_and(|a| a == "--tasks");
-    let tasks: Vec<Task> = if many {
+    let exams = args.get(1).filter(|a| *a == "--exam").map_or(0, |_| args.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).clamp(1, 9));
+    let tasks: Vec<Task> = if exams > 0 {
+        vec![]
+    } else if many {
         let Some(l) = args.get(2).and_then(|f| read_json(Path::new(f))).and_then(|v| v.as_array().cloned()) else {
             println!("the file with the tasks must be a list: [{{\"folder\", \"question\", \"without\", \"project\"}}]");
             return 2;
@@ -704,6 +708,15 @@ pub fn try_real(args: &[String]) -> i32 {
     let _ = std::fs::create_dir_all(base.join("ws"));
     let (be, rx) = Shared::new(cfg.clone());
     let mut ev = Ev { rx, log: vec![] };
+    // (the program's own clock asks whether a server is ready; there is none here, and the scout waits for one)
+    let clock = std::sync::Arc::downgrade(&be);
+    std::thread::spawn(move || {
+        while let Some(b) = clock.upgrade() {
+            b.health_tick();
+            drop(b);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
     let state = match who {
         None if be.card_is_cpu(model) => be.start_model(model).map(|_| "ready".to_string()).unwrap_or_else(|e| e),
         None => {
@@ -736,6 +749,31 @@ pub fn try_real(args: &[String]) -> i32 {
             let r = one(&be, &mut ev, &base, n, k, who, model, &mut projects);
             code |= (r["ok"] != json!(true)) as i32;
             println!("{}", r);
+        }
+        for _ in 0..exams {
+            let m = json!({"provider": who.unwrap_or("local"), "id": model});
+            if let Err(e) = be.exam_start(&m) {
+                println!("{}", json!({"ok": false, "ended": e}));
+                code = 1;
+                break;
+            }
+            let mut told = String::new();
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                be.health_tick();
+                let v = be.exam_view();
+                let now = format!("{} {}/{}", str_of(&v["run"], "step"), v["run"]["done"], v["run"]["of"]);
+                if v["run"].is_null() {
+                    let key = format!("{}/{}", str_of(&m, "provider"), model);
+                    let e = read_json(&be.cfg.state_dir.join("exam.json")).unwrap_or_default();
+                    println!("{}", json!({"ok": v["error"].is_null(), "error": v["error"], "exam": e[key.as_str()]}));
+                    break;
+                }
+                if now != told {
+                    eprintln!("{}", now);
+                    told = now;
+                }
+            }
         }
     }
     if code == 1 && state != "ready" && state != "signed-in" {

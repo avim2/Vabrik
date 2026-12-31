@@ -450,8 +450,8 @@ const SCENES: &[Scene] = &[
         a.go(Screen::Set("p:".into(), "p-1".into()));
         a.answer_as("setp:p:|p-1", json!({"title": "Project settings", "of": "Family site", "items": [
             {"k": "words", "key": "name", "t": "Name", "say": "", "value": "Family site", "max": 80, "lines": 1}, {"k": "head", "t": "Its models"}, {"k": "go", "page": "p:roles", "t": "Roles", "end": "3"},
-            {"k": "go", "page": "p:memory", "t": "Brief and memory", "end": "1 to decide"}, {"k": "go", "page": "p:rules", "t": "What runs without asking", "end": ""},
-            {"k": "go", "page": "p:policies", "t": "What models may do", "end": ""}, {"k": "go", "page": "p:playbooks", "t": "Playbooks", "end": ""},
+            {"k": "go", "page": "p:memory", "t": "Brief and memory", "end": "1 to decide"}, {"k": "go", "page": "p:policies", "t": "Permissions", "end": "1 to decide"},
+            {"k": "go", "page": "p:playbooks", "t": "Playbooks", "end": ""},
             {"k": "head", "t": "Its work"}, {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": ""}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:pages", "t": "Weaves it made", "end": ""},
             {"k": "go", "page": "p:subs", "t": "What each helper did", "end": ""}, {"k": "go", "page": "p:records", "t": "Records", "end": ""}, {"k": "go", "page": "p:scores", "t": "Scores", "end": ""}, {"k": "head", "t": "Finished work"},
             {"k": "words", "key": "test", "t": "Test command", "say": "Runs on finished work before you see it, without asking you. Empty: no tests.", "value": "npm test", "max": 1000, "lines": 1},
@@ -523,7 +523,7 @@ const SCENES: &[Scene] = &[
     ("suggest", |a| {
         a.hear(0, "queue", json!({"queue": null}));
         a.hear(9006, "working", json!({"on": false}));
-        a.hear(9007, "suggest", json!({"text": "Now add the garden, with a photo of each bed"}));
+        a.hear(9007, "suggest", json!({"text": "Now add the garden, with a photo of each bed, the name of what grows there and the month in which it is at its best"}));
         a.to_end = true;
     }),
     ("context", |a| {
@@ -672,6 +672,12 @@ const SCENES: &[Scene] = &[
         a.go_root(Screen::Home);
         a.toast("Applied: 3 files changed", true);
     }),
+    ("long-message", |a| {
+        a.sheet = None;
+        a.toast = None;
+        a.go(Screen::Session("s-1".into()));
+        a.drafts.insert("sid:s-1".into(), (1..=14).map(|n| format!("{}. The photo of day {} goes to the left of its words", n, n)).collect::<Vec<_>>().join("\n"));
+    }),
     ("offline", |a| {
         a.toast = None;
         a.clear();
@@ -797,6 +803,258 @@ mod tests {
             felt
         }
     }
+    /// a long chat: what is out of sight is not laid out again, and what is in sight is the same as if it were
+    #[test]
+    fn a_long_chat_looks_the_same_and_costs_little() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-long-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chats").unwrap_or(0));
+        let mut l = vec![];
+        for n in 0..60 {
+            l.push(json!({"role": "user", "text": format!("Question {}: how do the bees find their way home when it rains?", n)}));
+            l.push(json!({"role": "assistant", "blocks": [
+                {"type": "thinking", "text": "Rain, wind, light."},
+                {"type": "toolCall", "id": format!("t{}", n), "name": "read", "args": {"path": "bees.md"}},
+                {"type": "text", "text": format!("Answer {}\n\n{}\n\n{}", n, "They know the way by the sun, by the smell and by what stands along it. ".repeat(1 + n % 7), CODE)}]}));
+            l.push(json!({"role": "toolResult", "id": format!("t{}", n), "name": "read", "text": "sun, smell"}));
+        }
+        b.app.tx = Some(crate::talk::Talk::of(&talk(json!({"history": l, "total": 180}))));
+        b.app.go(Screen::Session("s-1".into()));
+        b.rest();
+        // the words in sight and where they stand, and how long the picture took
+        let look = |b: &mut Bench, events: Vec<egui::Event>| {
+            b.t += 0.1;
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, b.size)), time: Some(b.t), events, ..Default::default() };
+            let (app, at) = (&mut b.app, std::time::Instant::now());
+            let out = b.ctx.run_ui(raw, |ui| app.frame(ui));
+            let took = at.elapsed().as_secs_f64() * 1000.0;
+            let sight = egui::Rect::from_min_size(egui::Pos2::ZERO, b.size);
+            let l: Vec<(i32, i32, String)> = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { t.visual_bounding_rect().intersects(sight.intersect(c.clip_rect)).then(|| (t.pos.x.round() as i32, t.pos.y.round() as i32, t.galley.text().to_string())) } else { None }).collect();
+            (l, took)
+        };
+        let (mut quick, mut whole, mut questions) = (vec![], vec![], std::collections::BTreeSet::new());
+        for step in 0..40 {
+            let up = if step < 30 { 1400.0 } else { -900.0 };
+            let at = egui::pos2(200.0, 400.0);
+            look(&mut b, vec![egui::Event::PointerMoved(at), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, up), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+            for _ in 0..12 {
+                look(&mut b, vec![]);
+            }
+            let (short, took) = look(&mut b, vec![]);
+            quick.push(took);
+            // the same picture with every piece laid out
+            b.app.tx.as_mut().unwrap().high.clear();
+            let (long, took) = look(&mut b, vec![]);
+            whole.push(took);
+            assert!(short.len() > 5, "nothing in sight at step {}", step);
+            assert_eq!(short, long, "step {}", step);
+            questions.extend(short.iter().filter(|x| x.2.starts_with("Question")).map(|x| x.2.clone()));
+        }
+        assert!(questions.len() > 20, "it did not scroll: {:?}", questions);
+        quick.sort_by(f64::total_cmp);
+        whole.sort_by(f64::total_cmp);
+        println!("a long chat: {:.2} ms a picture, {:.2} with everything laid out", quick[20], whole[20]);
+        assert!(quick[20] * 2.5 < whole[20], "{:.2} ms against {:.2}", quick[20], whole[20]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// an answer that is being written: what a picture costs may not grow with the chat above it, or the words come out in jerks
+    #[test]
+    fn an_answer_costs_the_same_in_a_long_chat() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-write-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cost = vec![];
+        for (n, every) in [(2, false), (45, false), (45, true)] {
+            let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chats").unwrap_or(0));
+            let l: Vec<Value> = (0..n).flat_map(|n| [
+                json!({"role": "user", "text": format!("Question {}: how do the bees find their way home when it rains?", n)}),
+                json!({"role": "assistant", "blocks": [{"type": "text", "text": format!("Answer {}\n\n{}\n\n{}", n, "They know the way by the sun, by the smell and by what stands along it. ".repeat(1 + n % 7), CODE)}]}),
+            ]).collect();
+            let total = l.len();
+            b.app.tx = Some(crate::talk::Talk::of(&talk(json!({"history": l, "total": total}))));
+            b.app.go(Screen::Session("s-1".into()));
+            b.rest();
+            b.app.tx.as_mut().unwrap().on(&json!({"t": "working", "sid": "s-1", "on": true}));
+            b.app.tx.as_mut().unwrap().on(&json!({"t": "msg_start", "sid": "s-1"}));
+            // (how far the words above move from one picture to the next: a whole line at once is what looks like stutter)
+            let (mut took, mut stood, mut most) = (vec![], None::<f32>, 0.0f32);
+            for k in 0..240 {
+                if k % 3 == 0 {
+                    b.app.tx.as_mut().unwrap().on(&json!({"t": "delta", "sid": "s-1", "delta": "the bees fly low "}));
+                }
+                if every {
+                    b.app.tx.as_mut().unwrap().high.clear();
+                }
+                b.t += 1.0 / 60.0;
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, b.size)), time: Some(b.t), ..Default::default() };
+                let (app, at) = (&mut b.app, std::time::Instant::now());
+                let out = b.ctx.run_ui(raw, |ui| app.frame(ui));
+                took.push(at.elapsed().as_secs_f64() * 1000.0);
+                let begins = out.shapes.iter().find_map(|c| if let egui::Shape::Text(t) = &c.shape { t.galley.text().starts_with("the bees fly low").then_some(t.pos.y) } else { None });
+                if let (Some(y), Some(was), true) = (begins, stood, k > 20) {
+                    most = most.max((was - y).abs());
+                }
+                stood = begins;
+            }
+            assert!(most > 0.0 && most < 12.0, "the page moved by {} points in one picture", most);
+            took.sort_by(f64::total_cmp);
+            cost.push(took[120]);
+            println!("{} questions{}: {:.2} ms a picture, nine of ten under {:.2}", n, if every { ", everything laid out" } else { "" }, took[120], took[216]);
+        }
+        assert!(cost[1] < cost[0] * 2.0 + 0.3, "{:?}", cost);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// an answer as a real one came in, on a phone's screen with its small dots: from one picture to the next no words go back or tremble,
+    /// and the page above them moves evenly
+    #[test]
+    fn nothing_trembles_while_an_answer_is_written() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-calm-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        const SAID: &str = "The hive has **three doors**, and each of them opens at its own hour. The first one is for the bees that bring water, the second for those that \
+            carry pollen, and the third stays shut until the evening.\n\nHere is what I would change:\n\n- **The first door** opens too early. In the cold the bees stand in \
+            front of it and wait, so let it follow `sunrise + 40` instead of a fixed hour.\n- The second one is fine as it is.\n- The third needs a **longer pause** between \
+            two openings, because the late ones come back in small groups and not all at once.\n\n## The times\n\nWith these three numbers the whole day fits:\n\n\
+            ```rust\nfn opens(door: usize, sunrise: u32) -> u32 {\n    match door {\n        0 => sunrise + 40,\n        1 => 9 * 60,\n        _ => 18 * 60,\n    }\n}\n```\n\n\
+            Put it into `src/doors.rs` and call it once a minute. The rest of the program stays as it was, and the lamp over the third door can go, since nobody needs it \
+            any more. If the evenings get shorter you only change the last number, and everything that depends on it follows by itself. Shall I also write a small test for \
+            the days when the clock changes?";
+        for (dots, a_second) in [(2.625f32, 60.0f64), (2.5, 120.0), (3.0, 60.0)] {
+            let mut b = Bench::new(&dir, SCENES.iter().position(|(n, _)| *n == "chats").unwrap_or(0));
+            // (a phone's screen is never a whole number of points high)
+            b.size = egui::vec2(1080.0 / dots, 2340.0 / dots);
+            let l: Vec<Value> = (0..6).flat_map(|n| [
+                json!({"role": "user", "text": format!("Question {}: how do the bees find their way home when it rains?", n)}),
+                json!({"role": "assistant", "blocks": [{"type": "text", "text": format!("Answer {}\n\n{}\n\n{}", n, "They know the way by the sun, by the smell and by what stands along it. ".repeat(1 + n), CODE)}]}),
+            ]).collect();
+            b.app.tx = Some(crate::talk::Talk::of(&talk(json!({"history": l, "total": 12}))));
+            b.app.go(Screen::Session("s-1".into()));
+            let mut inp = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, b.size)), ..Default::default() };
+            inp.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(dots);
+            let mut draw = |b: &mut Bench| {
+                b.t += 1.0 / a_second;
+                let raw = egui::RawInput { time: Some(b.t), ..inp.clone() };
+                let app = &mut b.app;
+                b.ctx.run_ui(raw, |ui| app.frame(ui)).shapes
+            };
+            for _ in 0..120 {
+                draw(&mut b);
+            }
+            b.app.tx.as_mut().unwrap().on(&json!({"t": "working", "sid": "s-1", "on": true}));
+            b.app.tx.as_mut().unwrap().on(&json!({"t": "msg_start", "sid": "s-1"}));
+            // the pieces of the answer, each with the time it comes at
+            let all: Vec<char> = SAID.chars().collect();
+            let (mut from, mut at, mut pieces) = (0, b.t + 0.2, std::collections::VecDeque::new());
+            for (gap, n) in crate::flow::REAL.iter().cycle() {
+                at += *gap as f64 / 1000.0;
+                let to = (from + n).min(all.len());
+                pieces.push_back((at, all[from..to].iter().collect::<String>()));
+                from = to;
+                if to == all.len() {
+                    break;
+                }
+            }
+            // the rows in sight: their words, and where they stand, counted in the screen's dots
+            type Rows = Vec<(String, f32, f32)>;
+            // (what is being written, paragraph by paragraph: its first letters, and its rows)
+            let paras = |l: &[egui::epaint::ClippedShape]| -> Vec<(String, Vec<String>)> {
+                let texts = l.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(&t.galley) } else { None });
+                let said = SAID.replace("**", "").replace('`', "");
+                texts.filter(|g| g.text().len() > 12 && said.contains(&g.text().chars().take(12).collect::<String>())).map(|g| (g.text().chars().take(12).collect(), g.rows.iter().map(|r| r.text().trim_end_matches('\u{200B}').to_string()).collect())).collect()
+            };
+            let rows = |l: &[egui::epaint::ClippedShape]| -> Rows {
+                let texts = l.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t, c.clip_rect)) } else { None });
+                texts.flat_map(|(t, clip)| t.galley.rows.iter().filter(move |r| clip.intersects(r.rect().translate(t.pos.to_vec2()))).map(|r| (r.text(), (t.pos.x + r.pos.x) * dots, (t.pos.y + r.pos.y) * dots)).collect::<Vec<_>>()).collect()
+            };
+            let (mut before, mut moved, mut end): (Rows, f32, usize) = (vec![], 0.0, 0);
+            let mut wrote: Vec<(String, Vec<String>)> = vec![];
+            let (mut most, mut change, mut apart, mut back, mut seen, mut swaps) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0, vec![]);
+            while end < 60 {
+                while pieces.front().is_some_and(|p| p.0 <= b.t) {
+                    let p = pieces.pop_front().unwrap().1;
+                    b.app.tx.as_mut().unwrap().on(&json!({"t": "delta", "sid": "s-1", "delta": p}));
+                }
+                end += pieces.is_empty() as usize;
+                let shapes = draw(&mut b);
+                let now = rows(&shapes);
+                // (the page: long rows that stand in both pictures and nowhere twice)
+                let same: Vec<f32> = before.iter().filter(|r| r.0.len() > 24 && before.iter().filter(|x| x.0 == r.0).count() == 1).filter_map(|r| {
+                    let mut l = now.iter().filter(|x| x.0 == r.0);
+                    let x = l.next().filter(|_| l.next().is_none())?;
+                    Some(r.2 - x.2)
+                }).collect();
+                if same.len() > 1 {
+                    let (low, high) = same.iter().fold((f32::MAX, f32::MIN), |a, d| (a.0.min(*d), a.1.max(*d)));
+                    // (rows that move by different ways in one picture tremble against each other)
+                    apart = apart.max(high - low);
+                    back = back.max(-low);
+                    most = most.max(high / dots);
+                    if seen > 0 {
+                        change = change.max((high - moved).abs() / dots);
+                    }
+                    if std::env::var("OD_SHOW").is_ok() {
+                        println!("{:.3} {:.2} {:.2}", b.t, high / dots, (high - moved) / dots);
+                    }
+                    (moved, seen) = (high, seen + 1);
+                }
+                // a row that is being written only gets longer: no word that stood there goes away again
+                let is = paras(&shapes);
+                for (key, rows) in &wrote {
+                    if let Some((_, l)) = is.iter().find(|x| x.0 == *key) {
+                        swaps.extend(rows.iter().zip(l).filter(|(a, b)| !b.starts_with(a.trim_end())).map(|(a, b)| (a.clone(), b.clone())));
+                    }
+                }
+                wrote = is;
+                before = now;
+            }
+            println!("{} dots a point, {} pictures a second: the page moves by {:.2} points at most, changes by {:.2}, rows apart by {:.2} dots, back by {:.2} dots, {} pictures, {:?}", dots, a_second, most, change, apart, back, seen, swaps);
+            assert!(seen > 200, "{}", seen);
+            assert!(back < 0.01 && apart < 0.01, "back {} apart {}", back, apart);
+            let slow = 60.0 / a_second as f32;
+            // (a heading and a box of code that begin together are the most; a line of words is 24 and moves it by 2 to 4)
+            assert!(most < 12.0 * slow, "{} points in one picture", most);
+            assert!(change < 1.0 * slow + 1.0 / dots, "its speed changes by {} points from one picture to the next", change);
+            assert!(swaps.is_empty(), "{:?}", swaps);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// "Delete" stands last in a chat's menu, and the question comes up in its place: a double tap there, wherever it lands, deletes nothing
+    #[test]
+    fn a_double_tap_on_delete_only_asks() {
+        let _turn = crate::theme::turn();
+        let dir = std::env::temp_dir().join(format!("od-phone-twice-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let at = SCENES.iter().position(|(n, _)| *n == "chats").unwrap_or(0);
+        let mut b = Bench::new(&dir, at);
+        let (net, asked) = Net::open_ended();
+        b.app.net = net;
+        let mut hit = 0;
+        for x in (24..390).step_by(20) {
+            b.app.open_sheet(Sheet::Chat("s-1".into(), "Holiday photo page".into()));
+            let y = b.controls().into_iter().find(|(n, _)| n == "Delete").expect("Delete").1.y;
+            let p = egui::pos2(x as f32, y);
+            let e = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            b.frame(vec![egui::Event::PointerMoved(p)]);
+            b.frame(vec![e(true)]);
+            b.frame(vec![e(false)]);
+            hit += matches!(b.app.sheet, Some(Sheet::Ask(..))) as usize;
+            b.frame(vec![e(true)]);
+            b.frame(vec![e(false)]);
+            b.rest();
+            assert!(!asked.try_iter().any(|c| matches!(c, Cmd::Call { ref op, .. } if op == "chat_delete")), "deleted by a double tap at {}", x);
+            b.app.sheet = None;
+            b.rest();
+        }
+        assert!(hit > 15, "{}", hit);
+        // and with a moment between the two it is deleted
+        b.app.open_sheet(Sheet::Chat("s-1".into(), "Holiday photo page".into()));
+        for name in ["Delete", "Yes, do it"] {
+            let p = b.controls().into_iter().find(|(n, _)| n == name).expect(name).1;
+            b.press(p);
+        }
+        assert!(asked.try_iter().any(|c| matches!(c, Cmd::Call { ref op, .. } if op == "chat_delete")));
+    }
     /// a likely next message is asked for once when a chat is at its end, stands over the empty box, and a tap only puts it there
     #[test]
     fn a_suggested_message_is_taken_with_a_tap() {
@@ -814,7 +1072,20 @@ mod tests {
         b.rest();
         assert_eq!(sent(), ["suggest"]);
         b.app.answer_as("suggest:s-1", json!({"text": null}));
-        b.app.hear(9102, "suggest", json!({"text": "Now add the garden"}));
+        // (a long one stands there whole, on as many lines as it takes)
+        let long = "Yes, plant those four beds first, then draw me a plan of the paths and tell me which seeds I still have to buy before spring";
+        let (high, at_end) = b.app.stood;
+        assert!(at_end);
+        b.app.hear(9102, "suggest", json!({"text": long}));
+        b.rest();
+        b.rest();
+        // (and does not cover the last words of the chat)
+        assert!(b.app.stood.0 < high - 40.0 && b.app.stood.1, "{:?}, before {}", b.app.stood, high);
+        let box_of = |b: &Bench| b.app.spots.borrow()["suggest"];
+        assert!(box_of(&b).height() > 60.0 && box_of(&b).width() < 400.0, "{:?}", box_of(&b));
+        b.app.hear(9103, "suggest", json!({"text": "Now add the garden"}));
+        b.rest();
+        assert_eq!(box_of(&b).height(), 40.0);
         let l = b.controls();
         let at = l.iter().find(|(n, _)| n == "Write: Now add the garden").unwrap_or_else(|| panic!("{:?}", l)).1;
         b.press(at);
@@ -1090,6 +1361,19 @@ mod tests {
         assert!(sent(&asked, "set_do").is_empty());
         press(&mut b, "Tap again");
         assert_eq!(sent(&asked, "set_do"), [json!({"page": "models", "pid": "", "key": "stop", "value": null})]);
+
+        // (a double tap is one tap: it only asks)
+        let (mut b, asked) = open("models");
+        let at = b.controls().into_iter().find(|(n, _)| n == "Stop it").unwrap().1;
+        let e = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        b.frame(vec![egui::Event::PointerMoved(at)]);
+        for on in [true, false, true, false] {
+            b.frame(vec![e(on)]);
+        }
+        b.rest();
+        assert!(sent(&asked, "set_do").is_empty());
+        press(&mut b, "Tap again");
+        assert_eq!(sent(&asked, "set_do").len(), 1);
 
         // a model is deleted with two taps, and the second one says how much goes
         let (mut b, asked) = open("updates-models");

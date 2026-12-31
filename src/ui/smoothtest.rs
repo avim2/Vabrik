@@ -39,7 +39,7 @@ fn made(id: &str, n: usize) -> Value {
 
 impl App {
     pub(super) fn ut_smooth(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == SMOOTH_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == SMOOTH_STAGE.to_string());
         let end = if only { END_STAGE } else { choosetest::CHOOSE_STAGE };
         ctx.request_repaint();
         match stage - SMOOTH_STAGE {

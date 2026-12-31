@@ -58,6 +58,10 @@ mod scout_t;
 mod two_t;
 #[path = "selftest_second.rs"]
 mod second_t;
+#[path = "selftest_played.rs"]
+mod played_t;
+#[path = "selftest_exam.rs"]
+mod exam_t;
 #[path = "selftest_choose.rs"]
 mod choose_t;
 #[path = "selftest_connect.rs"]
@@ -538,8 +542,14 @@ pub fn run() -> i32 {
             t.check("scout ran without a panic", false, "panic");
         }
     }
+    if want("PLAYED") {
+        played_t::played_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
     if want("SECOND") {
         second_t::second_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
+    if want("EXAM") {
+        exam_t::exam_e2e(&mut t, &llm, &base, &mut pids_started);
     }
     if want("TWO") {
         two_t::two_e2e(&mut t, &llm, &base, &mut pids_started);
@@ -1340,7 +1350,7 @@ pub fn ui_test(out: &Path) -> i32 {
     ] {
         let _ = crate::chain::git(&cfg, &args, &nodeproj);
     }
-    let node_b = crate::nodes::HostProc::start(&base.join("nodeB"), &llm, &base.join("cards"), 47641, "Node B").ok();
+    let node_b = crate::nodes::HostProc::start(&base.join("nodeB"), &llm, &base.join("cards"), port(47641), "Node B").ok();
     let node_pid = node_b.as_ref().map(|h| h.pid());
     if let Some(h) = &node_b {
         h.wait("listening", 0, 20000);

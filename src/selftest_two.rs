@@ -123,6 +123,20 @@ pub fn two_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let (w, _) = pair();
     t.check("two: when neither came to an end, the next piece may have two makers again", up && mid == n0 + 2 && text.contains("both worked on this, and neither came to an end") && more.contains("(Two makers: ") && w["model"]["provider"] == json!("codex") && applied(&w), format!("{} {}\n{}\n{}", n0, mid, text, more));
 
+    // ---- one is done and the other is not: it is not waited for without an end
+    let up = said(7);
+    crate::twomakers::WAIT_MS.store(1500, std::sync::atomic::Ordering::SeqCst);
+    let t0 = now_ms();
+    let text = give("Draw a crane\n@model claude @sleep 90000\n@model gpt @call write {\"path\":\"crane2.rs\",\"content\":\"// tall\\n\"}");
+    let took = now_ms() - t0;
+    crate::twomakers::WAIT_MS.store(600_000, std::sync::atomic::Ordering::SeqCst);
+    let (w, o) = pair();
+    t.check(
+        "two: when one is done and its tests pass, the other gets as long again and is not waited for any longer",
+        up && took < 60_000 && w["model"]["provider"] == json!("codex") && o["status"] == json!("failed") && text.contains("it was done first, and the other one was not waited for any longer") && applied(&w),
+        format!("{} ms {} {} {} {}", took, w["pair"], o["status"], o["error"], text),
+    );
+
     // ---- the other maker is switched off here
     let up = said(5);
     let _ = be.project_provider_switch(&pid, "codex", true);

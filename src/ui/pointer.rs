@@ -47,9 +47,18 @@ pub(super) fn all(ctx: &Context) -> Vec<eframe::egui::Rect> {
         .collect()
 }
 
+/// may a short note at the top of a page go now? Its time is over, and nobody aims at what would move up (at most 5 seconds more)
+pub(super) fn may_go(now: f64, till: f64, aims: bool) -> bool {
+    now >= till && (!aims || now >= till + 5.0)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_note_does_not_go_while_somebody_presses() {
+        assert!(!may_go(7.9, 8.0, false) && may_go(8.0, 8.0, false));
+        assert!(!may_go(8.1, 8.0, true) && !may_go(12.9, 8.0, true) && may_go(13.0, 8.0, true));
+    }
     use eframe::egui::{self, Event, RawInput, Rect, Sense, pos2, vec2};
 
     /// what the pointer looks like in the middle of what `f` draws

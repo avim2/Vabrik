@@ -11,7 +11,7 @@ static MADE: std::sync::Mutex<(String, String, String)> = std::sync::Mutex::new(
 
 impl App {
     pub(super) fn ut_plain(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == PLAIN_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == PLAIN_STAGE.to_string());
         let end = if only { END_STAGE } else { pcusetest::PC_STAGE };
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{

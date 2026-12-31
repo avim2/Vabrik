@@ -62,6 +62,47 @@ pub(super) fn team(ui: &mut Ui, rc: &mut Rc, tool: &str, (id, first, why, lines)
     probe(&format!("team:{}", id), &r.response);
     ui.add_space(TIGHT);
 }
+/// so many lines of a long brief stand in the chat at first
+const SHOWN: usize = 9;
+/// what the thing will be, as the architect wrote it down: in sight, and the person changes it where the brief stands
+pub(super) fn brief(ui: &mut Ui, rc: &mut Rc, tool: &str, (first, lines, tries): crate::fillin::Kept) {
+    // (a long one shows how it begins; what is left is one press away)
+    let id = egui::Id::new(("brief-all", tool));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let most = if open || lines.len() <= SHOWN + 3 { lines.len() } else { SHOWN };
+    let r = egui::Frame::new().fill(BG2()).corner_radius(BOX).inner_margin(egui::Margin::symmetric(PAD as i8, PAD as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(620.0));
+        ui.spacing_mut().item_spacing.y = TIGHT;
+        ui.label(RichText::new(if first { "What it will be" } else { "What it will be now" }).font(sans(12.5)).color(MUTED()));
+        for (n, (l, head)) in lines.iter().take(most).enumerate() {
+            if *head && n > 0 {
+                ui.add_space(TIGHT);
+            }
+            ui.add(Label::new(RichText::new(l).font(if *head { bold(13.5) } else { sans(13.5) }).color(TEXT())).wrap());
+        }
+        if lines.len() > SHOWN + 3 {
+            let b = button(ui, true, if open { "Show less" } else { "Show all of it" });
+            probe(&format!("brief:all:{}", tool), &b);
+            if b.clicked() {
+                ui.data_mut(|d| d.insert_temp(id, !open));
+            }
+        }
+        if !tries.is_empty() {
+            ui.add_space(TIGHT);
+            ui.label(RichText::new("How you see that it works").font(sans(12.5)).color(MUTED()));
+            for (n, l) in tries.iter().enumerate() {
+                ui.add(Label::new(RichText::new(format!("{}. {}", n + 1, l)).font(sans(13.5)).color(TEXT())).wrap());
+            }
+        }
+        let b = button(ui, true, "Change");
+        probe(&format!("brief:change:{}", tool), &b);
+        if b.on_hover_text("Opens the brief. Once you change it there it is yours, and models only propose changes").clicked() {
+            rc.actions.push(Action::Brief);
+        }
+    });
+    probe(&format!("brief:{}", tool), &r.response);
+    ui.add_space(TIGHT);
+}
 impl App {
     /// which change of the team can still be taken back: the chat of the project asks for it
     pub(super) fn team_last(&self, ctx: &egui::Context, sid: &str) {
@@ -80,6 +121,13 @@ impl App {
                 self.select(&pid);
                 self.open_tab(&pid, Tab::Team);
             }
+        }
+    }
+    pub(super) fn brief_act(&mut self, sid: &str) {
+        let pid = self.sessions.iter().find(|r| str_of(r, "id") == sid).map(|r| str_of(r, "project").to_string()).unwrap_or_default();
+        if !pid.is_empty() {
+            self.select(&pid);
+            self.open_tab(&pid, Tab::Memory);
         }
     }
     /// on the Team page: may the architect set up the team, and how much may it cost

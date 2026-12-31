@@ -14,9 +14,12 @@ static MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 static APP: std::sync::Mutex<Option<crate::selftest::connect_t::Fake>> = std::sync::Mutex::new(None);
 static SERVICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// a next message as long as one may be
+const LONG: &str = "Yes, plant those four beds first, then draw me a plan of the paths and tell me which seeds I still have to buy before spring comes round";
+
 impl App {
     pub(super) fn ut_back(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == BACK_STAGE.to_string());
+        let only = crate::ui::uitest::alone(|v| v == BACK_STAGE.to_string());
         let end = if only { END_STAGE } else { sidetest::SIDE_STAGE };
         let c = self.cur_session().unwrap_or_default();
         let says = |a: &App| a.be.chat_history(&c).map(|h| crate::selftest::chats_t::flat(&h).into_iter().filter(|l| (l.starts_with("U ") || l.starts_with("A ")) && l.len() > 2).collect::<Vec<_>>()).unwrap_or_default();
@@ -171,6 +174,12 @@ impl App {
                 next
             }
             15 => {
+                // (on a busy PC the line above the box can still move it under the first click: then it is clicked once more, as a person would)
+                static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if el > 3.0 && probe_rect("keys").is_none() && self.msg.is_empty() && ut_still("msgbox") && !AGAIN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    self.ut_click("msgbox", PointerButton::Primary);
+                    self.ut_text("?");
+                }
                 wait!(probe_rect("keys").is_some() && ut_still("keys:close"), "UI: signs: a ? in an empty box lists the shortcuts");
                 whole(self, "UI: signs: the list of shortcuts is whole");
                 self.ut_check("UI: signs: ... and the ? is no message", self.msg.is_empty(), self.msg.clone());
@@ -229,7 +238,7 @@ impl App {
                 next
             }
             23 => {
-                wait!(self.chosen().free == crate::freedom::Freedom::Manual, "UI: signs: (setup) Manual");
+                wait!(self.chosen().free == crate::freedom::Freedom::Manual && ut_still("msgbox"), "UI: signs: (setup) Manual");
                 self.ut_click("msgbox", PointerButton::Primary);
                 self.ut_key(Key::Tab, Modifiers::SHIFT);
                 MODE.store(1, std::sync::atomic::Ordering::SeqCst);
@@ -240,6 +249,12 @@ impl App {
                 use crate::freedom::Freedom;
                 // (Edits, Auto, and then the question)
                 let now = self.chosen().free;
+                // (a click that missed the box on a busy PC: once more, as a person would)
+                static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if el > 5.0 && now == Freedom::Manual && ut_still("msgbox") && !AGAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    self.ut_click("msgbox", PointerButton::Primary);
+                    MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+                }
                 if !self.plus_asks() && MODE.swap(now as u32 + 1, std::sync::atomic::Ordering::SeqCst) != now as u32 + 1 {
                     self.ut_key(Key::Tab, Modifiers::SHIFT);
                 }
@@ -334,10 +349,15 @@ impl App {
             // ---- the next message, as it is likely to be (what makes it: part BACK of --selftest)
             37 => {
                 wait!(!self.pj.upd.open && ut_still("msgbox") && self.msg.is_empty() && rests(self), "UI: next message: (setup) the chat again");
-                self.be.emit(json!({"t": "suggest", "sid": c, "text": "Now run the tests"}));
+                self.be.emit(json!({"t": "suggest", "sid": c, "text": LONG}));
                 next
             }
             38 => {
+                // (a long one stands there on as many lines as it takes; only then comes the one that is taken)
+                if self.suggested() == Some(LONG) && probe_rect("msgbox").is_some_and(|r| r.height() > 46.0) {
+                    self.ut_shoot("suggest-long.png");
+                    self.be.emit(json!({"t": "suggest", "sid": c, "text": "Now run the tests"}));
+                }
                 wait!(self.suggested() == Some("Now run the tests"), "UI: next message: it stands in the empty box");
                 whole(self, "UI: next message: the box is whole with it");
                 self.ut_shoot("suggest.png");
@@ -551,6 +571,11 @@ impl App {
                 next
             }
             65 => {
+                // (a click that went nowhere on a busy PC: once more, as a person would)
+                static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if el > 5.0 && ut_still("hooks:new") && !AGAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    self.ut_click("hooks:new", PointerButton::Primary);
+                }
                 wait!(ut_still("hooks:when:answer"), "UI: hooks: the form for a new one");
                 self.ut_click("hooks:when:answer", PointerButton::Primary);
                 next

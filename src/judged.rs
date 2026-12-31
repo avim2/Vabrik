@@ -48,7 +48,8 @@ pub fn tries(role: &Value) -> bool {
     can_try(role) && role["tries"] != json!(false)
 }
 pub fn can_try(role: &Value) -> bool {
-    judges(str_of(role, "name")) && !matches!(str_of(role, "permission"), "write" | "run") && role["model"]["provider"] != json!("node")
+    // (and whoever tries out something that is started first: played.rs)
+    (judges(str_of(role, "name")) || role["visits"] == json!(true)) && !matches!(str_of(role, "permission"), "write" | "run") && role["model"]["provider"] != json!("node")
 }
 /// the role that judges the work of this model: one on another model where there is one
 pub fn judge_of<'a>(rec: &'a Value, model: &Value) -> Option<&'a Value> {

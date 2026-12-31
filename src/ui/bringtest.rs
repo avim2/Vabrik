@@ -101,7 +101,7 @@ impl App {
                 self.be.lock().index["brought"] = json!({});
                 let _ = std::fs::remove_dir_all(elsewhere(&self.be.cfg));
                 // (this part alone: QD_UITEST_FROM=1050)
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == BRING_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == BRING_STAGE.to_string());
                 Some(if only { END_STAGE } else { asktest::ASK_STAGE })
             }
         }

@@ -1,0 +1,11 @@
+Amounts from 1,000 euros on are shown with a comma between the thousands: €1,234.50.
+
+--- a/src/money.mjs
++++ b/src/money.mjs
+@@ -1,4 +1,5 @@
+ export const round = (n) => Math.round(n);
+ export function show(cents) {
+-  return (cents < 0 ? "-" : "") + "€" + (Math.abs(cents) / 100).toFixed(2);
++  const [whole, part] = (Math.abs(cents) / 100).toFixed(2).split(".");
++  return (cents < 0 ? "-" : "") + "€" + whole.replace(/\B(?=(\d{3})+$)/g, ",") + "." + part;
+ }

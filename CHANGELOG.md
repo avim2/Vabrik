@@ -2,6 +2,40 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.1, 31 December 2026
+
+New
+- An exam for any model you can choose: ten small jobs that Vabrik can check by itself
+- It shows how many are right with little thinking, and how many more with much
+- "Vabrik chooses" and teams go by it until a model has done enough real work for you
+- It starts only when you press, under Updates, and says first when it uses your plan
+- A model can try out the page or small game it built: fill in, press keys, look again
+- Three words are enough: a team that sets itself up writes down what it will be, and starts
+- You see that, how to tell that it works, and what it decided for you. Change any of it
+- Before such a team says "done", a model that built nothing of it tries out the result
+- What it stumbles over is put right first. Each project has a switch under Merge queue
+
+Better
+- A project has a Permissions tab, and the phone a button for it, with the same names
+- The scout is off at first: it saves a fifth of the reading but takes longer. You decide
+- A declined task that you gave to another role says there what became of it
+- When two makers build one piece and one is done, the other gets as long again, not more
+- While an answer is written the chat glides up evenly, on the phone too: no more jumps
+- A new model downloads while you chat with a local one, and with model mode off too
+- The phone shows a setup that is not finished: go on with it, or end it
+
+Fixed
+- On the phone a long message scrolls in its box, so you can go back and change it
+- On the phone the suggested next message is shown whole, on as many lines as it needs
+- On the phone a long chat scrolls smoothly: what is out of sight is not drawn again
+- The page no longer drops back when an answer begins, and no word hops to the next line
+- On the phone a double tap no longer says yes to a question such as "Delete"
+- In a new project a team knows from the start that it can look at its pages by itself
+- A role that was asked about a long task before gets all of it when it is to do it
+- A setup that a chat interrupted goes on by itself. Before, it stood still without a word
+- Looking at a project's folder no longer makes a git command fail that runs there
+- A short note that goes away no longer moves the page under your pointer as you press
+
 ## 0.3.0, 31 December 2026
 
 New

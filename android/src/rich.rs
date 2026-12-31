@@ -246,6 +246,8 @@ pub fn edit(ui: &mut Ui, text: &mut String, font: FontId, lines: bool, with: imp
     };
     let te = if lines { egui::TextEdit::multiline(text) } else { egui::TextEdit::singleline(text) };
     let out = with(te).font(font.clone()).layouter(&mut lay).show(ui);
+    // (typing.rs finds the letter under a finger with it)
+    ui.data_mut(|d| d.insert_temp(crate::typing::letters(out.response.response.id), (out.galley.clone(), out.galley_pos)));
     Laid { galley: out.galley, emoji: seen, links: vec![] }.pictures(&ui.painter().with_clip_rect(out.text_clip_rect), out.galley_pos);
     out.response.response
 }

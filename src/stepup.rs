@@ -58,7 +58,7 @@ pub fn next(rec: &Value, rows: &[Value], records: &[Value], used: &dyn Fn(&Value
     let mine = if home == "local" { 1 } else { weight(&id) };
     let best = rows.iter().enumerate()
         .filter(|(_, r)| is_cloud_provider(str_of(r, "provider")) && str_of(r, "provider") != "devin" && !tried.contains(&mkey(r)) && mkey(r) != me)
-        .filter(|(_, r)| weight(str_of(r, "id")) >= 3.min(mine + 2) && used(r).unwrap_or(0.0) < LOW)
+        .filter(|(_, r)| crate::ladder::heavy(r) >= 3.min(mine + 2) && used(r).unwrap_or(0.0) < LOW)
         .min_by_key(|(n, r)| {
             // (one that is stronger: of the same maker first. As strong already: somebody else's eyes first)
             let kin = str_of(r, "provider") == home;

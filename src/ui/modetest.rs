@@ -140,7 +140,7 @@ impl App {
                 (self.alert, self.mode_ask, self.mode_look, self.pick.open) = (None, None, false, None);
                 self.start_page();
                 // (this part alone: QD_UITEST_FROM=970)
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == MODE_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == MODE_STAGE.to_string());
                 Some(if only { END_STAGE } else { madetest::MADE_STAGE })
             }
         }

@@ -136,7 +136,7 @@ pub const ALL: &[Cmd] = &[
     c("board", &["tasks"], "", "Open the project's task board", There, false),
     c("team", &["agents"], "", "Open the project's team (models and roles)", There, false),
     c("memory", &[], "", "Open the project's memory (brief, decisions, findings)", There, false),
-    c("rules", &["policies"], "", "Open the project's rules (what may run without asking)", There, false),
+    c("rules", &["policies"], "", "Open the project's permissions (what may run without asking)", There, false),
     c("diff", &["changes"], "", "Show the changed files in the folder", There, false),
     c("pr", &[], "", "Show pull requests: open, repair and merge them", There, false),
     c("timeline", &[], "", "Open the project's timeline (who did what, and when)", There, false),

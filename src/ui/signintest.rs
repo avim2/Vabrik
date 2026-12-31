@@ -246,7 +246,7 @@ impl App {
                 self.pj.upd.open = false;
                 self.start_page();
                 // (these two parts alone: QD_UITEST_FROM=935)
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == pushtest::PUSH_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == pushtest::PUSH_STAGE.to_string());
                 Some(if only { END_STAGE } else { modetest::MODE_STAGE })
             }
         }

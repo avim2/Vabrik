@@ -12,6 +12,10 @@ const SIZES: [(f32, f32, f32, &str); 5] = [(1280.0, 800.0, 1.0, "1280x800"), (10
 /// names as long as real ones get in German, for everything that has a name (the owner, 25 Dec 2026: a port number was cut off
 /// in its box. "Things like that too")
 const LONG: [&str; 5] = ["Haushaltsbuchführung und Steuererklärungsunterlagen 2026", "Rechtschreibprüferin", "Arbeitszimmer-Rechner im Obergeschoss", "Donaudampfschifffahrt 35B Instruct Q4_K_M", "Donaudampfschifffahrtsgesellschaftskapitän sucht Arbeitszimmerbeleuchtung"];
+/// the pages of the walk, by name
+pub(super) fn page_names() -> impl Iterator<Item = &'static str> {
+    PAGES.iter().map(|p| p.1)
+}
 #[derive(Clone, Copy)]
 enum Page {
     Start,
@@ -54,8 +58,8 @@ const PAGES: [(Page, &str); 39] = [
     (Page::Proj(Tab::Git), "Git"),
     (Page::Proj(Tab::Team), "Models and roles"),
     (Page::Proj(Tab::Memory), "Memory"),
-    (Page::Proj(Tab::Rules), "Approval rules"),
-    (Page::Proj(Tab::Policies), "Policies"),
+    (Page::Proj(Tab::Rules), "What runs without asking"),
+    (Page::Proj(Tab::Policies), "What models may do"),
     (Page::Proj(Tab::Escalations), "Escalations"),
     (Page::Proj(Tab::Sessions), "Chats and refusals"),
     (Page::Proj(Tab::Egress), "Sent to the cloud"),
@@ -316,6 +320,7 @@ impl App {
             let mut l = crate::ui::pointer::all(ctx);
             l.sort_by(|a, b| a.min.y.total_cmp(&b.min.y).then(a.min.x.total_cmp(&b.min.x)));
             l.dedup_by(|a, b| a.center().distance(b.center()) < 1.0);
+            println!("PLACES {} {}", l.len(), page);
             ut.hands_n += l.len();
             // (an event that is sent now is in the next frame, and what the pointer looked like there is known in the one after it)
             ut.hands = Some((l.into(), [None, None].into(), vec![]));
@@ -375,8 +380,19 @@ impl App {
                 let (Some((w, h, zoom, size)), (page, name)) = (SIZES.get(n / PAGES.len()).copied(), PAGES[n % PAGES.len()]) else {
                     return Some(stage + 1);
                 };
-                // (while working on some pages: QD_UITEST_CLEAN_PAGE="Models and roles|Memory")
-                if n % PAGES.len() != 0 && std::env::var("QD_UITEST_CLEAN_PAGE").is_ok_and(|p| !p.split('|').any(|x| x == name)) {
+                // (a run in pieces shares the sizes too: QD_UITEST_CLEAN_SIZE="0,1" are the first two)
+                if std::env::var("QD_UITEST_CLEAN_SIZE").is_ok_and(|s| !s.split(',').any(|x| x.parse() == Ok(n / PAGES.len()))) {
+                    self.ut.as_mut().unwrap().look = (n / PAGES.len() + 1) * PAGES.len();
+                    return Some(stage);
+                }
+                // (while working on some pages: QD_UITEST_CLEAN_PAGE="Models and roles|Memory". "project" and "others" are the halves
+                // of a run in pieces. The first page also sets the size, so it is always in)
+                let ours = |p: String| match p.as_str() {
+                    "project" => matches!(page, Page::Proj(_)),
+                    "others" => !matches!(page, Page::Proj(_)),
+                    _ => p.split('|').any(|x| x == name),
+                };
+                if n % PAGES.len() != 0 && std::env::var("QD_UITEST_CLEAN_PAGE").is_ok_and(|p| !ours(p)) {
                     self.ut.as_mut().unwrap().look = n + 1;
                     return Some(stage);
                 }
@@ -410,7 +426,7 @@ impl App {
                     // (a box that opens by itself lies over the page, and takes the next press)
                     all.extend(self.alert.take().map(|a| format!("a message box opened over it: {}", a)));
                     if matches!(page, Page::Start) && self.start_over > 1.0 {
-                        all.push(format!("has to be scrolled, {:.0} points", self.start_over));
+                        all.push(format!("has to be scrolled, {:.0} points ({} cards, {} things wait)", self.start_over, self.desk.cards.len(), self.waiting_count()));
                     }
                     for f in all {
                         let note = format!("{}: {} ({})", name, f, size);
@@ -424,6 +440,7 @@ impl App {
                         self.ut_shoot(&format!("clean-{}-{:02}-{}.png", n / PAGES.len(), n % PAGES.len(), name.to_lowercase().replace(' ', "-")));
                     }
                     if turn >= 48 {
+                        self.ut.as_mut().unwrap().walked.insert(n % PAGES.len());
                         self.ut.as_mut().unwrap().look = n + 1;
                         return Some(stage);
                     }
@@ -441,7 +458,9 @@ impl App {
                 let (arrows, notes): (Vec<String>, Vec<String>) = std::mem::take(&mut self.ut.as_mut().unwrap().notes).into_iter().partition(|n| n.contains(": hand: "));
                 let n = std::mem::take(&mut self.ut.as_mut().unwrap().hands_n);
                 self.ut.as_mut().unwrap().handed = 0;
-                self.ut_check(&format!("UI: clean: the mouse pointer is a hand over everything that can be pressed ({} places)", n), n > 0 && arrows.is_empty(), arrows.join("\n"));
+                // (the pointer goes over them at the first size only, and a run in pieces may leave that one to another piece)
+                let first = std::env::var("QD_UITEST_CLEAN_SIZE").map_or(true, |s| s.split(',').any(|x| x == "0"));
+                self.ut_check(&format!("UI: clean: the mouse pointer is a hand over everything that can be pressed ({} places)", n), (n > 0 || !first) && arrows.is_empty(), arrows.join("\n"));
                 for (_, name) in PAGES {
                     let mine: Vec<&String> = notes.iter().filter(|n| n.starts_with(&format!("{}: ", name))).collect();
                     self.ut_check(&format!("UI: clean: nothing is cut off or lies on something else: {}", name), mine.is_empty(), mine.iter().take(12).map(|s| s.as_str()).collect::<Vec<_>>().join("\n     "));

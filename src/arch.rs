@@ -680,6 +680,7 @@ impl Shared {
         if !not_done.is_empty() {
             t.push_str(&format!("\nNot signed off: {}.", not_done.join("; ")));
         }
+        t.push_str(&self.played(ctx));
         t.push_str(&self.checkin_put(ctx, p));
         ok(t)
     }

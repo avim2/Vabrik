@@ -179,7 +179,8 @@ impl App {
             }
             16 => {
                 let l = self.asides();
-                wait!(l.len() == 2 && !l[1].1.is_empty(), "UI: beside the work: a message that can wait");
+                // (the end of the chat glides into sight)
+                wait!(l.len() == 2 && !l[1].1.is_empty() && says("About your message") && says("Your message is sent when the model is done."), "UI: beside the work: a message that can wait");
                 let there = self.conv().is_some_and(|c| c.queue["list"].as_array().is_some_and(|l| l.len() == 1));
                 self.ut_check("UI: beside the work: a message that can wait stays over the box, and it says so", l[1].2 == "later" && there && says("Your message is sent when the model is done."), format!("{:?}", l));
                 // (its words stand in the queue; the answer only names it)
@@ -352,7 +353,7 @@ impl App {
             _ => {
                 self.msg.clear();
                 self.start_page();
-                let only = std::env::var("QD_UITEST_FROM").is_ok_and(|v| v == ASK_STAGE.to_string());
+                let only = crate::ui::uitest::alone(|v| v == ASK_STAGE.to_string());
                 Some(if only { END_STAGE } else { tourtest::TOUR_STAGE })
             }
         }

@@ -48,7 +48,7 @@ pub const REASK: &str = "is missing these required parts";
 const MAX_TASKS: usize = 1000;
 const MAX_DECISIONS: usize = 500;
 const MAX_HISTORY: usize = 80;
-const MAX_BRIEF: usize = 8000;
+pub(crate) const MAX_BRIEF: usize = 8000;
 const MAX_REPORT: usize = 20000;
 const MAX_PROPOSALS: usize = 100;
 
@@ -169,7 +169,7 @@ pub fn reask_text(missing: &[String], parts: &[String]) -> String {
 /// the owner's brief for a standing prompt (empty when there is none)
 pub fn memory_text(rec: &Value) -> String {
     let b = str_of(rec, "brief").trim();
-    let mut s = if b.is_empty() { String::new() } else { format!("{}\nFollow it in every plan, brief and decision. Propose changes with propose_brief; the owner decides.\n{}\n", MEMORY_HEAD, b) };
+    let mut s = if b.is_empty() { String::new() } else { format!("{}\nFollow it in every plan, brief and decision.{}\n{}\n", MEMORY_HEAD, if crate::fillin::its_own(rec) { "" } else { " Propose changes with propose_brief; the owner decides." }, b) };
     // the flow of the playbook this project was set up from (playbooks.rs): followed by default, deviations logged
     let flow: Vec<String> = rec["playbook"]["flow"].as_array().map(|a| a.iter().map(js_string).filter(|x| !x.trim().is_empty()).collect()).unwrap_or_default();
     if !flow.is_empty() {
@@ -340,22 +340,24 @@ pub(crate) fn set_status(t: &mut Value, st: &str, by: &str, why: &str) {
 pub(crate) fn task_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     r["board"].as_array_mut().and_then(|a| a.iter_mut().find(|t| t["id"] == json!(id)))
 }
-/// a task for a role that names one of the board: with what stands there about it, once. A role that did a part of it before, in the same
-/// conversation, knows it already
-pub(crate) fn with_brief(rec: &Value, id: &str, role: &str, fresh: bool, task: String) -> String {
+/// a task for a role that names one of the board: with what stands there about it, always whole. What a role is told of its earlier tasks
+/// is shortened (keeps.rs), or not told at all, so nothing is left out because it "had it before"
+pub(crate) fn with_brief(rec: &Value, id: &str, role: &str, task: String) -> String {
     let Some(t) = rec["board"].as_array().into_iter().flatten().find(|t| !id.is_empty() && t["id"] == json!(id)) else { return task };
     let b = str_of(t, "brief").trim();
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let (have, said) = (words(&task), words(b));
-    let start: String = said.chars().take(160).collect();
-    if said.is_empty() || have.contains(&start) || said.contains(&have) && said.len() < have.len() + 40 {
+    if said.is_empty() || have.contains(&said) || said.contains(&have) && said.len() < have.len() + 40 {
         return task;
     }
-    let knows = !fresh && rec["subs"].as_array().into_iter().flatten().any(|s| s["board"] == json!(id) && s["role"] == json!(role) && s["status"] == json!("done") && !s["lost"].is_object() && words(str_of(s, "task")).contains(&start));
-    if knows {
-        return task;
-    }
-    format!("{}\n\nWhat stands on the board about {} ({}), word for word. Where the lines above say something else, they count:\n{}", task, id, one_line(str_of(t, "title"), 120), b)
+    let again = rec["subs"].as_array().into_iter().flatten().any(|s| s["board"] == json!(id) && s["role"] == json!(role) && s["status"] == json!("done"));
+    // (a mark in front of each line keeps what is only for looking things up apart from what is to be done now)
+    let (how, b) = if again {
+        ("You worked on it before: do only what the lines above ask, this is for looking things up", b.lines().map(|l| format!("> {}", l).trim_end().to_string()).collect::<Vec<_>>().join("\n"))
+    } else {
+        ("Where the lines above say something else, they count", b.to_string())
+    };
+    format!("{}\n\nWhat stands on the board about {} ({}), word for word. {}:\n{}", task, id, one_line(str_of(t, "title"), 120), how, b)
 }
 pub(crate) fn new_task(r: &mut Value, title: &str, kind: &str, by: &str, sid: &str) -> String {
     let n = r["boardSeq"].as_u64().unwrap_or(0) + 1;
@@ -640,6 +642,11 @@ impl Shared {
         if text.is_empty() {
             return Err("propose_brief needs the full proposed brief text.".into());
         }
+        // (where the architect set everything up and no person wrote a brief, it is the architect's: fillin.rs)
+        let tries = crate::fillin::steps(&p["try"]);
+        if let Some(said) = self.brief_taken(ctx, &text, &tries)? {
+            return Ok(said);
+        }
         let why = str_of(p, "reason").trim().to_string();
         let role = ctx.role.clone();
         let id = self.with_proj(&ctx.pid, |r| {
@@ -651,7 +658,7 @@ impl Shared {
             }
             let before = r["brief"].clone();
             let a = r["briefProposals"].as_array_mut().unwrap();
-            a.push(json!({"id": id, "text": text.chars().take(MAX_BRIEF).collect::<String>(), "reason": why, "before": before, "status": "open", "at": now_ms(), "by": role, "sid": ctx.parent}));
+            a.push(json!({"id": id, "text": text.chars().take(MAX_BRIEF).collect::<String>(), "reason": why, "try": tries, "before": before, "status": "open", "at": now_ms(), "by": role, "sid": ctx.parent}));
             let k = a.len();
             if k > MAX_PROPOSALS {
                 a.drain(..k - MAX_PROPOSALS);
@@ -978,6 +985,7 @@ impl Shared {
             let old = r["brief"].clone();
             r["briefHistory"].as_array_mut().unwrap().push(json!({"at": now_ms(), "by": "owner", "before": old}));
             r["brief"] = json!(text);
+            r["briefBy"] = json!("owner");
             r["briefUpdated"] = json!(now_ms());
             Ok(())
         })?;
@@ -1000,6 +1008,10 @@ impl Shared {
                 let old = r["brief"].clone();
                 r["briefHistory"].as_array_mut().unwrap().push(json!({"at": now_ms(), "by": "owner", "before": old, "proposal": id}));
                 r["brief"] = p["text"].clone();
+                r["briefBy"] = json!("owner");
+                if p["try"].as_array().is_some_and(|l| !l.is_empty()) {
+                    r["try"] = p["try"].clone();
+                }
                 r["briefUpdated"] = json!(now_ms());
             }
             if let Some(x) = r["briefProposals"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == json!(id))) {
@@ -1079,16 +1091,19 @@ mod tests {
         let brief = "Write src/engine.mjs. It works out =A1+B1 and names a circle. Every formula has a test.";
         let r = json!({"board": [{"id": "t-1", "title": "Engine", "brief": brief}, {"id": "t-2", "title": "Page", "brief": ""}],
             "subs": [{"board": "t-1", "role": "coder", "status": "done", "task": format!("Do t-1.\n\n{}", brief)}]});
-        let w = |id: &str, role: &str, fresh: bool, t: &str| with_brief(&r, id, role, fresh, t.into());
-        let got = w("t-1", "helper", false, "Do board task t-1 exactly as its brief says.");
+        let w = |id: &str, role: &str, t: &str| with_brief(&r, id, role, t.into());
+        let got = w("t-1", "helper", "Do board task t-1 exactly as its brief says.");
         assert!(got.starts_with("Do board task t-1 exactly") && got.contains("about t-1 (Engine), word for word") && got.ends_with(brief), "{}", got);
         // it stands in the words already, nothing stands on the board, or there is no such task
         for (id, t) in [("t-1", format!("Please:\n{}\nSoon.", brief.replace(' ', "  "))), ("t-2", "Do t-2.".into()), ("t-9", "Do t-9.".into()), ("", "Do it.".into())] {
-            assert_eq!(w(id, "helper", false, &t), t);
+            assert_eq!(w(id, "helper", &t), t);
         }
-        // the role had it in this conversation; with a fresh one it needs it again
-        assert_eq!(w("t-1", "coder", false, "Now mend the rounding."), "Now mend the rounding.");
-        assert!(w("t-1", "coder", true, "Now mend the rounding.").ends_with(brief));
+        // a role that was asked about it before is told of that in a shortened form: it gets it whole again, and what it is for
+        let got = w("t-1", "coder", "Now mend the rounding.");
+        assert!(got.starts_with("Now mend the rounding.") && got.contains("You worked on it before") && got.ends_with(&format!("\n> {}", brief)), "{}", got);
+        // words that only begin like it are not all of it
+        let got = w("t-1", "helper", "Write src/engine.mjs. It works out =A1+B1 and names a circle. (the rest stands on the board)");
+        assert!(got.ends_with(brief), "{}", got);
     }
 
     #[test]

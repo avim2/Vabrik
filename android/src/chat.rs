@@ -1,11 +1,25 @@
 // A chat. What people say is in view; what the model did in between is one quiet line that opens; pictures are pictures,
 // a page has a button that opens it, and words come out evenly while they are written (flow.rs).
 use super::*;
-use crate::flow::settled;
+use crate::flow::so_far;
 use crate::rich::{self, markdown, Text};
 use crate::steps::{self, Did};
 use crate::theme::*;
+use crate::talk::High;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
+
+/// so many of the last pieces of a talk are always drawn: they are what still changes
+const LATEST: usize = 6;
+/// what one piece of the talk leaves for the next
+#[derive(Default)]
+struct Way {
+    /// words that still come out hold back what follows them, so that nothing jumps
+    flowing: bool,
+    busy: bool,
+    /// the answer whose copy button is still to come: it stands under the cards that belong to the answer
+    whole: Option<String>,
+    open: Option<String>,
+}
 
 /// how strongly something that lives is drawn now: it breathes
 pub fn breath(ui: &Ui) -> f32 {
@@ -162,119 +176,30 @@ impl PhoneApp {
         }
         let n = t.items.len();
         let mut i = 0;
-        // words that still come out hold back what follows them, so that nothing jumps
-        let mut flowing = false;
-        let mut busy_line = false;
-        // the answer whose copy button is still to come: it stands under the cards that belong to the answer
-        let mut whole: Option<String> = None;
-        let mut open = None;
-        while i < n && !flowing {
-            if matches!(t.items[i], Item::Step { .. }) {
-                let mut j = i;
-                while j < n && matches!(t.items[j], Item::Step { .. }) {
-                    j += 1;
-                }
-                let live = t.working && j == n && t.items[i..j].iter().any(|x| matches!(x, Item::Step { done: false, .. }));
-                let l: Vec<(Did, String)> = t.items[i..j].iter().filter_map(|x| if let Item::Step { did, out, .. } = x { Some((did.clone(), out.clone())) } else { None }).collect();
-                self.steps(ui, &format!("{}/{}", sid, i), &l, live);
-                busy_line = live;
-                i = j;
+        let mut w = Way::default();
+        t.high.resize(n, High::default());
+        // a long chat: what is out of sight keeps the height it had when it was last drawn, and is not laid out again
+        let (width, seen) = (ui.available_width(), ui.clip_rect().expand(240.0).y_range());
+        while i < n && !w.flowing {
+            let stamp = if w.whole.is_none() { t.stamp(i, width) } else { None };
+            let (had, top) = (t.high[i], ui.cursor().top());
+            if stamp.is_some() && had.stamp == stamp && i + LATEST < n && (top + had.h < seen.min || top > seen.max) {
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(ui.cursor().min, vec2(width, had.h)));
+                i = had.next;
                 continue;
             }
-            // is this the last thing the model said before it was done?
-            let last = !t.working && t.items[i + 1..].iter().all(|x| matches!(x, Item::Notice { .. } | Item::Stopped | Item::Source { .. } | Item::Page { .. } | Item::Made(_) | Item::Changed { .. }));
-            let card_next = matches!(t.items.get(i + 1), Some(Item::Made(_) | Item::Page { .. }));
-            match &mut t.items[i] {
-                Item::User { text, files } => {
-                    if i > 0 {
-                        ui.add_space(GAP);
-                    }
-                    if by_guard(text) {
-                        // (not the owner's words, though they went to the model as such)
-                        muted(ui, "The model repeated itself. The loop guard stopped it and told it to answer.", 14.0);
-                    } else {
-                        self.bubble(ui, sid, text, files, 1.0);
-                    }
-                    ui.add_space(TIGHT);
-                }
-                Item::Text { text, flow, done } => {
-                    let shown = flow.show(text, now, !*done);
-                    flowing = flow.going();
-                    if flowing || !*done {
-                        markdown(ui, &settled(shown), TEXT());
-                    } else {
-                        markdown(ui, text.trim(), TEXT());
-                        if last {
-                            whole = Some(text.clone());
-                        }
-                    }
-                }
-                Item::Page { id, title, n, kind } => {
-                    let (id, title, n, kind) = (id.clone(), title.clone(), *n, kind.clone());
-                    self.page_card(ui, &format!("sid:{}", sid), &id, &title, n, &kind);
-                }
-                Item::Made(l) => {
-                    let (l, w) = (l.clone(), ui.available_width().min(560.0));
-                    for f in &l {
-                        if f.pic {
-                            self.made_pic(ui, sid, f);
-                        }
-                        self.file_card(ui, sid, true, f, w);
-                    }
-                }
-                Item::By(m) => {
-                    let m = m.clone();
-                    ui.vertical_centered(|ui| muted(ui, format!("{} goes on from here", short_model(&m)), 13.5));
-                }
-                Item::Notice { text, bad: true } => {
-                    Frame::new().fill(over(BG(), BAD(), 0.09)).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        Text::new(text, sans(15.0), over(BAD(), TEXT(), 0.55)).show(ui, text);
-                    });
-                }
-                Item::Notice { text, .. } => {
-                    Text::new(text, sans(13.5), MUTED()).show(ui, text);
-                }
-                Item::Asked { q, a } => asked(ui, q, a),
-                Item::Aside { q, a, bad, then, side, .. } => {
-                    let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
-                    aside(ui, &q, &a, bad, &then, &side);
-                }
-                Item::Changed { at, files, plus, minus, saved } => {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                    let p = ui.painter().clone();
-                    icon(&p, Ic::Next, pos2(r.right() - 8.0, r.center().y), 16.0, MUTED());
-                    let t = if *files == 1 { "1 file changed".to_string() } else { format!("{} files changed", files) };
-                    let t = if *saved { format!("Saved, {}", t) } else { t };
-                    let g = galley(&p, &t, sans(15.0), TEXT(), r.width());
-                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g.clone(), TEXT());
-                    let mut x = r.left() + g.size().x + GAP;
-                    for (t, c) in [(format!("+{}", plus), OK()), (format!("\u{2212}{}", minus), BAD())].into_iter().filter(|_| !*saved) {
-                        let g = galley(&p, &t, strong(13.5), over(c, TEXT(), 0.6), 90.0);
-                        p.galley(pos2(x, r.center().y - g.size().y / 2.0), g.clone(), c);
-                        x += g.size().x + TIGHT;
-                    }
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t.clone()));
-                    if resp.clicked() {
-                        open = Some(format!("changes:{}:{}", sid, at));
-                    }
-                }
-                Item::Stopped => {
-                    Text::new("You stopped this", sans(13.5), MUTED()).show(ui, "You stopped this");
-                }
-                Item::Source { .. } => {
-                    let l: Vec<(String, String, String)> = t.items[i..].iter().map_while(|x| if let Item::Source { title, url, words } = x { Some((title.clone(), url.clone(), words.clone())) } else { None }).collect();
-                    i += l.len();
-                    sources(ui, &l);
-                    continue;
-                }
-                Item::Step { .. } => {}
+            // (each has a name of its own, so that a finger on one does not lose it when another one comes or goes)
+            let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("item", i)).max_rect(ui.available_rect_before_wrap()));
+            let from = c.cursor().top();
+            let next = self.item(&mut c, sid, t, i, now, &mut w);
+            let h = c.cursor().top() - from - STEP;
+            if h > 0.0 {
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(ui.cursor().min, vec2(width, h)));
             }
-            if let Some(text) = whole.take_if(|_| !card_next) {
-                self.under(ui, &text);
-            }
-            i += 1;
+            t.high[i] = High { stamp: stamp.filter(|_| h > 0.0 && w.whole.is_none() && !w.flowing), h, next };
+            i = next;
         }
+        let (flowing, mut busy_line, open) = (w.flowing, w.busy, w.open);
         if flowing {
             ui.ctx().request_repaint();
         }
@@ -311,6 +236,115 @@ impl PhoneApp {
         if t.working && !flowing && !busy_line && cards.is_empty() && !matches!(t.items.last(), Some(Item::Text { done: false, .. })) {
             alive(ui, "Working");
         }
+    }
+
+    /// one piece of the talk (steps and sources that follow each other are one): says which one comes next
+    fn item(&mut self, ui: &mut Ui, sid: &str, t: &mut Talk, i: usize, now: f64, w: &mut Way) -> usize {
+        let n = t.items.len();
+        if matches!(t.items[i], Item::Step { .. }) {
+            let mut j = i;
+            while j < n && matches!(t.items[j], Item::Step { .. }) {
+                j += 1;
+            }
+            let live = t.working && j == n && t.items[i..j].iter().any(|x| matches!(x, Item::Step { done: false, .. }));
+            let l: Vec<(Did, String)> = t.items[i..j].iter().filter_map(|x| if let Item::Step { did, out, .. } = x { Some((did.clone(), out.clone())) } else { None }).collect();
+            self.steps(ui, &format!("{}/{}", sid, i), &l, live);
+            w.busy = live;
+            return j;
+        }
+        // is this the last thing the model said before it was done?
+        let last = !t.working && t.items[i + 1..].iter().all(|x| matches!(x, Item::Notice { .. } | Item::Stopped | Item::Source { .. } | Item::Page { .. } | Item::Made(_) | Item::Changed { .. }));
+        let card_next = matches!(t.items.get(i + 1), Some(Item::Made(_) | Item::Page { .. }));
+        match &mut t.items[i] {
+            Item::User { text, files } => {
+                if i > 0 {
+                    ui.add_space(GAP);
+                }
+                if by_guard(text) {
+                    // (not the owner's words, though they went to the model as such)
+                    muted(ui, "The model repeated itself. The loop guard stopped it and told it to answer.", 14.0);
+                } else {
+                    self.bubble(ui, sid, text, files, 1.0);
+                }
+                ui.add_space(TIGHT);
+            }
+            Item::Text { text, flow, done } => {
+                let shown = flow.show(text, now, !*done);
+                w.flowing = flow.going();
+                if w.flowing || !*done {
+                    markdown(ui, &so_far(text, shown), TEXT());
+                    crate::glide::writing(ui);
+                } else {
+                    markdown(ui, text.trim(), TEXT());
+                    if last {
+                        w.whole = Some(text.clone());
+                    }
+                }
+            }
+            Item::Page { id, title, n, kind } => {
+                let (id, title, n, kind) = (id.clone(), title.clone(), *n, kind.clone());
+                self.page_card(ui, &format!("sid:{}", sid), &id, &title, n, &kind);
+            }
+            Item::Made(l) => {
+                let (l, w) = (l.clone(), ui.available_width().min(560.0));
+                for f in &l {
+                    if f.pic {
+                        self.made_pic(ui, sid, f);
+                    }
+                    self.file_card(ui, sid, true, f, w);
+                }
+            }
+            Item::By(m) => {
+                let m = m.clone();
+                ui.vertical_centered(|ui| muted(ui, format!("{} goes on from here", short_model(&m)), 13.5));
+            }
+            Item::Notice { text, bad: true } => {
+                Frame::new().fill(over(BG(), BAD(), 0.09)).corner_radius(BOX).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    Text::new(text, sans(15.0), over(BAD(), TEXT(), 0.55)).show(ui, text);
+                });
+            }
+            Item::Notice { text, .. } => {
+                Text::new(text, sans(13.5), MUTED()).show(ui, text);
+            }
+            Item::Asked { q, a } => asked(ui, q, a),
+            Item::Aside { q, a, bad, then, side, .. } => {
+                let (q, a, bad, then) = (q.clone(), a.clone(), *bad, then.clone());
+                aside(ui, &q, &a, bad, &then, &side);
+            }
+            Item::Changed { at, files, plus, minus, saved } => {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                let p = ui.painter().clone();
+                icon(&p, Ic::Next, pos2(r.right() - 8.0, r.center().y), 16.0, MUTED());
+                let t = if *files == 1 { "1 file changed".to_string() } else { format!("{} files changed", files) };
+                let t = if *saved { format!("Saved, {}", t) } else { t };
+                let g = galley(&p, &t, sans(15.0), TEXT(), r.width());
+                p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g.clone(), TEXT());
+                let mut x = r.left() + g.size().x + GAP;
+                for (t, c) in [(format!("+{}", plus), OK()), (format!("\u{2212}{}", minus), BAD())].into_iter().filter(|_| !*saved) {
+                    let g = galley(&p, &t, strong(13.5), over(c, TEXT(), 0.6), 90.0);
+                    p.galley(pos2(x, r.center().y - g.size().y / 2.0), g.clone(), c);
+                    x += g.size().x + TIGHT;
+                }
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t.clone()));
+                if resp.clicked() {
+                    w.open = Some(format!("changes:{}:{}", sid, at));
+                }
+            }
+            Item::Stopped => {
+                Text::new("You stopped this", sans(13.5), MUTED()).show(ui, "You stopped this");
+            }
+            Item::Source { .. } => {
+                let l: Vec<(String, String, String)> = t.items[i..].iter().map_while(|x| if let Item::Source { title, url, words } = x { Some((title.clone(), url.clone(), words.clone())) } else { None }).collect();
+                sources(ui, &l);
+                return i + l.len();
+            }
+            Item::Step { .. } => {}
+        }
+        if let Some(text) = w.whole.take_if(|_| !card_next) {
+            self.under(ui, &text);
+        }
+        i + 1
     }
 
     /// what the owner said: as wide as its words, its pictures above them

@@ -13,7 +13,7 @@
 //   @parallel <f1> <f2>    one response: text + two parallel Reads, one event per block (same message id)
 //   @runtests [json]       Vabrik's run_tests tool
 //   @call <tool> <json>    a Vabrik tool ($SUB = the last sub-agent id seen in a tool result)
-//   @refuse                reply "DECLINED: ..."  @fail          an error result (exit 1)
+//   @refuse                reply "DECLINED: ..."  @fail [words]  an error result (exit 1)
 //   @model <part> <order>  the order only when this model's name has that part in it
 //   @verdict APPROVE|REJECT  the reply's last line (a review brief gets APPROVE unless @verdict or @noverdict says otherwise)
 //   @arch <json>           dispatch(json), then answer every escalation with "go on" and sign off at the report
@@ -348,7 +348,7 @@ async function play(lines) {
     else if (cmd === "@deaf") deaf = true;
     else if (cmd === "@think") think.push(rest);
     else if (cmd === "@fail") {
-      out({ type: "result", subtype: "error_during_execution", is_error: true, result: "fake failure (test)", session_id: session });
+      out({ type: "result", subtype: "error_during_execution", is_error: true, result: rest || "fake failure (test)", session_id: session });
       process.exit(1);
     } else if (cmd === "@refuse") { text.push("DECLINED: the fake model will not do this (test)."); }
     else if (cmd === "@verdict") verdict = rest.toUpperCase();

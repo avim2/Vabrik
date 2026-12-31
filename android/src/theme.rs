@@ -223,6 +223,8 @@ pub enum Ic {
     Trash,
     Chat,
     Gear,
+    /// what may be done without asking
+    Lock,
     Pin,
     Share,
     Mic,
@@ -423,6 +425,11 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
                 path(&[(x + 2.8, y), (20.5, y)], false);
                 p.circle_stroke(at(x, y), 2.8 * k, st);
             }
+        }
+        Ic::Lock => {
+            bx(5.0, 10.5, 19.0, 20.0, 2.0);
+            path(&[(8.0, 10.5), (8.0, 7.8), (8.6, 5.8), (10.1, 4.4), (12.0, 3.9), (13.9, 4.4), (15.4, 5.8), (16.0, 7.8), (16.0, 10.5)], false);
+            path(&[(12.0, 14.0), (12.0, 16.5)], false);
         }
         Ic::Archive => {
             bx(3.5, 4.5, 20.5, 9.0, 1.5);

@@ -30,6 +30,7 @@ pub mod toursteps;
 mod askcard;
 mod attachui;
 mod engineui;
+mod examui;
 mod updatesui;
 pub mod convo;
 pub mod livetest;
@@ -1680,8 +1681,12 @@ impl App {
         self.here = sheet;
         egui::Panel::top("top").show_separator_line(false).frame(Frame::new().inner_margin(pad4(WIDE, WIDE, GAP, GAP))).show(ui, |ui| self.topbar(ui));
         // a short note, on whatever page: above what scrolls, since a long chat stands at its end
-        let now = self.now();
-        if let Some((t, till)) = self.toast.clone().filter(|t| now < t.1) {
+        // (it takes room, so what is below moves up when it goes: not while somebody aims at something there or presses it)
+        let (now, aims) = (self.now(), ui.input(|i| i.pointer.any_down() || i.pointer.has_pointer() && i.pointer.time_since_last_movement() < 0.8));
+        if let Some(t) = self.toast.as_mut().filter(|t| pointer::may_go(now, t.1, aims)) {
+            t.1 = f64::MIN;
+        }
+        if let Some((t, till)) = self.toast.clone().filter(|t| t.1 != f64::MIN) {
             egui::Panel::top("toast").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, HAIR, TIGHT))).show(ui, |ui| {
                 centered_w(ui, COLUMN, |ui| notice(ui, if t == self.toast_good { "info" } else { "warn" }, None, &t, &[]));
             });
@@ -1903,7 +1908,7 @@ impl App {
                 centered_w(ui, COLUMN, |ui| self.pause_strip(ui, &pid));
             }
             egui::ScrollArea::vertical().id_salt(("sub-scroll", &sub, live)).stick_to_bottom(live).auto_shrink([false, false]).show(ui, |ui| {
-                centered_w(ui, COLUMN, |ui| self.sub_view(ui, &sub));
+                centered_w(ui, COLUMN, |ui| vabrik_phone::glide::end(ui, &sub, |ui| self.sub_view(ui, &sub)));
             });
             return;
         }
@@ -1966,7 +1971,7 @@ impl App {
         #[cfg(not(feature = "voice"))]
         let spoken: Option<HashSet<String>> = None;
         egui::ScrollArea::vertical().id_salt(("convo", &sid)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-            centered_w(ui, COLUMN, |ui| {
+            centered_w(ui, COLUMN, |ui| vabrik_phone::glide::end(ui, &sid, |ui| {
                 ui.add_space(WIDE);
                 match self.convs.get(&sid) {
                     None => {
@@ -1984,7 +1989,7 @@ impl App {
                     }
                 }
                 ui.add_space(WIDE);
-            });
+            }));
         });
         for a in actions {
             self.answer_card(&sid, a);
@@ -2356,12 +2361,18 @@ impl App {
     /// a new chat: the palette's picture, the question, what waits for the owner with its buttons, and the last chats. The message box under it has
     /// the cursor already
     fn welcome(&mut self, ui: &mut egui::Ui) {
-        let h = ui.available_height();
-        let first: Vec<String> = self.desk.cards.iter().take(2).map(|c| c.a.req_id.clone()).collect();
-        let asking: Vec<String> = self.desk.cards.iter().take(2).map(|c| c.sid.clone()).collect();
+        let (h, tall) = (ui.available_height(), ui.ctx().content_rect().height());
+        // (a small window has room for one whole card; the others are behind the line under it)
+        let two = if tall < 620.0 { 1 } else { 2 };
+        let mut first: Vec<String> = self.desk.cards.iter().take(two).map(|c| c.a.req_id.clone()).collect();
+        // (a card that was too tall for this window when it was drawn whole: the line that leads to all of them stands there instead)
+        let least = |first: &[String]| ui.data(|d| d.get_temp::<f32>(egui::Id::new(("start-around", false, first, self.waiting_count() > first.len())))).unwrap_or(0.0) + self.look.banner_h(20.0) + TIGHT;
+        if tall < 620.0 && !first.is_empty() && least(&first) > h {
+            first.clear();
+        }
+        let asking: Vec<String> = self.desk.cards.iter().filter(|c| first.contains(&c.a.req_id)).map(|c| c.sid.clone()).collect();
         let more = self.waiting_count().saturating_sub(first.len());
         let asked = |r: &&Value| r["archived"] != json!(true) && r["research"] != json!(true) && !asking.iter().any(|a| a == str_of(r, "id"));
-        let tall = ui.ctx().content_rect().height();
         let most = self.sessions.iter().filter(asked).count().min(if tall < 620.0 || !first.is_empty() { 3 } else { 4 });
         // nothing is cut and nothing has to be scrolled: fewer chats first, then a smaller picture, and where a card needs the
         // room too, the question goes. The picture stays. (What stands around them is measured as it was drawn last)
@@ -2375,7 +2386,8 @@ impl App {
             }
             let free = h - GAP - self.look.banner_h(pic) - ui.data(|d| d.get_temp::<f32>(around(ask))).unwrap_or(guess(ask));
             let n = ((free / row).floor().max(0.0) as usize).min(most);
-            plan = (pic, ask, n);
+            // (the last way out in a small window: the card is whole, and the picture takes what is left)
+            plan = (if ask { pic } else { (pic + free.min(0.0)).floor().max(20.0) }, ask, n);
             if free >= 0.0 && (n >= most.min(1) || pic == 48.0) {
                 break;
             }

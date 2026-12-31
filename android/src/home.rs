@@ -129,8 +129,15 @@ impl PhoneApp {
                         ui.scroll_to_cursor(Some(egui::Align::TOP));
                     }
                     self.told_off = false;
-                    self.page(ui);
-                    ui.add_space(WIDE);
+                    let chat = if let Screen::Session(s) = &self.screen { Some(s.clone()) } else { None };
+                    let mut add = |ui: &mut Ui| {
+                        self.page(ui);
+                        ui.add_space(WIDE);
+                    };
+                    match chat {
+                        Some(s) => crate::glide::end(ui, &s, add),
+                        None => add(ui),
+                    }
                     // (the room under the last words is part of it: only a list that stands at its very end goes on with what comes)
                     if self.to_end && matches!((&self.screen, &self.tx), (Screen::Session(sid), Some(t)) if t.sid == *sid) {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -141,6 +148,13 @@ impl PhoneApp {
                 if self.to_end && matches!(self.screen, Screen::Session(_)) && (left < 0.5 && self.tx.is_some() || ctx.input(|i| i.pointer.any_pressed())) {
                     self.to_end = false;
                 }
+                // the box grows, or the suggested next message comes above it: who read the last words still sees them
+                let high = out.inner_rect.height();
+                if matches!(self.screen, Screen::Session(_)) && self.stood.1 && high < self.stood.0 - 0.5 && !ctx.input(|i| i.pointer.any_down()) {
+                    self.to_end = true;
+                    ctx.request_repaint();
+                }
+                self.stood = (high, left < 0.5);
                 self.at_end = left < 60.0;
                 below = left > 240.0 && matches!(self.screen, Screen::Session(_));
                 // back to the newest words with one press
@@ -805,6 +819,7 @@ impl PhoneApp {
         }
         b.push((Ic::Timeline, "Timeline", 0, Some(Screen::Timeline(pid.into()))));
         if self.can("settings") {
+            b.push((Ic::Lock, "Permissions", 0, Some(Screen::Set("p:policies".into(), pid.into()))));
             b.push((Ic::Gear, "Settings", 0, Some(Screen::Set("p:".into(), pid.into()))));
         }
         if self.can("pause") && rests.is_none() && info["id"].is_string() {

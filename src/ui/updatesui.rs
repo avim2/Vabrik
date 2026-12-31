@@ -24,6 +24,10 @@ pub struct UpdUi {
     dropping: Option<String>,
     /// the model whose settings are open, what they were when they were shown, and what stands in the boxes (sets.rs)
     pub(super) sets: Option<(String, Value, Vec<String>)>,
+    /// the exams (examui.rs): what stands there, the model whose exam waits for a second press, whether all models are shown
+    pub(super) exam: Value,
+    pub(super) exam_sure: Option<String>,
+    pub(super) exam_all: bool,
 }
 
 pub enum UOp {
@@ -33,6 +37,8 @@ pub enum UOp {
     Own,
     /// the update waits for this program to close
     Leave,
+    /// the exams, as they are now (examui.rs)
+    Exam,
 }
 
 fn gb(n: &Value) -> String {
@@ -65,15 +71,15 @@ fn state_of(s: &str) -> (&'static str, Option<Color32>) {
         _ => ("unknown", None),
     }
 }
-struct Row<'a> {
-    key: String,
-    name: &'a str,
-    note: String,
-    why: &'a str,
-    status: &'a str,
+pub(super) struct Row<'a> {
+    pub key: String,
+    pub name: &'a str,
+    pub note: String,
+    pub why: &'a str,
+    pub status: &'a str,
 }
 /// one line: name and what it is on the left, its state and what can be done on the right
-fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn row(ui: &mut egui::Ui, r: &Row, add: impl FnOnce(&mut egui::Ui)) {
     let mut add = Some(add);
     row_with(ui, r, |ui, below| {
         if let Some(f) = add.take_if(|_| !below) {
@@ -141,6 +147,8 @@ impl App {
         self.pj.nodes.open = false;
         self.desk.inbox = false;
         self.pj.upd.own = self.be.renew_view();
+        self.pj.upd.exam_sure = None;
+        self.exams_load();
         self.updates_load();
     }
     fn updates_load(&mut self) {
@@ -194,7 +202,8 @@ impl App {
             }
             (UOp::Own, _) => self.pj.upd.own = self.be.renew_view(),
             (UOp::Leave, Ok(_)) => self.leave = true,
-            (UOp::Leave, Err(e)) => self.pj.upd.msg = Some(e),
+            (UOp::Exam, Ok(v)) => self.pj.upd.exam = v,
+            (UOp::Leave | UOp::Exam, Err(e)) => self.pj.upd.msg = Some(e),
         }
     }
     fn updates_set_view(&mut self, v: Value) {
@@ -223,6 +232,9 @@ impl App {
         };
         if v["missing"] == json!(true) {
             notice(ui, "error", None, "The updater did not answer. Its file, updates\\updates.py, belongs in the Vabrik folder.", &[]);
+            // (an exam needs none of it)
+            ui.add_space(GAP);
+            self.exams_part(ui);
             return;
         }
         if let Some(m) = self.pj.upd.msg.clone().or_else(|| v["error"].as_str().map(String::from)) {
@@ -238,6 +250,8 @@ impl App {
         self.engines_section(ui, &v["engines"]);
         self.kit_part(ui);
         self.updates_finds(ui, &v);
+        ui.add_space(GAP);
+        self.exams_part(ui);
         ui.add_space(GAP);
         self.updates_prefs(ui, &v["settings"]);
         self.updates_history(ui, &v);
@@ -442,7 +456,7 @@ impl App {
         }
         for m in list(&v["newModels"]) {
             let (p, id, on) = (str_of(m, "provider").to_string(), str_of(m, "id").to_string(), str_of(m, "status") == "added");
-            let note = "A newer model. It stands in its maker's list in the model menu already; here you make it a favorite. No role changes by itself.".to_string();
+            let note = "A newer model. It stands in its maker's list in the model menu already; here you make it a favorite. No role changes by itself. An exam, further down, shows what it is good at.".to_string();
             row(ui, &Row { key: id.clone(), name: str_of(m, "label"), note, why: "", status: if on { "added" } else { "found" } }, |ui| {
                 if act(ui, !self.pj.upd.busy, &id, if on { "Take off" } else { "Make a favorite" }) {
                     let (p, id) = (p.clone(), id.clone());

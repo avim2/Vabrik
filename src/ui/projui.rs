@@ -360,6 +360,10 @@ impl App {
                 self.svc_load();
                 true
             }
+            "exam" => {
+                self.on_exam_event(ev);
+                true
+            }
             "plans" => {
                 self.plans_read();
                 true
@@ -2231,17 +2235,19 @@ impl App {
             self.select(&s);
         }
         ui.add_space(GAP);
-        heading(ui, "Refused tasks");
+        heading(ui, "Declined tasks");
         let refused = p["refused"].as_array().cloned().unwrap_or_default();
         let mut reassign = None;
         if refused.is_empty() {
             muted(ui, "None. What a role declines shows here.", 12.0);
         }
         for r in &refused {
-            Frame::new().fill(alpha(BAD(), 0.13)).corner_radius(BOX).inner_margin(pad(WIDE, GAP)).show(ui, |ui| {
+            let since = crate::policies::since(p, r);
+            let over = r["passed"].is_object() || since.as_ref().is_some_and(|(_, how)| how == "done");
+            Frame::new().fill(if over { alpha(MUTED(), 0.1) } else { alpha(BAD(), 0.13) }).corner_radius(BOX).inner_margin(pad(WIDE, GAP)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} declined", str_of(r, "role"))).font(bold(13.0)).color(BAD()));
+                    ui.label(RichText::new(format!("{} declined", str_of(r, "role"))).font(bold(13.0)).color(if over { TEXT() } else { BAD() }));
                     badge(ui, str_of(&r["model"], "provider"));
                     ui.label(RichText::new(str_of(r, "modelLabel")).font(sans(12.0)).color(MUTED()));
                     ui.label(RichText::new(str_of(r, "taskId")).font(mono(11.5)).color(MUTED()));
@@ -2254,7 +2260,10 @@ impl App {
                     }
                 });
                 ui.add(egui::Label::new(RichText::new(format!("Task: {}", str_of(r, "task"))).font(sans(12.5)).color(TEXT())).wrap());
-                ui.add(egui::Label::new(RichText::new(format!("Reason: {}", str_of(r, "reason"))).font(sans(12.0)).color(ERR_TEXT())).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("Reason: {}", str_of(r, "reason"))).font(sans(12.0)).color(if over { MUTED() } else { ERR_TEXT() })).wrap());
+                if let Some((who, how)) = &since {
+                    ui.label(RichText::new(crate::policies::since_say(who, how)).font(bold(12.5)).color(TEXT()));
+                }
                 for x in r["reassigned"].as_array().cloned().unwrap_or_default() {
                     muted(ui, format!("Reassigned by you {} to {} ({}).", ago(x["at"].as_u64().unwrap_or(0)), str_of(&x, "role"), str_of(&x, "modelLabel")), 11.5);
                 }
@@ -2372,8 +2381,11 @@ impl App {
             notice(ui, "error", None, str_of(&s, "error"), &[]);
         }
         if s["status"] == json!("refused") {
-            notice(ui, "error", Some("Declined."), if s["passed"].is_object() { "Another model of your list took it over." } else { "This task stops here. You decide what happens next." }, &[]);
             let rf = self.proj(&pid).and_then(|p| p["refused"].as_array().and_then(|a| a.iter().rev().find(|x| x["sub"] == json!(sub)).cloned()));
+            let since = rf.as_ref().and_then(|rf| crate::policies::since(self.proj(&pid)?, rf));
+            let say = since.as_ref().map(|(who, how)| format!("{}.", crate::policies::since_say(who, how)));
+            let over = s["passed"].is_object() || since.is_some_and(|(_, how)| how == "done");
+            notice(ui, if over { "info" } else { "error" }, Some("Declined."), if s["passed"].is_object() { "Another model of your list took it over." } else { say.as_deref().unwrap_or("This task stops here. You decide what happens next.") }, &[]);
             if let Some(rf) = rf {
                 let b = primary(ui, true, "Reassign...");
                 probe("sub:reassign", &b);

@@ -18,7 +18,7 @@
 //   localWeb      local models may ask the web one question at a time (lookup.rs): "off", "ask" (a card for each) or "on"
 //   tools         Vabrik's own tools, each on ("automatic": offered where it fits) or off (toolbox/way.rs): {name: true/false}.
 //                 What is set is kept tool by tool, so a project that chose for one follows the app in the others. All are on until
-//                 switched off, but the memory of a project (remember), which is off until switched on (way::at_first)
+//                 switched off, but the memory of a project (remember) and the scout, which are off until switched on (way::at_first)
 // Locked: a project whose folder is forced local-only (under the private-folders list) keeps web access, Pi's own
 // connections and cloud roles off whatever is set ("this folder is set to stay on this PC").
 use crate::core::Shared;
@@ -319,6 +319,22 @@ impl Shared {
     }
 }
 
+/// what became of a declined task that the owner gave to somebody else: who got it last, and how that stands
+pub fn since(rec: &Value, refusal: &Value) -> Option<(String, String)> {
+    let n = refusal["reassigned"].as_array()?.last()?;
+    let s = rec["subs"].as_array()?.iter().find(|s| s["call"] == json!("owner-reassign") && s["role"] == n["role"] && s["created"].as_u64() >= n["at"].as_u64())?;
+    Some((str_of(n, "role").to_string(), str_of(s, "status").to_string()))
+}
+/// ... in words
+pub fn since_say(who: &str, how: &str) -> String {
+    match how {
+        "done" => format!("Done since by the role {}", who),
+        "queued" | "working" | "waiting" => format!("The role {} is at it now", who),
+        "refused" => format!("The role {} declined it too", who),
+        _ => format!("The role {} got it and did not finish it", who),
+    }
+}
+
 impl Shared {
     /// the owner's Reassign on a declined task: the refusal stays on record (shown first in the window), the owner picks a
     /// role and may edit the brief, and Vabrik runs it. Only the owner reaches this (no model tool calls it); models
@@ -384,6 +400,16 @@ impl Shared {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_declined_task_says_what_became_of_it() {
+        let rec = json!({"subs": [{"role": "smith", "call": "c-1", "created": 60, "status": "done"}, {"role": "smith", "call": "owner-reassign", "created": 20, "status": "failed"},
+            {"role": "smith", "call": "owner-reassign", "created": 51, "status": "done"}]});
+        let of = |r: Value| since(&rec, &json!({"reassigned": r}));
+        assert_eq!(of(json!([{"role": "smith", "at": 10}, {"role": "smith", "at": 50}])), Some(("smith".into(), "done".into())));
+        assert_eq!(of(json!([{"role": "smith", "at": 10}])).unwrap().1, "failed");
+        assert_eq!((of(json!([])), of(Value::Null), of(json!([{"role": "potter", "at": 1}]))), (None, None, None));
+        assert_eq!((since_say("smith", "done"), since_say("smith", "working")), ("Done since by the role smith".into(), "The role smith is at it now".into()));
+    }
     #[test]
     fn effective_and_locks() {
         let app = defaults();

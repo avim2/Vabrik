@@ -4,7 +4,7 @@ use super::theme::*;
 use crate::search::lower_keep;
 use crate::util::{js_string, str_of};
 use eframe::egui::{self, collapsing_header::CollapsingState, Align, Color32, Frame, Id, RichText, Sense, Stroke, Ui};
-use vabrik_phone::flow::{settled, Flow};
+use vabrik_phone::flow::{Flow, so_far};
 use vabrik_phone::steps::{self, Did};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -173,6 +173,8 @@ pub enum Action {
     Taste(super::tasteui::Do),
     /// the Team page of the chat's project, and the last change there taken back (autoui.rs)
     Team,
+    /// opens the project's brief
+    Brief,
     Unteam { id: String },
     /// what the model planned is taken back; the page of all of it (timed.rs)
     Unplan { id: String },
@@ -482,7 +484,7 @@ impl Conv {
             SHOWN.lock().unwrap().push((out.chars().count(), cut));
         }
         if more || going {
-            return (settled(out).into(), going);
+            return (so_far(text, out).into(), going);
         }
         all.remove(&(uid, pi));
         (text.into(), false)
@@ -841,6 +843,10 @@ fn kept(t: &Tool) -> Option<(bool, String, String)> {
 fn teamed(t: &Tool) -> Option<(String, bool, String, Vec<String>)> {
     crate::autoteam::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
 }
+/// what it wrote down that the thing will be
+fn briefed(t: &Tool) -> Option<crate::fillin::Kept> {
+    crate::fillin::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+}
 /// a skill that it saved
 fn skilled(t: &Tool) -> Option<String> {
     crate::skills::kept(&t.name, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
@@ -902,7 +908,7 @@ fn blocks<'a>(conv: &'a Conv, banners: bool) -> Vec<Block<'a>> {
                                 continue;
                             }
                             step(&mut out, Step::Part(it, pi, p));
-                            if made_page(t) || kept(t).is_some() || planned(t).is_some() || skilled(t).is_some() || teamed(t).is_some() {
+                            if made_page(t) || kept(t).is_some() || planned(t).is_some() || skilled(t).is_some() || teamed(t).is_some() || briefed(t).is_some() {
                                 out.push(Block::Page(it, pi, t));
                             }
                         }
@@ -1072,6 +1078,9 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
                 ui.ctx().request_repaint();
             }
             md(ui, &t, &rc.words_for(it.uid, Some(*pi)));
+            if going {
+                vabrik_phone::glide::writing(ui);
+            }
         }),
         Block::Work(l) => render_work(ui, conv, rc, l, last && conv.working),
         Block::Page(_, _, t) => match kept(t) {
@@ -1079,6 +1088,7 @@ fn render_block(ui: &mut Ui, conv: &Conv, rc: &mut Rc, b: &Block, last: bool) {
             _ if planned(t).is_some() => super::timedui::planned(ui, rc, &t.id, planned(t).unwrap()),
             Some(k) => super::ruledui::kept(ui, rc, &t.id, k),
             None if teamed(t).is_some() => super::autoui::team(ui, rc, &t.id, teamed(t).unwrap()),
+            None if briefed(t).is_some() => super::autoui::brief(ui, rc, &t.id, briefed(t).unwrap()),
             None => render_page(ui, rc, t),
         },
         Block::Asked(_, _, t) => {
@@ -1603,6 +1613,9 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
                     ui.ctx().request_repaint();
                 }
                 thoughts(ui, &t, &words);
+                if going {
+                    vabrik_phone::glide::writing(ui);
+                }
             };
             if bare {
                 return body(ui);
@@ -2105,7 +2118,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 }
                 if let Some(label) = &a.always {
                     let al = button(ui, !busy, if a.tool == crate::connect::NAME { "Always allow this" } else if a.here { "Always allow in this folder" } else { "Always allow in this project" });
-                    let al = al.on_hover_text(if a.tool == crate::connect::NAME { "You can take it back under More, Connectors".to_string() } else if a.here { "For every chat in this folder. /folder lists what you allowed, and takes it back".to_string() } else { format!("Adds a project rule: {}. You can remove it under Team, Approval rules.", label) });
+                    let al = al.on_hover_text(if a.tool == crate::connect::NAME { "You can take it back under More, Connectors".to_string() } else if a.here { "For every chat in this folder. /folder lists what you allowed, and takes it back".to_string() } else { format!("Adds a project rule: {}. You can remove it under Permissions.", label) });
                     super::uitest::probe(&format!("always:{}", a.req_id), &al);
                     if al.clicked() {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });
