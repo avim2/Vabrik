@@ -248,6 +248,20 @@ fn used(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, ab: &Pat
     let _ = be.sec_answer(&c, str_of(&k2, "reqId"), "block", None);
     wait_until(30000, || still(be, &c));
     t.check("connector: a yes to a key counts for that service in this chat, and for no other one", went == n + 1 && again == n + 2 && k2["input"]["provider"] == json!("Second") && g.done() == m, format!("{} {} {} {} {} {}", n, went, again, m, g.done(), k2));
+    // (while the card is open a folder that stays on this PC comes up in the chat: the yes was for a chat without it)
+    let x = be.chat_new(None, None, Some(&claude()), None, Some(Freedom::Auto)).unwrap_or_default();
+    let _ = be.chat_send(&x, &ask("Second"), &[]);
+    let mine = |v: &Value| v["t"] == json!("approval") && v["sid"] == json!(x);
+    let k = ev.wait(30000, |v| mine(v) && v["input"]["provider"] != json!("Second")).unwrap_or_default();
+    let _ = be.sec_answer(&x, str_of(&k, "reqId"), "allow", None);
+    let k = ev.wait(30000, |v| mine(v) && v["input"]["provider"] == json!("Second")).unwrap_or_default();
+    let file = be.chat_row(&x).map(|r| str_of(&r, "file").to_string()).unwrap_or_default();
+    let line = json!({"type": "message", "id": "zz01", "message": {"role": "user", "content": format!("And {} too", ab.join("ws").join("h1like").join("plan.txt").display())}});
+    let wrote = std::fs::OpenOptions::new().append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{}\n", line).as_bytes())).is_ok();
+    let _ = be.sec_answer(&x, str_of(&k, "reqId"), "allow", None);
+    wait_until(30000, || still(be, &x));
+    let said = gave(be, &x);
+    t.check("connector: what stays on this PC and comes up while a card waits closes the service, whatever the answer", wrote && !k.is_null() && g.done() == m && said.contains("on this PC"), format!("{} {} {} {} {}", wrote, k, m, g.done(), said));
     let _ = be.connect_drop(&other);
     let log = be.lock().projects.recs.get(crate::chats::PLAIN).map(|r| r["egress"].clone()).unwrap_or_default();
     let has = |note: &str, how: &str| log.as_array().into_iter().flatten().any(|e| e["kind"] == json!("connected service") && e["note"] == json!(note) && e["decision"] == json!(how) && e["modelLabel"] == json!("Tracker"));

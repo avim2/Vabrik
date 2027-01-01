@@ -124,7 +124,9 @@ pub(crate) fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, rol
         return Some(json!({"provider": "local", "id": lead_id}));
     }
     let judge = judges(str_of(role, "name"));
-    let want = aim.weight(str_of(role, "permission") != "read", judge);
+    // (all of it in one hand is a strong one's, and the leader's own is one that this person has and trusts)
+    let one = alone(rec, role) && aim != Aim::Quick;
+    let want = if one { 3 } else { aim.weight(str_of(role, "permission") != "read", judge) };
     let kind = crate::score::role_kind(role, None);
     let l: Vec<&Value> = rows.iter().filter(|r| r["provider"] != json!("local")).collect();
     // (fresh eyes: a judge from another company where the project may use one)
@@ -132,9 +134,17 @@ pub(crate) fn pick(rec: &Value, rows: &[Value], records: &[Value], aim: Aim, rol
     l.into_iter()
         .enumerate()
         .min_by_key(|(n, r)| {
-            ((r["provider"] == json!(home)) == other, crate::ladder::heavy(r).abs_diff(want), crate::ladder::dear(str_of(r, "id")), r["fav"] != json!(true), crate::ladder::missed(records, kind, r), *n)
+            ((r["provider"] == json!(home)) == other, crate::ladder::heavy(r).abs_diff(want), !(one && r["id"] == json!(lead_id)), crate::ladder::dear(str_of(r, "id")), r["fav"] != json!(true), crate::ladder::missed(records, kind, r), *n)
         })
         .map(|(_, r)| json!({"provider": r["provider"], "id": r["id"]}))
+}
+/// is this role the one maker of the whole? (rounds.rs)
+fn alone(rec: &Value, role: &Value) -> bool {
+    rec["auto"]["shape"] == json!("one") && str_of(role, "permission") != "read"
+}
+/// how hard a role thinks: what was asked for, held to what the owner chose. The one maker of the whole has nobody to catch what it missed
+fn thinks(rec: &Value, aim: Aim, role: &Value, want: &str) -> &'static str {
+    if alone(rec, role) && aim == Aim::Good { "high" } else { held(aim, want) }
 }
 fn named<'a>(rows: &'a [Value], want: &str) -> Option<&'a Value> {
     let w = want.trim().to_lowercase();
@@ -205,6 +215,8 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
     let aim = Aim::of(rec);
     let (start, most, copies) = aim.limits();
     let low = |r: &Value| str_of(r, "name").to_lowercase();
+    // (one maker for all of it: rounds.rs)
+    let single = rec["auto"]["shape"] == json!("one");
     let mut out = Plan { roster: rec["roster"].as_array().cloned().unwrap_or_default(), ..Plan::default() };
     let gone: Vec<String> = rec["auto"]["gone"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_lowercase)).collect();
     if asked.len() > 16 {
@@ -223,7 +235,7 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
         }
         let p = str_of(&m, "provider");
         if m["signin"] != json!("signed-in") || m["enabled"] != json!(true) {
-            return Err(format!("{} cannot work yet: nobody is signed in to {} on this PC. Tell the owner in one sentence that they can sign in on the Setup page, and go on with the models you have.", str_of(&m, "label"), crate::projects::provider_name(p)));
+            return Err(format!("{} cannot work yet: nobody is signed in to {} on this PC. Tell the owner in one sentence that they can sign in under Settings, Accounts, and go on with the models you have.", str_of(&m, "label"), crate::projects::provider_name(p)));
         }
         let word = theirs.word(&m, role);
         match lets.iter_mut().find(|x| x.0["provider"] == m["provider"]) {
@@ -239,6 +251,10 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
             return Err("Every role needs a name.".into());
         }
         let at = out.roster.iter().position(|r| low(r) == name.to_lowercase());
+        if single && at.is_none() && judges(&name) && a["gone"] != json!(true) {
+            out.notes.push(format!("No \"{}\": with one maker nobody looks at each piece. It looks itself, its tests run, and a first visitor uses the whole.", name));
+            continue;
+        }
         let was = at.map(|i| out.roster[i].clone());
         if let Some(w) = was.as_ref().filter(|w| by_hand(w)) {
             // (their role, and their word: "use Opus for the coder")
@@ -316,7 +332,7 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
             out.notes.push(format!("\"{}\" works {} at once at most here.", name, may));
         }
         r["maxCopies"] = json!(want.min(may));
-        r["thinking"] = json!(held(aim, [str_of(a, "effort"), str_of(&base, "thinking")].into_iter().find(|t| !t.is_empty()).unwrap_or("")));
+        r["thinking"] = json!(thinks(rec, aim, &r, [str_of(a, "effort"), str_of(&base, "thinking")].into_iter().find(|t| !t.is_empty()).unwrap_or("")));
         let r = fit(&r)?;
         if was.as_ref() == Some(&r) {
             continue;
@@ -340,7 +356,11 @@ pub fn read(rec: &Value, asked: &[Value], a: &Around) -> Result<Plan, String> {
     if n > may && n > had {
         return Err(format!("{}{} roles are too many: the owner chose {}, which is {} at most{}. Put jobs together, or leave out what is not needed yet.", said(&out.notes), n, aim.title(), may, first));
     }
-    if out.roster.iter().any(|r| matches!(str_of(r, "permission"), "write" | "run")) && !out.roster.iter().any(crate::judged::can_try) {
+    let writers = out.roster.iter().filter(|r| matches!(str_of(r, "permission"), "write" | "run")).count();
+    if single && writers != 1 {
+        return Err(format!("{}shape \"one\" is one role that writes, and this would be {}. Name exactly one, take the others out (gone), or set shape to \"team\".", said(&out.notes), writers));
+    }
+    if !single && writers > 0 && !out.roster.iter().any(crate::judged::can_try) {
         return Err(format!("{}Somebody has to look at what is made: add a role such as \"judge\" or \"reviewer\", with read rights. It gets a copy of its own to build and test in.", said(&out.notes)));
     }
     Ok(out)
@@ -390,16 +410,18 @@ pub fn told(rec: &Value, rows: &[Value], records: &[Value], shut: bool) -> Strin
         "\nYou set up this team yourself, with team_plan. The owner chose \"{}\": {} roles at most to begin with, {} later, {} of one role at once.\n\
 - {}Start with the fewest roles that can begin; add one when work waits for it, and take one out (gone) that has nothing left to do. Name only what is new or different.\n\
 - Name a model only for a reason; without one Vabrik picks it. The models this project may use:\n{}\n{}\
-- Say in `why`, in one plain sentence for the owner, what the team is for. They see it.\n\
+{}- Say in `why`, in one plain sentence for the owner, what the team is for. They see it.\n\
 - What the owner set or took out stays so, until they name it in the chat. The cloud and what costs extra are theirs to allow.\n\
-- How to work: ask each role one short question before it starts on something big; settle the design and what the parts share first; then let roles work side by side, each in files of its own; have one role put the parts together; and before you say it is done, have the judge look at the whole as the person who will use it. Say what nobody could test.\n",
+- One maker or a team: when one strong model can hold the whole of it in its head (a page, a small game, a tool, a script), set shape \"one\" in team_plan: one role that writes, no judge. Give it the whole job in one brief, with the owner's own words and what is planned for later, and nothing before that: it plans, builds, tests and looks itself, and keeps what it knows from round to round. Handing pieces to each other costs more time there than it saves. Shape \"team\" is for work whose parts are large and can be made side by side.\n\
+- How a team works: ask each role one short question before it starts on something big; settle the design and what the parts share first; then let roles work side by side, each in files of its own; have one role put the parts together; and before you say it is done, have the judge look at the whole as the person who will use it. Say what nobody could test.\n",
         aim.title(),
         start,
         most,
         copies,
         if rec["auto"]["began"].is_u64() { "" } else { "There is no team yet: before you hand out anything, call team_plan. If you must know something first that changes what is made, ask the owner that. " },
         list.join("\n"),
-        more
+        more,
+        crate::rounds::told(rec)
     )
 }
 
@@ -435,7 +457,7 @@ impl Shared {
         if !on(rec) {
             return String::new();
         }
-        told(rec, &self.team_rows(), &self.score_records(), self.forced_local(Path::new(str_of(rec, "folder"))))
+        told(rec, &self.team_rows_of(rec), &self.score_records(), self.forced_local(Path::new(str_of(rec, "folder"))))
     }
     /// it runs later without a card, in every chat and mode of the project. So every mode reads it as Auto does
     fn team_cmd(&self, pid: &str, cmd: &str, free: Freedom) -> Cmd {
@@ -484,20 +506,27 @@ impl Shared {
         if why.is_empty() {
             return Err("Say in one plain sentence for the owner what this team is for (why).".into());
         }
+        // (the time that the owner named for the whole work, and whether one maker does it: rounds.rs)
+        let minutes = p["minutes"].as_u64().or(str_of(p, "minutes").trim().parse().ok()).unwrap_or(0);
+        let shape = Some(str_of(p, "shape").trim()).filter(|s| matches!(*s, "one" | "team"));
         let asked = match &p["roles"] {
             Value::Array(a) => a.clone(),
             // (some programs hand a list over as words)
             Value::String(s) => serde_json::from_str::<Value>(s).ok().and_then(|v| v.as_array().cloned()).ok_or("roles is a list: one entry for each role, with name and job.")?,
-            Value::Null if !str_of(p, "test_command").trim().is_empty() => vec![],
+            Value::Null if !str_of(p, "test_command").trim().is_empty() || minutes > 0 || shape.is_some() => vec![],
             _ => return Err("roles is a list: one entry for each role, with name and job.".into()),
         };
-        let all = self.team_rows();
+        let all = self.team_rows_of(&rec);
         let (rows, more) = (models(&rec, &all), others(&rec, &all, self.forced_local(Path::new(str_of(&rec, "folder")))));
         let labels = self.labels();
         let mut plan = {
             let (records, busy, said) = (self.score_records(), |n: &str| at_work(&rec, n), self.said_in(&ctx.parent));
             // (a role is looked at as if its maker were in: whether it comes in is decided below)
             let mut open = rec.clone();
+            let mut rec = rec.clone();
+            if let Some(s) = shape {
+                rec["auto"]["shape"] = json!(s);
+            }
             for m in &more {
                 crate::byword::put(&mut open, str_of(m, "provider"), "");
             }
@@ -541,6 +570,13 @@ impl Shared {
         if !cmd.is_empty() {
             plan.lines.push(format!("Tests run with: {}", cmd));
         }
+        if let Some(s) = shape.filter(|s| *s != rec["auto"]["shape"].as_str().unwrap_or("team")) {
+            plan.lines.insert(0, if s == "one" { "One strong model makes all of it, without a judge".into() } else { "A team shares the work".to_string() });
+        }
+        let time = if minutes == 0 { None } else { self.rounds_time(ctx, minutes).map_err(|e| plan.notes.push(e)).ok() };
+        if let Some(t) = &time {
+            plan.lines.push(format!("It takes the time you gave, until about {}", crate::rounds::clock(t["at"].as_u64().unwrap_or(0) + minutes * 60_000)));
+        }
         let notes = if plan.notes.is_empty() { String::new() } else { format!("\n{}", plan.notes.join("\n")) };
         if plan.lines.is_empty() {
             return Ok(format!("Nothing changed: the team is as it was.{}", notes));
@@ -560,7 +596,7 @@ impl Shared {
         let first = !rec["auto"]["began"].is_u64();
         let who = crate::autotook::makers(&rec["architect"], &plan.roster);
         let new = who.iter().any(|m| rec["auto"]["gauge"][*m].is_null());
-        let week = if new { self.took_view(600_000) } else { Value::Null };
+        let week = if new { crate::accounts::plans_as(self.took_view(600_000), &self.account_of(&rec)) } else { Value::Null };
         if first {
             plan.lines.extend(Some(crate::autotook::words(&who, &week, &self.took_list(), Aim::of(&rec))).filter(|t| !t.is_empty()));
         }
@@ -595,11 +631,21 @@ impl Shared {
                 return Err("The team or its rules changed meanwhile. Look at it again, then call this again if something is still missing.".into());
             }
             let n = today(r) + 1;
-            let before = json!({"roster": r["roster"], "tests": r["tests"]});
+            let before = json!({"roster": r["roster"], "tests": r["tests"], "shape": r["auto"]["shape"], "time": r["rounds"]["time"]});
             for (p, name) in &lets {
                 crate::byword::put(r, p, &format!("the owner asked for {}", name));
             }
             r["roster"] = json!(plan.roster);
+            if let Some(s) = shape {
+                r["auto"]["shape"] = json!(s);
+            }
+            if first {
+                // (rounds by themselves are for something new, not for a folder that had work in it before)
+                r["rounds"]["new"] = json!(crate::rounds::empty(&folder));
+            }
+            if let Some(t) = &time {
+                r["rounds"]["time"] = t.clone();
+            }
             if !cmd.is_empty() {
                 r["tests"] = json!({"cmd": cmd, "timeoutS": r["tests"]["timeoutS"].as_u64().unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S), "setAt": now_ms(), "by": "architect"});
             }
@@ -615,7 +661,7 @@ impl Shared {
         let id = set?;
         self.write_roster_file(pid);
         self.push_sessions();
-        Ok(format!("Done ({}). {}\n{}\nHand out the first pieces now, side by side where they do not touch the same files.{}", id, if first { "Your team:" } else { "What changed:" }, plan.lines.iter().map(|l| format!("- {}", l)).collect::<Vec<_>>().join("\n"), notes))
+        Ok(format!("Done ({}). {}\n{}\nHand out the first pieces now, side by side where they do not touch the same files.{}{}", id, if first { "Your team:" } else { "What changed:" }, plan.lines.iter().map(|l| format!("- {}", l)).collect::<Vec<_>>().join("\n"), self.rounds_say(ctx), notes))
     }
     /// the person takes the last change back. What joined with it is remembered as taken out, or it would be there again a minute later
     pub fn team_undo(self: &Arc<Self>, pid: &str, id: &str) -> Result<Value, String> {
@@ -640,6 +686,10 @@ impl Shared {
             }
             r["roster"] = last["before"]["roster"].clone();
             r["tests"] = last["before"]["tests"].clone();
+            r["auto"]["shape"] = last["before"]["shape"].clone();
+            if r["rounds"].is_object() {
+                r["rounds"]["time"] = last["before"]["time"].clone();
+            }
             // (who came in with it goes out with it)
             for p in last["let"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 crate::byword::out(r, p);
@@ -661,6 +711,38 @@ impl Shared {
         self.push_sessions();
         self.project_get(pid)
     }
+    /// the person takes back what they changed themselves: `before` (the roles and what the architect knew of them) comes back, as long as
+    /// the roles still are what that change made of them (`after`). Every role is looked at as when it is saved
+    pub fn team_back(self: &Arc<Self>, pid: &str, before: &Value, after: &Value) -> Result<Value, String> {
+        let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
+        let mut roles = vec![];
+        for r in before["roster"].as_array().into_iter().flatten() {
+            roles.push(self.validate_role(&rec, r).map_err(|e| format!("The team from before cannot come back: {}", e))?);
+        }
+        let v = self.with_proj(pid, |r| {
+            if r["boundary"] != rec["boundary"] {
+                return Err("The project changed just now. Try again.".into());
+            }
+            if r["roster"] != *after {
+                return Err("The team was changed again since then. Change it by hand on the Team page.".into());
+            }
+            let kept = |n: &str| roles.iter().any(|x| str_of(x, "name").eq_ignore_ascii_case(n));
+            if let Some(n) = after.as_array().into_iter().flatten().map(|x| str_of(x, "name")).find(|n| !kept(n) && at_work(r, n)) {
+                return Err(format!("\"{}\" is at work right now. Stop it first, or wait for its end.", n));
+            }
+            r["roster"] = json!(roles);
+            if r["auto"].is_object() {
+                r["auto"]["gone"] = before["auto"]["gone"].clone();
+                // (a change of the architect's since then, of the tests alone, keeps its own way back)
+                if !r["auto"]["last"].is_object() {
+                    r["auto"]["last"] = before["auto"]["last"].clone();
+                }
+            }
+            Ok(r.clone())
+        })?;
+        self.write_roster_file(pid);
+        Ok(self.project_view(&v))
+    }
     /// the person's switch and how much it may cost. A chat of the project that has nothing to do gets the tool with its next message
     pub fn project_auto(self: &Arc<Self>, pid: &str, on: Option<bool>, aim: Option<&str>) -> Result<Value, String> {
         let aim = aim.map(|a| Aim::from_word(a).ok_or("Quick, Good or Best.")).transpose()?;
@@ -671,13 +753,13 @@ impl Shared {
         // (a smaller choice holds for the roles that are there, as far as they are the architect's)
         let mut roster = rec["roster"].clone();
         if let Some(a) = aim.filter(|a| (*a as u8) < Aim::of(&rec) as u8) {
-            let (rows, records) = (models(&rec, &self.team_rows()), self.score_records());
+            let (rows, records) = (models(&rec, &self.team_rows_of(&rec)), self.score_records());
             for r in roster.as_array_mut().into_iter().flatten().filter(|r| !by_hand(r)) {
                 let most = a.weight(str_of(r, "permission") != "read", judges(str_of(r, "name")));
                 if weight(str_of(&r["model"], "id")) > most && let Some(m) = pick(&rec, &rows, &records, a, r) {
                     r["model"] = m;
                 }
-                r["thinking"] = json!(held(a, str_of(r, "thinking")));
+                r["thinking"] = json!(thinks(&rec, a, r, str_of(r, "thinking")));
                 r["maxCopies"] = json!(r["maxCopies"].as_u64().unwrap_or(1).min(a.limits().2));
                 *r = self.validate_role(&rec, r)?;
             }
@@ -699,9 +781,14 @@ impl Shared {
             }
             if let Some(a) = aim {
                 r["auto"]["aim"] = json!(a.word());
-                // (a new project that begins as Quick: one look at the end in place of one at every piece. Later the switch for it is the person's)
-                if on == Some(true) && a == Aim::Quick {
-                    r["judging"] = json!("off");
+                // (a new project that begins as Quick: one look at the end in place of one at every piece. From Good on every piece is judged again,
+                // unless the person has touched that switch meanwhile: judged.rs)
+                if a == Aim::Quick {
+                    if on == Some(true) && crate::judged::on(r) {
+                        (r["judging"], r["auto"]["judgeOff"]) = (json!("off"), json!(true));
+                    }
+                } else if r["auto"]["judgeOff"] == json!(true) {
+                    (r["judging"], r["auto"]["judgeOff"]) = (Value::Null, Value::Null);
                 }
             }
             Ok(())
@@ -969,6 +1056,20 @@ mod tests {
         assert!(plan(&r, json!([])).unwrap().lines.is_empty());
     }
     #[test]
+    fn the_one_maker_is_the_leaders_own_strong_model() {
+        let row = |id: &str| json!({"provider": "claude", "id": id});
+        let rows = [row("claude-mythos-5-2"), row("claude-sonnet-5-6"), row("claude-opus-5-6"), row("claude-haiku-5-5")];
+        let role = json!({"name": "maker", "permission": "run"});
+        let mut rec = json!({"architect": {"provider": "claude", "id": "claude-opus-5-6"}, "auto": {"shape": "one"}});
+        let id = |rec: &Value, role: &Value| pick(rec, &rows, &[], Aim::Good, role).map(|m| str_of(&m, "id").to_string()).unwrap_or_default();
+        assert_eq!((id(&rec, &role).as_str(), thinks(&rec, Aim::Good, &role, "medium")), ("claude-opus-5-6", "high"));
+        // (a light leader does not make it light, and a team is as it was)
+        rec["architect"]["id"] = json!("claude-sonnet-5-6");
+        assert_eq!(crate::ladder::heavy(&row(&id(&rec, &role))), 3);
+        rec["auto"]["shape"] = json!("team");
+        assert_eq!((id(&rec, &role).as_str(), thinks(&rec, Aim::Good, &role, "medium")), ("claude-sonnet-5-6", "medium"));
+    }
+    #[test]
     fn local_models_take_turns() {
         let mut r = rec("best", &[]);
         r["boundary"] = json!({"mode": "local-only", "providers": []});
@@ -990,5 +1091,26 @@ mod tests {
         let k = kept("mcp__vabrik__team_plan", &json!({"why": "For the game"}), "Done (t-a1). Your team:\n- coder, Sonnet: Writes it\n- judge, Opus\nHand out the first pieces now").unwrap();
         assert_eq!(k, ("t-a1".into(), true, "For the game".into(), vec!["coder, Sonnet: Writes it".into(), "judge, Opus".into()]));
         assert!(kept("team_plan", &json!({}), "Nothing changed: the team is as it was.").is_none() && kept("delegate", &json!({}), "Done (t-a1). Your team:\n- x").is_none());
+    }
+    /// Quick leaves the judge out, and from Good on there is one again; a switch that the person set stays as it is
+    #[test]
+    fn from_quick_to_good_the_judge_is_there_again() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("quick");
+        let be = team(cfg, &repo);
+        let begin = || {
+            be.with_proj(pid(), |r| { (r["judging"], r["auto"]) = (Value::Null, Value::Null); Ok(()) }).unwrap();
+            be.project_auto(pid(), Some(true), Some("quick")).unwrap();
+        };
+        let on = || crate::judged::on(&rec(&be));
+        begin();
+        assert!(!on());
+        be.project_auto(pid(), None, Some("good")).unwrap();
+        assert!(on());
+        begin();
+        be.project_judging(pid(), false).unwrap();
+        be.project_auto(pid(), None, Some("best")).unwrap();
+        assert!(!on(), "the person wanted it so");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

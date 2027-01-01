@@ -22,6 +22,8 @@ pub struct Att {
     pub size: (u32, u32),
     /// how long a film is, in seconds
     pub secs: Option<f64>,
+    /// when a file that a model made was written: made again under its name it is another one (0: a PC that does not say)
+    pub when: u64,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -95,6 +97,8 @@ pub struct Talk {
     pub project: Option<String>,
     pub project_name: String,
     pub worker: Option<Worker>,
+    /// what its menu asks about, as a row of the lists has it: for one that stands in none of them here
+    pub row: Value,
     /// what its context holds and can hold, in tokens; None: the PC does not say (one from before 0.1.2)
     pub ctx: Option<(u64, u64)>,
     pub waiting: Option<Waiting>,
@@ -136,8 +140,8 @@ fn listed(v: &Value) -> Vec<Att> {
     l.iter()
         .map(|f| match f {
             // (a PC from before previews names them only)
-            Value::String(n) => Att { id: String::new(), name: n.clone(), kind: "other".into(), bytes: 0, pic: false, size: (0, 0), secs: None },
-            f => Att { id: g(f, "id").into(), name: g(f, "name").into(), kind: g(f, "kind").into(), bytes: f["bytes"].as_u64().unwrap_or(0), pic: f["pic"] == json!(true), size: (f["w"].as_u64().unwrap_or(0) as u32, f["h"].as_u64().unwrap_or(0) as u32), secs: f["secs"].as_f64() },
+            Value::String(n) => Att { id: String::new(), name: n.clone(), kind: "other".into(), bytes: 0, pic: false, size: (0, 0), secs: None, when: 0 },
+            f => Att { when: f["when"].as_u64().unwrap_or(0), id: g(f, "id").into(), name: g(f, "name").into(), kind: g(f, "kind").into(), bytes: f["bytes"].as_u64().unwrap_or(0), pic: f["pic"] == json!(true), size: (f["w"].as_u64().unwrap_or(0) as u32, f["h"].as_u64().unwrap_or(0) as u32), secs: f["secs"].as_f64() },
         })
         .collect()
 }
@@ -181,6 +185,7 @@ impl Talk {
             waiting: waiting(&v["waiting"]),
             queue: queued(&v["queue"]),
             wants: v["streaming"] != json!(true) && !v["worker"].is_object(),
+            row: if v["archived"].is_boolean() { json!({"id": v["sid"], "title": v["title"], "project": v["project"], "archived": v["archived"], "pinned": v["pinned"], "subagents": v["helpers"]}) } else { Value::Null },
             worker: v["worker"].is_object().then(|| Worker { id: g(&v["worker"], "id").into(), status: g(&v["worker"], "status").into(), parent: g(&v["worker"], "parent").into() }),
             ..Default::default()
         };

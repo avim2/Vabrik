@@ -325,18 +325,29 @@ impl App {
                 next
             }
             34 => {
+                // (the notes on models stand behind "More options")
+                self.set.all = true;
                 wait!(probe_keys("notes:delete:").is_empty() && ut_still("notes:tab:1"), "UI: notes: the second press deletes it");
                 self.ut_click("notes:tab:1", PointerButton::Primary);
                 next
             }
             35 => {
-                wait!(!probe_keys("note:").is_empty() && ut_still("notes:tab:2"), "UI: notes: the models with a note for each");
-                self.ut_shoot("notes-models.png");
-                self.ut_click("notes:tab:2", PointerButton::Primary);
+                if self.set_at().is_none_or(|a| a.0 != "addons") && self.inject.is_empty() && !probe_keys("note:").is_empty() {
+                    // (a narrow window has no list of the pages beside the page)
+                    if probe_rect("set:addons").is_none() {
+                        self.ut_shoot("notes-models.png");
+                        self.set_open("addons");
+                    } else if ut_still("set:addons") {
+                        self.ut_shoot("notes-models.png");
+                        self.ut_click("set:addons", PointerButton::Primary);
+                    }
+                }
+                wait!(self.set_at().is_some_and(|a| a.0 == "addons") && ut_still("skillsbtn"), "UI: notes: the models with a note for each");
+                self.ut_click("skillsbtn", PointerButton::Primary);
                 next
             }
             36 => {
-                wait!(probe_keys("note:").is_empty() && ut_still("notes:tab:0"), "UI: notes: the skills");
+                wait!(self.set_at() == Some(("addons", "Skills")) && ut_still("set:up") && el > 0.6, "UI: notes: the skills");
                 whole(self, "UI: notes: the page of skills is whole");
                 self.ut_shoot("notes-skills.png");
                 let _ = (self.be.mind_set("you", &json!("")), self.be.mind_set("style", &json!("")));

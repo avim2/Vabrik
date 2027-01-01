@@ -10,23 +10,46 @@ use serde_json::{json, Value};
 
 pub const GROUPS: [(&str, &str, &[(Tab, &str, &str)]); 6] = [
     ("home", "Home", &[(Tab::Home, "Home", "tab:home")]),
-    ("work", "Work", &[(Tab::Board, "Board", "tab:board"), (Tab::Queue, "Merge queue", "tab:queue"), (Tab::Timeline, "Timeline", "tab:timeline")]),
+    ("work", "Work", &[(Tab::Board, "Board", "tab:board"), (Tab::Queue, "Changes", "tab:queue"), (Tab::Timeline, "Timeline", "tab:timeline"), (Tab::Records, "Records", "tab:records")]),
     ("files", "Files", &[(Tab::Files, "Files", "tab:files"), (Tab::Pages, "Weaves", "tab:pages"), (Tab::Git, "Git", "tab:git")]),
-    ("team", "Team", &[(Tab::Team, "Models and roles", "tab:team"), (Tab::Memory, "Memory", "tab:memory")]),
+    ("team", "Team", &[(Tab::Team, "Team", "tab:team")]),
     // (a place of its own: the owner, 30 Dec 2026)
-    ("permissions", "Permissions", &[(Tab::Rules, "What runs without asking", "tab:rules"), (Tab::Policies, "What models may do", "tab:policies")]),
-    ("records", "Records", &[(Tab::Escalations, "Escalations", "tab:escalations"), (Tab::Sessions, "Chats and refusals", "tab:sessions"), (Tab::Egress, "Sent to the cloud", "tab:egress"), (Tab::Score, "Scores", "tab:score")]),
+    ("permissions", "Permissions", &[(Tab::Rules, "Permissions", "tab:rules")]),
+    ("settings", "Settings", &[(Tab::Settings, "Settings", "tab:settings")]),
 ];
 
+/// a page that another one leads to (Records, Settings): the page above it, its name and what the UI test calls it
+pub fn above(t: Tab) -> Option<(Tab, &'static str, &'static str)> {
+    if t == Tab::Memory {
+        return Some((Tab::Settings, "Brief, rules and memory", "tab:memory"));
+    }
+    super::projset::RECORDS.iter().find(|x| x.0 == t).map(|x| (Tab::Records, x.1, x.2))
+}
 pub fn tab_name(t: Tab) -> &'static str {
-    GROUPS.iter().flat_map(|g| g.2).find(|x| x.0 == t).map_or("", |x| x.1)
+    GROUPS.iter().flat_map(|g| g.2).find(|x| x.0 == t).map(|x| x.1).or(above(t).map(|x| x.1)).unwrap_or("")
 }
 pub fn group_of(t: Tab) -> usize {
+    let t = above(t).map_or(t, |x| x.0);
     GROUPS.iter().position(|g| g.2.iter().any(|x| x.0 == t)).unwrap_or(0)
+}
+/// the tab that a place in options.rs means ("Team", "Permissions", "Settings")
+pub fn tab_of(name: &str) -> Tab {
+    match name {
+        "Team" => Tab::Team,
+        "Permissions" => Tab::Rules,
+        "Settings" => Tab::Settings,
+        "Memory" => Tab::Memory,
+        _ => Tab::Home,
+    }
 }
 /// the group a `tab:*` probe sits in (the UI test opens it first)
 pub fn group_key(tab_key: &str) -> Option<&'static str> {
-    GROUPS.iter().find(|g| g.2.iter().any(|x| x.2 == tab_key)).map(|g| g.0)
+    GROUPS.iter().find(|g| g.2.iter().any(|x| x.2 == tab_key)).map(|g| g.0).or_else(|| above_key(tab_key).map(|t| GROUPS[group_of(t.0)].0))
+}
+/// the page that leads to this one, and how its tab is called
+pub fn above_key(tab_key: &str) -> Option<(Tab, &'static str)> {
+    let up = if tab_key == "tab:memory" { Tab::Settings } else { super::projset::RECORDS.iter().find(|x| x.2 == tab_key).map(|_| Tab::Records)? };
+    GROUPS.iter().flat_map(|g| g.2).find(|x| x.0 == up).map(|x| (up, x.2))
 }
 
 pub(super) fn took(ms: u64) -> String {
@@ -114,8 +137,11 @@ impl App {
                     let gl = ui.painter().layout_no_wrap(name.to_string(), display(14.5), TEXT());
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(gl.size().x, 32.0), Sense::click());
                     probe(&format!("tabgroup:{}", key), &resp);
+                    // (a place with one page has no second row)
+                    if pages.len() == 1 {
+                        probe(pages[0].2, &resp);
+                    }
                     if i == 0 {
-                        probe("tab:home", &resp);
                         if self.scroll_probe.as_deref() == Some("projtop") {
                             self.scroll_probe = None;
                             resp.scroll_to_me(Some(Align::Min));
@@ -139,13 +165,15 @@ impl App {
             .rect;
         ui.painter().hline(ui.max_rect().x_range(), line.bottom(), egui::Stroke::new(1.0, LINE()));
         let (key, _, pages) = GROUPS[g];
-        self.pj.group_last.insert(key, self.pj.tab);
+        // (a page below another is come to from there, not from the tab)
+        let below = above(self.pj.tab);
+        self.pj.group_last.insert(key, below.map_or(self.pj.tab, |b| b.0));
         if pages.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = TIGHT;
                 ui.spacing_mut().button_padding = egui::vec2(PAD, TIGHT);
                 for (t, name, key) in pages {
-                    let on = self.pj.tab == *t;
+                    let on = self.pj.tab == *t || below.is_some_and(|b| b.0 == *t);
                     let b = quiet(ui, |ui| ui.add(egui::Button::new(RichText::new(*name).font(din(13.5)).color(if on { TEXT() } else { MUTED() })).fill(if on { SELECTED() } else { Color32::TRANSPARENT })));
                     probe(key, &b);
                     if b.clicked() {
@@ -153,6 +181,24 @@ impl App {
                     }
                 }
                 intro_mark(ui);
+            });
+        }
+        // the way back up from a page that another one led to
+        if let Some((up, name, _)) = below {
+            ui.add_space(TIGHT);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TIGHT;
+                let b = quiet(ui, |ui| ui.add(egui::Button::new(RichText::new(tab_name(up)).font(din(13.5)).color(MUTED()))));
+                probe("tab:up", &b);
+                if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Back to {}", tab_name(up))).clicked() {
+                    to = Some(up);
+                }
+                icon(ui, ic::RIGHT, 9.0, IDLE_DOT());
+                ui.add_space(TIGHT);
+                ui.label(RichText::new(name).font(din(13.5)).color(TEXT()));
+                if pages.len() == 1 {
+                    intro_mark(ui);
+                }
             });
         }
         if let Some(t) = to {
@@ -169,11 +215,8 @@ impl App {
         self.pj.tab = t;
         self.pj.note.remove(pid);
         match t {
-            Tab::Git | Tab::Home => self.load_git(pid),
-            Tab::Policies => {
-                self.load_policies(pid);
-                self.load_policies("");
-            }
+            Tab::Git | Tab::Home | Tab::Settings => self.load_git(pid),
+            Tab::Rules | Tab::Team => self.load_policies(pid),
             // read the log again when the tab opens (live lines follow as events)
             Tab::Timeline => self.tl_load(pid),
             _ => {}
@@ -198,8 +241,8 @@ impl App {
         }
         out.extend(super::pullsui::pull_needs(p));
         for w in p["testWaivers"].as_array().into_iter().flatten().filter(|w| w["seen"] != json!(true)) {
-            let ids: Vec<&str> = w["tasks"].as_array().into_iter().flatten().map(|t| str_of(t, "id")).collect();
-            out.push((ic::WARNING, "Signed off without passing tests".into(), str_of(w, "reason").into(), "Look", ids.first().map(|i| Go::Task(i.to_string())).unwrap_or(Go::Tab(Tab::Board))));
+            // (there it can be marked as seen)
+            out.push((ic::WARNING, "Signed off without passing tests".into(), str_of(w, "reason").into(), "Look", Go::Tab(Tab::Settings)));
         }
         out
     }
@@ -248,12 +291,43 @@ impl App {
             self.home_go(&pid, g);
         }
     }
+    /// finished pieces that wait for the owner: to look at, and to put into the folder
+    fn ready_rows(&mut self, ui: &mut egui::Ui, p: &Value, ready: &[&Value], go: &mut Option<Go>) {
+        let pid = str_of(p, "id").to_string();
+        let busy = self.pj.busy.contains(&pid);
+        let mut put = None;
+        super::settingsui::lines(ui, |ui, l| {
+            for it in ready {
+                let qid = str_of(it, "id").to_string();
+                let task = p["board"].as_array().into_iter().flatten().find(|t| !it["task"].is_null() && t["id"] == it["task"]).map(|t| str_of(t, "title")).filter(|t| !t.is_empty());
+                let name = task.map_or_else(|| format!("Work of the {}", str_of(it, "role")), String::from);
+                let tests = if it["tests"].is_null() { "It was not tested." } else { "Its tests passed." };
+                let keep = 2.0 * GAP + ["Look", "Apply"].iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), sans(13.5), TEXT()).size().x + 2.0 * ui.spacing().button_padding.x + GAP).sum::<f32>();
+                l.line(ui, "", &name, &format!("{} Apply puts it into your folder.", tests), keep, false, |ui| {
+                    let b = primary(ui, !busy, "Apply");
+                    probe(&format!("home:apply:{}", qid), &b);
+                    if b.clicked() {
+                        put = Some(qid.clone());
+                    }
+                    let b = button(ui, true, "Look");
+                    probe(&format!("home:look:{}", qid), &b);
+                    if b.on_hover_text("What it changed, line by line").clicked() {
+                        *go = Some(Go::Open(str_of(it, "sub").into()));
+                    }
+                });
+            }
+        });
+        if let Some(q) = put {
+            let p2 = pid.clone();
+            self.pop(&pid, "queue-apply", move |be| be.mq_apply(&p2, &q).and_then(|_| be.project_get(&p2)));
+        }
+    }
     pub(super) fn home_go(&mut self, pid: &str, g: Go) {
         match g {
             Go::Open(id) => self.select(&id),
             Go::Tab(t) => self.open_tab(pid, t),
             Go::Task(t) => {
-                self.pj.board_sel = Some(t);
+                self.board_open(pid, t);
                 self.open_tab(pid, Tab::Board);
             }
         }
@@ -264,8 +338,14 @@ impl App {
         let pid = str_of(p, "id").to_string();
         let board: Vec<&Value> = p["board"].as_array().into_iter().flatten().collect();
         let chats = self.sessions.iter().any(|r| r["project"] == json!(pid));
-        let need = self.needs_you(p);
+        let mut need = self.needs_you(p);
         let asks = self.needs_you_count(p);
+        // (a few finished pieces stand here themselves, with the buttons they need)
+        let ready: Vec<&Value> = p["queue"]["items"].as_array().into_iter().flatten().filter(|i| crate::pulls::waits_here(p, i)).collect();
+        let few = !ready.is_empty() && ready.len() <= 4;
+        if few {
+            need.retain(|n| !matches!(n.4, Go::Tab(Tab::Queue)));
+        }
         if board.is_empty() && !chats && asks == 0 {
             self.home_start(ui, p, go);
             return;
@@ -273,6 +353,9 @@ impl App {
         if asks > 0 {
             ui.label(RichText::new("Needs you").font(display(16.0)).color(WAIT()));
             self.cards_here(ui, |a, c| a.card_project(&c.sid).as_deref() == Some(pid.as_str()));
+            if few {
+                self.ready_rows(ui, p, &ready, go);
+            }
             if let Some(g) = need_rows(ui, "home:need", need) {
                 *go = Some(g);
             }

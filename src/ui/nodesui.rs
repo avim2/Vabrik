@@ -4,7 +4,7 @@
 use super::projui::POp;
 use super::theme::*;
 use super::uitest::probe;
-use super::{App, Op};
+use super::{App, Confirm, Op, Sure};
 use crate::nodes::CodeFor;
 use crate::util::{ago, str_of};
 use eframe::egui::{self, Color32, RichText, TextEdit};
@@ -21,6 +21,8 @@ pub struct NodesUi {
     pub pair_addr: String,
     pub pair_code: String,
     pub relay_line: String,
+    /// what is being saved: a device's id and its new name, or the relay's line under RELAY. It leaves its box when that has worked
+    sent: Option<(String, String)>,
     pub msg: Option<(String, bool)>,
     pub busy: bool,
     pub loading: bool,
@@ -29,6 +31,8 @@ pub struct NodesUi {
     /// Windows' firewall stops this program; when that was looked at last
     pub stopped: (f64, bool),
 }
+
+const RELAY: &str = "relay";
 
 pub enum NOp {
     View,
@@ -54,9 +58,11 @@ impl App {
     }
     pub(super) fn nodes_open(&mut self) {
         self.pj.nodes.open = true;
+        (self.set.page, self.set.model, self.set.list) = (None, None, false);
         self.pj.upd.open = false;
         self.pj.res.open = false;
         self.desk.inbox = false;
+        self.be.addrs_anew();
         self.nodes_load();
     }
     /// read the page's data and the model lists (what the paired PCs advertise is part of them)
@@ -71,7 +77,7 @@ impl App {
             Ok(be.nodes_view())
         });
     }
-    fn nodes_act(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<Value, String> + Send + 'static) {
+    pub(super) fn nodes_act(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<Value, String> + Send + 'static) {
         self.pj.nodes.busy = true;
         self.pj.nodes.msg = None;
         self.op(Op::Proj(POp::Nodes(NOp::Act)), f);
@@ -89,8 +95,16 @@ impl App {
             }
             NOp::Act => {
                 self.pj.nodes.busy = false;
+                let sent = self.pj.nodes.sent.take();
                 match r {
                     Ok(v) => {
+                        // (unless something else was written there since)
+                        let n = &mut self.pj.nodes;
+                        match sent {
+                            Some((k, t)) if k == RELAY && n.relay_line == t => n.relay_line.clear(),
+                            Some((k, t)) if n.names.get(&k) == Some(&t) => _ = n.names.remove(&k),
+                            _ => {}
+                        }
                         if v["me"].is_object() {
                             self.nodes_set_view(v);
                         } else if v["fp"].is_string() {
@@ -109,7 +123,7 @@ impl App {
     fn nodes_set_view(&mut self, v: Value) {
         let n = &mut self.pj.nodes;
         if n.bind.is_empty() {
-            n.bind = v["listen"]["bind"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| "127.0.0.1".into());
+            n.bind = v["listen"]["bind"].as_str().filter(|s| !s.is_empty()).map_or_else(|| first_addr(&v["addrs"]), String::from);
         }
         if n.port.is_empty() {
             n.port = v["listen"]["port"].as_u64().unwrap_or(crate::nodes::DEFAULT_PORT as u64).to_string();
@@ -156,7 +170,8 @@ impl App {
                         let b = button(ui, !busy, "Save");
                         probe(&format!("pcnamesave:{}", id), &b);
                         if !busy && (b.clicked() || enter) {
-                            let n = self.pj.nodes.names.remove(&id).unwrap_or_default();
+                            let n = self.pj.nodes.names.get(&id).cloned().unwrap_or_default();
+                            self.pj.nodes.sent = Some((id.clone(), n.clone()));
                             let id2 = id.clone();
                             self.nodes_act(move |be| if id2 == "me" { be.node_set_name(&n) } else { be.peer_rename(&id2, &n) });
                         }
@@ -169,10 +184,10 @@ impl App {
         ui.add_space(GAP);
     }
 
-    // ---------------------------------------------------------------- the My PCs page
+    // ---------------------------------------------------------------- Settings, Phone and PCs
     pub(super) fn nodes_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        intro(ui, "Pair your other PCs so their models can take roles here, and your phone to follow along.", "Your other PCs running Vabrik can take roles for your projects: their local models show in every roster as \"<PC> · <model>\". Pairing is yours only: a code shown on one PC is typed on the other, and from then on they talk only to each other, encrypted, each checking the other's key. Private folders never leave this PC.");
+        intro(ui, "Pair your other PCs so their models can take roles here, and your phone to follow along.", "Your other PCs running Vabrik can take roles for your projects: their local models can be chosen for every role, with that PC's name before them. Pairing is yours only: a code shown on one PC is typed on the other, and from then on they talk only to each other, encrypted, each checking the other's key. Private folders never leave this PC.");
         let Some(v) = self.pj.nodes.view.clone() else {
             muted(ui, "Loading...", 12.0);
             return;
@@ -180,21 +195,107 @@ impl App {
         if let Some((m, ok)) = self.pj.nodes.msg.clone() {
             let r = ui.scope(|ui| notice(ui, if ok { "info" } else { "error" }, None, &m, &[])).response;
             probe("nodesmsg", &r);
+            ui.add_space(GAP);
         }
         let busy = self.pj.nodes.busy;
-        self.nodes_names(ui, &v, busy);
-        // this PC
-        heading(ui, "This PC");
+        self.nodes_listen(ui, &v, busy);
+        ui.add_space(GAP);
+        self.nodes_pair(ui, &v, busy);
+        ui.add_space(WIDE);
+        self.nodes_phones(ui, &v, busy);
+        ui.add_space(GAP);
+        self.nodes_peers(ui, &v, busy);
+        // (a relay of one's own and work that is refused are choices: they stand in sight)
+        let relay = self.set_up("nodes:relay", v["relay"]["set"] == json!(true));
+        let accept = self.set_up("nodes:accept", v["accept"] != json!(true));
+        if relay {
+            ui.add_space(GAP);
+            self.nodes_relay(ui, &v, busy);
+        }
+        self.notices_section(ui);
+        ui.add_space(GAP);
+        self.runs_section(ui);
+        if accept {
+            self.nodes_accept(ui, &v);
+        }
+        if self.more(ui, "devices", if relay { "names, address, taking work, log" } else { "names, address, your relay, taking work, log" }) {
+            self.nodes_names(ui, &v, busy);
+            self.nodes_address(ui, &v);
+            ui.add_space(GAP);
+            if !relay {
+                self.nodes_relay(ui, &v, busy);
+                ui.add_space(GAP);
+            }
+            if !accept {
+                self.nodes_accept(ui, &v);
+            }
+            self.nodes_log(ui, &v);
+        }
+    }
+    /// listening: off unless the owner turns it on, on one address of this PC
+    fn nodes_listen(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
+        // (left on, but it cannot now: the switch stays what the owner made it, and the line below says why nothing gets in)
+        let (listens, on) = (v["listen"]["on"] == json!(true), v["listen"]["on"] == json!(true) || v["listen"]["want"] == json!(true));
+        let under = if listens {
+            format!("On: Vabrik listens on {}. Only what you paired gets in; everything else is refused.", str_of(&v["listen"], "addr"))
+        } else {
+            "On: your phone and your other PCs reach this PC in your own network. Only what you paired gets in.\nOff: nothing gets in from your network.".to_string()
+        };
+        let at = ui.cursor().min;
+        let press = super::settingsui::lines(ui, |ui, l| l.switch(ui, if on { "nodesunlisten" } else { "nodeslisten" }, "Let my devices connect", &under, !busy, on));
+        if press && on {
+            // (switched on again it takes the address this PC has now)
+            let a = first_addr(&v["addrs"]);
+            if a != HERE && !v["addrs"].as_array().into_iter().flatten().any(|a| a == &v["listen"]["bind"]) {
+                self.pj.nodes.bind = a;
+            }
+            self.nodes_act(|be| Ok(be.node_unlisten()));
+        } else if press {
+            let (bind, port) = (self.pj.nodes.bind.clone(), self.pj.nodes.port.trim().parse::<u16>().unwrap_or(0));
+            self.nodes_act(move |be| be.node_listen(&bind, port));
+        }
+        if on && !listens {
+            ui.horizontal(|ui| {
+                icon(ui, ic::WARNING, 12.5, WARN());
+                let t = format!("Vabrik should listen on {} and cannot. It tries again by itself. {}", str_of(&v["listen"], "bind"), str_of(&v["listen"], "why"));
+                let r = ui.add(egui::Label::new(RichText::new(t).font(sans(12.5)).color(TEXT())).wrap());
+                probe("nodeswait", &r);
+            });
+        }
+        if listens {
+            super::uitest::probe_at("nodesaddr", egui::Rect::from_min_max(at, egui::pos2(ui.max_rect().right(), ui.cursor().top())));
+            // (Windows asks anew about a program with a new name; until then nothing gets through, and nothing says why)
+            if self.now() - self.pj.nodes.stopped.0 > 4.0 || self.pj.nodes.stopped.0 == 0.0 {
+                self.pj.nodes.stopped = (self.now(), crate::letin::stopped());
+            }
+            if self.pj.nodes.stopped.1 {
+                ui.horizontal(|ui| {
+                    icon(ui, ic::WARNING, 12.5, WARN());
+                    let r = ui.label(RichText::new("Windows' firewall stops phones and other PCs from reaching Vabrik.").font(sans(12.5)).color(TEXT()));
+                    probe("nodesfire", &r);
+                    about(ui, "Windows asks about each program that listens, and blocks it until you press Allow. In its list, tick Vabrik for the kind of network this PC is in (Private or Public). Vabrik itself changes nothing there.");
+                });
+                let b = button(ui, true, "Open Windows' list");
+                probe("nodesfirelist", &b);
+                if b.clicked() {
+                    if let Err(e) = crate::letin::open_list() {
+                        self.pj.nodes.msg = Some((e, false));
+                    }
+                }
+            }
+        }
+    }
+    /// where it listens, and this PC's own mark
+    fn nodes_address(&mut self, ui: &mut egui::Ui, v: &Value) {
+        let on = v["listen"]["on"] == json!(true) || v["listen"]["want"] == json!(true);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            heading(ui, "Address of this PC");
+            about(ui, crate::os::says("Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. Windows asks for a firewall rule the first time; allow it for private networks only.", "Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. If this PC has a firewall, it has to let this port through."));
+        });
+        ui.add_space(TIGHT);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                field(ui, "Key fingerprint");
-                let r = ui.label(RichText::new(str_of(&v["me"], "fp")).font(mono(12.5)).color(TEXT()));
-                probe("nodesmyfp", &r);
-            });
-            ui.add_space(TIGHT);
-            // listening: off unless the owner turns it on, on one address of this PC
-            let on = v["listen"]["on"] == json!(true);
             ui.horizontal_wrapped(|ui| {
                 field(ui, "Listen on");
                 let addrs: Vec<String> = v["addrs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -204,69 +305,32 @@ impl App {
                             ui.selectable_value(&mut self.pj.nodes.bind, a.clone(), a);
                         }
                     });
-                    ui.label(RichText::new("port").font(sans(12.0)).color(MUTED()));
+                    ui.label(RichText::new("port").font(sans(12.5)).color(MUTED()));
                     let te = ui.add(fit_field(ui, &mut self.pj.nodes.port, "65535", ""));
                     probe("nodesport", &te);
                 });
-                if on {
-                    let b = danger(ui, !busy, "Stop listening");
-                    probe("nodesunlisten", &b);
-                    if b.clicked() {
-                        self.nodes_act(|be| Ok(be.node_unlisten()));
-                    }
-                } else {
-                    // (one filled button: with a code typed in below, that is "Pair")
-                    let b = if self.pj.nodes.pair_code.trim().is_empty() { primary(ui, !busy, "Listen") } else { button(ui, !busy, "Listen") };
-                    probe("nodeslisten", &b);
-                    if b.clicked() {
-                        let (bind, port) = (self.pj.nodes.bind.clone(), self.pj.nodes.port.trim().parse::<u16>().unwrap_or(0));
-                        self.nodes_act(move |be| be.node_listen(&bind, port));
-                    }
-                }
             });
             if on {
-                let r = ui.label(RichText::new(format!("Listening on {} (paired PCs only; everything else is refused)", str_of(&v["listen"], "addr"))).font(sans(12.5)).color(OK()));
-                probe("nodesaddr", &r);
-                // (Windows asks anew about a program with a new name; until then nothing gets through, and nothing says why)
-                if self.now() - self.pj.nodes.stopped.0 > 4.0 || self.pj.nodes.stopped.0 == 0.0 {
-                    self.pj.nodes.stopped = (self.now(), crate::letin::stopped());
-                }
-                if self.pj.nodes.stopped.1 {
-                    ui.horizontal(|ui| {
-                        icon(ui, ic::WARNING, 12.5, WARN());
-                        let r = ui.label(RichText::new("Windows' firewall stops phones and other PCs from reaching Vabrik.").font(sans(12.5)).color(TEXT()));
-                        probe("nodesfire", &r);
-                        about(ui, "Windows asks about each program that listens, and blocks it until you press Allow. In its list, tick Vabrik for the kind of network this PC is in (Private or Public). Vabrik itself changes nothing there.");
-                    });
-                    let b = button(ui, true, "Open Windows' list");
-                    probe("nodesfirelist", &b);
-                    if b.clicked() {
-                        if let Err(e) = crate::letin::open_list() {
-                            self.pj.nodes.msg = Some((e, false));
-                        }
-                    }
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    muted(ui, "Not listening. Turn it on only to pair, or when your other PCs should reach this one.", 12.0);
-                    about(ui, crate::os::says("Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. Windows asks for a firewall rule the first time; allow it for private networks only.", "Not listening (the default). Listen only to pair, or when your other PCs should reach this one. Never all interfaces: pick your LAN address. If this PC has a firewall, it has to let this port through."));
-                });
+                muted(ui, "To change it, switch off \"Let my devices connect\" first.", 12.5);
             }
             ui.add_space(TIGHT);
             ui.horizontal(|ui| {
-                let acc = v["accept"] != json!(true);
-                let r = toggle(ui, !acc, "Take work from my paired PCs");
-                if r.clicked() {
-                    self.nodes_act(move |be| Ok(be.node_accept_set(acc)));
-                }
-                let hosted = v["hosted"].as_array().map(|a| a.len()).unwrap_or(0);
-                if hosted > 0 {
-                    chip(ui, &format!("running {} for other PCs", plural(hosted, "role")), Some(WARN()));
-                }
+                field(ui, "Fingerprint");
+                let r = ui.label(RichText::new(str_of(&v["me"], "fp")).font(mono(12.5)).color(TEXT()));
+                probe("nodesmyfp", &r);
             });
         });
+    }
+    fn nodes_accept(&mut self, ui: &mut egui::Ui, v: &Value) {
+        let on = v["accept"] == json!(true);
+        let hosted = v["hosted"].as_array().map(|a| a.len()).unwrap_or(0);
+        let under = format!("On: your other PCs may let this PC's models do a part of their work.\nOff: only this PC gives its models work.{}", if hosted > 0 { format!("\nNow running {} for other PCs.", plural(hosted, "role")) } else { String::new() });
+        if super::settingsui::lines(ui, |ui, l| l.switch(ui, "nodesaccept", "Take work from my other PCs", &under, true, on)) {
+            self.nodes_act(move |be| Ok(be.node_accept_set(!on)));
+        }
         ui.add_space(GAP);
+    }
+    fn nodes_relay(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
         // the owner's relay: how the phone and the other PCs reach this one from outside
         heading(ui, "Your relay");
         let rl = v["relay"].clone();
@@ -288,7 +352,7 @@ impl App {
                         let b = danger(ui, !busy, "Remove");
                         probe("relayremove", &b);
                         if b.clicked() {
-                            self.nodes_act(|be| Ok(be.relay_forget()));
+                            self.confirm = Some(Confirm::Sure { text: "Remove your relay?\n\nYour phone and your other PCs then reach this PC only in your own network. To use the relay again you need its setup line.".into(), yes: "Remove".into(), what: Sure::Relay });
                         }
                     });
                 });
@@ -310,7 +374,8 @@ impl App {
                     let b = primary(ui, !busy && !self.pj.nodes.relay_line.trim().is_empty(), "Connect");
                     probe("relayset", &b);
                     if b.clicked() {
-                        let l = std::mem::take(&mut self.pj.nodes.relay_line);
+                        let l = self.pj.nodes.relay_line.clone();
+                        self.pj.nodes.sent = Some((RELAY.into(), l.clone()));
                         self.nodes_act(move |be| be.relay_set(&l));
                     }
                 });
@@ -322,9 +387,12 @@ impl App {
             }
         });
         probe("relaycard", &r.response);
-        ui.add_space(GAP);
+    }
+    fn nodes_pair(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
+        let rl = &v["relay"];
         // pairing
-        heading(ui, "Pair");
+        section(ui, "Pair a phone or a PC", "A code works once. After pairing, compare the fingerprint shown here with the one on the other device.");
+        ui.add_space(TIGHT);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut first = false;
@@ -353,7 +421,7 @@ impl App {
                 }
             });
             if first {
-                muted(ui, "Listen first, or connect your relay.", 11.5);
+                muted(ui, if v["listen"]["want"] == json!(true) { "This works as soon as Vabrik listens again." } else { "Switch on \"Let my devices connect\" first." }, 12.5);
             }
             ui.add_space(TIGHT);
             ui.horizontal_wrapped(|ui| {
@@ -370,16 +438,20 @@ impl App {
                     self.nodes_act(move |be| be.node_pair(&a, &c));
                 }
             });
-            muted(ui, "After pairing, compare the fingerprint shown here with the one on the other PC's My PCs page.", 11.5);
+            muted(ui, "\"Pair with\" is for a PC that shows you a code: type its address and the code.", 12.5);
         });
-        ui.add_space(GAP);
+    }
+    fn nodes_peers(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
         // paired PCs
         ui.horizontal(|ui| {
             heading(ui, "Paired PCs");
             let b = button(ui, !busy, "Check now");
             probe("nodesrefresh", &b);
             if b.clicked() {
-                self.nodes_act(|be| Ok(be.nodes_refresh()));
+                self.nodes_act(|be| {
+                    be.addrs_anew();
+                    Ok(be.nodes_refresh())
+                });
             }
         });
         let peers = v["peers"].as_array().cloned().unwrap_or_default();
@@ -407,8 +479,7 @@ impl App {
                         let b = danger(ui, !busy, "Remove");
                         probe(&format!("nodesremove:{}", i), &b);
                         if b.clicked() {
-                            let id2 = id.clone();
-                            self.nodes_act(move |be| be.node_remove(&id2));
+                            self.confirm = Some(Confirm::Sure { text: format!("Remove {}?\n\nIts models can then take no roles here. To use it again, pair it with a new code.", str_of(p, "name")), yes: "Remove".into(), what: Sure::Pc(id.clone()) });
                         }
                     });
                 });
@@ -436,9 +507,11 @@ impl App {
             probe(&format!("nodespeer:{}", i), &r.response);
             ui.add_space(TIGHT);
         }
+    }
+    fn nodes_phones(&mut self, ui: &mut egui::Ui, v: &Value, busy: bool) {
         // phones (phone.rs): controllers, not nodes
         ui.add_space(TIGHT);
-        section(ui, "Devices that control this desk", "Any number of phones and PCs can control this desk at once: they all see the same projects, chats and cards, live, because this PC holds the only copy. A phone uses the Vabrik phone app; another PC opens \"Control another PC\" in its own Vabrik. Pair each with a code: under Pair, show one for \"A phone or controlling PC\", and type it there with this PC's address, or with your relay's. Such a device can read your projects and transcripts, see the board, timeline and what needs you, answer cards and escalations, chat, send files of its own along, and start or stop runs. It cannot read this PC's files, change policies, rules or boundaries, or pair devices. Everything it does is logged here with its key. Private-folder projects stay hidden from it unless you turn on \"Show on my other devices\" for them.");
+        section(ui, "Phones and PCs that control this one", "Any number of phones and PCs can control this desk at once: they all see the same projects, chats and cards, live, because this PC holds the only copy. A phone uses the Vabrik phone app; another PC opens \"Control another PC\" in its own Vabrik. Pair each with a code: under Pair, show one for \"A phone or controlling PC\", and type it there with this PC's address, or with your relay's. Such a device can read your projects and transcripts, see the board, timeline and what needs you, answer cards and questions, chat, send files of its own along, start or stop work, and change settings and permissions. It cannot read this PC's files, keys or sign-ins, change where a project's text may go, or pair devices. Everything it does is logged here with its key. Private-folder projects stay hidden from it unless you turn on \"Show on my other devices\" for them.");
         let b = button(ui, true, "Control another PC from this one");
         probe("control:open", &b);
         if b.clicked() {
@@ -463,8 +536,7 @@ impl App {
                         let b = danger(ui, !busy, "Remove");
                         probe(&format!("phoneremove:{}", i), &b);
                         if b.clicked() {
-                            let id2 = id.clone();
-                            self.nodes_act(move |be| be.phone_remove(&id2));
+                            self.confirm = Some(Confirm::Sure { text: format!("Remove {}?\n\nIt can then no longer reach this PC. To use it again, pair it with a new code.", str_of(p, "name")), yes: "Remove".into(), what: Sure::Phone(id.clone()) });
                         }
                     });
                 });
@@ -477,7 +549,8 @@ impl App {
             probe(&format!("phone:{}", i), &r.response);
             ui.add_space(TIGHT);
         }
-        self.notices_section(ui);
+    }
+    fn nodes_log(&mut self, ui: &mut egui::Ui, v: &Value) {
         // log
         ui.add_space(TIGHT);
         heading(ui, "Log");
@@ -495,163 +568,88 @@ impl App {
         probe("nodeslog", &r.response);
     }
 
-    // ---------------------------------------------------------------- a project's "where work may run"
-    pub(super) fn reach_row(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let b = &p["boundary"];
-        let forced = p["forcedLocal"] == json!(true);
-        let reach = b["reach"] == json!("my-pcs");
-        let cloud = b["mode"] == json!("cloud-ok");
-        let cur = match (reach, cloud) {
-            (false, false) => "this",
-            (true, false) => "pcs",
-            (true, true) => "pcs+cloud",
-            (false, true) => "this+cloud",
-        };
-        setting(ui, "Where work may run", "Which PCs and models may see this project.", "", |ui| {
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!forced && !self.pj.busy.contains(&pid), |ui| {
-                seg(ui, |ui| for (k, label, tip) in [
-                    ("this", "This PC only", "No other PC and no cloud model."),
-                    ("pcs", "My PCs", "This PC and your paired PCs (their local models). No cloud model."),
-                    ("pcs+cloud", "My PCs + cloud", "Your paired PCs, and the cloud models this project allows."),
-                ] {
-                    let on = cur == k;
-                    let r = seg_btn(ui, on, label, None).on_hover_text(tip);
-                    probe(&format!("reach:{}", k), &r);
-                    if r.clicked() && !on {
-                        let provs = if cloud { b["providers"].clone() } else { json!(crate::projects::CLOUD_PROVIDERS) };
-                        let nb = match k {
-                            "this" => json!({"mode": "local-only", "providers": []}),
-                            "pcs" => json!({"mode": "local-only", "providers": [], "reach": "my-pcs"}),
-                            _ => json!({"mode": "cloud-ok", "providers": provs, "reach": "my-pcs"}),
-                        };
-                        let p2 = pid.clone();
-                        self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
-                    }
-                });
-            });
-            if cur == "this+cloud" {
-                muted(ui, "now: this PC + cloud", 11.5);
-            }
-        });
-        // which companies' models: a project from before a company was added gets it here, by the owner
-        if cloud && !forced {
-            ui.horizontal_wrapped(|ui| {
-                let have: Vec<String> = b["providers"].as_array().map(|a| a.iter().map(crate::util::js_string).collect()).unwrap_or_default();
-                for prov in crate::projects::CLOUD_PROVIDERS {
-                    let mut on = have.iter().any(|h| h == prov);
-                    let last = on && have.len() == 1;
-                    let r = tick(ui, !last && !self.pj.busy.contains(&pid), &mut on, crate::projects::provider_name(prov)).on_disabled_hover_text("The last one: choose My PCs or This PC only to stop sending this project to the cloud.");
-                    probe(&format!("reachprov:{}", prov), &r);
-                    if r.changed() {
-                        let provs: Vec<&str> = crate::projects::CLOUD_PROVIDERS.iter().copied().filter(|x| if *x == prov { on } else { have.iter().any(|h| h == x) }).collect();
-                        let mut nb = b.clone();
-                        nb["providers"] = json!(provs);
-                        let p2 = pid.clone();
-                        self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&p2, &json!({"boundary": nb})));
-                    }
-                }
-                muted(ui, "may see this project", 11.5);
-            });
-        }
-        if forced {
-            let r = ui.scope(|ui| notice(ui, "warn", Some("This PC only (locked)"), str_of(p, "reachLock"), &[])).response;
-            probe("reachlock", &r);
-        }
-        // the owner's phone (phone.rs): a private folder is hidden from it unless this is on
-        ui.horizontal_wrapped(|ui| {
-            let mut on = p["phoneShow"] == json!(true);
-            let r = tick(ui, !self.pj.busy.contains(&pid), &mut on, "Show on my other devices");
-            probe("phoneshow", &r);
-            if r.changed() {
-                let p2 = pid.clone();
-                self.pj.busy.insert(pid.clone());
-                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_phone_set(&p2, on));
-            }
-            about(ui, "Your paired phones and PCs see this project, its cards and transcripts. The link is encrypted to each of them alone.");
-            if forced {
-                muted(ui, "A private folder: hidden from them unless this is on.", 11.5);
-            }
-        });
-        });
-    }
-
-    /// the roles that run on another PC: where, whether that PC answers, and what to use when it does not
-    pub(super) fn node_roles(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let roles: Vec<Value> = p["roster"].as_array().map(|a| a.iter().filter(|r| r["model"]["provider"] == json!("node")).cloned().collect()).unwrap_or_default();
-        if roles.is_empty() {
+    /// a role that runs on another PC: whether that PC answers, and what to use when it does not. `at`: its place among the roles
+    pub(super) fn role_away(&mut self, ui: &mut egui::Ui, l: &mut super::settingsui::Lines, p: &Value, at: usize, r: &Value) {
+        if r["model"]["provider"] != json!("node") {
             return;
         }
-        ui.add_space(TIGHT);
-        heading(ui, "Roles on my other PCs");
+        // (its number among those that run elsewhere)
+        let i = p["roster"].as_array().into_iter().flatten().take(at).filter(|r| r["model"]["provider"] == json!("node")).count();
+        let pid = str_of(p, "id").to_string();
+        let name = str_of(r, "name").to_string();
         let cat = self.pj.catalogue.clone();
         let mk = |m: &Value| format!("{}/{}", str_of(m, "provider"), str_of(m, "id"));
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (i, r) in roles.iter().enumerate() {
-                let name = str_of(r, "name").to_string();
-                let m = cat.iter().find(|c| mk(c) == mk(&r["model"])).cloned().unwrap_or(json!({}));
-                let online = m["enabled"] == json!(true);
-                ui.horizontal(|ui| {
-                    badge_pc(ui);
-                    ui.label(RichText::new(format!("{} runs on {}", name, m["label"].as_str().unwrap_or(str_of(&r["model"], "id")))).font(sans(12.5)).color(TEXT()));
-                    chip(ui, if online { "online" } else { "unavailable" }, Some(if online { OK() } else { WARN() }));
-                });
-                // the owner's standing choice for when that PC is unavailable (suggestions only otherwise)
-                let rule = p["substitutes"].as_array().and_then(|a| a.iter().find(|x| str_of(x, "role").eq_ignore_ascii_case(&name)).cloned());
-                let cur = rule.as_ref().map(|x| mk(&x["use"])).unwrap_or_default();
-                let cur_label = if cur.is_empty() { "suggest only (I decide)".to_string() } else { cat.iter().find(|c| mk(c) == cur).map(|c| str_of(c, "label").to_string()).unwrap_or(cur.clone()) };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("When unavailable").font(sans(11.5)).color(MUTED()));
-                    let mut pick: Option<Option<Value>> = None;
-                    let cr = combo(("subst", &pid, i)).selected_text(cur_label).width(220.0).show_ui(ui, |ui| {
-                        if ui.selectable_label(cur.is_empty(), "suggest only (I decide)").clicked() {
-                            pick = Some(None);
-                        }
-                        for c in &crate::models::in_order(cat.iter().filter(|c| c["enabled"] == json!(true) && c["provider"] != json!("node")).cloned().collect()) {
-                            if ui.selectable_label(cur == mk(c), str_of(c, "label")).clicked() {
-                                pick = Some(Some(json!({"provider": c["provider"], "id": c["id"]})));
-                            }
-                        }
-                    });
-                    probe(&format!("subst:{}", i), &cr.response);
-                    if let Some(sel) = pick {
-                        let (p2, n2) = (pid.clone(), name.clone());
-                        self.pj.busy.insert(pid.clone());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_substitute_set(&p2, &n2, sel.as_ref(), "owner"));
+        let online = cat.iter().any(|c| mk(c) == mk(&r["model"]) && c["enabled"] == json!(true));
+        // the owner's standing choice for when that PC is unavailable (suggestions only otherwise)
+        let rule = p["substitutes"].as_array().and_then(|a| a.iter().find(|x| str_of(x, "role").eq_ignore_ascii_case(&name)).cloned());
+        let cur = rule.as_ref().map(|x| mk(&x["use"])).unwrap_or_default();
+        const ASK: &str = "Suggest only, I decide";
+        let shown = if cur.is_empty() { ASK.to_string() } else { cat.iter().find(|c| mk(c) == cur).map(|c| str_of(c, "label").to_string()).unwrap_or(cur.clone()) };
+        let mut pick: Option<Option<Value>> = None;
+        let keep = 240.0_f32.min(ui.available_width() * 0.55);
+        let under = if online { "Its other PC answers. Which model takes over when it does not?" } else { "Its other PC does not answer. Which model takes over meanwhile?" };
+        let cr = l
+            .line(ui, "", "When that PC is away", under, keep, false, |ui| {
+                let w = ui.available_width();
+                combo(("subst", &pid, i)).selected_text(shown).width(w).truncate().show_ui(ui, |ui| {
+                    if ui.selectable_label(cur.is_empty(), ASK).clicked() {
+                        pick = Some(None);
                     }
-                });
-                // the latest run that could not reach that PC: its ranked suggestions, one click to use one
-                let last = p["subs"].as_array().and_then(|a| a.iter().rev().find(|s| s["role"] == json!(name) && s["substitutes"].as_array().map(|x| !x.is_empty()).unwrap_or(false)).cloned());
-                if let Some(s) = last {
-                    let rr = ui.scope(|ui| {
-                        ui.label(RichText::new(format!("Suggested when it was unavailable ({}):", ago(s["ended"].as_u64().or(s["created"].as_u64()).unwrap_or(0)))).font(sans(11.5)).color(WARN()));
-                        for (j, x) in s["substitutes"].as_array().cloned().unwrap_or_default().iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let basis = if x["basis"] == json!("measured") { format!("scoreboard {}/{}", x["pass"], x["n"]) } else { str_of(x, "basis").replace('-', " ") };
-                                ui.label(RichText::new(format!("{}. {}", j + 1, str_of(x, "label"))).font(sans(12.0)).color(TEXT()));
-                                muted(ui, basis, 11.0);
-                                let b = button(ui, true, "Use when unavailable");
-                                probe(&format!("substuse:{}:{}", i, j), &b);
-                                if b.clicked() {
-                                    let (p2, n2) = (pid.clone(), name.clone());
-                                    let (pv, id) = str_of(x, "key").split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-                                    self.pj.busy.insert(pid.clone());
-                                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_substitute_set(&p2, &n2, Some(&json!({"provider": pv, "id": id})), "owner"));
-                                }
-                            });
+                    for c in &crate::models::in_order(cat.iter().filter(|c| c["enabled"] == json!(true) && c["provider"] != json!("node")).cloned().collect()) {
+                        if ui.selectable_label(cur == mk(c), str_of(c, "label")).clicked() {
+                            pick = Some(Some(json!({"provider": c["provider"], "id": c["id"]})));
                         }
-                        muted(ui, "Vabrik never switches on its own, and never for a task a model refused.", 11.0);
+                    }
+                })
+            })
+            .1;
+        probe(&format!("subst:{}", i), &cr.response);
+        // the latest run that could not reach that PC: its ranked suggestions, one click to use one
+        let last = p["subs"].as_array().and_then(|a| a.iter().rev().find(|s| s["role"] == json!(name) && s["substitutes"].as_array().is_some_and(|x| !x.is_empty())).cloned());
+        if let Some(s) = last {
+            let rr = ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = TIGHT;
+                muted(ui, format!("Suggested when it was away, {}. Vabrik never changes to one by itself, and never for a task that a model declined.", ago(s["ended"].as_u64().or(s["created"].as_u64()).unwrap_or(0))), 13.0);
+                for (j, x) in s["substitutes"].as_array().into_iter().flatten().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        let basis = if x["basis"] == json!("measured") { format!("{} of {} were right", x["pass"], x["n"]) } else { match str_of(x, "basis") { "prior" => "not measured yet".into(), "owner-note" => "from your note".into(), b => b.replace('-', " ") } };
+                        ui.label(RichText::new(format!("{}. {}", j + 1, str_of(x, "label"))).font(sans(13.0)).color(TEXT()));
+                        muted(ui, basis, 12.5);
+                        let b = button(ui, true, "Use it then");
+                        probe(&format!("substuse:{}:{}", i, j), &b);
+                        if b.clicked() {
+                            let (pv, id) = str_of(x, "key").split_once('/').unwrap_or_default();
+                            pick = Some(Some(json!({"provider": pv, "id": id})));
+                        }
                     });
-                    probe(&format!("substlist:{}", i), &rr.response);
                 }
-            }
-        });
+                ui.add_space(PAD);
+            });
+            probe(&format!("substlist:{}", i), &rr.response);
+        }
+        if let Some(sel) = pick {
+            let p2 = pid.clone();
+            self.pj.busy.insert(pid.clone());
+            self.op(Op::Proj(POp::Saved { pid, roles: None }), move |be| be.project_substitute_set(&p2, &name, sel.as_ref(), "owner"));
+        }
     }
+}
+
+/// where only this PC itself gets in
+const HERE: &str = "127.0.0.1";
+/// the address to begin with: one of the network at home or at work, so that another device finds this PC. Never by itself one that the
+/// whole internet reaches
+fn first_addr(all: &Value) -> String {
+    let l: Vec<&str> = all.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|a| crate::boxpc::at_home(a) && !a.starts_with("169.254.")).collect();
+    l.iter().find(|a| a.split('.').take(2).eq(["192", "168"])).or(l.first()).map_or(HERE, |a| a).to_string()
+}
+#[cfg(test)]
+#[test]
+fn the_first_address_is_one_that_others_reach() {
+    let f = |l: &[&str]| first_addr(&json!(l));
+    assert_eq!(f(&["127.0.0.1", "172.20.0.1", "192.168.1.20"]), "192.168.1.20");
+    assert_eq!(f(&["127.0.0.1", "169.254.3.4", "10.0.0.5"]), "10.0.0.5");
+    assert_eq!((f(&[HERE, "203.0.113.9"]), f(&[])), (HERE.into(), HERE.into()));
 }
 
 /// a label of a fixed width, so the fields of a card line up

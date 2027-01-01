@@ -26,17 +26,18 @@ pub const BOARD_TOOLS: [&str; 7] = ["board_list", "board_get", "board_add", "boa
 /// failed tries at one plan step before Vabrik escalates
 pub const MAX_TRIES: u64 = 3;
 const MAX_RUNS: usize = 200;
+const DIED: &str = "The dispatcher's program ended.";
 pub(crate) const MAX_ESC: usize = 500;
 
 /// the Vabrik tools each role gets (the extension registers these; Rust refuses any other)
 pub fn role_tools(role: &str) -> &'static [&'static str] {
     match role {
-        "architect" => &["dispatch", "answer", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
+        "architect" => &["dispatch", "answer", "team_wait", "stop_work", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
         "dispatcher" => &["delegate", "fan_out", "ask", "escalate", "inspect", "board_list", "board_get", "board_add", "board_update", "run_tests"],
         // a sub-agent (any roster role): only the owner's test command, in its own folder (testrun.rs). The tools of the
         // toolbox, which every chat has, are answered before a call comes here (core.rs, toolbox/way.rs)
         "sub" => &["run_tests"],
-        _ => &["delegate", "fan_out", "ask", "team_wait", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
+        _ => &["delegate", "fan_out", "ask", "team_wait", "stop_work", "inspect", "sign_off", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan"],
     }
 }
 
@@ -110,6 +111,7 @@ impl Shared {
         match tool {
             // (one that goes on beside its team never comes here with it: abreast.rs)
             crate::abreast::WAIT => ok("Nobody is at work for you: every report has come with its hand-out."),
+            crate::stopwork::TOOL => self.stop_work(ctx, p).map_or_else(err, ok),
             "inspect" => self.arch_inspect(ctx, p),
             "sign_off" => self.arch_sign_off(ctx, p),
             "dispatch" => self.arch_dispatch(ctx, p),
@@ -187,13 +189,19 @@ impl Shared {
 
     /// the dispatcher waits for the architect's answer to one escalation (or a stop)
     fn wait_answer(self: &Arc<Self>, pid: &str, eid: &str, disp: &str) -> Result<String, String> {
-        let end = now_ms() + self.cfg.sub_timeout_ms;
+        let mut end = now_ms() + self.cfg.sub_timeout_ms;
+        let mut looked = now_ms();
         loop {
             {
                 let c = self.lock();
                 let Some(r) = c.projects.recs.get(pid) else { return Err("The project is gone.".into()) };
+                // (a project that is paused has nobody who could answer)
+                let since = now_ms().saturating_sub(std::mem::replace(&mut looked, now_ms()));
+                if crate::pause::is(r) {
+                    end += since;
+                }
                 if let Some(e) = r["escalations"].as_array().and_then(|a| a.iter().find(|e| e["id"] == json!(eid))) {
-                    if e["answer"].is_object() {
+                    if e["answer"].is_object() && e["answer"]["over"] != json!(true) {
                         return Ok(str_of(&e["answer"], "text").to_string());
                     }
                 } else {
@@ -217,14 +225,14 @@ impl Shared {
     /// the architect's dispatch / answer call returns when the run has news: the next escalation, or its end
     fn arch_wait(self: &Arc<Self>, pid: &str, run_id: &str) -> Value {
         loop {
-            let (news, disp, status) = {
+            let (news, disp, status, why) = {
                 let c = self.lock();
                 let Some(r) = c.projects.recs.get(pid) else { return err("The project is gone.") };
                 let Some(run) = r["dispatches"].as_array().and_then(|a| a.iter().find(|d| d["id"] == json!(run_id))).cloned() else { return err("The dispatcher run is gone.") };
                 let disp = str_of(&run, "sub").to_string();
                 let news = r["escalations"].as_array().and_then(|a| a.iter().find(|e| e["run"] == json!(run_id) && e["answer"].is_null() && e["delivered"] != json!(true)).cloned());
                 let stop = c.projects.cancel.contains(&disp) || self.quitting.load(std::sync::atomic::Ordering::SeqCst);
-                (news, disp, if stop { "stop".to_string() } else { str_of(&run, "status").to_string() })
+                (news, disp, if stop { "stop".to_string() } else { str_of(&run, "status").to_string() }, run["why"].as_str().map(|w| format!(": {}", w)).unwrap_or_default())
             };
             if status == "stop" {
                 self.stop_run(pid, run_id, "Stopped by the owner.");
@@ -241,7 +249,7 @@ impl Shared {
                 return ok(self.esc_text(pid, run_id, &disp, &e));
             }
             if matches!(status.as_str(), "stopped" | "interrupted" | "signed-off" | "superseded") {
-                return err(format!("The dispatcher run {} has ended ({}).", run_id, status));
+                return err(format!("The dispatcher run {} has ended ({}{}).", run_id, status, why));
             }
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -290,21 +298,48 @@ impl Shared {
         t
     }
 
+    /// the dispatcher's program ended in the middle of its run: nobody would ever answer the architect who waits for it
+    pub(crate) fn disp_died(self: &Arc<Self>, pid: &str, disp: &str) {
+        if let Some(run) = self.disp_run(pid, disp).filter(|r| matches!(str_of(r, "status"), "running" | "escalated")) {
+            self.stop_run(pid, str_of(&run, "id"), DIED);
+        }
+    }
     /// the run is over (owner's stop, a new plan): the dispatcher's child closes, its record says why
     pub(crate) fn stop_run(self: &Arc<Self>, pid: &str, run_id: &str, why: &str) {
         let disp = self.lock().projects.recs.get(pid).and_then(|r| r["dispatches"].as_array().and_then(|a| a.iter().find(|d| d["id"] == json!(run_id)).map(|d| str_of(d, "sub").to_string())));
-        let st = if why.starts_with("Stopped") { "stopped" } else { "superseded" };
+        let st = if why.starts_with("Stopped") || why == DIED { "stopped" } else { "superseded" };
         let _ = self.with_proj(pid, |r| {
             if let Some(d) = run_mut(r, run_id) {
                 if matches!(str_of(d, "status"), "running" | "escalated" | "reported") {
-                    d["status"] = json!(st);
+                    (d["status"], d["why"]) = (json!(st), json!(why));
                     d["ended"] = json!(now_ms());
                 }
             }
+            esc_over(r);
             Ok(())
         });
         if let Some(d) = disp {
             self.close_dispatcher(pid, &d, if st == "stopped" { "stopped" } else { "done" }, Some(why));
+        }
+    }
+
+    /// a chat was deleted: its dispatcher has nobody to come back to, and what waited for an answer there hears none any more
+    pub(crate) fn asks_gone(self: &Arc<Self>, sid: &str) {
+        let of = |x: &Value| str_of(x, "sid") == sid;
+        let waits = |e: &Value| of(e) && e["answer"].is_null() && e["run"].is_null();
+        let all: Vec<(String, Vec<String>, bool)> = self.lock().projects.recs.iter().map(|(p, r)| (p.clone(), rows(r, "dispatches").filter(|d| of(d) && run_open(d)).map(|d| str_of(d, "id").to_string()).collect(), rows(r, "escalations").any(waits))).collect();
+        for (pid, runs, asks) in all {
+            for run in runs {
+                self.stop_run(&pid, &run, "Stopped: its chat was deleted.");
+            }
+            if asks {
+                let _ = self.with_proj(&pid, |r| {
+                    for e in r["escalations"].as_array_mut().into_iter().flatten().filter(|e| waits(e)) {
+                        e["answer"] = json!({"text": "Its chat was deleted.", "at": now_ms(), "by": "vabrik"});
+                    }
+                    Ok(())
+                });
+            }
         }
     }
 
@@ -680,8 +715,23 @@ impl Shared {
         if !not_done.is_empty() {
             t.push_str(&format!("\nNot signed off: {}.", not_done.join("; ")));
         }
-        t.push_str(&self.played(ctx));
-        t.push_str(&self.checkin_put(ctx, p));
+        // (what was signed off goes in first: what is not there yet cannot be tried out)
+        if !done_ids.is_empty() {
+            let stops = self.stops_of(&ctx.parent);
+            let over = || self.stops_of(&ctx.parent) != stops || self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+            self.finish_waits(&ctx.pid, &over);
+            self.mq_settled(&ctx.pid, &over);
+        }
+        // (while there is time, it is not the end but the next round)
+        let more = self.rounds_next(ctx, p, &done_ids);
+        t.push_str(&match &more {
+            Some(m) => m.clone(),
+            None => self.played(ctx),
+        });
+        // (a card that says "ready" comes when nothing follows any more; one that the architect names comes at once)
+        if !(crate::rounds::goes(&self.lock().projects.recs.get(&ctx.pid).cloned().unwrap_or_default(), &ctx.parent) && str_of(p, "milestone").trim().is_empty()) {
+            t.push_str(&self.checkin_put(ctx, p));
+        }
         ok(t)
     }
 
@@ -872,6 +922,10 @@ impl Shared {
         if !matches!(str_of(&run, "status"), "running" | "escalated") {
             return;
         }
+        // (its plan is used up and another account goes on in the same conversation: this comes again when that is done)
+        if self.account_worker(lid, None, &|| false).is_some() {
+            return;
+        }
         let msgs = self.request(lid, "get_messages", json!({}), 15000).ok();
         let list = msgs.as_ref().and_then(|m| m["data"]["messages"].as_array().cloned()).unwrap_or_default();
         let last = list.iter().rev().find(|m| m["role"] == json!("assistant")).cloned().unwrap_or(json!({}));
@@ -942,6 +996,25 @@ impl Shared {
     }
 }
 
+fn rows<'a>(r: &'a Value, of: &str) -> impl Iterator<Item = &'a Value> {
+    r[of].as_array().into_iter().flatten()
+}
+/// is somebody left who would hear an answer?
+fn run_open(d: &Value) -> bool {
+    matches!(str_of(d, "status"), "running" | "escalated" | "reported")
+}
+/// a question of a dispatcher whose run is over: nobody would hear the answer
+pub(crate) fn esc_dead(r: &Value, e: &Value) -> bool {
+    e["run"].as_str().is_some_and(|id| !rows(r, "dispatches").any(|d| d["id"] == json!(id) && run_open(d)))
+}
+/// what the dispatchers of runs that are over still asked waits for nobody any more. True when there was something
+pub(crate) fn esc_over(r: &mut Value) -> bool {
+    let dead: Vec<Value> = rows(r, "escalations").filter(|e| e["answer"].is_null() && esc_dead(r, e)).map(|e| e["id"].clone()).collect();
+    for e in r["escalations"].as_array_mut().into_iter().flatten().filter(|e| e["answer"].is_null() && dead.contains(&e["id"])) {
+        (e["answer"], e["delivered"]) = (json!({"text": "The work it was about is over.", "at": now_ms(), "by": "vabrik", "over": true}), json!(true));
+    }
+    !dead.is_empty()
+}
 fn run_mut<'a>(r: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     r["dispatches"].as_array_mut().and_then(|a| a.iter_mut().find(|d| d["id"] == json!(id)))
 }
@@ -983,6 +1056,17 @@ mod tests {
         assert_eq!(steps_of(&json!({"tasks": ["a", "b"]})), 2);
     }
 
+    /// a question whose run is over has nobody who would hear the answer; one of a run that goes on, and one without a run, wait
+    #[test]
+    fn what_a_run_asked_ends_with_it() {
+        let e = |id: &str, run: Value| json!({"id": id, "run": run, "answer": null});
+        let mut r = json!({"dispatches": [{"id": "run-1", "status": "interrupted"}, {"id": "run-2", "status": "escalated"}],
+            "escalations": [e("e-1", json!("run-1")), e("e-2", json!("run-2")), e("e-3", Value::Null), e("e-4", json!("run-gone"))]});
+        assert!(esc_over(&mut r));
+        let open: Vec<&str> = rows(&r, "escalations").filter(|e| e["answer"].is_null()).map(|e| str_of(e, "id")).collect();
+        assert_eq!(open, ["e-2", "e-3"]);
+        assert!(!esc_over(&mut r));
+    }
     #[test]
     fn an_escalation_is_answered_once() {
         let mut r = json!({"escalations": [{"id": "e-1", "answer": null, "delivered": false}]});
@@ -991,5 +1075,25 @@ mod tests {
         assert!(esc_claim(&mut r, "e-1", json!({"text": "second"})).unwrap_err().contains("already answered"));
         assert_eq!(r["escalations"][0]["answer"]["text"], json!("first"));
         assert_eq!(r["escalations"][0]["delivered"], json!(true));
+    }
+    /// its program ended in the middle: the architect who waits for it hears that, and why
+    #[test]
+    fn a_dispatcher_that_died_keeps_nobody_waiting() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("died");
+        let be = team(cfg, &repo);
+        be.with_proj(pid(), |r| {
+            r["subs"] = json!([{"id": "sub-1", "status": "working", "kind": "dispatch", "parent": "chat-1"}]);
+            r["dispatches"] = json!([{"id": "run-1", "sub": "sub-1", "status": "running", "tasks": ["a"], "tries": {}}]);
+            Ok(())
+        }).unwrap();
+        let (me, p, waits) = (be.clone(), pid(), std::time::Instant::now());
+        let h = std::thread::spawn(move || me.arch_wait(p, "run-1"));
+        be.disp_died(pid(), "sub-1");
+        assert!(until(|| h.is_finished()), "nobody told it");
+        let v = h.join().unwrap();
+        assert!(v["isError"] == json!(true) && v.to_string().contains("program ended") && waits.elapsed().as_secs() < 20, "{}", v);
+        assert_eq!(rec(&be)["dispatches"][0]["status"], json!("stopped"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

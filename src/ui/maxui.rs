@@ -23,6 +23,8 @@ pub struct MaxUi {
     pub looking: bool,
     /// switching, or giving back
     pub busy: bool,
+    /// when Windows was asked to restart: a program may hold that up, or the person may call it off, and then the page is there again
+    asked: Option<Instant>,
     /// what the owner leaves on, by id
     pub keep: HashSet<String>,
     extras: bool,
@@ -90,7 +92,7 @@ impl App {
                     self.slash_say("Everything is as it was. What starts with Windows comes back at the next restart.".into());
                 }
             }
-            (Did::Restart, Ok(_)) => m.busy = true,
+            (Did::Restart, Ok(_)) => (m.busy, m.asked) = (true, Some(Instant::now())),
             (_, Err(e)) => (m.why, m.looking, m.count) = (Some(e), false, None),
         }
     }
@@ -112,6 +114,12 @@ impl App {
     }
     /// the restart when its seconds are over, on whatever page the owner is
     pub(super) fn max_tick(&mut self, ctx: &egui::Context) {
+        if let Some(t) = self.max.asked {
+            ctx.request_repaint_after(Duration::from_secs(5));
+            if t.elapsed() >= Duration::from_secs(60) {
+                (self.max.asked, self.max.busy) = (None, false);
+            }
+        }
         let Some((t, _)) = self.max.count else { return };
         ctx.request_repaint_after(Duration::from_millis(250));
         if t.elapsed() >= Duration::from_secs(THINK) && !self.max.busy {

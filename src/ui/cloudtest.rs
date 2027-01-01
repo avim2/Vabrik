@@ -58,7 +58,10 @@ impl App {
             a.ut_check(name, f.is_empty(), format!("{:?}", f));
         };
         // (the number and the words after it are two texts)
-        let there = |n: &str| cleantest::words(ctx).windows(2).any(|w| w[0] == n && w[1].trim() == "in the cloud");
+        let there = |a: &App, n: u64| {
+            let role = a.pj.drafts.get(&pid).and_then(|r| r.first().cloned()).or_else(|| a.proj(&pid).map(|p| p["roster"][0].clone())).unwrap_or_default();
+            role["inCloud"].as_u64().unwrap_or(0) == n && cleantest::words(ctx).iter().any(|w| w.trim() == n.to_string()) && says("How many more in the cloud")
+        };
         let away = |a: &App| a.proj(&pid).is_some_and(|p| p["away"].is_string());
         let run = self.proj(&pid).map(|p| str_of(&p["cloud"]["runs"][0], "id").to_string()).unwrap_or_default();
         match stage - CLOUD_STAGE {
@@ -287,7 +290,7 @@ impl App {
             }
             132 => {
                 wait!(ut_still("role:0:cloud"), "UI: cloud, the team: a role that writes has a number for the cloud");
-                self.ut_check("UI: cloud, the team: a role that writes has a number for the cloud, one that reads has none", there("0") && probe_rect("role:1:cloud").is_none(), format!("{:?}", cleantest::words(ctx)));
+                self.ut_check("UI: cloud, the team: a role that writes has a number for the cloud, one that reads has none", there(self, 0) && probe_rect("role:1:cloud").is_none(), format!("{:?}", cleantest::words(ctx)));
                 self.ut_click("role:0:cloud", PointerButton::Primary);
                 next
             }
@@ -300,7 +303,7 @@ impl App {
                 next
             }
             135 => {
-                wait!(there("1"), "UI: cloud, the team: 1 in the cloud");
+                wait!(there(self, 1), "UI: cloud, the team: 1 in the cloud");
                 whole(self, "UI: cloud, the team: the Team page is whole");
                 self.ut_shoot("cloud-team.png");
                 Some(CLOUD_TEAM + 12)
@@ -312,15 +315,14 @@ impl App {
                 next
             }
             143 => {
-                wait!(self.pj.drafts.get(&pid).and_then(|r| r.first()).is_some_and(|r| r["helpers"]["provider"] == json!("claude")), "UI: the team: one press gives them, on the role's own model");
+                wait!(self.proj(&pid).is_some_and(|p| p["roster"][0]["helpers"]["provider"] == json!("claude")), "UI: the team: one press gives them, on the role's own model");
                 whole(self, "UI: the team: with that model beside it the page is whole");
                 self.ut_shoot("team-subagents.png");
-                scroll_to("saveroster", egui::Align::Center);
+                scroll_to("team:back", egui::Align::Center);
                 Some(CLOUD_TEAM + 6)
             }
             136 => {
-                wait!(ut_still("saveroster"), "UI: cloud, the team: Save roles");
-                self.ut_click("saveroster", PointerButton::Primary);
+                wait!(ut_still("team:back"), "UI: cloud, the team: what was changed is saved by itself, with a way back");
                 next
             }
             137 => {
@@ -462,7 +464,7 @@ impl App {
                 self.ut_check("UI: a big round: a number written on the card is where it stops, and its text says so", says("once it is 60%") && !says("once it is 80%"), format!("{:?}", cleantest::words(ctx)));
                 self.pages_away();
                 self.select(&pid);
-                self.open_tab(&pid, Tab::Team);
+                self.open_tab(&pid, Tab::Settings);
                 next
             }
             37 => {
@@ -472,8 +474,8 @@ impl App {
             }
             38 => {
                 wait!(ut_still("swarmrow"), "UI: a big round: the project has the number too");
-                self.ut_check("UI: a big round: the project's Team page shows the same number", says("Big rounds stop at") && says("% of the week") && probe_rect("swarmrow").is_some_and(|r| cleantest::beside(ctx, "Big rounds stop at", r)), format!("{:?}", cleantest::words(ctx)));
-                whole(self, "UI: a big round: the Team page is whole");
+                self.ut_check("UI: a big round: the project's Settings page shows the same number", says("Big rounds stop at") && says("% of the week") && probe_rect("swarmrow").is_some_and(|r| cleantest::beside(ctx, "Big rounds stop at", r)), format!("{:?}", cleantest::words(ctx)));
+                whole(self, "UI: a big round: the Settings page is whole");
                 self.ut_shoot("swarm-row.png");
                 Some(CLOUD_STAGE + 49)
             }

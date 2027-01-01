@@ -364,18 +364,28 @@ fn hearing_of(p: &Path, said: usize) -> Result<Option<Hearing>, String> {
     let no = |e: &dyn std::fmt::Display| format!("Vabrik cannot open this file ({})", e);
     let mut s = source(p).map_err(|e| no(&e))?;
     let long = s.seek(SeekFrom::End(0)).and_then(|n| s.seek(SeekFrom::Start(0)).map(|_| n)).map_err(|e| no(&e))?;
+    if long == 0 {
+        return Err("this file is empty".into());
+    }
     let mut hint = Hint::new();
     if let Some(e) = p.extension().and_then(|e| e.to_str()) {
         hint.with_extension(e);
     }
-    let from = symphonia::default::get_probe().probe(&hint, MediaSourceStream::new(Box::new(Whole(std::sync::Mutex::new(s), long)), Default::default()), Default::default(), Default::default()).map_err(|e| no(&e))?;
+    let from = symphonia::default::get_probe().probe(&hint, MediaSourceStream::new(Box::new(Whole(std::sync::Mutex::new(s), long)), Default::default()), Default::default(), Default::default()).map_err(|e| match e {
+        symphonia::core::errors::Error::Unsupported(_) => "Vabrik does not know this kind of sound file. It reads MP3, WAV, FLAC, OGG and M4A".into(),
+        e => no(&e),
+    })?;
     let Some(t) = from.default_track(TrackType::Audio) else { return Ok(None) };
     let a = t.codec_params.as_ref().and_then(|c| c.audio()).ok_or("this sound is packed in a way that Vabrik does not know")?;
     let by = symphonia::default::get_codecs().make_audio_decoder(a, &AudioDecoderOptions::default()).map_err(|_| "this sound is packed in a way that Vabrik does not know".to_string())?;
     let c = a.codec;
     let packed = [(codec::CODEC_ID_MP3, "MP3"), (codec::CODEC_ID_AAC, "AAC"), (codec::CODEC_ID_FLAC, "FLAC"), (codec::CODEC_ID_ALAC, "ALAC"), (codec::CODEC_ID_OPUS, "Opus"), (codec::CODEC_ID_VORBIS, "Vorbis")].into_iter().find(|k| k.0 == c).map(|k| k.1);
     let packed = packed.unwrap_or(if c.to_string().contains("pcm") || [codec::CODEC_ID_PCM_S16LE, codec::CODEC_ID_PCM_S24LE, codec::CODEC_ID_PCM_S32LE, codec::CODEC_ID_PCM_F32LE, codec::CODEC_ID_PCM_U8].contains(&c) { "PCM" } else { "" });
-    let sr = a.sample_rate.unwrap_or(48_000).max(1);
+    // (a file that says 0 of them a second has no length, and would be worked on for ever)
+    let sr = a.sample_rate.unwrap_or(48_000);
+    if sr == 0 {
+        return Err("this file is damaged: it says that its sound has no speed".into());
+    }
     let ch = a.channels.as_ref().map(|c| c.count()).filter(|n| *n > 0).unwrap_or(said);
     let secs = match (t.time_base, t.duration, t.num_frames) {
         (Some(b), Some(d), _) => b.calc_duration(d).map(|t| t.as_secs_f64()).unwrap_or(0.0),
@@ -428,12 +438,30 @@ pub fn sound_in(p: &Path, from: f64, each: &mut dyn FnMut(&[f32]) -> bool) -> Re
     let Some(mut h) = hearing(p)? else { return Ok(None) };
     if from > 0.0 {
         let to = SeekTo::Time { time: Time::try_from_secs_f64(from).unwrap_or_default(), track_id: Some(h.track) };
-        h.from.seek(SeekMode::Accurate, to).map_err(|e| format!("Vabrik cannot jump to that place in the file ({})", e))?;
-        h.by.reset();
+        match h.from.seek(SeekMode::Accurate, to) {
+            Ok(_) => h.by.reset(),
+            // (behind the end that the file names, and that may be wrong: from the beginning on to that place)
+            Err(_) if from >= h.kind.secs => match hearing(p)? {
+                Some(again) => h = again,
+                None => return Ok(None),
+            },
+            Err(e) => return Err(format!("Vabrik cannot jump to that place in the file ({})", e)),
+        }
     }
     // (a jump lands a little before: up to the place that was asked for, samples are left out)
     let mut skip: Option<usize> = None;
-    while let Some((at, x, _)) = h.next()? {
+    'all: while let Some((at, x, _)) = h.next()? {
+        // (the sound of a film may begin later than its pictures: until then it is silent, so that each moment has the film's time)
+        if skip.is_none() && at - from > 0.1 {
+            let mut n = ((at - from) * h.kind.sr as f64).round() as usize;
+            while n > 0 {
+                let some = n.min(h.kind.sr as usize);
+                if !each(&vec![0.0; some * h.kind.ch]) {
+                    break 'all;
+                }
+                n -= some;
+            }
+        }
         let left = skip.get_or_insert_with(|| ((from - at).max(0.0) * h.kind.sr as f64).round() as usize * h.kind.ch);
         let n = (*left).min(x.len());
         *left -= n;

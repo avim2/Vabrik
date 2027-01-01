@@ -32,7 +32,7 @@ pub fn render(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
     let mut d: Draft = ui.data(|m| m.get_temp(id)).unwrap_or_default();
     let several = a.input["several"] == json!(true);
     let l = a.input["choices"].as_array().cloned().unwrap_or_default();
-    let mut go = false;
+    let (mut go, mut you) = (false, false);
     super::convo::ask_card(false, WAIT()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = GAP;
@@ -83,15 +83,16 @@ pub fn render(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
             let y = button(ui, !busy, "You decide");
             probe(&format!("askyou:{}", a.req_id), &y);
             if y.on_hover_text("The model chooses, and says what it chose").clicked() {
-                d = Draft::default();
-                go = true;
+                (go, you) = (true, true);
             }
         });
     });
     if go && !busy {
-        rc.actions.push(Action::Answer { req_id: a.req_id.clone(), a: json!({"picks": d.picks, "words": d.words.trim()}) });
-        ui.data_mut(|m| m.remove::<Draft>(id));
-    } else {
-        ui.data_mut(|m| m.insert_temp(id, d));
+        rc.actions.push(Action::Answer { req_id: a.req_id.clone(), a: if you { json!({"picks": [], "words": ""}) } else { json!({"picks": d.picks, "words": d.words.trim()}) } });
+        if !several {
+            d.picks.clear();
+        }
     }
+    // (kept until the card goes: an answer can be refused, and then what was written is still there)
+    ui.data_mut(|m| m.insert_temp(id, d));
 }

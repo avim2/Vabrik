@@ -180,7 +180,7 @@ pub enum Action {
     Unplan { id: String },
     Plans,
     /// take back a skill that the model just saved (skillui.rs), and show them all
-    Unskill { name: String },
+    Unskill { s: crate::skills::Saved, tool: String },
     Skills,
 }
 
@@ -288,6 +288,7 @@ impl Conv {
                 }
             }
             "user" => {
+                self.thought();
                 self.cur_asst = None;
                 self.push_user(ev);
                 if let Some(it) = self.items.last_mut() {
@@ -364,15 +365,7 @@ impl Conv {
                 }
             }
             "msg_end" => {
-                if let Some(i) = self.cur_asst {
-                    if let Some(Item { kind: Kind::Asst(parts), .. }) = self.items.get_mut(i) {
-                        for p in parts.iter_mut() {
-                            if let Part::Thinking { live, .. } = p {
-                                *live = false;
-                            }
-                        }
-                    }
-                }
+                self.thought();
                 if ev["stopReason"] == json!("error") {
                     let t = ev["error"].as_str().filter(|s| !s.is_empty()).unwrap_or("The model request failed.").to_string();
                     self.notice("error", None, t);
@@ -421,6 +414,7 @@ impl Conv {
             "working" => {
                 self.working = ev["on"] == json!(true);
                 if !self.working {
+                    self.thought();
                     self.cur_asst = None;
                 }
             }
@@ -460,6 +454,16 @@ impl Conv {
         }
     }
 
+    /// the answer that is being written thinks no more
+    fn thought(&mut self) {
+        if let Some(Item { kind: Kind::Asst(parts), .. }) = self.cur_asst.and_then(|i| self.items.get_mut(i)) {
+            for p in parts.iter_mut() {
+                if let Part::Thinking { live, .. } = p {
+                    *live = false;
+                }
+            }
+        }
+    }
     /// the last part of the message the model is at: it may still grow
     fn writes(&self, uid: u64, pi: usize) -> bool {
         self.working && self.cur_asst.and_then(|i| self.items.get(i)).is_some_and(|it| it.uid == uid && matches!(&it.kind, Kind::Asst(p) if p.len() == pi + 1))
@@ -743,7 +747,7 @@ fn turn_banners(ui: &mut Ui, rc: &Rc, calls: &[&str], has_text: bool) {
         return;
     }
     if let Some(m) = &rc.orch_unverified {
-        let r = ui.scope(|ui| notice(ui, "warn", Some("Unverified orchestrator."), &format!("You marked {} always verify, and it wrote this answer. Check it before relying on it.", m), &[])).response;
+        let r = ui.scope(|ui| notice(ui, "warn", Some("Not checked yet."), &format!("You marked {} always verify, and it wrote this answer. Check it before relying on it.", m), &[])).response;
         super::uitest::probe("banner:orch", &r);
     }
     for (call, text) in &rc.flags {
@@ -864,8 +868,8 @@ fn briefed(t: &Tool) -> Option<crate::fillin::Kept> {
     crate::fillin::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
 }
 /// a skill that it saved
-fn skilled(t: &Tool) -> Option<String> {
-    crate::skills::kept(&t.name, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
+fn skilled(t: &Tool) -> Option<crate::skills::Saved> {
+    crate::skills::kept(&t.name, &t.args, t.result.as_deref().filter(|_| t.done && !t.is_error)?)
 }
 /// a task for later that it planned: (number, time, name)
 fn planned(t: &Tool) -> Option<(String, String, String)> {
@@ -1626,7 +1630,7 @@ fn tool_icon(name: &str) -> char {
         "write" | "edit" => ic::EDIT,
         "grep" | "find" | "glob" | "search" | "research" => ic::SEARCH,
         "ls" => ic::FOLDER,
-        "delegate" | "fan_out" | "team_plan" | "team_wait" | "dispatch" => ic::PEOPLE,
+        "delegate" | "fan_out" | "team_plan" | "team_wait" | "stop_work" | "dispatch" => ic::PEOPLE,
         "ask" | "answer" | crate::question::NAME => ic::CHAT,
         "run_tests" => ic::CHECKLIST,
         "library" => ic::PLAYBOOK,
@@ -1669,8 +1673,11 @@ fn render_step(ui: &mut Ui, conv: &Conv, rc: &mut Rc, uid: u64, pi: usize, p: &P
                 ("waits for you", WAIT())
             } else if t.denied {
                 ("not allowed", BAD())
-            } else if !t.done {
+            } else if !t.done && conv.working {
                 ("running", ACCENT())
+            } else if !t.done {
+                // (its program ended in the middle of it)
+                ("not finished", MUTED())
             } else if t.is_error {
                 ("failed", BAD())
             } else {
@@ -2162,7 +2169,7 @@ pub fn render_approval(ui: &mut Ui, rc: &mut Rc, a: &Approval) {
                 }
                 if let Some(label) = &a.always {
                     let al = button(ui, !busy, if a.tool == crate::connect::NAME { "Always allow this" } else if a.here { "Always allow in this folder" } else { "Always allow in this project" });
-                    let al = al.on_hover_text(if a.tool == crate::connect::NAME { "You can take it back under More, Connectors".to_string() } else if a.here { "For every chat in this folder. /folder lists what you allowed, and takes it back".to_string() } else { format!("Adds a project rule: {}. You can remove it under Permissions.", label) });
+                    let al = al.on_hover_text(if a.tool == crate::connect::NAME { "You can take it back under Settings, Add-ons, Connectors".to_string() } else if a.here { "For every chat in this folder. /folder lists what you allowed, and takes it back".to_string() } else { format!("Adds a project rule: {}. You can remove it under Permissions.", label) });
                     super::uitest::probe(&format!("always:{}", a.req_id), &al);
                     if al.clicked() {
                         rc.actions.push(Action::Always { req_id: a.req_id.clone() });

@@ -427,9 +427,12 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
     let mut was_playing = false;
     let mut last_id: u64 = 0;
     let open_player = |name: &str, test: bool| -> Result<Player, String> { if test { Ok(Player::null()) } else { Player::open(name) } };
+    let (mut mouth, mut ear_at) = (Tries::default(), Tries::default());
     match open_player(&c.settings.speaker, c.test_audio) {
         Ok(p) => *c.player.lock().unwrap() = Some(Arc::new(p)),
-        Err(e) => (c.send)(Event::Error(e)),
+        Err(e) => if mouth.fails() {
+            (c.send)(Event::Error(e));
+        },
     }
     let who = |c: &Ctl| c.keeper.want(c.settings.enabled && c.settings.speak && voices::pick(&c.settings.voice, &c.models, &c.place).natural.is_some());
     who(&c);
@@ -460,6 +463,7 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
                     }
                     who(&c);
                     if old.mic != s.mic || old.mode != s.mode || !s.enabled {
+                        ear_at = Tries::default();
                         mic = None;
                         cap = Cap::Idle;
                         c.live.in_turn.store(false, Ordering::Relaxed);
@@ -517,6 +521,33 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
         if quit {
             break;
         }
+        // a speaker or a microphone went away: what waited for it is let go, and another one is looked for now and then
+        if c.player.lock().unwrap().as_ref().is_some_and(|p| p.lost()) {
+            *c.player.lock().unwrap() = None;
+        }
+        if !c.test_audio && c.player.lock().unwrap().is_none() && mouth.due() {
+            match Player::open(&c.settings.speaker) {
+                Ok(p) => {
+                    *c.player.lock().unwrap() = Some(Arc::new(p));
+                    if mouth.well() {
+                        (c.send)(Event::Again);
+                    }
+                }
+                Err(e) => if mouth.fails() {
+                    (c.send)(Event::Error(e));
+                },
+            }
+        }
+        if mic.as_ref().is_some_and(|m| m.lost()) {
+            if let (Cap::Ptt { turn, start, .. }, Some(m)) = (&cap, &mic) {
+                let (audio, first) = m.since(*start);
+                finish_ptt(&c, *turn, first, audio, Instant::now());
+            } else if matches!(cap, Cap::Hands { .. }) {
+                c.live.in_turn.store(false, Ordering::Relaxed);
+                (c.send)(Event::TurnEnd { audio_ms: 0 });
+            }
+            (mic, cap) = (None, Cap::Idle);
+        }
         // the speaker went quiet: the reply has been spoken
         let pl = c.player.lock().unwrap().clone();
         let playing = pl.as_ref().map(|p| p.playing()).unwrap_or(false);
@@ -536,10 +567,18 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
                 let _ = c.stt_tx.send(Hear::Wake);
             }
         }
-        if hands && mic.is_none() {
-            mic = open_mic(&c);
-            if let Some(m) = &mic {
-                vad_at = m.total();
+        if hands && mic.is_none() && ear_at.due() {
+            match mic_of(&c) {
+                Ok(m) => {
+                    vad_at = m.total();
+                    mic = Some(m);
+                    if ear_at.well() {
+                        (c.send)(Event::Again);
+                    }
+                }
+                Err(e) => if ear_at.fails() {
+                    (c.send)(Event::Error(e));
+                },
             }
         }
         if hands && vad.is_none() {
@@ -655,16 +694,34 @@ fn control(rx: Receiver<Cmd>, mut c: Ctl) {
 }
 
 fn open_mic(c: &Ctl) -> Option<Mic> {
+    mic_of(c).map_err(|e| (c.send)(Event::Error(e))).ok()
+}
+fn mic_of(c: &Ctl) -> Result<Mic, String> {
     if c.test_audio {
         // the fixture lives for the engine's life; hand out a view of it
-        return c.fixture.as_ref().map(|f| f.share());
+        return c.fixture.as_ref().map(|f| f.share()).ok_or("no microphone found".into());
     }
-    match Mic::open(&c.settings.mic) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            (c.send)(Event::Error(e));
-            None
-        }
+    Mic::open(&c.settings.mic)
+}
+/// when a device that is not there is looked for again: after two seconds, and after five while there is none. That there is none is said once
+#[derive(Default)]
+struct Tries {
+    next: Option<Instant>,
+    said: bool,
+}
+impl Tries {
+    fn due(&self) -> bool {
+        self.next.is_none_or(|t| Instant::now() >= t)
+    }
+    /// true: it was said that there is none, so that is over now
+    fn well(&mut self) -> bool {
+        self.next = Some(Instant::now() + Duration::from_secs(2));
+        std::mem::take(&mut self.said)
+    }
+    /// true: this has to be said
+    fn fails(&mut self) -> bool {
+        self.next = Some(Instant::now() + Duration::from_secs(5));
+        !std::mem::replace(&mut self.said, true)
     }
 }
 
@@ -856,6 +913,16 @@ fn first_clause(text: &str, idx: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// without a microphone it is looked for every few seconds, and said once; when it is there again, that is said too
+    #[test]
+    fn a_device_that_is_not_there_is_named_once() {
+        let mut t = super::Tries::default();
+        assert!(t.due() && t.fails() && !t.due());
+        assert!(!t.fails() && !t.fails());
+        t.next = Some(std::time::Instant::now());
+        assert!(t.due() && t.well() && !t.due(), "it is back: said, and one that goes at once again is not opened over and over");
+        assert!(!t.well() && t.fails());
+    }
     #[test]
     fn a_pause_ends_a_phrase() {
         use super::{phrase, Phrase::*};

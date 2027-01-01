@@ -101,11 +101,12 @@ impl App {
             0 => {
                 let tool = std::env::current_exe().ok().and_then(|e| e.ancestors().map(|d| d.join("test").join("fake-updates.py")).find(|p| p.is_file())).unwrap_or_default();
                 unsafe { std::env::set_var("QD_UPDATES_PY", tool) };
-                wait!(self.ut_click("updbtn", PointerButton::Primary), 5.0, "UI: the Updates button in the sidebar");
+                wait!(self.ut_click("set:updates", PointerButton::Primary), 5.0, "UI: Updates and help is a page of Settings");
                 Some(stage + 1)
             }
             1 => {
-                wait!(self.pj.upd.view.is_some() && probe_rect("upd:engine").is_some() && probe_rect("upd:pi").is_some(), 15.0, "UI: the Updates page loads");
+                // (what you use stands at the end of the page)
+                wait!(self.pj.upd.view.is_some() && ut_still("upd:pi") && probe_rect("upd:engine").is_some(), 15.0, "UI: the Updates page loads");
                 if frames < 20 {
                     return None;
                 }
@@ -116,6 +117,7 @@ impl App {
                 if frames < 15 {
                     return None;
                 }
+                wait!(ut_still("updcheck"), 15.0, "UI: Updates: the button that looks");
                 self.ut_click("updcheck", PointerButton::Primary);
                 Some(stage + 1)
             }
@@ -123,6 +125,11 @@ impl App {
                 wait!(self.pj.upd.view.as_ref().is_some_and(|v| v["checked"]["engine"].is_u64()) && self.pj.upd.job.is_null(), 15.0, "UI: Updates: Check now");
                 // a model without its picture part shows it, with a button that fetches it
                 let k = "eyes:models\\one\\one-Q4.gguf";
+                if self.set.model.is_none() {
+                    // (it stands on the model's own page)
+                    self.set_open("models");
+                    self.set.model = Some((k[5..].into(), "Glimmer 1.5".into()));
+                }
                 let part = |s: &App| s.pj.upd.view.as_ref().map(|v| str_of(&v["mine"]["models\\one\\one-Q4.gguf"]["eyes"], "status").to_string()).unwrap_or_default();
                 if part(self) == "available" && ut_still(&format!("updact:{}", k)) {
                     self.ut_shoot("updates-pictures.png");
@@ -131,6 +138,7 @@ impl App {
                 wait!(part(self) == "downloaded" && self.pj.upd.job.is_null(), 25.0, "UI: Updates: the button of a model's picture part fetches it");
                 self.ut_check("UI: Updates: the button of a model's picture part fetches it", true, String::new());
                 self.ut_check("UI: Updates: Check now checks, and the page shows when", true, String::new());
+                self.set_open("models");
                 scroll_to(&format!("updskip:{}", star), egui::Align::Center);
                 Some(stage + 1)
             }
@@ -157,6 +165,15 @@ impl App {
             }
             // how freely a model picks its words: its maker's settings with one press, or numbers of one's own
             37 => {
+                if self.set.model.is_none() {
+                    let row = "model:models\\one\\one-Q4.gguf";
+                    wait!(ut_still(row), 10.0, "UI: Updates: every model has a line");
+                    self.ut_click(row, PointerButton::Primary);
+                    if self.inject.is_empty() {
+                        ctx.request_repaint();
+                    }
+                    self.set.model = Some((row[6..].into(), "Glimmer 1.5".into()));
+                }
                 wait!(ut_still("setsopen:fake-a"), 10.0, "UI: Updates: a model says whose settings it uses");
                 let said = cleantest::words(ctx);
                 let has = |t: &str| said.iter().any(|w| w.contains(t));
@@ -213,19 +230,28 @@ impl App {
             }
             // the models of this PC: how much each takes, how full the drive is, and Delete, which asks once more
             AWAY => {
-                // (the list is longer than the window: its top first, then its end)
+                // (first the model that is open, then the list, then the file that no model uses)
                 if self.pj.upd.sets.is_some() {
-                    wait!(frames > 10 && ut_still("upd:space"), 10.0, "UI: Updates: the free room is in sight");
                     let said = cleantest::words(ctx);
                     let has = |t: &str| said.iter().any(|w| w.contains(t));
-                    self.ut_check("UI: Updates: the models of this PC show their size and what they share, and how much of the drive is free", has("112 GB free of 931 GB") && has("15.7 GB") && has("With it goes: Glimmer 1.5, four sessions.") && has("It shares 1.7 GB with another model"), format!("{:?}", said));
+                    self.ut_check("UI: Updates: a model's page says what goes with it, what it shares and what uses it", has("15.7 GB") && has("With it goes: Glimmer 1.5, four sessions.") && has("It shares "), format!("{:?}", said));
                     self.pj.upd.sets = None;
+                    self.set_open("models");
+                    scroll_to("upd:space", egui::Align::Center);
+                    return None;
+                }
+                let row = "model:models\\old\\old-ngram.gguf";
+                if self.set.model.is_none() {
+                    wait!(frames > 10 && ut_still("upd:space") && ut_still(row), 10.0, "UI: Updates: the free room is in sight");
+                    let said = cleantest::words(ctx);
+                    let has = |t: &str| said.iter().any(|w| w.contains(t));
+                    self.ut_check("UI: Updates: the models of this PC show their size, and how much of the drive is free", has("112 GB free of 931 GB") && has("15.7 GB") && has("21.8 GB"), format!("{:?}", said));
+                    self.ut_check("UI: Updates: a file that no model uses is said to be so", has("No model in your list uses this file"), format!("{:?}", said));
+                    self.ut_shoot("updates-list.png");
+                    self.set.model = Some((row[6..].into(), "old-ngram".into()));
                     return None;
                 }
                 wait!(ut_still("updaway:cccc000011112222"), 10.0, "UI: Updates: the unused file has its button");
-                let said = cleantest::words(ctx);
-                let has = |t: &str| said.iter().any(|w| w.contains(t));
-                self.ut_check("UI: Updates: a file that no model uses is said to be so", has("No model in your list uses this file."), format!("{:?}", said));
                 self.ut_check("UI: Updates: a model that Vabrik brings along is not offered as a new one", self.pj.upd.view.as_ref().is_some_and(|v| v["newModels"].as_array().is_some_and(|a| a.len() == 1)), String::new());
                 self.ut_shoot("updates-away.png");
                 self.ut_click("updaway:cccc000011112222", PointerButton::Primary);
@@ -242,7 +268,8 @@ impl App {
             AWAY2 => {
                 let gone = self.pj.upd.view.as_ref().is_some_and(|v| v["local"].as_array().is_some_and(|a| a.len() == 2) && v["freeGb"] == json!(134));
                 wait!(gone && self.pj.upd.job.is_null() && probe_rect("updaway:cccc000011112222").is_none(), 15.0, "UI: Updates: the second press deletes it");
-                self.ut_check("UI: Updates: the second press deletes it, and the room is there", true, String::new());
+                self.ut_check("UI: Updates: the second press deletes it, and the room is there", self.set_at() == Some(("models", "")), format!("{:?}", self.set_at()));
+                self.set_open("updates");
                 scroll_to("updwhen:ask", egui::Align::Center);
                 Some(stage - AWAY2 + 7)
             }
@@ -301,6 +328,7 @@ impl App {
             14 => {
                 wait!(self.model["phase"] == json!("ready") && self.be.model_view()["phase"] == json!("ready"), 30.0, "UI: a model starts again after a test");
                 self.be.stop_model();
+                self.set_open("models");
                 scroll_to("setupbtn", egui::Align::Center);
                 Some(stage + 1)
             }
@@ -308,7 +336,7 @@ impl App {
                 if frames < 30 {
                     return None;
                 }
-                wait!(self.ut_click("setupbtn", PointerButton::Primary), 5.0, "UI: Setup: the button on the Updates page");
+                wait!(self.ut_click("setupbtn", PointerButton::Primary), 5.0, "UI: Setup: the button on the page of models");
                 Some(stage + 1)
             }
             16 => {
@@ -411,6 +439,10 @@ impl App {
             }
             28 => {
                 let sg = self.pj.upd.view.as_ref().map(|v| str_of(&v["setup"]["suggest"], "kind").to_string()).unwrap_or_default();
+                // (the page looks two things up one after the other, and while it does no engine can be picked: a press that fell into that goes again)
+                if self.pj.setup.engine.is_none() && self.pj.upd.job.is_null() && !self.pj.upd.busy && self.inject.is_empty() && ut_still("setup:engine:vulkan") {
+                    self.ut_click("setup:engine:vulkan", PointerButton::Primary);
+                }
                 wait!(self.pj.setup.engine.as_deref() == Some("vulkan") && sg == "vulkan" && self.pj.upd.job.is_null() && !self.pj.upd.busy, 15.0, "UI: Setup: the models for the other engine");
                 wait!(ut_still("setup:model:Good/Spark-4B-GGUF"), 10.0, "UI: Setup: the small model can be scrolled to");
                 self.ut_click("setup:model:Good/Spark-4B-GGUF", PointerButton::Primary);

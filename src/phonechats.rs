@@ -111,11 +111,15 @@ pub fn for_app(v: &Value) -> Value {
     }
     cap_said(&o)
 }
-/// ... of a project whose folder must stay on this PC: no file names, no pages
+/// ... of a project whose folder must stay on this PC: no files, no pages, no pictures and no changes. A device gets this only where the owner showed
+/// that project there: then the steps of its chats are theirs to read, too
 pub fn for_app_locked(v: &mut Value) {
     if let Some(m) = v.as_object_mut() {
-        for k in ["files", "page", "made", "pics"] {
-            m.remove(k);
+        for k in ["files", "page", "made", "pics", "open"] {
+            // (how many files an answer changed is a number)
+            if !(k == "files" && m.get(k).is_some_and(Value::is_u64)) {
+                m.remove(k);
+            }
         }
     }
     for k in ["waiting", "back"] {
@@ -203,7 +207,19 @@ impl Shared {
         }
         v["waiting"] = w["waiting"].take();
         v["queue"] = w["queue"].take();
+        // (what its menu asks about. A chat that is archived, or opened by a notice, is in no list that the device has)
+        let own = self.lock().index["chats"][sid].clone();
+        v["helpers"] = json!(crate::subagents::chosen(&own).map(|c| {
+            let (p, id) = crate::projects::mref_of(&c["model"]);
+            self.chat_label(&p, &id)
+        }));
+        if locked {
+            v["changed"].as_array_mut().into_iter().flatten().for_each(for_app_locked);
+        }
         let c = self.lock();
+        for k in ["archived", "pinned"] {
+            v[k] = json!(c.index[k][sid] == json!(true));
+        }
         let l = c.by_sid.get(sid).and_then(|lid| c.lives.get(lid));
         let ap: Vec<Value> = l.map(|l| l.pending.iter().map(|(r, p)| json!({"reqId": r, "tool": p["tool"], "what": crate::rules::card_what(p)})).collect()).unwrap_or_default();
         v["streaming"] = json!(l.is_some_and(|l| l.streaming));
@@ -405,9 +421,9 @@ impl Shared {
             321..=1600 => 1600,
             _ => 3200,
         };
-        // (a made file can be written again under its name: its size is part of the copy's name)
+        // (a made file can be written again under its name: its size and its time are part of the copy's name)
         let f = match (req["made"].is_string() || req["seen"].is_string()) && req["up"].is_null() {
-            true => self.cfg.state_dir.join("made-pics").join(format!("{}-{}-{}.png", str_of(&a, "id"), a["bytes"], max)),
+            true => self.cfg.state_dir.join("made-pics").join(format!("{}-{}-{}-{}.png", str_of(&a, "id"), a["bytes"], a["when"].as_u64().unwrap_or(0), max)),
             false => attach::dir(&self.cfg).join(str_of(&a, "id")).join(format!("for-device-{}.png", max)),
         };
         if !f.is_file() {
@@ -460,6 +476,16 @@ mod tests {
         let mut l = e.clone();
         for_app_locked(&mut l);
         assert!(l["files"].is_null() && l["seq"] == json!(4));
+    }
+    /// of a project that stays on this PC a device gets no file and no page; where the owner showed it there, the steps of its chats can be read (31 Dec 2026)
+    #[test]
+    fn a_shown_private_project_gives_its_steps_and_no_files() {
+        let mut l = for_app(&json!({"t": "changed", "at": 5, "files": 2, "plus": 3, "minus": 1, "open": "clients/smith.html"}));
+        for_app_locked(&mut l);
+        assert!(l["open"].is_null() && l["files"] == json!(2) && l["plus"] == json!(3));
+        let mut l = for_app(&json!({"t": "tool_end", "id": "t1", "name": "read", "text": "Dear Ann", "page": "p-1", "pics": [{"id": "x"}]}));
+        for_app_locked(&mut l);
+        assert!(l["text"] == json!("Dear Ann") && l["page"].is_null() && l["pics"].is_null());
     }
 
     #[test]

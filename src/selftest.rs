@@ -48,8 +48,12 @@ mod subs_t;
 mod judged_t;
 #[path = "selftest_tested.rs"]
 mod tested_t;
+#[path = "selftest_accounts.rs"]
+mod accounts_t;
 #[path = "selftest_back.rs"]
 mod back_t;
+#[path = "selftest_held.rs"]
+mod held_t;
 #[path = "selftest_taste.rs"]
 mod taste_t;
 #[path = "selftest_scout.rs"]
@@ -60,6 +64,8 @@ mod two_t;
 mod second_t;
 #[path = "selftest_played.rs"]
 mod played_t;
+#[path = "selftest_rounds.rs"]
+mod rounds_t;
 #[path = "selftest_exam.rs"]
 mod exam_t;
 #[path = "selftest_choose.rs"]
@@ -403,6 +409,13 @@ pub fn run() -> i32 {
             t.check("chats end-to-end ran without a panic", false, "panic");
         }
     }
+    // several accounts of Claude's
+    if want("ACCOUNTS") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accounts_t::accounts_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("accounts end-to-end ran without a panic", false, "panic");
+        }
+    }
     // paid services
     if want("SERVICE") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service_t::service_e2e(&mut t, &llm, &base, &mut pids_started)));
@@ -537,6 +550,13 @@ pub fn run() -> i32 {
             t.check("questions and going back ran without a panic", false, "panic");
         }
     }
+    // a program that dies, a late card, two things in one moment, a folder that is gone, files that nobody holds
+    if want("HELD") {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held_t::held_e2e(&mut t, &llm, &base, &mut pids_started)));
+        if res.is_err() {
+            t.check("awkward moments end-to-end ran without a panic", false, "panic");
+        }
+    }
     // the owner's taste
     if want("TASTE") {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| taste_t::taste_e2e(&mut t, &llm, &base, &mut pids_started)));
@@ -552,6 +572,9 @@ pub fn run() -> i32 {
     }
     if want("PLAYED") {
         played_t::played_e2e(&mut t, &llm, &base, &mut pids_started);
+    }
+    if want("ROUNDS") {
+        rounds_t::rounds_e2e(&mut t, &llm, &base, &mut pids_started);
     }
     if want("SECOND") {
         second_t::second_e2e(&mut t, &llm, &base, &mut pids_started);

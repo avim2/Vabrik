@@ -226,7 +226,7 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
     t.check(
         "playbooks: on a locked folder the cloud playbook stays local-only: local architect, the Gemini designer left out, each named in the report",
         lk.is_ok() && lp["boundary"]["mode"] == json!("local-only") && lp["architect"]["provider"] == json!("local") && roles(&lp).iter().all(|r| r.contains("=local/")) && !roles(&lp).iter().any(|r| r.starts_with("designer"))
-            && rep_has(lk.as_ref().unwrap_or(&json!({})), "skipped", "stays local-only") && rep_has(lk.as_ref().unwrap_or(&json!({})), "skipped", "role \"designer\" left out") && rep_has(lk.as_ref().unwrap_or(&json!({})), "substituted", "architect: Claude Opus 5.6 cannot be used here"),
+            && rep_has(lk.as_ref().unwrap_or(&json!({})), "skipped", "this folder stays on this PC") && rep_has(lk.as_ref().unwrap_or(&json!({})), "skipped", "role \"designer\" left out") && rep_has(lk.as_ref().unwrap_or(&json!({})), "substituted", "architect: Claude Opus 5.6 cannot be used here"),
         format!("{:?} {:?} {}", lk.as_ref().err(), roles(&lp), lk.as_ref().map(|v| v["playbookReport"].to_string()).unwrap_or_default()),
     );
     let before = be.policy_effective(&lpid);
@@ -237,7 +237,7 @@ pub fn pb_e2e(t: &mut T, llm: &Path, base: &Path) {
         "playbooks: applying a looser playbook to a locked folder turns no policy on, adds no command or file rule, keeps the queue on owner click",
         la.is_ok() && after["gitCommit"] == before["gitCommit"] && after["gitCommit"] != json!(true) && after["webCloud"]["read"] != json!(true) && !has_rule(&lp2, "command") && !has_rule(&lp2, "edit-file")
             && lp2["queue"]["mode"] != json!("auto") && lp2["policies"].as_object().map(|o| o.is_empty()).unwrap_or(true)
-            && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "never turns a policy on") && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "adds no command or single-file rule") && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "stays on owner click"),
+            && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "never turns a policy on") && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "adds no command or single-file rule") && rep_has(la.as_ref().unwrap_or(&json!({})), "skipped", "waits until you press Apply"),
         format!("{:?} {} {}", la.as_ref().err(), after, lp2["rules"]),
     );
     let cl = be.playbook_apply(&lpid, "Claude architect + local workers");

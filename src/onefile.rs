@@ -169,7 +169,52 @@ impl One<'_> {
         let (_, b) = self.bytes(&rel)?;
         Some(format!("data:{};base64,{}", k, crate::attach::base64(&b)))
     }
-    fn css(&mut self, at: &str, t: &str) -> String {
+    /// a sheet that takes in others: they stand where they were named. One that does not come along is said
+    fn sheets(&mut self, at: &str, t: &str, deep: usize) -> String {
+        let (mut o, mut last) = (String::new(), 0);
+        while let Some(i) = find_low(t, last, "@import") {
+            o.push_str(&t[last..i]);
+            last = i + 7;
+            let commented = t[..i].rfind("/*").is_some_and(|c| t[c..i].find("*/").is_none());
+            // (a quoted name may hold a ";")
+            let (mut q, mut end) = (None, None);
+            for (n, c) in t[last..].char_indices() {
+                match (q, c) {
+                    (None, '"' | '\'') => q = Some(c),
+                    (Some(x), c) if x == c => q = None,
+                    (None, ';') => { end = Some(last + n); break; }
+                    _ => {}
+                }
+            }
+            let Some(z) = end.filter(|_| !commented) else {
+                o.push_str(&t[i..last]);
+                continue;
+            };
+            let whole = t[last..z].trim();
+            let (x, how) = if find_low(whole, 0, "url(") == Some(0) {
+                whole[4..].split_once(')').unwrap_or((&whole[4..], ""))
+            } else {
+                whole.chars().next().filter(|c| ['"', '\''].contains(c)).and_then(|c| whole[1..].split_once(c)).unwrap_or((whole, ""))
+            };
+            let (x, how) = (x.trim().trim_matches(['"', '\'']), how.trim());
+            let rel = tidy(at, x).filter(|_| deep < 5 && !["layer", "supports"].iter().any(|w| how.to_lowercase().starts_with(w)));
+            match rel.as_ref().and_then(|r| self.bytes(r)) {
+                Some((_, b)) => {
+                    let its = rel.unwrap().rsplit_once('/').map_or(String::new(), |x| x.0.to_string());
+                    let s = self.css(&its, String::from_utf8_lossy(&b).trim_start_matches('\u{feff}'), deep + 1);
+                    o.push_str(&if how.is_empty() { format!("{}\n", s) } else { format!("@media {} {{ {}\n}}\n", how, s) });
+                }
+                // (one that is not there has said so)
+                None if rel.is_none() => self.miss(x),
+                None => {}
+            }
+            last = z + 1;
+        }
+        o + &t[last..]
+    }
+    fn css(&mut self, at: &str, t: &str, deep: usize) -> String {
+        // (the others first: what they name is looked for beside them, and is data by the time this one is read)
+        let t = &self.sheets(at, t, deep);
         let (mut o, mut last) = (String::new(), 0);
         while let Some(i) = find_low(t, last, "url(") {
             let a = i + 4;
@@ -187,6 +232,15 @@ impl One<'_> {
     }
 }
 
+/// what of a page did not come along, in the line above it
+pub fn lacking(page: String, out: &[String]) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    if out.is_empty() {
+        return page;
+    }
+    let l: Vec<String> = out.iter().take(5).map(|x| esc(x)).collect();
+    page.replacen("</p><iframe", &format!(" Not shown here: {}{}.</p><iframe", l.join(", "), if out.len() > 5 { format!(" and {} more", out.len() - 5) } else { String::new() }), 1)
+}
 /// the page `rel` of the folder `root` as one text, and what it names that is not in it
 pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(String, Vec<String>), String> {
     let root = realpath(root).map_err(|_| "The project's folder is not there.")?;
@@ -200,6 +254,11 @@ pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(Str
         let a = i + n;
         if h[a..].starts_with("<!--") {
             i = h[a..].find("-->").map_or(h.len(), |n| a + n + 3);
+            continue;
+        }
+        // ("Health < 10" begins no tag)
+        if !h[a + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            i = a + 1;
             continue;
         }
         let Some(z) = tag_end(&h, a) else { break };
@@ -259,7 +318,7 @@ pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(Str
             "style" => {
                 let end = find_low(&h, z, "</style").unwrap_or(h.len());
                 o.push_str(&h[last..z]);
-                let t = me.css(&at, &h[z..end]);
+                let t = me.css(&at, &h[z..end], 0);
                 o.push_str(&t);
                 (last, i) = (end, end);
             }
@@ -273,7 +332,7 @@ pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(Str
                     match rel.as_ref().and_then(|r| me.bytes(r)) {
                         Some((_, b)) => {
                             let its = rel.unwrap().rsplit_once('/').map_or(String::new(), |x| x.0.to_string());
-                            let t = me.css(&its, &String::from_utf8_lossy(&b)).replace("</style", "<\\/style");
+                            let t = me.css(&its, String::from_utf8_lossy(&b).trim_start_matches('\u{feff}'), 0).replace("</style", "<\\/style");
                             let media = get("media").filter(|m| !m.contains('"')).map(|m| format!(" media=\"{}\"", m)).unwrap_or_default();
                             o.push_str(&format!("<style{}>{}\n</style>", media, t.trim_start_matches('\u{feff}')));
                         }
@@ -281,17 +340,34 @@ pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(Str
                     }
                 }
             }
-            "img" | "audio" | "video" | "source" | "input" | "track" => {
+            "iframe" | "embed" | "object" => {
+                if let Some(x) = get("src").or(get("data")).filter(|x| !x.is_empty() && !x.starts_with("about:")) {
+                    me.miss(x);
+                }
+            }
+            "img" | "audio" | "video" | "source" | "input" | "track" | "image" => {
                 let mut new = vec![];
-                for (k, v, r) in l.iter().filter(|x| matches!(x.0.as_str(), "src" | "poster")) {
+                for (k, v, r) in l.iter().filter(|x| matches!(x.0.as_str(), "src" | "poster") || name == "image" && matches!(x.0.as_str(), "href" | "xlink:href")) {
                     if let Some(d) = me.data(&at, v) {
                         new.push((r.clone(), format!("{}=\"{}\"", k, d)));
                     }
+                }
+                // (the same picture in several sizes: one is enough, and none where the picture itself is there)
+                if let Some((_, v, r)) = l.iter().find(|x| x.0 == "srcset" && !x.1.trim_start().starts_with("data:")) {
+                    let first = v.split(',').next().and_then(|v| v.split_whitespace().next()).unwrap_or("");
+                    let own = new.is_empty().then(|| me.data(&at, first)).flatten();
+                    new.push((r.clone(), own.map(|d| format!("srcset=\"{}\"", d)).unwrap_or_default()));
                 }
                 if !new.is_empty() {
                     o.push_str(&h[last..a]);
                     o.push_str(&with(&[], &new));
                     last = z;
+                }
+            }
+            // (a drawing out of a file of drawings: a page can take it from nothing but a file, so it is only said)
+            "use" => {
+                if let Some(x) = get("href").or(get("xlink:href")).filter(|x| !x.trim_start().starts_with('#') && !x.trim().is_empty()) {
+                    me.miss(x);
                 }
             }
             "a" => {
@@ -300,6 +376,13 @@ pub fn whole(root: &Path, rel: &str, may: &dyn Fn(&Path) -> bool) -> Result<(Str
                 }
             }
             _ => {}
+        }
+        // a picture behind a part of the page, in the part itself. (Of a tag that was changed already, or that is gone, nothing is left to change)
+        if last <= a && let Some((_, v, r)) = l.iter().find(|x| x.0 == "style" && find_low(&x.1, 0, "url(").is_some()) {
+            let t = me.css(&at, &v.replace("&quot;", "\""), 0);
+            o.push_str(&h[last..a]);
+            o.push_str(&with(&[], &[(r.clone(), format!("style=\"{}\"", t.replace('"', "&quot;")))]));
+            last = z;
         }
     }
     o.push_str(&h[last..]);
@@ -387,8 +470,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
     #[test]
+    fn pictures_in_every_place_and_words_with_a_sign() {
+        let page = "<!doctype html><title>x</title><style>@import 'css/more.css' print; @import url(css/gone.css); b{color:red}</style><p>Health < 10? Don't panic</p><div class=a style=\"color:red; background: url('art/a.png')\">x</div><img srcset=\"art/b.png 1x, art/a.png 2x\"><img src=\"art/a.png\" srcset=\"art/b.png 2x\"><svg><image href=\"art/c.png\"/></svg><iframe src=\"other.html\"></iframe><script src=\"game.js\"></script>";
+        let d = folder(&[("index.html", page.as_bytes()), ("css/more.css", b"i{background:url(../art/d.png)}"), ("art/a.png", b"AAA"), ("art/b.png", b"BBB"), ("art/c.png", b"CCC"), ("art/d.png", b"DDD"), ("game.js", b"play()")]);
+        let (h, out) = whole(&d, "index.html", &|_| true).unwrap();
+        let b = |t: &str| format!("data:image/png;base64,{}", crate::attach::base64(t.as_bytes()));
+        assert!(h.contains(&format!("@media print {{ i{{background:url(\"{}\")}}", b("DDD"))) && h.contains("b{color:red}"), "{}", h);
+        assert!(h.contains(&format!("<div class=a style=\"color:red; background: url(&quot;{}&quot;)\">x</div>", b("AAA"))), "{}", h);
+        assert!(h.contains(&format!("<img srcset=\"{}\">", b("BBB"))) && h.contains(&format!("<img src=\"{}\" >", b("AAA"))) && h.contains(&format!("<image href=\"{}\"/>", b("CCC"))), "{}", h);
+        assert!(h.contains("play()") && h.contains("Health < 10? Don't panic"), "{}", h);
+        assert_eq!(out, ["css/gone.css", "other.html"]);
+    }
+    #[test]
+    fn sheets_that_take_in_others_and_pictures_in_sizes_come_along() {
+        let d = folder(&[
+            ("i.html", b"<style>@import 'css/a.css'; b{c:d}</style><img src='p.png' srcset='p.png 1x, p2.png 2x'><picture><source srcset=\"p2.png 100w, p.png\"></picture>"),
+            ("css/a.css", b"/* @import 'no.css'; */@import url(\"deep/b.css\") screen;@import \"gone.css\";@import url(https://a.b/f.css);@import 'a.css';i{background:url(x.png)}"),
+            ("css/deep/b.css", b"u{background:url(y.png)}"), ("css/x.png", b"XX"), ("css/deep/y.png", b"YY"), ("p.png", b"PP"), ("p2.png", b"P2"),
+        ]);
+        let (h, out) = whole(&d, "i.html", &|_| true).unwrap();
+        let b = |t: &str| format!("data:image/png;base64,{}", crate::attach::base64(t.as_bytes()));
+        assert!(h.contains(&format!("@media screen {{ u{{background:url(\"{}\")}}", b("YY"))) && h.contains(&b("XX")) && h.contains("b{c:d}") && h.contains("/* @import 'no.css'; */"), "{}", h);
+        assert!(h.contains(&format!("srcset=\"{}\"", b("P2"))) && h.contains(&b("PP")) && !h.contains("2x") && !h.contains("100w"), "{}", h);
+        assert!(["css/gone.css", "https://a.b/f.css"].iter().all(|x| out.iter().any(|o| o == x)) && !out.iter().any(|o| o.contains("no.css")), "{:?}", out);
+        let t = lacking(crate::pages::wrapped("P", "P", &h, false), &["<b>.css".into()]);
+        assert!(t.contains("Not shown here: &lt;b&gt;.css.</p><iframe"), "{}", t);
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
     fn nothing_from_outside_and_nothing_closed_gets_in() {
         let d = folder(&[("in/index.html", b"<img src='../out.png'><img src='/../out.png'><img src='c:/out.png'><img src='key.png'><script src='//a.b/c.js'></script><script type=module src='m.js'></script>"), ("out.png", b"OUT"), ("in/key.png", b"KEY"), ("in/m.js", b"M")]);
+        let own = folder(&[("a.html", b"<svg><use href='#x'/><use xlink:href='signs.svg#x'/></svg>")]);
+        assert_eq!(whole(&own, "a.html", &|_| true).unwrap().1, ["signs.svg#x"]);
+        let _ = std::fs::remove_dir_all(own);
         let (h, out) = whole(&d.join("in"), "index.html", &|f| !f.ends_with("key.png")).unwrap();
         for x in ["OUT", "KEY"] {
             assert!(!h.contains(&crate::attach::base64(x.as_bytes())), "{}", h);

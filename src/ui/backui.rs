@@ -55,7 +55,7 @@ pub enum BackOp {
     /// Up in an empty box: the last message comes back into it
     Last { sid: String },
     /// ... and goes out again in place of the old one
-    Again { sid: String, text: String },
+    Again { sid: String, text: String, files: Vec<String> },
 }
 
 /// what the comments say, as one message
@@ -196,6 +196,10 @@ impl App {
             self.back.list = None;
         }
     }
+    /// the last message stands in the box, to be said anew
+    pub(super) fn again_here(&self) -> bool {
+        self.back.again.as_ref().is_some_and(|a| Some(&a.0) == self.cur_session().as_ref())
+    }
     pub(super) fn back_shut(&mut self) {
         self.back.open = None;
     }
@@ -232,8 +236,8 @@ impl App {
             BackOp::Done { sid } => match r {
                 Ok(v) => {
                     let words = str_of(&v, "text").to_string();
-                    if !words.is_empty() && self.cur_session().as_deref() == Some(sid.as_str()) {
-                        self.words_back(words, strings(&v["along"]));
+                    if !words.is_empty() {
+                        self.words_home(&sid, words, strings(&v["along"]));
                     }
                     self.back.words = str_of(&v, "text").trim().into();
                     self.back_left(&v);
@@ -248,12 +252,10 @@ impl App {
                     self.back.again = Some((sid, v["at"].as_u64().unwrap_or(0), n, n > 0));
                 }
             }
-            BackOp::Again { sid, text } => match r {
+            BackOp::Again { sid, text, files } => match r {
                 Ok(v) => self.back_left(&v),
                 Err(e) => {
-                    if self.cur_session().as_deref() == Some(sid.as_str()) && self.msg.is_empty() {
-                        self.words_back(text, vec![]);
-                    }
+                    self.words_home(&sid, text, files);
                     self.alert = Some(e);
                 }
             },
@@ -282,12 +284,20 @@ impl App {
         let l: Vec<&str> = v["left"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !l.is_empty() {
             let more = l.len().saturating_sub(8);
-            self.alert = Some(format!("These files could not be put back. A program has them open, or they changed in the meantime:\n{}{}", l[..l.len() - more].join("\n"), if more > 0 { format!("\nand {} more", more) } else { String::new() }));
+            self.alert = Some(format!("These files stay as they are. A program has them open, they were changed in the meantime, or they were not kept with that message (too large, or left out by .gitignore):\n{}{}", l[..l.len() - more].join("\n"), if more > 0 { format!("\nand {} more", more) } else { String::new() }));
         }
+    }
+    /// the message in the box is an ordinary one, and what stands in the chat stays
+    pub(super) fn back_again_off(&mut self) {
+        self.back.again = None;
     }
     /// events of a chat that this page has to do with
     pub(super) fn back_event(&mut self, ev: &Value) {
         let sid = str_of(ev, "sid");
+        // (somebody wrote there meanwhile: the message in the box is not the last one any more)
+        if (ev["t"] == json!("user") || ev["waiting"].is_object()) && self.back.again.as_ref().is_some_and(|a| a.0 == sid) {
+            self.back_again_off();
+        }
         match str_of(ev, "t") {
             "rewound" => {
                 if self.back.open.as_ref().is_some_and(|o| o.0 == sid) {
@@ -342,8 +352,10 @@ impl App {
         let Some((s, at, _, files)) = self.back.again.take().filter(|a| a.0 == sid) else { return false };
         let text = std::mem::take(&mut self.msg).trim().to_string();
         let along = self.att_out();
-        self.op(Op::Back(BackOp::Again { sid: s.clone(), text: text.clone() }), move |be| {
-            let v = be.point_back(&s, at, true, files)?;
+        self.op(Op::Back(BackOp::Again { sid: s.clone(), text: text.clone(), files: along.clone() }), move |be| {
+            // (only if it still is the last one: what came after it is somebody's work)
+            let last = be.point_list(&s)?.first().is_some_and(|m| m["at"] == json!(at));
+            let v = if last { be.point_back(&s, at, true, files)? } else { json!({}) };
             be.person_send(&s, &text, &along)?;
             Ok(v)
         });
@@ -355,7 +367,8 @@ impl App {
             self.back.again = None;
             return;
         };
-        let mut off = ui.input(|i| i.key_pressed(Key::Escape));
+        // (while a list or another field has Escape it is not meant for this)
+        let mut off = !self.esc_other() && ui.input(|i| i.key_pressed(Key::Escape));
         ui.horizontal_wrapped(|ui| {
             muted(ui, "You are editing your last message. Sending it replaces the old one.", 13.0);
             if n > 0 {

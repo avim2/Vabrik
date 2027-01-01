@@ -177,6 +177,18 @@ export default function (pi: any) {
     parameters: Type.Object({}),
   });
 
+  // (the same: stopwork.rs)
+  reg({
+    name: "stop_work",
+    label: "Stop work",
+    description: "Stop work you handed out that still runs or waits for its turn: it is not wanted any more, or began with a wrong brief. It ends at once; what was written stays on its branch and does not go into the project.",
+    promptSnippet: "Stop work that you handed out",
+    parameters: Type.Object({
+      id: Type.String({ description: "the board task (t-...) or the sub-agent (sub-...)" }),
+      why: Type.String({ description: "one plain sentence, which the owner can read" }),
+    }),
+  });
+
   reg({
     name: "dispatch",
     label: "Dispatch",
@@ -233,6 +245,7 @@ export default function (pi: any) {
       milestone: Type.Optional(Type.String({ description: "only when the owner can now try something they could not before: what they can do, in one plain sentence. They get a card of it, and you go on" })),
       next: Type.Optional(Type.String({ description: "with milestone: what you do next, in one sentence" })),
       pictures: Type.Optional(Type.Array(Type.String(), { description: "with milestone: up to 3 image files in the project folder that show it" })),
+      enough: Type.Optional(Type.Boolean({ description: "true only when the owner said that it is good as it is: no other round begins" })),
     }),
   });
 
@@ -331,6 +344,8 @@ export default function (pi: any) {
         return [n, n === "name" ? t : Type.Optional(t)];
       })))),
       test_command: Type.Optional(Type.String()),
+      shape: Type.Optional(Type.String({ description: "one (one maker for all of it) or team" })),
+      minutes: Type.Optional(Type.Number({ description: "the time that the owner gave for the whole work, only when their words name one" })),
     }),
   });
   // approval rules and hidden checks (architect / orchestrator only; Vabrik refuses them for other roles in Rust too)

@@ -50,6 +50,11 @@ pub fn forget(cfg: &Config, who: &str, only: Option<&[String]>) {
 pub fn open(r: &Value) -> bool {
     r["barred"] != json!(true) && r["listed"] != json!(false)
 }
+/// everything that is marked now, as "claude/<model>"; for another account of Claude's "claude:<id>/<model>" (accounts.rs)
+pub fn list(cfg: &Config) -> Vec<String> {
+    let now = now_ms();
+    marks(cfg).as_object().into_iter().flatten().filter(|(_, at)| at.as_u64().is_some_and(|at| now.saturating_sub(at) < DAYS_MS)).map(|(k, _)| k.clone()).collect()
+}
 /// each row of a list of models that does not answer here gets "barred"
 pub fn mark(cfg: &Config, rows: &mut [Value]) {
     let v = marks(cfg);
@@ -63,8 +68,8 @@ pub fn mark(cfg: &Config, rows: &mut [Value]) {
 }
 
 impl Shared {
-    /// what a model's message tells about it (core.rs). With the words for the person when it may not be used here
-    pub(crate) fn barred_heard(&self, m: &Value) -> Option<String> {
+    /// what a model's message tells about it (core.rs), for the account it works with. With the words for the person when it may not be used here
+    pub(crate) fn barred_heard(&self, m: &Value, acc: &str) -> Option<String> {
         let (p, id) = (str_of(m, "provider"), str_of(m, "model"));
         let bad = (m["stopReason"] == json!("error")).then(|| plain(p, id, str_of(m, "errorMessage"))).flatten();
         // (only an answer ends the mark: another error says nothing about it)
@@ -72,7 +77,7 @@ impl Shared {
         if bad.is_some() || good && !id.is_empty() && file(&self.cfg).exists() {
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let mut v = marks(&self.cfg);
-            let key = format!("{}/{}", p, id);
+            let key = format!("{}/{}", if p == "claude" { crate::accounts::key(acc) } else { p.into() }, id);
             let was = v.clone();
             if bad.is_some() {
                 v[&key] = json!(now_ms());
@@ -88,7 +93,8 @@ impl Shared {
     /// a role that Vabrik set up itself, on a model that does not answer here: the same role on one that does, and what is said of it
     pub(crate) fn unbarred(self: &Arc<Self>, pid: &str, sid: &str, role: &Value) -> Option<(Value, String)> {
         let rec = self.lock().projects.recs.get(pid).cloned()?;
-        let rows = self.team_rows();
+        let mut rows = self.team_rows();
+        crate::accounts::show_as(&mut rows, &self.account_of_role(pid, sid, role));
         let off = rows.iter().find(|r| mkey(r) == mkey(&role["model"]))?;
         // (one that only is not on the account's list may well answer: a role that has it keeps it)
         if off["barred"] != json!(true) || !crate::autoteam::on(&rec) || crate::autoteam::by_hand(role) {

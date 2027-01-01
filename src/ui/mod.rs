@@ -1,12 +1,16 @@
 // The window: one App state fed by backend events (mpsc + request_repaint), operations run on worker threads.
 #[cfg(test)]
 mod eventest;
+mod accountsui;
+#[cfg(test)]
+mod boxtest;
 mod atworkui;
 mod jobsui;
 mod boardui;
 mod chainui;
 mod composer;
 pub mod again;
+mod draftui;
 mod autoui;
 mod backui;
 mod placeui;
@@ -19,6 +23,8 @@ pub mod nodesui;
 pub mod installui;
 mod moveui;
 mod setupui;
+mod settingsui;
+mod teamui;
 mod ownui;
 mod devinui;
 mod serviceui;
@@ -64,6 +70,8 @@ pub mod knownui;
 mod ruledui;
 mod tasteui;
 mod notesui;
+mod permitui;
+mod projset;
 mod timedui;
 mod hooksui;
 mod besideui;
@@ -143,12 +151,15 @@ pub enum Op {
     Aside,
     Slash { text: String, sid: Option<String> },
     /// (its first message, and the files that go with it)
-    NewSession { prompt: Option<(String, Vec<String>)> },
+    /// `from`: what was open when it was sent
+    NewSession { prompt: Option<(String, Vec<String>)>, from: Option<String> },
     Attach { n: u64 },
     Picked,
-    /// a paid service named its models; it was kept, or removed (serviceui.rs)
-    SvcLook,
-    SvcKept,
+    /// a paid service named its models; it was kept, or removed (serviceui.rs). `no`: the form this belongs to
+    SvcLook { no: u64 },
+    SvcKept { no: u64 },
+    /// the game kit was asked for, or to go (kitui.rs)
+    Kit,
     /// a model file was chosen in the window of Windows (ownui.rs)
     OwnFile,
     /// chats of other programs were looked for, or brought over (bringui.rs)
@@ -163,7 +174,8 @@ pub enum Op {
     Search { seq: u64 },
     ChainCard { dir: String },
     ChainGet { id: String },
-    ChainPlan { files: Vec<String> },
+    /// `req`: what was to be planned, as it stood in the box; `from`: what was open then
+    ChainPlan { req: String, files: Vec<String>, from: Option<String> },
     ChainCall { id: String },
     ChainStep { key: String },
     ChainDiff { id: String },
@@ -218,6 +230,8 @@ impl SearchState {
 #[derive(Default)]
 pub struct ChainUi {
     pub extra: String,
+    /// ... and the one that is on its way
+    pub sent: Option<String>,
     pub gate: bool,
     pub msg: Option<String>,
     pub busy: bool,
@@ -229,13 +243,41 @@ pub enum Confirm {
     /// a project goes (gone.rs). `mark`: what the question named
     DeleteProject { pid: String, text: String, mark: String },
     /// the owner's "Override: apply without review" on an always-verify model's work
-    OverrideApply { sub: String, model: String },
+    OverrideApply { sub: String, model: String, no: String },
     /// another local model takes the place of the one that is at work
     SwapModel { id: String },
     /// a maker that a chosen model belongs to is not in the project yet (byword.rs)
     LetIn { pid: String, text: String, mark: String, yes: String, again: projui::LetAgain },
     /// Open on a file that would run (policy "Open may launch runnable files", one confirmation per file)
     OpenRunnable { pid: String, path: String, text: String },
+    /// something would be lost: `text` names it, `yes` says what the button does
+    Sure { text: String, yes: String, what: Sure },
+}
+/// what is written already stays, and this comes below it
+fn below(had: &str, text: &str) -> String {
+    [had.trim_end(), text].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n")
+}
+#[cfg(test)]
+#[test]
+fn words_for_the_box_take_nothing_out_of_it() {
+    assert_eq!((below("", "Look at it").as_str(), below("I was in the mid\n", "Look at it").as_str()), ("Look at it", "I was in the mid\n\nLook at it"));
+}
+/// what a yes to such a question does
+#[derive(Clone)]
+pub enum Sure {
+    /// a worker's work goes, with its copy and its branch
+    Discard(String),
+    /// a saved team takes the place of the one a project has
+    Team { pid: String, name: String },
+    /// a task for the cloud goes there without the new files of the folder
+    Cloud { pid: String, task: String, model: String },
+    /// a paid service goes, with its key
+    Service(String),
+    Relay,
+    Pc(String),
+    Phone(String),
+    #[cfg(feature = "voice")]
+    Voice(String),
 }
 
 struct Shot {
@@ -282,10 +324,18 @@ pub struct App {
     filter: String,
     show_archived: bool,
     renaming: Option<(String, String, bool)>,
+    /// for how many frames the row that is to have the box for it was not in sight: then it gets a window of its own
+    rename_out: u8,
     open_cards: HashSet<String>,
     model_busy: bool,
     // composer
     msg: String,
+    /// what was written and not sent in the places that are not open (draftui.rs)
+    drafts: HashMap<String, draftui::Draft>,
+    /// another field than the message box was written in, or a menu was open, when the last picture was drawn (esc_other)
+    esc_own: bool,
+    /// chats that could not be read, and why
+    unread: HashMap<String, String>,
     /// the size of everything, and the wheel that is held down
     wheel: wheel::Wheel,
     /// what fills the context of the open chat (the panel at the right)
@@ -298,6 +348,7 @@ pub struct App {
     att: attachui::AttUi,
     /// the panels over the message box, and where a new chat starts
     pick: pickui::PickUi,
+    accs: accountsui::AccountsUi,
     /// a narrow window: the sidebar has come in over the page
     side_open: bool,
     /// a sent picture that is shown large
@@ -319,6 +370,8 @@ pub struct App {
     toast_good: String,
     max: maxui::MaxUi,
     notes: notesui::NotesUi,
+    /// Settings: the frame around its pages (settingsui.rs)
+    set: settingsui::SetUi,
     timed: timedui::TimedUi,
     hooks: hooksui::HooksUi,
     connect: connectui::ConnectUi,
@@ -349,8 +402,8 @@ pub struct App {
     mode_ask: Option<(bool, Vec<String>, String)>,
     /// it was pressed, and what is running is being looked at
     mode_look: bool,
-    /// a maker's sign-in was opened: who, when, and whether the window has been out of sight since
-    signing: Option<(&'static str, f64, bool)>,
+    /// the makers whose sign-in was opened: who, when, and whether the window has been out of sight since
+    signing: Vec<(&'static str, f64, bool)>,
     /// the game kit for Godot (kitui.rs)
     kit: kitui::KitUi,
     /// what a team made that can be tried (checkinui.rs)
@@ -383,6 +436,11 @@ pub struct App {
     pub(crate) attention: bool,
     /// how many times the attention request was sent (the UI test reads it)
     pub(crate) attention_sent: u32,
+    /// nothing is drawn now (minimized or covered), and when the last picture was
+    hidden: bool,
+    drawn_at: std::time::Instant,
+    /// how many of the attention requests were sent while it was so (the UI test reads it)
+    pub(crate) attention_hidden: u32,
     /// what the mouse pointer looked like in the last frame (pointer.rs)
     pointer: egui::CursorIcon,
     /// what to say in Windows while another window is in front: who, what, and the page it opens (outside.rs)
@@ -424,13 +482,22 @@ fn run_inner(cfg: Config, shot: Option<ShotCfg>, test: Option<uitest::UiTest>, l
         return 1;
     }
     // two windows on one state folder would write over each other's records; a window that is closing gets a moment
+    let mut room = false;
     let lock = crate::store::lock_state(&cfg.state_dir, 0).or_else(|| {
-        crate::ask::make_room(&cfg.state_dir);
+        room = crate::ask::make_room(&cfg.state_dir);
         crate::store::lock_state(&cfg.state_dir, 8000)
     });
     let Some(_lock) = lock else {
         eprintln!("Vabrik is already open on {}", cfg.state_dir.display());
-        return if shot.is_none() && test.is_none() && live.is_none() && show_open_window() { 0 } else { 3 };
+        let person = shot.is_none() && test.is_none() && live.is_none();
+        if person && show_open_window() {
+            return 0;
+        }
+        // (one without a window lets go as soon as the question is answered that a terminal asked it: ask.rs)
+        if person && room {
+            outside::tell("Vabrik is still answering a question from a terminal. Its window can open when that is done: start Vabrik again then.");
+        }
+        return 3;
     };
     crate::store::install_crash_log(cfg.logs_dir.clone(), cfg.state_dir.clone());
     let (be, rx) = Shared::new(cfg);
@@ -493,6 +560,7 @@ fn run_inner(cfg: Config, shot: Option<ShotCfg>, test: Option<uitest::UiTest>, l
                     let mut app = App::new(be2, events, ctx, shot.map(|c| Shot { cfg: c, stage: 0, frames: 0, started: 0.0, done: slot2, opened: false }));
                     app.look = look::LookUi::new(look);
                     app.look_apply(&cc.egui_ctx);
+                    app.set.all = test.is_some() && std::env::var_os("QD_UITEST_FOLDED").is_none();
                     app.ut = test;
                     app.lt = live;
                     if !first {
@@ -606,8 +674,11 @@ impl App {
     }
     /// the window before this one could not be drawn any more (again.rs)
     fn take_over(&mut self, k: again::Keep) {
-        self.msg = k.msg;
-        self.att = k.files;
+        self.drafts_over(k.drafts, &k.cur);
+        // (whoever read these files told the window that is gone)
+        for c in self.att.unread() {
+            self.att.notes.push(format!("{} was still being read. Attach it again.", c));
+        }
         self.ut = k.test;
         if let Some(t) = &mut self.ut {
             t.new_clock();
@@ -616,11 +687,12 @@ impl App {
         self.toast = Some(("The graphics card was full, so the window was opened again. Your chats went on meanwhile.".into(), self.now() + 12.0));
     }
     fn new(be: Backend, rx: Receiver<Value>, ctx: egui::Context, shot: Option<Shot>) -> App {
+        let set = settingsui::SetUi::new(&be.cfg);
         let (op_tx, op_rx) = channel();
         #[cfg(feature = "voice")]
         let vc = voiceui::VoiceUi::new(&be.cfg.state_dir);
         let wheel = wheel::Wheel::load(&be.cfg.state_dir);
-        let app = App {
+        let mut app = App {
             be,
             rx,
             op_tx,
@@ -646,9 +718,13 @@ impl App {
             filter: String::new(),
             show_archived: false,
             renaming: None,
+            rename_out: 0,
             open_cards: HashSet::new(),
             model_busy: false,
             msg: String::new(),
+            drafts: HashMap::new(),
+            esc_own: false,
+            unread: HashMap::new(),
             wheel,
             room: Default::default(),
             back: Default::default(),
@@ -657,6 +733,7 @@ impl App {
             slash: Default::default(),
             att: Default::default(),
             pick: Default::default(),
+            accs: Default::default(),
             side_open: false,
             large: None,
             large_with: vec![],
@@ -670,6 +747,7 @@ impl App {
             toast: std::env::args().any(|a| a == "--back").then(|| (BACK.to_string(), 12.0)),
             max: maxui::MaxUi::default(),
             notes: Default::default(),
+            set,
             timed: Default::default(),
             hooks: Default::default(),
             connect: Default::default(),
@@ -695,7 +773,7 @@ impl App {
             alert: None,
             mode_ask: None,
             mode_look: false,
-            signing: None,
+            signing: vec![],
             kit: Default::default(),
             checkin: Default::default(),
             getting: None,
@@ -717,6 +795,9 @@ impl App {
             scroll_probe: None,
             attention: false,
             attention_sent: 0,
+            hidden: false,
+            drawn_at: std::time::Instant::now(),
+            attention_hidden: 0,
             pointer: Default::default(),
             notices: vec![],
             work_rows: 0,
@@ -729,6 +810,9 @@ impl App {
             #[cfg(feature = "voice")]
             vc,
         };
+        if app.shot.is_none() {
+            app.drafts_load();
+        }
         app.op(Op::Hello, |be| Ok(be.state()));
         app
     }
@@ -746,7 +830,8 @@ impl App {
     }
 
     fn now(&self) -> f64 {
-        self.ctx.input(|i| i.time)
+        // (the clock of the window stands while nothing is drawn)
+        self.ctx.input(|i| i.time) + if self.hidden { self.drawn_at.elapsed().as_secs_f64() } else { 0.0 }
     }
 
     pub fn cur_is_chain(&self) -> bool {
@@ -804,6 +889,10 @@ impl App {
             self.attention = true;
             self.notices.push((str_of(&ev, "name").into(), format!("can be tried: {}", str_of(&ev, "text")), str_of(&ev, "pid").into()));
         }
+        // (a folder that is to stay on this PC is not there: core.rs, boundary_tell)
+        if str_of(&ev, "t") == "tell" {
+            self.toast = Some((str_of(&ev, "text").to_string(), self.now() + 20.0));
+        }
         // the same of a chat's own (chatpull.rs)
         if str_of(&ev, "t") == "chat_note" {
             let sid = str_of(&ev, "sid").to_string();
@@ -846,6 +935,7 @@ impl App {
                 self.cat_load();
                 self.schedule_chain_check();
             }
+            "options" => self.set.all = ev["all"] == json!(true),
             "max" => self.max_is(ev["on"] == json!(true)),
             "model" => {
                 // the state as it is now: two threads may send their notices in the wrong order, and the last one must not win
@@ -900,7 +990,7 @@ impl App {
                 let id = str_of(&ev, "cid").to_string();
                 self.chains.remove(&id);
                 if self.cur.as_deref() == Some(id.as_str()) {
-                    self.cur = None;
+                    self.go_gone();
                 }
             }
             _ => {
@@ -908,7 +998,11 @@ impl App {
                     // the owner took a waiting message back: its words are in the box again
                     if ev["back"].is_object() && self.pick.took.as_deref() == Some(sid) {
                         self.pick.took = None;
-                        self.words_back(str_of(&ev["back"], "text").into(), ev["back"]["files"].as_array().into_iter().flatten().map(|f| str_of(f, "id").to_string()).collect());
+                        self.words_home(sid, str_of(&ev["back"], "text").into(), ev["back"]["files"].as_array().into_iter().flatten().map(|f| str_of(f, "id").to_string()).collect());
+                    }
+                    // (Stop ended an answer: what is taken back in this chat later, somebody else takes back)
+                    if ev["t"] == json!("working") && ev["on"] != json!(true) && self.pick.took.as_deref() == Some(sid) {
+                        self.pick.took = None;
                     }
                     self.back_event(&ev);
                     self.suggest_event(&ev);
@@ -918,6 +1012,9 @@ impl App {
                     // (what fills the open chat's context changed: roomui.rs)
                     if self.room.sid == sid && matches!(ev["t"].as_str(), Some("ctx" | "room" | "settled" | "msg_end" | "user")) {
                         self.room.due = true;
+                    }
+                    for (_, _, l) in self.pj.sub_held.values_mut().filter(|h| h.0 == sid && h.2.len() < 20_000) {
+                        l.push(ev.clone());
                     }
                     if let Some(c) = self.convs.get_mut(sid) {
                         c.apply(&ev);
@@ -942,8 +1039,14 @@ impl App {
             }
             Op::Alert => {
                 self.model_busy = false;
-                if let Err(e) = r {
-                    self.alert = Some(e);
+                match r {
+                    Err(e) => self.alert = Some(e),
+                    // (a deleted chat's own copy of its folder)
+                    Ok(v) => {
+                        if let Some(p) = v["kept"].as_str() {
+                            self.alert = Some(format!("The chat is deleted. Its copy of the folder holds files that are nowhere else, so it stays: {}", p));
+                        }
+                    }
                 }
             }
             Op::Nothing => {}
@@ -968,9 +1071,7 @@ impl App {
             Op::Names { key } => self.on_names(key, r),
             Op::Run { sid, text } => {
                 if let Err(e) = r {
-                    if self.cur_session() == Some(sid) && self.msg.is_empty() {
-                        self.msg = text;
-                    }
+                    self.words_home(&sid, text, vec![]);
                     self.toast = Some((e, self.now() + 6.0));
                 }
             }
@@ -1010,19 +1111,34 @@ impl App {
             }
             Op::Approval { req } => {
                 self.busy_approvals.remove(&req);
-                if let Err(e) = r {
-                    self.alert = Some(e);
+                match r {
+                    Err(e) if e == "no such approval" || e == crate::core::HELD => self.toast = Some(("This was answered already, on another device or by Stop.".into(), self.now() + 6.0)),
+                    Err(e) => self.alert = Some(e),
+                    Ok(_) => {}
                 }
             }
-            Op::NewSession { prompt } => {
+            Op::NewSession { prompt, from } => {
                 self.sending = false;
                 match r {
                     Ok(v) => {
                         let id = str_of(&v, "id").to_string();
                         let mut c = Conv::default();
                         c.loaded = true;
+                        if let Some(t) = v["said"].as_str() {
+                            c.notice("warn", None, t.into());
+                        }
                         self.convs.insert(id.clone(), c);
-                        self.cur = Some(id.clone());
+                        // (they went on to something else meanwhile: that stays open)
+                        if self.cur == from {
+                            if self.cur_session().is_some() {
+                                self.go_to(Some(id.clone()));
+                            } else {
+                                // (what was written since goes along: it was meant for this chat)
+                                #[cfg(feature = "voice")]
+                                self.vc.said_in(&self.cur, &id);
+                                self.cur = Some(id.clone());
+                            }
+                        }
                         self.made_session = true;
                         if v["view"].is_object() {
                             self.pick.views.insert(id.clone(), v["view"].clone());
@@ -1036,7 +1152,7 @@ impl App {
                     }
                     Err(e) => {
                         if let Some((t, f)) = prompt {
-                            self.words_back(t, f);
+                            self.words_home(&from.unwrap_or_default(), t, f);
                         }
                         self.alert = Some(e);
                     }
@@ -1066,6 +1182,7 @@ impl App {
                         c.seq = v["seq"].as_u64().unwrap_or(0);
                         c.waiting = Some(v["view"]["waiting"].clone()).filter(|w| w.is_object());
                         c.queue = v["view"]["queue"].clone();
+                        c.room = v["view"]["summing"] == json!(true);
                         c.changed = v["view"]["changed"].as_array().cloned().unwrap_or_default();
                         self.back_may(&sid, v["view"]["undo"] == json!(true));
                         for ev in &held {
@@ -1085,29 +1202,31 @@ impl App {
                         if self.shot.is_some() {
                             eprintln!("open failed: {}", e);
                         }
-                        self.alert = Some(e);
+                        // (its page says it, with a button to try again)
+                        self.unread.insert(sid, e);
                     }
                 }
             }
             Op::Attach { n } => self.on_attach(n, r),
             Op::Picked => self.on_picked(r),
             Op::Job => self.on_job(r),
-            Op::SvcLook => self.svc_looked(r),
-            Op::SvcKept => self.svc_kept(r),
+            Op::SvcLook { no } => self.svc_looked(no, r),
+            Op::SvcKept { no } => self.svc_kept(no, r),
+            Op::Kit => self.on_kit(r),
             Op::OwnFile => self.own_picked(r.ok().and_then(|v| v.as_str().map(String::from))),
             Op::Bring { took } => self.on_bring(took, r),
             Op::Max(did) => self.on_max(did, r),
             Op::Queue { sid, back } => match r {
-                Ok(v) if back && self.cur_session().as_deref() == Some(sid.as_str()) => {
+                Ok(v) if back => {
                     let ids = v["files"].as_array().into_iter().flatten().map(|f| str_of(f, "id").to_string()).collect();
-                    self.words_back(str_of(&v, "text").into(), ids);
+                    self.words_home(&sid, str_of(&v, "text").into(), ids);
                 }
                 Ok(_) => {}
                 Err(e) => self.toast = Some((e, self.now() + 6.0)),
             },
             Op::Prompt { sid, text, files } => {
                 if let Err(e) = r {
-                    self.words_back(text, files);
+                    self.words_home(&sid, text, files);
                     if let Some(c) = self.convs.get_mut(&sid) {
                         c.apply(&json!({"t": "notice", "level": "error", "text": e}));
                     }
@@ -1148,29 +1267,45 @@ impl App {
                 }
                 Err(e) => self.alert = Some(e),
             },
-            Op::ChainPlan { files } => {
+            Op::ChainPlan { req, files, from } => {
                 self.sending = false;
                 match r {
                     Ok(v) => {
                         let id = str_of(&v, "id").to_string();
                         self.chains.insert(id.clone(), newer_chain(None, v["chain"].clone()));
-                        self.cur = Some(id.clone());
-                        self.msg.clear();
+                        self.words_done(&from, &req);
+                        // (who has gone on to something else meanwhile stays there)
+                        if self.cur == from {
+                            self.go_to(Some(id.clone()));
+                        } else {
+                            let t = format!("The plan is ready: {}", crate::chain::chain_title(&v["chain"]));
+                            (self.toast_good, self.toast) = (t.clone(), Some((t, self.now() + 8.0)));
+                        }
                         self.chain_note = None;
                         let id2 = id.clone();
                         self.op(Op::ChainGet { id }, move |be| be.chain_full(&id2));
                     }
                     Err(e) => {
-                        self.chain_note = Some(e);
-                        self.att_back(files);
+                        // (its words stand there still)
+                        let here = self.cur == from;
+                        self.words_home(&from.unwrap_or_default(), String::new(), files);
+                        if here {
+                            self.chain_note = Some(e);
+                        } else {
+                            self.toast = Some((format!("There is no plan: {}", e), self.now() + 8.0));
+                        }
                     }
                 }
             }
             Op::ChainCall { id } => {
                 let u = self.chain_ui.entry(id.clone()).or_insert_with(|| ChainUi { gate: true, ..Default::default() });
                 u.busy = false;
+                let sent = u.sent.take();
                 match r {
                     Ok(v) => {
+                        if sent.as_ref() == Some(&u.extra) {
+                            u.extra.clear();
+                        }
                         u.msg = None;
                         if v["chain"].is_object() {
                             if let Some(rec) = self.chains.get_mut(&id) {
@@ -1205,7 +1340,7 @@ impl App {
             self.sync_search_scope();
             return;
         }
-        self.cur = Some(id.to_string());
+        self.go_to(Some(id.to_string()));
         self.sync_search_scope();
         if crate::chain::chain_id_ok(id) {
             if !self.chains.contains_key(id) {
@@ -1225,7 +1360,9 @@ impl App {
 
     /// reads a chat; what happens in it meanwhile is held until it is here
     fn open_now(&mut self, id: &str, hit: Option<(Value, Vec<Vec<char>>)>) {
+        self.unread.remove(id);
         self.opening = Some(id.into());
+        self.unread.remove(id);
         self.held.clear();
         self.open_no += 1;
         let i2 = id.to_string();
@@ -1236,17 +1373,28 @@ impl App {
         let (s2, t2, f2) = (sid.clone(), text.clone(), files.clone());
         self.op(Op::Prompt { sid, text, files }, move |be| be.person_send(&s2, &t2, &f2));
     }
-    /// words that did not go out, in the box again (above what stands there)
+    /// words that did not go out, in the box again (above what stands there; a command below it, or Enter would run it with those words)
     fn words_back(&mut self, text: String, files: Vec<String>) {
-        self.msg = [text.as_str(), self.msg.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+        let mut l = [text.as_str(), self.msg.trim()];
+        if text.starts_with(['!', '/', '#']) {
+            l.reverse();
+        }
+        self.msg = l.iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
         self.att_back(files);
+        self.focus_msg = true;
+    }
+    /// words for the message box: below what stands there, for somebody may be in the middle of a sentence. (First the place, then its words:
+    /// `select` puts away what stands in the box)
+    pub(super) fn words_add(&mut self, text: &str) {
+        self.msg = below(&self.msg, text);
         self.focus_msg = true;
     }
 
     /// Send (or Steer): with no session open (or a chain open), a new session in the folder box first
     pub fn send(&mut self) {
         let text = self.msg.trim().to_string();
-        if (text.is_empty() && self.att.chips.is_empty()) || self.sending || self.att_wait().is_some() {
+        // (a new chat that is being made holds back only what would go there too)
+        if (text.is_empty() && self.att.chips.is_empty()) || self.sending && self.cur_session().is_none() || self.att_wait().is_some() {
             return;
         }
         if self.cur_sub().is_some() {
@@ -1254,6 +1402,8 @@ impl App {
             return;
         }
         if self.slash() {
+            // (another word than the last message: that is not being said anew any more. backui.rs)
+            self.back_again_off();
             return;
         }
         #[cfg(feature = "voice")]
@@ -1263,6 +1413,7 @@ impl App {
                 // the owner's own command (shorts.rs)
                 if let Some(cmd) = text.strip_prefix('!').filter(|c| !c.trim().is_empty() && !c.starts_with(['!', '?']) && self.att.chips.is_empty()) {
                     let (cmd, s) = (cmd.trim().to_string(), sid.clone());
+                    self.back_again_off();
                     self.msg.clear();
                     self.op(Op::Run { sid, text }, move |be| be.short_run(&s, &cmd));
                     return;
@@ -1292,7 +1443,7 @@ impl App {
         }
         self.sending = true;
         let cwd = Some(self.folder.trim().to_string()).filter(|s| !s.is_empty());
-        self.op(Op::NewSession { prompt: None }, move |be| be.session_new(cwd.as_deref(), None));
+        self.op(Op::NewSession { prompt: None, from: self.cur.clone() }, move |be| be.session_new(cwd.as_deref(), None));
     }
 
     pub fn stop(&mut self) {
@@ -1379,7 +1530,7 @@ impl App {
         } else {
             self.flash = None;
             self.pages_away();
-            self.cur = Some(sid.clone());
+            self.go_to(Some(sid.clone()));
             self.sync_search_scope();
             self.open_now(&sid, Some((v.clone(), vec![])));
         }
@@ -1391,11 +1542,18 @@ impl App {
         self.sr.act = i;
         if close {
             self.sr.open = false;
+            // (a page that lies over the chats goes; what was found stays)
+            let sr = std::mem::take(&mut self.sr);
+            self.pages_away();
+            self.sr = sr;
         }
         let sid = str_of(&hit, "sid").to_string();
         let words = self.sr.words.clone();
+        // (what lies over the chats would hide it; what was found stays)
+        (self.pj.nodes.open, self.pj.upd.open, self.pj.res.open, self.pj.pages.chat) = (false, false, false, None);
+        (self.desk.inbox, self.side_open) = (false, false);
         if self.cur.as_deref() != Some(sid.as_str()) {
-            self.cur = Some(sid.clone());
+            self.go_to(Some(sid.clone()));
             self.flash = None;
         }
         if self.convs.contains_key(&sid) {
@@ -1561,7 +1719,20 @@ impl eframe::App for App {
         self.wheel.input(ctx, raw_input);
     }
 
+    /// while the window is minimized or covered nothing is drawn, and `ui` is not called. What came in is taken in here then: the title goes on counting, the
+    /// taskbar button flashes, a notice goes out, and a click on one brings the window back
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
+        if self.hidden {
+            self.take_events();
+            self.presence_tick(ctx);
+            self.attention_hidden += self.attention as u32;
+            self.flash(ctx);
+            self.outside_tick(ctx);
+        }
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        (self.hidden, self.drawn_at) = (false, std::time::Instant::now());
         let _took = Took(std::time::Instant::now());
         self.connect_browser(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
@@ -1575,12 +1746,7 @@ impl eframe::App for App {
                 self.place = r.or(v.inner_rect).map(|r| (r, whole));
             }
         });
-        while let Some(ev) = self.ev_buf.pop_front() {
-            self.on_event(ev);
-        }
-        while let Ok(ev) = self.rx.try_recv() {
-            self.on_event(ev);
-        }
+        self.take_events();
         self.wheel_show(&ctx);
         if std::mem::take(&mut self.look.put) {
             self.look_apply(&ctx);
@@ -1663,10 +1829,8 @@ impl eframe::App for App {
         self.results_panel(&ctx);
         self.dialogs(&ctx);
         self.palette(&ctx);
-        self.look_panel(&ctx);
-        #[cfg(feature = "voice")]
-        self.voice_window(&ctx);
         self.presence_tick(&ctx);
+        self.team_keep(&ctx);
         // (what is new comes first; the tutorial asks after it)
         if !self.news_tick(&ctx) {
             self.tour_tick(&ctx);
@@ -1681,15 +1845,7 @@ impl eframe::App for App {
             self.shot_tick(&ctx);
         }
         self.sign_in_tick(&ctx);
-        // a role is waiting for the owner: flash the taskbar button (Windows) when Vabrik is not the window in front
-        if std::mem::take(&mut self.attention) {
-            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-            if !focused {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
-            }
-            // counted either way (the UI test checks the request is made; it runs with the window in front)
-            self.attention_sent += 1;
-        }
+        self.flash(&ctx);
         // the owner may have told Windows to stop animations meanwhile
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
             look_for_motion();
@@ -1703,11 +1859,35 @@ impl eframe::App for App {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
+        // (no message box took them)
+        if ctx.input_mut(|i| !std::mem::take(&mut i.raw.dropped_files).is_empty()) {
+            self.toast = Some(("Open a chat first, then drop the files on it.".into(), self.now() + 6.0));
+        }
         self.pointer = pointer::hand(&ctx);
+        self.esc_own = egui::Popup::is_any_open(&ctx) || ctx.memory(|m| m.focused()).is_some_and(|f| f != egui::Id::new("msg-box"));
     }
 }
 
 impl App {
+    fn take_events(&mut self) {
+        while let Some(ev) = self.ev_buf.pop_front() {
+            self.on_event(ev);
+        }
+        while let Ok(ev) = self.rx.try_recv() {
+            self.on_event(ev);
+        }
+    }
+    /// a role is waiting for the owner: flash the taskbar button (Windows) when Vabrik is not the window in front
+    fn flash(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.attention) {
+            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+            if !focused {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+            }
+            // counted either way (the UI test checks the request is made; it runs with the window in front)
+            self.attention_sent += 1;
+        }
+    }
     /// the half of the work area that is written in; the only one unless two things stand side by side (besideui.rs)
     pub(super) fn half(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         self.here = sheet;
@@ -1764,6 +1944,11 @@ impl App {
         });
     }
 
+    /// Escape is meant for something else than the model at work: a field, a menu, a list over the box, a question. (They let go of it before
+    /// anybody can ask them, so what counts is how it was in the last picture)
+    pub(super) fn esc_other(&self) -> bool {
+        self.esc_own || self.slash_own()
+    }
     fn keys(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) && self.alert.is_none() && self.confirm.is_none() {
             self.start_page();
@@ -1786,22 +1971,48 @@ impl App {
             self.beside_other();
         }
         let search_focused = ctx.memory(|m| m.focused()) == Some(egui::Id::new("search-box"));
-        if !search_focused && !self.look.open && self.renaming.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // (a dialog, a question or a menu lies on top: it closes itself, and nothing behind it hears of this Esc)
+        let on_top = ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx);
+        if !search_focused && !on_top && self.renaming.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.sr.open {
                 self.sr.open = false;
             } else if self.pick.open.is_some() {
                 self.pick.open = None;
                 self.focus_msg = true;
+            } else if self.esc_other() || self.again_here() {
+                // (it closes itself, or the box is only left)
             } else if self.side_open {
                 self.side_open = false;
             } else if self.desk.inbox {
                 self.desk.inbox = false;
-            } else if self.cur_proj().is_some() && self.pj.tab == projui::Tab::Board && self.pj.board_sel.is_some() {
+            } else if self.set_at().is_some() || self.pj.upd.open {
+                self.set_escape(ctx);
+            } else if self.pj.res.open {
+                self.pj.res.open = false;
+            } else if self.panel_shut(ctx) {
+            } else if self.pj.pages.chat.is_some() {
+                self.pj.pages.chat = None;
+            } else if self.pj.tab == projui::Tab::Board && self.cur_proj().is_some_and(|p| self.board_picked(&p).is_some()) {
                 self.pj.board_sel = None;
-            } else if self.busy_here() && !self.cur_is_chain() {
+            } else if self.composer_shown() && self.busy_here() && !self.cur_is_chain() {
                 self.stop();
             }
         }
+    }
+
+    /// a panel that lies over the chat, in a window with no room beside it
+    fn panel_shut(&mut self, ctx: &egui::Context) -> bool {
+        let over = |n: &str| ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Middle, egui::Id::new(n))));
+        if over("changes-over") {
+            self.back_shut();
+        } else if over("place-over") {
+            self.folderp.open = false;
+        } else if over("room-over") {
+            self.room.open = false;
+        } else {
+            return false;
+        }
+        true
     }
 
     /// the same for every chat: a chat of its own mind keeps it only if it asks for more
@@ -1832,59 +2043,58 @@ impl App {
         self.op(Op::Alert, |be| Ok(be.stop_model()));
     }
 
+    /// the page that lies over the chats, of those that have a flag of their own
+    pub(super) fn over_page(&mut self, ui: &mut egui::Ui) {
+        if !self.pj.upd.open {
+            self.nodes_page(ui)
+        } else if self.screen.open {
+            self.screen_page(ui)
+        } else if self.weaves.open {
+            self.weaves_page(ui)
+        } else if self.plug.open {
+            self.plug_page(ui)
+        } else if self.connect.open {
+            self.connect_page(ui)
+        } else if self.hooks.open {
+            self.hooks_page(ui)
+        } else if self.timed.open {
+            self.timed_page(ui)
+        } else if self.notes.open {
+            self.notes_page(ui)
+        } else if self.max.open {
+            self.max_page(ui)
+        } else if self.pj.bring.open {
+            self.bring_page(ui)
+        } else if self.pj.own.open {
+            self.own_page(ui)
+        } else if self.pj.svc.open {
+            self.svc_page(ui)
+        } else if self.pj.setup.open {
+            self.setup_page(ui)
+        }
+    }
     fn main_area(&mut self, ui: &mut egui::Ui) {
+        self.set_typing(ui.ctx());
         if self.desk.inbox {
             egui::ScrollArea::vertical().id_salt("inbox-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, |ui| self.inbox_page(ui));
             });
             return;
         }
-        // the Updates page (updatesui.rs)
+        // Settings, and the pages below it (settingsui.rs)
+        if let Some(at) = self.set_at() {
+            self.settings_frame(ui, at);
+            return;
+        }
+        // Weaves and Schedules
         if self.pj.upd.open {
-            egui::ScrollArea::vertical().id_salt("updates-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                centered(ui, |ui| {
-                    if self.screen.open {
-                        self.screen_page(ui)
-                    } else if self.weaves.open {
-                        self.weaves_page(ui)
-                    } else if self.plug.open {
-                        self.plug_page(ui)
-                    } else if self.connect.open {
-                        self.connect_page(ui)
-                    } else if self.hooks.open {
-                        self.hooks_page(ui)
-                    } else if self.timed.open {
-                        self.timed_page(ui)
-                    } else if self.notes.open {
-                        self.notes_page(ui)
-                    } else if self.max.open {
-                        self.max_page(ui)
-                    } else if self.pj.bring.open {
-                        self.bring_page(ui)
-                    } else if self.pj.own.open {
-                        self.own_page(ui)
-                    } else if self.pj.svc.open {
-                        self.svc_page(ui)
-                    } else if self.pj.setup.open {
-                        self.setup_page(ui)
-                    } else {
-                        self.updates_page(ui)
-                    }
-                });
-            });
+            egui::ScrollArea::vertical().id_salt("updates-scroll").auto_shrink([false, false]).show(ui, |ui| centered(ui, |ui| self.over_page(ui)));
             return;
         }
         // the Research page (researchui.rs)
         if self.pj.res.open {
             egui::ScrollArea::vertical().id_salt("research-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, |ui| self.research_page(ui));
-            });
-            return;
-        }
-        // the My PCs page (nodesui.rs), opened from the sidebar
-        if self.pj.nodes.open {
-            egui::ScrollArea::vertical().id_salt("nodes-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                centered(ui, |ui| self.nodes_page(ui));
             });
             return;
         }
@@ -1953,7 +2163,7 @@ impl App {
         if self.flash.as_ref().map(|f| now > f.until).unwrap_or(false) {
             self.flash = None;
         }
-        let mut actions = vec![];
+        let (mut actions, mut again) = (vec![], false);
         let opening = self.opening.is_some();
         // owner's trust settings (notes.rs): an always-verify orchestrator, and replies resting on one unverified source
         let row = self.sessions.iter().find(|r| r["id"] == json!(sid)).cloned().unwrap_or(json!({}));
@@ -2007,7 +2217,13 @@ impl App {
                 ui.add_space(WIDE);
                 match self.convs.get(&sid) {
                     None => {
-                        if opening {
+                        if let Some(e) = self.unread.get(&sid) {
+                            notice(ui, "error", None, e, &[]);
+                            ui.add_space(TIGHT);
+                            let b = button(ui, true, "Try again");
+                            uitest::probe("chat:again", &b);
+                            again = b.clicked();
+                        } else if opening {
                             muted(ui, "Opening the chat...", 13.0);
                         }
                     }
@@ -2026,13 +2242,25 @@ impl App {
         for a in actions {
             self.answer_card(&sid, a);
         }
+        // (or its reading was pushed aside by that of the chat beside it)
+        if again || self.opening.is_none() && !self.convs.contains_key(&sid) && !self.unread.contains_key(&sid) && self.cur_row().is_some() {
+            self.open_now(&sid, None);
+        }
     }
 
+    /// ... is looked for when the owner comes back to this window, and so are the others that were opened before it
+    fn sign_wait(&mut self, p: &'static str) {
+        self.signing.retain(|x| x.0 != p);
+        self.signing.push((p, self.now(), false));
+    }
     /// "Sign in" was pressed: open the maker's program. When the owner comes back to this window, ask it again
     /// the maker's own sign-in program, in a window of its own
     fn sign_open(&mut self, p: &'static str) {
         match crate::signin::open(&self.be.cfg, p) {
-            Ok(s) => (self.signing, self.signed, self.alert) = (Some((p, self.now(), false)), s, None),
+            Ok(s) => {
+                self.sign_wait(p);
+                (self.signed, self.alert) = (s, None);
+            }
             Err(e) => self.alert = Some(e),
         }
     }
@@ -2054,7 +2282,8 @@ impl App {
                         }
                     };
                     // (looked for again when the owner comes back to this window)
-                    (self.signing, self.alert) = (Some((p, self.now(), false)), None);
+                    self.sign_wait(p);
+                    self.alert = None;
                 }
                 Err(e) => self.alert = Some(e),
             }
@@ -2062,12 +2291,15 @@ impl App {
         }
         if p == "devin" {
             ctx.open_url(egui::OpenUrl::new_tab(crate::devin::PAGE));
-            (self.signed, self.signing, self.alert) = (crate::devin::PAGE.into(), Some((p, self.now(), false)), None);
+            self.sign_wait(p);
+            (self.signed, self.alert) = (crate::devin::PAGE.into(), None);
             return;
         }
         if self.getting.as_ref().is_some_and(|g| g.err.is_none()) {
             return;
         }
+        // (every account works with the same program)
+        let p = crate::accounts::of_key(p).map_or(p, |_| "claude");
         self.getting = Some(Getting { prov: p, run: false, err: None });
         let what = format!("Getting {}", crate::projects::provider_name(p));
         self.op(Op::Proj(projui::POp::Getting), move |be| be.updates_run(&["install", p], false, false, &what).map(|_| Value::Null));
@@ -2076,7 +2308,7 @@ impl App {
         let now = self.now();
         let asked = sign_in_asked(ctx);
         if let Some(p) = asked {
-            self.sign_pressed(ctx, p);
+            self.sign_pressed(ctx, crate::accounts::asked_key(p, &self.be.accounts().first));
         }
         // the program that was missing has come: on to its sign-in, without another press
         let mut step = (String::new(), None);
@@ -2102,21 +2334,22 @@ impl App {
                 failed: g.and_then(|g| g.err.clone().map(|e| (g.prov, e))),
             });
         }
-        let Some((p, at, away)) = self.signing else { return };
-        let here = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        if now - at > 1800.0 {
-            self.signing = None;
-        } else if !here {
-            self.signing = Some((p, at, true));
-        } else if away && !self.pj.claude_checking {
-            self.signing = Some((p, at, false));
+        self.signing.retain(|x| now - x.1 <= 1800.0);
+        if !ctx.input(|i| i.viewport().focused).unwrap_or(true) {
+            self.signing.iter_mut().for_each(|x| x.2 = true);
+        } else if !self.pj.claude_checking && let Some(x) = self.signing.iter_mut().find(|x| x.2) {
+            // (one after the other: the next one with the answer of this one)
+            x.2 = false;
+            let p = x.0;
             self.sign_check(p);
         }
     }
     pub(super) fn sign_check(&mut self, p: &'static str) {
         self.pj.claude_checking = true;
         self.op(Op::Proj(projui::POp::ClaudeCheck), move |be| {
-            Ok(be.maker_signed(p))
+            let mut v = be.maker_signed(p);
+            v["asked"] = json!(p);
+            Ok(v)
         });
     }
 
@@ -2127,6 +2360,7 @@ impl App {
             self.back_dialog(ctx);
             self.cloud_dialog(ctx);
             self.keys_card(ctx);
+            self.rename_dialog(ctx);
         }
         if let Some(text) = self.alert.clone() {
             let r = egui::Modal::new(egui::Id::new("alert")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {
@@ -2275,8 +2509,41 @@ impl App {
                 match again {
                     again if yes => self.let_do(&pid, again, Some(mark)),
                     projui::LetAgain::Chat { sid, .. } => self.view_load(&sid),
+                    projui::LetAgain::Roles { .. } => self.team_not(&pid),
                     projui::LetAgain::Next { .. } => (self.pick.next.model, self.pick.next.thinking) = (None, None),
                     _ => {}
+                }
+            }
+            return;
+        }
+        if let Confirm::Sure { text, yes, what } = c {
+            let (text, yes, what) = (text.clone(), yes.clone(), what.clone());
+            let (head, more) = text.split_once("\n\n").unwrap_or((&text, ""));
+            let mut choice = None;
+            let r = egui::Modal::new(egui::Id::new("confirm-sure")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.add(egui::Label::new(RichText::new(head).font(bold(16.0)).color(TEXT())).wrap());
+                ui.add_space(TIGHT);
+                ui.add(egui::Label::new(RichText::new(more).color(TEXT())).wrap());
+                ui.add_space(GAP);
+                ui.horizontal(|ui| {
+                    let yb = danger(ui, true, &yes);
+                    uitest::probe("confirm:sure", &yb);
+                    if yb.clicked() {
+                        choice = Some(true);
+                    }
+                    if button(ui, true, "Cancel").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            if r.should_close() && choice.is_none() {
+                choice = Some(false);
+            }
+            if let Some(yes) = choice {
+                self.confirm = None;
+                if yes {
+                    self.sure_do(what);
                 }
             }
             return;
@@ -2287,7 +2554,7 @@ impl App {
             let r = egui::Modal::new(egui::Id::new("confirm-run")).backdrop_color(dim(150)).frame(dialog_frame()).show(ctx, |ui| {
                 ui.set_max_width(460.0);
                 ui.add(egui::Label::new(RichText::new(&text).color(TEXT())).wrap());
-                muted(ui, "Your policy allows Open for files that run, one confirmation at a time (project page, Policies).", 11.5);
+                muted(ui, "Your policy allows Open for files that run, one confirmation at a time (Permissions, More options).", 11.5);
                 ui.add_space(GAP);
                 ui.horizontal(|ui| {
                     let yb = danger(ui, true, "Run it");
@@ -2324,13 +2591,17 @@ impl App {
                 true,
                 false,
             ),
-            Confirm::OverrideApply { sub, model } => (
-                format!("Apply without a review? You marked {} always verify and no other model has reviewed this work. The override is recorded on the sub-agent, and the change is copied into your folder.", model),
+            Confirm::OverrideApply { sub, model, no } => (
+                if no.is_empty() {
+                    format!("Apply without a review? You marked {} always verify and no other model has reviewed this work. The override is recorded on the sub-agent, and the change is copied into your folder.", model)
+                } else {
+                    format!("Apply it all the same? The {} looked at this work of {} and rejected it. The override is recorded on the sub-agent, and the change is copied into your folder.", no, model)
+                },
                 sub.clone(),
                 false,
                 true,
             ),
-            Confirm::OpenRunnable { .. } | Confirm::SwapModel { .. } | Confirm::LetIn { .. } => return,
+            Confirm::OpenRunnable { .. } | Confirm::SwapModel { .. } | Confirm::LetIn { .. } | Confirm::Sure { .. } => return,
         };
         if over {
             let mut choice = None;
@@ -2390,9 +2661,7 @@ impl App {
                 return;
             }
             if yes {
-                if self.cur.as_deref() == Some(id.as_str()) {
-                    self.cur = None;
-                }
+                self.chat_gone(&id);
                 self.convs.remove(&id);
                 if chain {
                     self.chains.remove(&id);

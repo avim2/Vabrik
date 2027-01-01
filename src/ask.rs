@@ -24,6 +24,7 @@ use std::time::Duration;
 /// so many connections at once; a request is at most so long
 const MOST: usize = 48;
 const LONGEST: u64 = 4 << 20;
+const UNKNOWN: &str = "That is not something a terminal can ask for.";
 
 #[derive(Default)]
 pub struct AskBox {
@@ -41,6 +42,8 @@ pub struct AskBox {
     pub trial: AtomicBool,
     /// a new version goes in: it ends, and is started anew
     pub again: AtomicBool,
+    /// until then a new version waits for this window to close, and the terminals are let go (renew.rs)
+    pub soon: AtomicU64,
 }
 impl AskBox {
     /// an event of a chat, for the terminal that asked in it (core.rs, emit)
@@ -50,9 +53,13 @@ impl AskBox {
             l.iter().filter(|x| x.1 == sid).for_each(|x| drop(x.2.send(v.clone())));
         }
     }
-    /// the window opens, so a Vabrik without one lets go of its terminals (they find the other)
+    /// the window opens, or a new version goes in: a Vabrik without a window lets go of its terminals (they find the other)
     pub(crate) fn leaving(&self) -> bool {
-        self.leave.load(SeqCst)
+        self.leave.load(SeqCst) || self.again.load(SeqCst) || now_ms() < self.soon.load(SeqCst)
+    }
+    /// may a Vabrik without a window end now, with nobody asking? For a window at once; for a new version only while nothing is at work
+    fn may_end(&self, at_it: impl FnOnce() -> bool) -> bool {
+        self.leave.load(SeqCst) || self.again.load(SeqCst) && !at_it()
     }
     fn chat_of(&self, ticket: &str) -> Result<String, String> {
         let l = self.open.lock().unwrap_or_else(|e| e.into_inner());
@@ -77,7 +84,7 @@ fn below(list: &[(u32, u32)], pid: u32, mine: u32) -> bool {
 /// the program at the other end: none that Vabrik itself runs, for a model or otherwise
 fn outside(pid: u32) -> bool {
     // (the tests' own program for the terminal is a child of the test, which is this Vabrik)
-    let child = cfg!(debug_assertions) || std::env::var("QD_ASK_CHILD").is_ok();
+    let child = cfg!(any(debug_assertions, test)) || std::env::var("QD_ASK_CHILD").is_ok();
     pid != 0 && !crate::store::in_app(pid) && (child || !below(&crate::os::tree(), pid, std::process::id()))
 }
 fn say(f: &mut File, v: Value) -> bool {
@@ -184,9 +191,10 @@ impl Shared {
                 self.asks.leave.store(true, SeqCst);
                 Ok(json!({}))
             }
-            "leave" => Err("This Vabrik has its window.".into()),
+            "room" if self.asks.served.load(SeqCst) => Ok(json!({})),
+            "leave" | "room" => Err("This Vabrik has its window.".into()),
             "box" => self.box_do(&req, pid),
-            _ => Err("That is not something a terminal can ask for.".into()),
+            _ => Err(UNKNOWN.into()),
         };
         say(&mut f, done(r));
     }
@@ -258,6 +266,9 @@ impl Shared {
             if model.is_some() || effort.is_some() || free.is_some() {
                 self.chat_set(&id, model.as_ref(), effort, free)?;
             }
+            if req["chat"].is_null() || self.lock().index["chats"][&id]["asked"].is_string() {
+                self.chat_put(&id, |r| r["askedAt"] = json!(now_ms()));
+            }
             return Ok((id, false));
         }
         let pid = match req["project"].as_str() {
@@ -279,7 +290,7 @@ impl Shared {
         let here = folder.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let l = c.index["chats"].as_object()?;
         let of = |r: &Value| r["asked"].as_str().is_some_and(|a| if a.is_empty() || here.is_empty() { a == here } else { same_path(Path::new(a), Path::new(&here)) });
-        l.iter().filter(|(_, r)| of(r)).max_by_key(|(_, r)| r["made"].as_u64().unwrap_or(0)).map(|x| x.0.clone())
+        l.iter().filter(|(_, r)| of(r)).max_by_key(|(_, r)| r["askedAt"].as_u64().or(r["made"].as_u64()).unwrap_or(0)).map(|x| x.0.clone())
     }
     /// does that chat's model work, or does a message wait for it?
     fn chat_working(&self, id: &str) -> bool {
@@ -326,7 +337,7 @@ impl Shared {
         let (mut now, mut last, mut wrong) = (String::new(), String::new(), String::new());
         // when it is over, unless it goes on: a reply that was cut off because it thought in circles is asked for once more (loopguard.ts)
         let mut over: Option<u64> = None;
-        let mut told = now_ms();
+        let (mut told, mut seen, mut there) = (now_ms(), now_ms(), self.row_of(sid).is_some());
         loop {
             let line = match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(v) => match str_of(&v, "t") {
@@ -350,6 +361,8 @@ impl Shared {
                     "approval" => {
                         let warn: Vec<&str> = v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
                         Some(json!({"t": "card", "id": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&v), "in": v["cwd"], "warn": warn, "own": v["own"], "window": str_of(&v, "reqId").starts_with("sec-"),
+                            // (what a file would become)
+                            "input": if matches!(str_of(&v, "tool"), "write" | "edit") { v["input"].clone() } else { Value::Null },
                             "ask": if str_of(&v, "tool") == crate::question::NAME { v["input"].clone() } else { Value::Null }}))
                     }
                     "approval_done" => Some(json!({"t": "card_done", "id": v["reqId"]})),
@@ -359,6 +372,12 @@ impl Shared {
                     }
                     "working" => {
                         over = Some(now_ms() + if v["aborted"] == json!(true) { 3000 } else { 300 });
+                        None
+                    }
+                    // (taken back on another device, or its model does not come: no answer will)
+                    "waiting" if v["back"].is_object() || v["waiting"]["failed"] == json!(true) => {
+                        wrong = v["waiting"]["why"].as_str().filter(|w| !w.is_empty()).unwrap_or("The question was taken back on another device.").to_string();
+                        over = Some(now_ms() + 300);
                         None
                     }
                     "waiting" => v["waiting"]["why"].as_str().filter(|w| !w.is_empty()).map(|w| json!({"t": "note", "text": w})),
@@ -381,6 +400,14 @@ impl Shared {
                     return Value::Null;
                 }
             }
+            // (a chat that is deleted says nothing any more)
+            if now_ms() - seen > 2000 {
+                seen = now_ms();
+                let here = self.row_of(sid).is_some();
+                if std::mem::replace(&mut there, here) && !here {
+                    return json!({"t": "end", "ok": false, "error": "The chat of this question was deleted."});
+                }
+            }
             if self.quitting.load(SeqCst) || self.asks.leave.load(SeqCst) {
                 return json!({"t": "end", "ok": false, "error": "Vabrik's window was opened meanwhile. The chat is there; ask again."});
             }
@@ -399,14 +426,20 @@ impl Shared {
 
 /// a window is about to open, or the program to be replaced: a Vabrik without a window lets go of this folder. Is there one that does?
 pub fn make_room(state: &Path) -> bool {
-    if let Ok(mut f) = crate::os::to_door(&crate::askname::pipe_name(state)) {
-        let mut l = String::new();
-        if say(&mut f, json!({"op": "leave"})) {
-            let _ = BufReader::new(f).read_line(&mut l);
-        }
-        return serde_json::from_str::<Value>(&l).is_ok_and(|v| v["ok"] == json!(true));
+    told(state, "leave").is_some_and(|v| v["ok"] == json!(true))
+}
+/// would it? This only asks, and ends nothing. (One from before this question does not know it: the setup sees later whether it lets go)
+pub fn makes_room(state: &Path) -> bool {
+    told(state, "room").is_some_and(|v| v["ok"] == json!(true) || v["error"] == json!(UNKNOWN))
+}
+/// what the Vabrik that runs on this folder says to a word; None: none does
+fn told(state: &Path, word: &str) -> Option<Value> {
+    let mut f = crate::os::to_door(&crate::askname::pipe_name(state)).ok()?;
+    let mut l = String::new();
+    if say(&mut f, json!({"op": word})) {
+        let _ = BufReader::new(f).read_line(&mut l);
     }
-    false
+    serde_json::from_str(&l).ok()
 }
 /// `--serve`: Vabrik without a window, for terminals. It ends when nobody asked for a while, or when the window is opened.
 /// `stay` (`--stay`): on a PC without a screen it goes on until it is told to end, and does by itself what the window's Vabrik does
@@ -449,7 +482,7 @@ pub fn serve_main(stay: bool, as_is: bool) -> i32 {
             be.asks.again.store(true, SeqCst);
         }
         let quiet = be.asks.busy.load(SeqCst) == 0;
-        if over.load(SeqCst) || quiet && (be.asks.leave.load(SeqCst) || be.asks.again.load(SeqCst) || !stay && now_ms() - be.asks.last.load(SeqCst).max(began) > idle) {
+        if over.load(SeqCst) || quiet && (be.asks.may_end(|| be.at_it()) || !stay && now_ms() - be.asks.last.load(SeqCst).max(began) > idle) {
             break;
         }
     }
@@ -461,6 +494,36 @@ pub fn serve_main(stay: bool, as_is: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// the setup's window looks every two seconds: that ends nothing. Only the word to leave does
+    #[test]
+    fn asking_whether_it_would_make_room_ends_nothing() {
+        let d = std::env::temp_dir().join(format!("od-room-{}", rand_hex(4)));
+        let at = d.to_string_lossy().into_owned();
+        let (be, _rx) = Shared::new(Config::load(&|k| match k {
+            "QD_TEST" => Some("1".into()),
+            "QD_STATE" | "QD_SESSIONS" | "QD_WORKSPACE" | "QD_CARDS" | "QD_AGENT_DIR" => Some(format!("{at}/{k}")),
+            _ => None,
+        }));
+        let state = be.cfg.state_dir.clone();
+        assert!(!makes_room(&state), "nobody is there");
+        be.ask_listen().unwrap();
+        assert!(!makes_room(&state) && !make_room(&state), "one with a window stays");
+        be.asks.served.store(true, SeqCst);
+        assert!(makes_room(&state) && makes_room(&state) && !be.asks.leaving());
+        assert!(make_room(&state) && be.asks.leaving());
+        be.quitting.store(true, SeqCst);
+        let _ = std::fs::remove_dir_all(d);
+    }
+    /// a new version waits for what is at work, also when the last terminal has just closed
+    #[test]
+    fn a_new_version_waits_for_what_is_at_work() {
+        let a = AskBox::default();
+        assert!(!a.may_end(|| false) && !a.leaving());
+        a.again.store(true, SeqCst);
+        assert!(!a.may_end(|| true) && a.may_end(|| false) && a.leaving());
+        a.leave.store(true, SeqCst);
+        assert!(a.may_end(|| true));
+    }
     #[test]
     fn a_program_below_vabrik_is_known() {
         let l = [(10, 4), (20, 10), (30, 20), (40, 4), (50, 50), (60, 70), (70, 60)];

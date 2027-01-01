@@ -2,6 +2,105 @@
 
 Vabrik shows the newest part of this once after an update, and all of it under Updates, What's new.
 
+## 0.3.5, 1 January 2027
+
+New
+- Rounds: when the first version stands, the team goes on and makes it better
+- Name a time, such as "take an hour", and it uses that time. "Enough" ends it
+- Small jobs go to one strong maker who does all of it, instead of a team
+- One Settings, on the PC and on the phone: ten pages with the same names in the same order
+- "Find a setting" finds every option, also by other words for it, and shows where it is
+- Pages show what most people need. The rest is behind "More options" at the end of a page
+- "Show all options" opens all of it for good, for those who want everything in sight
+- `/settings` opens it. With a word behind it, it looks for that, such as `/settings voice`
+- A project has a permission mode of its own: choose once how much its team may do alone
+- A project has a Settings page: its name, finished work, checks, the brief and its rules
+- The Team page shows one line for each role. Press it to see and change all of it
+- What you change on the Team page is saved at once, and "Undo" takes it back
+- Finished work stands on the project's Home with "Look" and "Apply"
+- The setup file is much smaller: 0.3 GB instead of 1.6
+- The small model and the voice are two switches in the setup, and come when you want them
+- Without a model yet? The list of models has a button for the small one, the phone too
+- What voice chat needs is downloaded with one press
+- Several Claude accounts on one PC, each with its own sign-in (Settings, Accounts)
+- A chat, a project or a role can have its own Claude account. The model menu shows which
+- When a plan is used up, work can go on with another account of yours, if you switch it on
+- A chat whose folder is gone can go on in another folder
+
+Better
+- In Auto, finished work goes into the folder without "Apply" too, as in Auto+
+- Auto asks far less: it reads what a command really does, not only the words in it
+- Auto sees more ways to hide a command that deletes, sends or starts something
+- Auto and Auto+ notice more ways in which a command reaches files outside the project
+- Auto no longer asks because a text search looks for a word like "secret"
+- "Merge queue" is called "Changes" on the PC too, and shows only the work
+- "Records" holds what you rarely read: questions, chats, scores, what companies were sent
+- A playbook asks before it replaces a project's team
+- A project's Permissions are one page: what it may do alone, and where its text may go
+- "Stop sending" stands beside each company there, and stops it at once
+- Taking an "always allowed" line away asks once more
+- Accounts are together: who is signed in, how full each plan is, and what you pay by use
+- Models on this PC have a page of their own, one line each. Press one for all about it
+- Permissions, websites, programs and tools are one page too
+- Voice and Look are pages now, no windows in front of your work
+- An option you changed stays in sight, so you always find what you did
+- "More" in the sidebar holds only what you open to work with
+- A fourth chat waits for its turn instead of failing
+- Discard asks first, names what goes, and says so when git refuses
+- You can see what a stopped or failed role did, and the next one goes on from it
+- A schedule can be given to a role, and "every night at 3" means three at night
+- Before a run in the cloud, new files that are not on GitHub are named
+- A paused project's chats say "Paused" in the lists, with a sign of their own
+- What Claude tells you between two steps is in plain sight, also its answer to your message
+- An architect can stop work that it handed out, and Stop in a role's chat ends it for good
+- The phone shows how full each account's plan is, and chooses one for a chat or project
+- The phone's search finds all chats, not only the newest 200
+- Phone: web addresses in answers can be pressed, also in tables
+- Phone: Send stays in sight on a phone that lies on its side
+- A page opened on the phone brings more pictures along, and says what is missing
+- Links and numbers are read aloud as a person would say them
+- Scans, PDFs with two columns and German numbers are read better
+- The search tools find your code in a folder called "packages"
+- Tables, Word files and names with accents are read more exactly
+- Vabrik says so when a maker's service is busy and it tries again
+- Esc closes what is in front, and no longer stops the model behind it
+- Websites: "Confirm and pay" is asked about in Auto, a cookie notice no longer is
+
+Fixed
+- A folder that holds a private folder now stays on this PC as well
+- In a project made from one sentence, work waits for the architect's sign-off again
+- Undo and going back never overwrite or delete what they could not bring back
+- What a role wrote is no longer lost with a very large file, or where git signs commits
+- A message goes once, also when the phone lost the answer or the model was still loading
+- Phone: words you have not sent are kept, also when Android ends the app
+- Stop works from the moment you press Send
+- Auto no longer asks about a project's own folder when its name has a space
+- Auto asks far less about harmless scripts: remarks, search patterns and process.env
+- Stop also works while a chat waits for the graphics card
+- What you typed stays with its chat, also when Vabrik is closed and opened again
+- Notes, commit messages and test commands stay until they are saved
+- A role that you rename keeps its contract and its rules
+- A chat that cannot be read says why, and has "Try again"
+- A program of a model that hangs no longer holds up Vabrik
+- A test that leaves a server running no longer holds up the team
+- A pause, or a night asleep, no longer uses up a role's time
+- From Quick up to Good or Best, the judge is there again
+- Pull requests that were merged get no more work
+- An update no longer ends a Vabrik that is still at work
+- A setup goes on with its downloads while you are at the PC
+- A full drive, or a file that is gone, is told in plain words
+- A headset that comes back is used again without a restart
+- Deleting a chat also deletes what Claude, Codex and Devin kept of it
+- Recordings of your voice are deleted when their days are over, and with their chat
+- A folder added to the list of private folders is closed at once, without a restart
+- Passwords in web addresses, in JSON and in UTF-16 files are found before anything is sent
+- The phone no longer shows files that hold keys, nor private folders in a chat's folder
+- Phone: the microphone goes off when you leave the page
+- Phone: a double tap no longer switches Auto+ on or forgets a PC
+- "Let my devices connect" comes back by itself, and says what it waits for
+- In a terminal, a card can be allowed only once you have seen all of it
+- In a terminal, how full a plan is could be hours old. It is asked anew now
+
 ## 0.3.4, 31 December 2026
 
 New

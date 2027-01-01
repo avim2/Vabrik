@@ -34,6 +34,23 @@ fn find(input: bool, name: &str) -> Option<cpal::Device> {
     if input { host.default_input_device() } else { host.default_output_device() }
 }
 
+/// a device that went away while it was in use: a headset that was switched off, a dock that was unplugged, a screen that sleeps. The stream says so once
+/// and gives or takes nothing from then on; the engine opens another
+#[derive(Clone, Default)]
+struct Lost(Arc<AtomicBool>);
+impl Lost {
+    fn hears(&self, e: &cpal::Error) {
+        use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+        // (after these the stream goes on)
+        if !matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    fn is(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 // ---------------------------------------------------------------- speaker
 
 #[derive(Default)]
@@ -57,6 +74,7 @@ pub struct Player {
     st: Arc<Mutex<PlayState>>,
     rate: u32,
     stop: Arc<AtomicBool>,
+    lost: Lost,
     pub name: String,
 }
 
@@ -67,6 +85,8 @@ impl Player {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, String), String>>();
         let (st2, stop2, name2) = (st.clone(), stop.clone(), name.to_string());
+        let lost = Lost::default();
+        let lost2 = lost.clone();
         std::thread::Builder::new()
             .name("voice-speaker".into())
             .spawn(move || {
@@ -97,7 +117,7 @@ impl Player {
                             }
                         }
                     },
-                    |_e| {},
+                    move |e: cpal::Error| lost2.hears(&e),
                     None,
                 );
                 let stream = match stream {
@@ -119,7 +139,7 @@ impl Player {
             })
             .map_err(|e| e.to_string())?;
         let (rate, name) = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "the speaker did not open".to_string())??;
-        Ok(Player { st, rate, stop, name })
+        Ok(Player { st, rate, stop, lost, name })
     }
 
     /// a stand-in speaker: consumes samples in real time (48 kHz) and keeps them
@@ -143,7 +163,11 @@ impl Player {
                 }
             }
         });
-        Player { st, rate: OUT_SR, stop, name: "test speaker".into() }
+        Player { st, rate: OUT_SR, stop, lost: Lost::default(), name: "test speaker".into() }
+    }
+    /// its device went away: nothing that is queued here is played any more
+    pub fn lost(&self) -> bool {
+        self.lost.is()
     }
 
     /// queue one sentence (48 kHz) for reply `id`, sentence `idx`
@@ -266,6 +290,7 @@ struct MicState {
 pub struct Mic {
     st: Arc<Mutex<MicState>>,
     stop: Arc<AtomicBool>,
+    lost: Lost,
     pub name: String,
 }
 
@@ -289,6 +314,8 @@ impl Mic {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
         let (st2, stop2, name2) = (st.clone(), stop.clone(), name.to_string());
+        let lost = Lost::default();
+        let lost2 = lost.clone();
         std::thread::Builder::new()
             .name("voice-mic".into())
             .spawn(move || {
@@ -314,7 +341,7 @@ impl Mic {
                     let y = rs.lock().unwrap().process(&mono);
                     mic_push(&st3, &y);
                 };
-                let err = |_e| {};
+                let err = move |e: cpal::Error| lost2.hears(&e);
                 let stream = match fmt {
                     cpal::SampleFormat::F32 => dev.build_input_stream::<f32, _, _>(sc, move |d: &[f32], _| feed(d.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()), err, None),
                     cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(sc, move |d: &[i16], _| feed(d.chunks(ch).map(|f| f.iter().map(|v| *v as f32 / 32768.0).sum::<f32>() / ch as f32).collect()), err, None),
@@ -343,7 +370,7 @@ impl Mic {
             })
             .map_err(|e| e.to_string())?;
         let name = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "the microphone did not open".to_string())??;
-        Ok(Mic { st, stop, name })
+        Ok(Mic { st, stop, lost, name })
     }
 
     /// a stand-in microphone: silence, plus whatever `feed` plays into it, in real time (20 ms chunks)
@@ -373,7 +400,11 @@ impl Mic {
                 done = due;
             }
         });
-        (Mic { st, stop, name: "test microphone".into() }, FixtureFeed { pending })
+        (Mic { st, stop, lost: Lost::default(), name: "test microphone".into() }, FixtureFeed { pending })
+    }
+    /// its device went away: nothing more comes from it
+    pub fn lost(&self) -> bool {
+        self.lost.is()
     }
 
     /// all samples from `from` (absolute 16 kHz index) on, and the absolute index of the first one returned
@@ -386,7 +417,7 @@ impl Mic {
     }
     /// another handle on the same microphone (the fixture is shared; dropping this one does not stop it)
     pub fn share(&self) -> Mic {
-        Mic { st: self.st.clone(), stop: Arc::new(AtomicBool::new(false)), name: self.name.clone() }
+        Mic { st: self.st.clone(), stop: Arc::new(AtomicBool::new(false)), lost: self.lost.clone(), name: self.name.clone() }
     }
     pub fn total(&self) -> u64 {
         self.st.lock().unwrap().total
@@ -421,6 +452,16 @@ impl FixtureFeed {
 mod tests {
     use super::*;
 
+    /// a stream that says it goes on is left alone; any other word of it means that nothing comes any more
+    #[test]
+    fn when_a_device_is_gone() {
+        use cpal::ErrorKind::*;
+        for (kind, gone) in [(DeviceNotAvailable, true), (StreamInvalidated, true), (BackendError, true), (Xrun, false), (DeviceChanged, false), (RealtimeDenied, false)] {
+            let l = Lost::default();
+            l.clone().hears(&kind.into());
+            assert_eq!(l.is(), gone, "{:?}", kind);
+        }
+    }
     /// three replies wait (1, 2, 1 again, 3): each sample says whose it is
     fn queued() -> PlayState {
         let mut s = PlayState::default();

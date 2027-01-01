@@ -34,6 +34,10 @@ fn src_file(cfg: &Config, pid: &str, id: &str, n: u64, kind: &str) -> PathBuf {
 fn open_dir(cfg: &Config, pid: &str) -> PathBuf {
     dir(cfg, pid).join("open")
 }
+/// where a page lies that is opened and is none of these: what can be tried (checkin.rs)
+pub(crate) fn to_open(cfg: &Config, pid: &str, name: &str) -> PathBuf {
+    open_dir(cfg, pid).join(format!("{}.html", name))
+}
 /// every file of one page (or of one version of it): what is kept, and what was made to open it
 fn drop_files(cfg: &Config, pid: &str, id: &str, n: Option<u64>) {
     let of = |name: &str| name.strip_prefix(id).and_then(|r| r.strip_prefix("-v")).and_then(|r| r.split_once('.')).and_then(|(k, _)| k.parse::<u64>().ok());
@@ -74,7 +78,12 @@ pub fn name_page(rec: &Value, e: &mut Value) {
 }
 
 fn kind_of(ext: &str, text: &str) -> &'static str {
-    let t = text.trim_start().to_lowercase();
+    let t = text.trim_start_matches('\u{feff}').trim_start().to_lowercase();
+    // (a comment, or the first line of an XML file, may stand before it)
+    let mut t = t.as_str();
+    while let Some(r) = [("<!--", "-->"), ("<?xml", "?>")].iter().find_map(|(a, z)| t.strip_prefix(a)?.split_once(z)) {
+        t = r.1.trim_start();
+    }
     match ext {
         "html" | "htm" | "svg" => "html",
         "" if ["<!doctype", "<html", "<svg", "<head", "<body", "<style", "<div", "<main", "<section"].iter().any(|x| t.starts_with(x)) => "html",
@@ -222,6 +231,10 @@ impl Shared {
                 return err(format!("A page is one HTML, SVG, Markdown or text file, not .{}.", ext));
             }
             let real_root = if off_pc(root) { normalize(root) } else { real_near(root) };
+            // (the page would be the project's, and that may be shown on a phone)
+            if crate::attach::stays(&self.cfg, &abs) && !crate::attach::stays(&self.cfg, &folder) {
+                return err("That file lies in a folder that stays on this PC, so no page is made from it.".into());
+            }
             if crate::egress::secret_place(&abs.components().skip(real_root.components().count()).collect::<PathBuf>()) {
                 return err("No page is made from that place: it is where git, a program or somebody keeps settings, keys or secrets.".into());
             }
@@ -236,7 +249,7 @@ impl Shared {
             if let Err(e) = std::fs::File::open(&abs).and_then(|h| std::io::Read::read_to_end(&mut std::io::Read::take(h, MAX_BYTES as u64 + 1), &mut b)) {
                 return err(format!("Could not read {}: {}", file, e));
             }
-            (ext, String::from_utf8_lossy(&b).into_owned())
+            (ext, crate::attach::decode(&b))
         };
         if text.trim().is_empty() {
             return err("The page is empty: give content (HTML or Markdown), or file.".into());
@@ -375,7 +388,9 @@ impl Shared {
         let ext = if html { "html" } else { "md" };
         let text = if html { self.page_wrapped(&rec, id, &text) } else { text };
         let pg = rec["pages"].as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(id))).cloned().unwrap_or(Value::Null);
-        let folder = PathBuf::from(pg["cwd"].as_str().unwrap_or(str_of(&rec, "folder")));
+        // (of a chat: the folder it works in now, which may be another than when the page was made)
+        let now = pg["sid"].as_str().and_then(|s| self.row_of(s)).map(|r| str_of(&r, "cwd").to_string()).filter(|d| !d.is_empty());
+        let folder = PathBuf::from(now.as_deref().or(pg["cwd"].as_str()).unwrap_or(str_of(&rec, "folder")));
         if folder.as_os_str().is_empty() {
             return Err("This chat has no folder to save it in.".into());
         }
@@ -383,7 +398,12 @@ impl Shared {
             let f = folder.join(if k == 0 { format!("{}.{}", name, ext) } else { format!("{}-{}.{}", name, k + 1, ext) });
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
                 Ok(mut h) => {
-                    std::io::Write::write_all(&mut h, text.as_bytes()).map_err(|e| e.to_string())?;
+                    // (a full disk: no half of a page stays behind)
+                    if let Err(e) = std::io::Write::write_all(&mut h, text.as_bytes()).and_then(|_| h.sync_all()) {
+                        drop(h);
+                        let _ = std::fs::remove_file(&f);
+                        return Err(format!("The page could not be saved: {}", e));
+                    }
                     let more = if html { " Opened from there, in your normal browser, it is not cut off from the internet." } else { "" };
                     return Ok(json!({"note": format!("Saved as {} in the {} folder.{}", f.file_name().unwrap_or_default().to_string_lossy(), if pg["sid"].is_string() { "chat's" } else { "project's" }, more)}));
                 }
@@ -458,6 +478,28 @@ mod tests {
     use super::*;
     use crate::core::Backend;
 
+    /// a page is the project's and may be shown on a phone: none is made out of a folder that stays on this PC. And its copy goes to where the chat works now
+    #[test]
+    fn no_page_out_of_a_private_folder_and_the_copy_goes_to_the_chats_folder_of_now() {
+        let (base, be) = crate::core::of_test(&["work/kept"]);
+        let work = base.join("work");
+        std::fs::write(work.join("kept").join("plan.md"), "# Plan").unwrap();
+        std::fs::write(work.join("open.md"), "# Open").unwrap();
+        let sid = crate::core::chat_of_test(&be, &work, &["Hello"]);
+        let page = |cwd: &Path, file: &str| be.page_of_chat(&sid, &cwd.to_string_lossy(), &json!({"title": "It", "file": file}));
+        assert!(page(&work, "kept/plan.md").is_err_and(|e| e.contains("stays on this PC")));
+        assert!(page(&work.join("kept"), "plan.md").is_ok());
+        // (made in a folder that is gone by now)
+        let old = base.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("a.md"), "# A").unwrap();
+        be.page_of_chat(&sid, &old.to_string_lossy(), &json!({"title": "Other", "file": "a.md"})).unwrap();
+        std::fs::remove_dir_all(&old).unwrap();
+        let id = be.lock().projects.recs[crate::chats::PLAIN]["pages"].as_array().unwrap().iter().find(|p| p["title"] == json!("Other")).map(|p| str_of(p, "id").to_string()).unwrap();
+        be.page_save(crate::chats::PLAIN, &id, 1).unwrap();
+        assert!(work.join("page-Other.md").is_file());
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn wraps_and_names_what_would_not_load() {
         let w = wrapped("P & Q", "A \"t\" <b>", "<p title=\"x\">&amp;</p></iframe><script>1</script>", false);
@@ -469,6 +511,8 @@ mod tests {
         let q = wrapped("", "t", "<script>1</script>", true);
         assert!(!q.contains("script-src") && q.contains("sandbox=\"\"") && q.contains("<title>a project: t</title>"));
         assert_eq!(kind_of("", "  <!DOCTYPE html><p>"), "html");
+        assert_eq!(kind_of("", "\u{feff}<!-- made by hand -->\n<!-- 2 --><html>"), "html");
+        assert_eq!(kind_of("", "<!-- only a remark --> words"), "text");
         assert_eq!(kind_of("", "# Report\n<b>x</b>"), "text");
         assert_eq!(kind_of("md", "<div>"), "text");
         assert_eq!(outside_refs("<script src=\"https://a/b.js\"></script><img src='data:image/png;base64,x'><link rel=x href=a.css><script>let src=1</script>"), 2);

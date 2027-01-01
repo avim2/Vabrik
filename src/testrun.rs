@@ -42,6 +42,87 @@ pub fn cap_output(s: &str) -> String {
     format!("{}\n...[{} characters cut by Vabrik]...\n{}", head, n - OUT_CAP, tail)
 }
 
+/// what a command left behind gets this long to end by itself
+const LEFT: std::time::Duration = std::time::Duration::from_secs(2);
+/// so much of the beginning and of the end is kept while it is read: a test that prints without end must not fill the memory
+const HEAD: usize = 64 << 10;
+const TAIL: usize = 1 << 20;
+struct Kept {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    cut: usize,
+    /// so much of the end is kept
+    most: usize,
+}
+impl Kept {
+    fn add(&mut self, b: &[u8]) {
+        let n = b.len().min(HEAD - self.head.len());
+        self.head.extend_from_slice(&b[..n]);
+        self.tail.extend_from_slice(&b[n..]);
+        if self.tail.len() / 2 > self.most {
+            let n = self.tail.len() - self.most;
+            self.tail.drain(..n);
+            self.cut += n;
+        }
+    }
+    fn text(&self) -> String {
+        let l = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        if self.cut == 0 { l(&[&self.head[..], &self.tail].concat()) } else { format!("{}\n...[{} MB cut by Vabrik]...\n{}", l(&self.head), (self.cut >> 20).max(1), l(&self.tail)) }
+    }
+}
+/// one of the two pipes of a command, read on the side: what came so far can be had at any time
+struct Heard(Arc<std::sync::Mutex<Kept>>, std::sync::mpsc::Receiver<()>);
+impl Heard {
+    fn listen(from: Option<impl std::io::Read + Send + 'static>, most: usize) -> Heard {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let kept = Arc::new(std::sync::Mutex::new(Kept { head: vec![], tail: vec![], cut: 0, most }));
+        let k = kept.clone();
+        std::thread::spawn(move || {
+            let _over = tx;
+            let Some(mut f) = from else { return };
+            let mut b = vec![0u8; 64 << 10];
+            while let Ok(n @ 1..) = f.read(&mut b) {
+                k.lock().unwrap_or_else(|e| e.into_inner()).add(&b[..n]);
+            }
+        });
+        Heard(kept, rx)
+    }
+    /// is the pipe closed? Waits until then
+    fn over(&self, until: std::time::Instant) -> bool {
+        self.1.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    }
+    fn text(&self) -> String {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).text()
+    }
+    fn whole(&self) -> Vec<u8> {
+        let k = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        [&k.head[..], &k.tail].concat()
+    }
+}
+/// A program's whole answer, for one that talks to a host: it may wait for somebody (a passphrase, a sign-in window) who is not there, so it has
+/// `ms` and no longer. What it gave out, and what it complained of; Err: it did not start, or its time was over
+pub(crate) fn answer_in(cmd: &mut std::process::Command, ms: u64) -> Result<std::process::Output, String> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let all = crate::os::Pack::of(&child);
+    let (o, e) = (Heard::listen(child.stdout.take(), usize::MAX), Heard::listen(child.stderr.take(), usize::MAX));
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if std::time::Instant::now() > until {
+            all.end();
+            let _ = child.wait();
+            return Err(format!("{} minutes were not enough, so it was ended. Perhaps it waited for a passphrase or a sign-in.", (ms / 60_000).max(1)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    };
+    // (something it left behind may hold the pipes: what was said is there)
+    let left = std::time::Instant::now() + LEFT;
+    let _ = (o.over(left), e.over(left));
+    Ok(std::process::Output { status, stdout: o.whole(), stderr: e.whole() })
+}
+
 /// run the command once: exit code, pass (exit 0 and not timed out), output (stdout then stderr), time
 pub fn exec(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64) -> Value {
     exec_env(cfg, cmd, cwd, timeout_ms, &[])
@@ -75,39 +156,31 @@ pub fn exec_until(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &
     let pid = child.id();
     // whatever the tests start ends with the app at the latest
     crate::store::tie_to_app(pid);
-    let mut so = child.stdout.take();
-    let mut se = child.stderr.take();
-    let r1 = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(o) = so.as_mut() {
-            let _ = std::io::Read::read_to_end(o, &mut s);
-        }
-        s
-    });
-    let r2 = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(o) = se.as_mut() {
-            let _ = std::io::Read::read_to_end(o, &mut s);
-        }
-        s
-    });
+    let all = crate::os::Pack::of(&child);
+    let (o, e) = (Heard::listen(child.stdout.take(), TAIL), Heard::listen(child.stderr.take(), TAIL));
     let (mut timed_out, mut stopped) = (false, false);
     let code = loop {
         if let Ok(Some(st)) = child.try_wait() {
             break st.code();
         }
         stopped = stop();
-        if stopped || now_ms() - started > timeout_ms {
+        // (a clock that is set back meanwhile makes it longer, not endless)
+        if stopped || now_ms().saturating_sub(started) > timeout_ms {
             timed_out = !stopped;
-            kill_tree(pid);
+            all.end();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
     };
-    // (a grandchild that keeps the pipes open is gone with the tree; the readers finish then)
-    let out = String::from_utf8_lossy(&r1.join().unwrap_or_default()).into_owned();
-    let err = String::from_utf8_lossy(&r2.join().unwrap_or_default()).into_owned();
+    // (a program that the command left behind holds the pipes open, a server for hours: it is not waited for, and goes too)
+    let until = std::time::Instant::now() + LEFT;
+    if !(o.over(until) && e.over(until)) {
+        all.end();
+        let until = std::time::Instant::now() + LEFT;
+        let _ = (o.over(until), e.over(until));
+    }
+    let (out, err) = (o.text(), e.text());
     let mut text = out;
     if !err.trim().is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -118,7 +191,7 @@ pub fn exec_until(cfg: &Config, cmd: &str, cwd: &Path, timeout_ms: u64, extra: &
     if timed_out {
         text.push_str(&format!("\n[Vabrik stopped the test command after {} s: over the project's time limit]", timeout_ms / 1000));
     }
-    let mut r = json!({"exit": code, "pass": !timed_out && code == Some(0), "timedOut": timed_out, "ms": now_ms() - started, "output": cap_output(text.trim_end())});
+    let mut r = json!({"exit": code, "pass": !timed_out && code == Some(0), "timedOut": timed_out, "ms": now_ms().saturating_sub(started), "output": cap_output(text.trim_end())});
     if stopped {
         r["stopped"] = json!(true);
     }
@@ -164,6 +237,11 @@ impl Shared {
         let timeout_s = if timeout_s == 0 { DEFAULT_TIMEOUT_S } else { timeout_s.clamp(5, MAX_TIMEOUT_S) };
         let c2 = cmd.to_string();
         self.with_proj(pid, |r| {
+            // (only the time was changed: the command that was found stays)
+            if c2.is_empty() && crate::tested::found(r) {
+                r["tests"]["timeoutS"] = json!(timeout_s);
+                return Ok(());
+            }
             let old = r["tests"].clone();
             if !r["testsHistory"].is_array() {
                 r["testsHistory"] = json!([]);
@@ -171,7 +249,7 @@ impl Shared {
             r["testsHistory"].as_array_mut().unwrap().push(json!({"at": now_ms(), "by": "owner", "before": old}));
             // (taken out by the owner: no model puts one there again, autoteam.rs)
             if r["auto"].is_object() {
-                r["auto"]["noCmd"] = json!(c2.is_empty());
+                r["auto"]["noCmd"] = json!(c2.is_empty() && !old.is_null());
                 r["auto"]["last"] = Value::Null;
             }
             r["tests"] = if c2.is_empty() { Value::Null } else { json!({"cmd": c2, "timeoutS": timeout_s, "setAt": now_ms(), "by": "owner"}) };
@@ -198,7 +276,7 @@ impl Shared {
         let err = |t: String| json!({"text": t, "isError": true, "taskIds": []});
         let Some(rec) = self.lock().projects.recs.get(&ctx.pid).cloned() else { return err("The project is gone.".into()) };
         let Some((cmd, tmo)) = test_conf(&rec) else {
-            return err("This project has no tests that Vabrik knows of yet. It finds them by itself once they lie where the language keeps them; only the owner can name another command (project page, Team tab). If you may run commands, build and try your work with one instead; if not, say in your report that no tests could be run.".into());
+            return err("This project has no tests that Vabrik knows of yet. It finds them by itself once they lie where the language keeps them; only the owner can name another command (the project's Settings page, More options). If you may run commands, build and try your work with one instead; if not, say in your report that no tests could be run.".into());
         };
         let folder = PathBuf::from(str_of(&rec, "folder"));
         let subs = rec["subs"].as_array().cloned().unwrap_or_default();
@@ -351,5 +429,56 @@ mod tests {
         assert!(c.chars().count() < 8100 && c.contains("characters cut"));
         assert!(test_conf(&json!({"tests": {"cmd": "  "}})).is_none());
         assert_eq!(test_conf(&json!({"tests": {"cmd": "cargo test", "timeoutS": 99999}})), Some(("cargo test".to_string(), MAX_TIMEOUT_S)));
+    }
+    /// a test that starts a server and leaves it: the run is over with the test, and the server goes
+    #[test]
+    fn what_a_command_leaves_behind_is_not_waited_for() {
+        let (cfg, d, repo) = crate::saved::tests::place("left");
+        let cmd = if cfg!(windows) { "start /b ping -n 40 127.0.0.1 & echo done" } else { "sleep 40 & echo done" };
+        let t = std::time::Instant::now();
+        let r = exec(&cfg, cmd, &repo, 60_000);
+        assert!(r["pass"] == json!(true) && str_of(&r, "output").contains("done") && t.elapsed().as_secs() < 20, "{} {:?}", r, t.elapsed());
+        // and one that never ends is over with its time, whatever it started
+        let cmd = if cfg!(windows) { "ping -n 40 127.0.0.1" } else { "sleep 40" };
+        let t = std::time::Instant::now();
+        let r = exec(&cfg, cmd, &repo, 1000);
+        assert!(r["timedOut"] == json!(true) && t.elapsed().as_secs() < 20, "{}", r);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_test_that_prints_without_end_does_not_fill_the_memory() {
+        let mut k = Kept { head: vec![], tail: vec![], cut: 0, most: TAIL };
+        k.add(b"the first line\n");
+        for _ in 0..200 {
+            k.add(&vec![b'x'; 64 << 10]);
+            assert!(k.head.len() + k.tail.len() <= HEAD + 2 * TAIL + (64 << 10));
+        }
+        k.add(b"\nthe last line");
+        let t = k.text();
+        assert!(t.starts_with("the first line") && t.ends_with("the last line") && t.contains("MB cut by Vabrik"));
+    }
+    /// only the time is changed: the command that was found stays
+    #[test]
+    fn another_time_for_the_command_that_was_found() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("time");
+        let be = team(cfg, &repo);
+        be.with_proj(pid(), |r| { r["tests"] = json!({"cmd": "cargo test", "timeoutS": 300, "by": "found"}); Ok(()) }).unwrap();
+        be.project_tests_set(pid(), "", 900).unwrap();
+        assert_eq!((&rec(&be)["tests"]["cmd"], &rec(&be)["tests"]["timeoutS"]), (&json!("cargo test"), &json!(900)));
+        be.project_tests_set(pid(), "make check", 60).unwrap();
+        be.project_tests_set(pid(), "", 60).unwrap();
+        assert!(rec(&be)["tests"].is_null());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// a program that talks to a host and waits for somebody who is not there
+    #[test]
+    fn one_that_waits_for_a_password_is_not_waited_for() {
+        let (cmd, a): (&str, &[&str]) = if cfg!(windows) { ("ping", &["-n", "40", "127.0.0.1"]) } else { ("sleep", &["40"]) };
+        let t = std::time::Instant::now();
+        assert!(answer_in(crate::util::hidden(std::process::Command::new(cmd).args(a)), 700).unwrap_err().contains("not enough") && t.elapsed().as_secs() < 20);
+        let (cmd, a): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/c", "echo yes"]) } else { ("sh", &["-c", "echo yes"]) };
+        let o = answer_in(crate::util::hidden(std::process::Command::new(cmd).args(a)), 20_000).unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "yes");
     }
 }

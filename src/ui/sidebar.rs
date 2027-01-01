@@ -14,7 +14,7 @@ impl App {
         let side_w = ui.available_width().min(260.0);
         ui.set_max_width(side_w);
         // the foot stays; everything above it scrolls
-        egui::Panel::bottom("sidefoot").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, TIGHT, 0.0))).show(ui, |ui| self.foot_row(ui));
+        egui::Panel::bottom("sidefoot").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(pad4(0.0, 0.0, TIGHT, 0.0))).show(ui, |ui| self.foot_rows(ui));
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::hover());
             self.look.logo(ui, rect.center(), 24.0);
@@ -50,7 +50,7 @@ impl App {
     pub(super) fn start_page(&mut self) {
         self.flash = None;
         self.pages_away();
-        self.cur = None;
+        self.go_to(None);
         self.place_back();
         self.focus_msg = true;
         self.sync_search_scope();
@@ -68,32 +68,45 @@ impl App {
         self.sr.away();
     }
 
-    /// the line at the foot: what is needed less often. It says something only when the local model loads or broke off
-    fn foot_row(&mut self, ui: &mut egui::Ui) {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    /// the foot: what is opened to work with and not needed every day, and under it Settings. That one says something only when the
+    /// local model loads or broke off
+    fn foot_rows(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = HAIR;
+        let line = |ui: &mut egui::Ui, key: &str, icon: char, name: &str, on: bool| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+            probe(key, &resp);
+            row_bg(ui, rect, &resp, on);
+            let p = ui.painter();
+            row_icon(p, rect, icon, MUTED());
+            p.text(egui::pos2(rect.left() + WORDS, rect.center().y), Align2::LEFT_CENTER, name, sans(13.5), PRE_TEXT());
+            (rect, resp.on_hover_cursor(egui::CursorIcon::PointingHand))
+        };
         let open = self.pick.open == Some(Fly::Foot);
-        probe("foot", &resp);
-        row_bg(ui, rect, &resp, open);
+        let (at, resp) = line(ui, "foot", ic::MORE, "More", open);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, "More"));
+        let resp = if open { resp } else { resp.on_hover_text("More: research, weaves, schedules, archived chats") };
+        if resp.clicked() {
+            self.pick.open = if open { None } else { Some(Fly::Foot) };
+        }
         let (state, word) = match str_of(&self.model, "phase") {
             "starting" | "loading" => ("working", "model loading"),
             "crashed" => ("error", "model stopped"),
             _ => ("idle", ""),
         };
-        let y = rect.center().y;
-        let p = ui.painter();
-        row_icon(p, rect, ic::MORE, MUTED());
-        p.text(egui::pos2(rect.left() + WORDS, y), Align2::LEFT_CENTER, "More", sans(13.5), PRE_TEXT());
+        let on = self.set_at().is_some();
+        let (rect, resp) = line(ui, "settingsbtn", ic::SETTINGS, "Settings", on);
         if !word.is_empty() {
+            let (p, y) = (ui.painter(), rect.center().y);
             let r = p.text(egui::pos2(rect.right() - 10.0, y), Align2::RIGHT_CENTER, word, sans(12.0), if state == "error" { BAD() } else { MUTED() });
             dot_at(p, egui::pos2(r.left() - 10.0, y), state);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, if word.is_empty() { "More".to_string() } else { format!("More, {}", word) }));
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = if open { resp } else { resp.on_hover_text("More: PCs and phones, research, weaves, notes, schedules, using this PC, updates, import chats, look, archive") };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, if word.is_empty() { "Settings".to_string() } else { format!("Settings, {}", word) }));
         if resp.clicked() {
-            self.pick.open = if open { None } else { Some(Fly::Foot) };
+            self.pick.open = None;
+            if word.is_empty() { self.set_gear() } else { self.set_open("models") }
+            self.side_open = false;
         }
-        self.foot_panel(ui.ctx(), rect);
+        self.foot_panel(ui.ctx(), at);
     }
     fn foot_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let open = self.pick.open == Some(Fly::Foot);
@@ -103,25 +116,11 @@ impl App {
             let room = ui.max_rect().height();
             egui::ScrollArea::vertical().id_salt("foot").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
                 for (key, icon, name, under, on) in [
-                    ("nodesbtn", ic::PC, "My PCs and phones", "", self.pj.nodes.open),
                     ("research", ic::SEARCH, "Research", if busy { "Looking it up" } else { "" }, self.pj.res.open),
                     ("weavesbtn", ic::PICTURE, "Weaves", "", self.pj.upd.open && self.weaves.open),
-                    ("notesbtn", ic::EDIT, "Notes", "", self.pj.upd.open && self.notes.open),
                     ("timedbtn", ic::CLOCK, "Schedules", "", self.pj.upd.open && self.timed.open),
-                    ("pcusebtn", ic::PC, "Use this PC", "", self.pj.upd.open && self.screen.open),
-                    ("connectbtn", ic::CLOUD, "Connectors", "", self.pj.upd.open && self.connect.open),
-                    ("plugbtn", ic::TOOL, "Plugins", "", self.pj.upd.open && self.plug.open),
-                    ("hooksbtn", ic::TERMINAL, "Hooks", "", self.pj.upd.open && self.hooks.open),
-                    ("updbtn", ic::REFRESH, "Models and updates", "", self.pj.upd.open && !self.pj.bring.open && !self.max.open && !self.notes.open && !self.timed.open && !self.hooks.open && !self.connect.open && !self.plug.open && !self.weaves.open && !self.screen.open),
-                    ("bringbtn", ic::CHAT, "Bring chats over", "", self.pj.upd.open && self.pj.bring.open),
-                    ("maxbtn", ic::PC, "Max mode", if self.max.on { "On" } else { "" }, self.pj.upd.open && self.max.open),
-                    ("lookbtn", ic::LOOK, "Colours", "", self.look.open),
-                    ("tourbtn", ic::PLAY, "Tutorial", "", false),
                     ("archive", ic::ARCHIVE, "Archived chats", "", self.show_archived),
                 ] {
-                    if key == "maxbtn" && !crate::maxmode::HERE || key == "pcusebtn" && !cfg!(windows) {
-                        continue;
-                    }
                     let r = row(ui, Row { icon: Some(icon), name, under, on, ..Default::default() }, 0.0);
                     probe(key, &r);
                     if r.clicked() {
@@ -134,20 +133,9 @@ impl App {
             self.pick.open = None;
         }
         match go {
-            Some("nodesbtn") => self.nodes_open(),
             Some("research") => self.research_open(),
-            Some("updbtn") => self.updates_open(),
-            Some("bringbtn") => self.bring_open(),
-            Some("notesbtn") => self.notes_open(0),
             Some("timedbtn") => self.timed_open(),
-            Some("hooksbtn") => self.hooks_open(),
-            Some("connectbtn") => self.connect_open(),
-            Some("plugbtn") => self.plug_open(),
             Some("weavesbtn") => self.weaves_open(),
-            Some("pcusebtn") => self.screen_open(),
-            Some("maxbtn") => self.max_open(),
-            Some("tourbtn") => self.tour_map(),
-            Some("lookbtn") => self.look.open = !self.look.open,
             Some("archive") => {
                 self.show_archived = !self.show_archived;
                 return;
@@ -280,13 +268,23 @@ impl App {
         }
         row_bg(ui, rect, &resp, selected);
         let mut act: Option<&str> = None;
-        let renaming = self.renaming.as_ref().map(|x| x.0 == id).unwrap_or(false);
+        let renaming = self.renaming.as_ref().map(|x| x.0 == id).unwrap_or(false) && ui.is_rect_visible(rect);
+        if renaming {
+            self.rename_out = 0;
+        }
         let y1 = rect.center().y;
         let x = rect.left() + WORDS;
         let mut du = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_center_size(egui::pos2(rect.left() + GAP + 8.0, y1), egui::vec2(9.0, 9.0))).layout(Layout::left_to_right(Align::Center)));
         // what the owner has not seen of it (atwork.rs): a question, a finished reply, a failure
         let news = super::atworkui::news(r);
-        let d = dot(&mut du, news.as_ref().filter(|_| matches!(status.as_str(), "idle" | "error")).map(|n| n.dot).unwrap_or(&status));
+        // (its project is paused: what it has in hand is held)
+        let rests = r["paused"].as_str().filter(|_| !waiting);
+        let held = rests.filter(|_| matches!(status.as_str(), "working" | "queued"));
+        let d = dot(&mut du, match news.as_ref().filter(|_| matches!(status.as_str(), "idle" | "error")) {
+            Some(n) => n.dot,
+            None if rests.is_some() => "paused",
+            None => &status,
+        });
         if is_chain && waiting {
             d.on_hover_text("plan ready: waiting for you to run it");
         }
@@ -297,6 +295,7 @@ impl App {
             _ if waiting => ("for you".to_string(), WAIT()),
             Some(n) if n.fresh && n.dot == "waiting" => ("asks you".to_string(), WAIT()),
             Some(n) if n.dot == "error" => (if n.line.starts_with("Stopped early") { "stopped early" } else { "failed" }.to_string(), BAD()),
+            _ if held.is_some() => ("paused".to_string(), MUTED()),
             _ if status == "working" => ("at work".to_string(), ACCENT()),
             _ if status == "queued" => ("in line".to_string(), MUTED()),
             _ => (ago(r["updated"].as_f64().unwrap_or(0.0) as u64), alpha(MUTED(), 0.85)),
@@ -347,6 +346,7 @@ impl App {
             let place = if r["projectName"].is_string() { str_of(r, "projectName") } else { str_of(r, "folder") };
             match (&news, r["run"]["label"].as_str()) {
                 (Some(n), _) => format!("{}  {}", n.line, if n.fresh && n.dot != "new" { "" } else { place }),
+                (None, _) if rests.is_some() => format!("{}  {}", rests.unwrap_or_default(), place),
                 (None, Some(m)) if !m.is_empty() => format!("{}{}  {}", m, if r["run"]["state"] == json!("team") { " waits for its team" } else { " at work" }, place),
                 _ => place.to_string(),
             }
@@ -368,19 +368,59 @@ impl App {
         }
     }
 
+    /// a new name for a chat whose row is not in sight (a narrow window, a filter, the archive, further down): asked for in a window of its own
+    pub(super) fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.renaming.as_ref().map(|r| r.0.clone()) else { return };
+        // (the row gets a moment to show it)
+        if self.rename_out < 2 {
+            self.rename_out += 1;
+            return ctx.request_repaint();
+        }
+        let Some(row) = self.sessions.iter().find(|r| str_of(r, "id") == id).cloned() else {
+            self.renaming = None;
+            return;
+        };
+        let Some((_, text, focus)) = self.renaming.as_mut() else { return };
+        let mut act = None;
+        let r = egui::Modal::new(Id::new("rename")).backdrop_color(dim(150)).frame(super::dialog_frame()).show(ctx, |ui| {
+            ui.set_width(380.0_f32.min(ui.ctx().content_rect().width() - 80.0));
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.label(RichText::new("New name").font(display(17.0)).color(TEXT()));
+            let te = ui.add(TextEdit::singleline(text).font(sans(14.0)).desired_width(f32::INFINITY));
+            probe("rename:name", &te);
+            if std::mem::take(focus) {
+                te.request_focus();
+            }
+            ui.horizontal(|ui| {
+                let b = primary(ui, !text.trim().is_empty(), "Rename");
+                probe("rename:yes", &b);
+                if b.clicked() || !text.trim().is_empty() && te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    act = Some("save");
+                }
+                if button(ui, true, "Cancel").clicked() {
+                    act = Some("cancel");
+                }
+            });
+        });
+        if let Some(a) = act.or(r.should_close().then_some("cancel")) {
+            self.chat_act(&row, a);
+            self.focus_msg = self.composer_shown();
+        }
+    }
+
     /// what a chat's row, its menu and the ... at the top of an open chat do
     pub(super) fn chat_act(&mut self, r: &Value, act: &str) {
         let (id, title) = (str_of(r, "id").to_string(), str_of(r, "title").to_string());
         match act {
             "open" => {
                 self.side_open = false;
-                // (the open chat may lie under a page)
-                if self.cur.as_deref() != Some(id.as_str()) || !self.composer_shown() || self.pj.res.open {
+                // (the open chat may lie under a page, and one that could not be read is tried again)
+                if self.cur.as_deref() != Some(id.as_str()) || !self.composer_shown() || self.pj.res.open || self.unread.contains_key(&id) {
                     self.select(&id);
                 }
                 self.focus_msg = true;
             }
-            "rename" => self.renaming = Some((id, title, true)),
+            "rename" => (self.renaming, self.rename_out) = (Some((id, title, true)), 0),
             "cancel" => self.renaming = None,
             "save" => {
                 if let Some((rid, text, _)) = self.renaming.take() {

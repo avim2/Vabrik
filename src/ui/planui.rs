@@ -35,8 +35,14 @@ impl App {
     pub(super) fn plans_read(&mut self) {
         self.op(Op::Pick(PickOp::Plans), |be| Ok(be.plans_view()));
     }
+    /// "claude" with several accounts: the one of the chat that is open; "claude:<id>": this one (accountsui.rs)
     fn plan_of(&self, maker: &str) -> Option<&Value> {
-        self.pick.plans["list"].as_array()?.iter().find(|p| p["maker"] == json!(maker))
+        let l = self.pick.plans["list"].as_array()?;
+        if maker.starts_with("claude") && l.iter().any(|p| p["account"].is_string()) {
+            let acc = maker.strip_prefix("claude:").map_or_else(|| self.account_now(), String::from);
+            return l.iter().find(|p| p["account"] == json!(acc));
+        }
+        l.iter().find(|p| p["maker"] == json!(maker))
     }
     /// at the right end of a maker's row: its fullest limit, whether that is close, and every limit in words
     pub(super) fn plan_note(&self, maker: &str) -> Option<(String, bool, String)> {

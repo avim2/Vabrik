@@ -13,7 +13,7 @@ pub fn of(text: &str) -> Option<&'static str> {
 
 /// is the maker's program on this PC? Looked up every time: it may have come a moment ago
 pub fn here(cfg: &Config, prov: &str) -> bool {
-    match prov {
+    match crate::accounts::of_key(prov).map_or(prov, |_| "claude") {
         "claude" => cfg.claude_now().is_file(),
         "codex" => cfg.codex_bin.is_file(),
         "devin" => cfg.devin_now().is_file(),
@@ -82,12 +82,21 @@ pub fn by_hand(cfg: &Config, prov: &str) -> Result<(PathBuf, &'static str), Stri
 }
 /// open it. Only the window's own button calls this (the test below holds that); tests learn only what would be opened
 pub fn open(cfg: &Config, prov: &str) -> Result<String, String> {
-    let (file, word) = program(&cfg.llm_root, &cfg.gemini_now(), &cfg.devin_now(), prov)?;
+    // (one more account of Claude's: the same file, told in which folder: accounts.rs)
+    let more = crate::accounts::of_key(prov).filter(|a| !a.is_empty());
+    if prov == "claude" && !crate::accounts::read(cfg).has("") {
+        return Err("The first Claude account was removed. Sign in to one that is on the list, under Settings, Accounts.".into());
+    }
+    let (file, word) = program(&cfg.llm_root, &cfg.gemini_now(), &cfg.devin_now(), more.map_or(prov, |_| "claude"))?;
+    if !cfg.test_mode && !file.is_file() {
+        return Err(format!("The sign-in program is not where it belongs: {}", file.display()));
+    }
+    let word = match more {
+        Some(a) => crate::accounts::sign_in_word(cfg, &file, a)?,
+        None => word.to_string(),
+    };
     if !cfg.test_mode {
-        if !file.is_file() {
-            return Err(format!("The sign-in program is not where it belongs: {}", file.display()));
-        }
-        crate::projects::shell_run(&file.to_string_lossy(), word)?;
+        crate::projects::shell_run(&file.to_string_lossy(), &word)?;
     }
     Ok(format!("{} {}", file.display(), word).trim_end().to_string())
 }

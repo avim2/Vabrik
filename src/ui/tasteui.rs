@@ -85,19 +85,19 @@ pub(super) fn line(ui: &mut Ui, rc: &mut Rc, uid: u64, text: &str, l: &[Value], 
         ui.horizontal(|ui| {
             let b = button(ui, true, "All of it");
             probe("taste:all", &b);
-            if b.on_hover_text("Everything Vabrik learned about your taste, on the Notes page").clicked() {
+            if b.on_hover_text("Everything Vabrik learned about your taste, under Settings, About you").clicked() {
                 rc.actions.push(Action::Taste(Do::All));
             }
             if project && !learned {
                 let b = button(ui, true, "Not in this project");
                 probe("taste:project", &b);
-                if b.on_hover_text("Models of this project are not told your taste. The Notes page switches it on again.").clicked() {
+                if b.on_hover_text("Models of this project are not told your taste. Settings, About you, switches it on again.").clicked() {
                     rc.actions.push(Action::Taste(Do::Project));
                 }
             }
             let b = button(ui, true, "Turn it off");
             probe("taste:off", &b);
-            if b.on_hover_text("Nothing is learned any more and no model is told your taste, in any chat. The Notes page switches it on again.").clicked() {
+            if b.on_hover_text("Nothing is learned any more and no model is told your taste, in any chat. Settings, About you, switches it on again.").clicked() {
                 rc.actions.push(Action::Taste(Do::Off));
             }
         });
@@ -128,7 +128,7 @@ impl App {
             },
             Do::All => return self.notes_open(0),
             Do::Off => self.be.mind_set("taste", &json!(false)).map(|_| {
-                let t = "Off. The Notes page switches your taste on again, or deletes it.";
+                let t = "Off. Settings, About you, switches your taste on again, or deletes it.";
                 self.toast = Some((t.into(), self.now() + 8.0));
                 self.toast_good = t.into();
             }),

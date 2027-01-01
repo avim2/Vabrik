@@ -10,4 +10,5 @@ if not exist "%CODEX_EXE%" (
 )
 if not exist "%CODEX_HOME%" mkdir "%CODEX_HOME%"
 "%CODEX_EXE%" login
-if errorlevel 1 pause
+rem (not "if errorlevel 1": a program that breaks down ends with a number below zero)
+if not "%errorlevel%"=="0" pause

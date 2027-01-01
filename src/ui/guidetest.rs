@@ -76,7 +76,6 @@ impl App {
         };
         if frames == 1 {
             self.pick.open = None;
-            self.look.open = false;
             self.pj.setup.open = false;
             self.pages_away();
             self.tour_test_no();
@@ -193,8 +192,7 @@ impl App {
                     self.select(&id);
                 }
                 _ => {
-                    self.start_page();
-                    self.look.open = true;
+                    self.set_open("look");
                 }
             }
         }

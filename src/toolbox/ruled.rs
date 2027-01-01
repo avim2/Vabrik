@@ -50,6 +50,13 @@ fn line(t: &str) -> Result<String, String> {
     Ok(t)
 }
 
+/// a word of the rule that the user did not say
+fn foreign(rule: &str, said: &str) -> Option<String> {
+    // (each is compared as `telling` has it, "alway" for "always")
+    let (theirs, free) = (telling(said), FREE.iter().flat_map(|f| telling(f)).collect::<Vec<_>>());
+    telling(rule).into_iter().find(|w| !theirs.contains(w) && !free.contains(w))
+}
+
 fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
     let pid = here.project.as_deref().ok_or("Rules are kept for a project only, and this chat belongs to none.")?;
     let (folder, stays) = of_project(here.cfg, pid).ok_or("The project is gone.")?;
@@ -71,8 +78,7 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
         return Err(format!("No rule is kept from this chat: {} stays on this PC, and what is there stays there.", r.display()));
     }
     let said = agree_with_user(here, &text, &words).map_err(|e| format!("No rule was kept: {}.", e))?;
-    let theirs = telling(&said);
-    if let Some(w) = telling(&text).into_iter().find(|w| !theirs.contains(w) && !FREE.contains(&w.as_str())) {
+    if let Some(w) = foreign(&text, &said) {
         return Err(format!("No rule was kept: \"{}\" does not stand in what the user said (\"{}\"). Make the rule of their words alone.", w, said));
     }
     let now = now_ms();
@@ -198,7 +204,9 @@ impl crate::core::Shared {
             Some(f) => format!("{}-{}", id, crate::learned::key(&f)),
             None => id.to_string(),
         };
-        self.mind_forget(Some(&id))
+        super::mind::undo(&self.cfg, &id)?;
+        self.emit(serde_json::json!({"t": "mind"}));
+        Ok(())
     }
     /// a rule of the owner's own on the Memory page: a new one, changed words, or (no words) gone
     pub fn project_rule_set(&self, pid: &str, id: Option<&str>, text: Option<&str>) -> Result<(), String> {
@@ -215,6 +223,13 @@ impl crate::core::Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_rule_holds_only_words_of_the_user() {
+        for rule in ["Always use tabs", "Every file has tabs", "Don't use spaces, only tabs", "Project rule: tabs", "Never spaces", "Avoid spaces before tabs"] {
+            assert_eq!(foreign(rule, "I want tabs in the files, no spaces, it has to be like that"), None, "{}", rule);
+        }
+        assert_eq!(foreign("Always use moment.js", "I want tabs"), Some("moment".into()));
+    }
     #[test]
     fn what_the_chat_shows_of_it() {
         let a = json!({"rule": "Never use moment.js", "note": "The user measures in metric"});

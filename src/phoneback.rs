@@ -62,6 +62,7 @@ impl Shared {
     fn back_one(&self, sid: &str, at: u64) -> Result<Value, String> {
         let v = self.point_look(sid, at)?;
         let f = v["files"].as_array().cloned().unwrap_or_default();
+        let shut = self.place_shut(sid);
         let mut l = vec![head(&format!("Before \"{}\"", one_line(str_of(&v, "text"), 90)))];
         if let Some(w) = v["why"].as_str() {
             l.push(note(format!("Only the chat can go back. {}", w)));
@@ -80,9 +81,11 @@ impl Shared {
                 l.push(warn(format!("{} of these files changed after the last answer, so not by this chat. That goes too.", n)));
             }
             l.push(head("Files that change with it"));
-            l.extend(f.iter().take(SHOWN).map(|x| line(str_of(x, "path"), match str_of(x, "does") { "goes" => "goes away", "returns" => "comes back", _ => "as it was" }, "")));
-            if f.len() > SHOWN {
-                l.push(note(format!("and {} more", f.len() - SHOWN)));
+            let seen: Vec<Value> = f.iter().filter(|x| !shut(str_of(x, "path"), false)).take(SHOWN).map(|x| line(str_of(x, "path"), match str_of(x, "does") { "goes" => "goes away", "returns" => "comes back", _ => "as it was" }, "")).collect();
+            let more = f.len() - seen.len();
+            l.extend(seen);
+            if more > 0 {
+                l.push(note(format!("and {} more", more)));
             }
         }
         Ok(json!({"title": "Go back", "items": l}))
@@ -94,7 +97,12 @@ impl Shared {
         if f.is_empty() {
             l.push(note("This answer changed no file."));
         }
-        for (i, x) in f.iter().enumerate() {
+        let shut = self.place_shut(sid);
+        let kept = f.iter().filter(|x| shut(str_of(x, "path"), false)).count();
+        if kept > 0 {
+            l.push(note(format!("{} not shown here: {} on the PC.", files(kept as u64), if kept == 1 { "it stays" } else { "they stay" })));
+        }
+        for (i, x) in f.iter().enumerate().filter(|(_, x)| !shut(str_of(x, "path"), false)) {
             let end = match (str_of(x, "how"), x["plus"].as_u64().unwrap_or(0), x["minus"].as_u64().unwrap_or(0)) {
                 ("deleted", ..) => "deleted".to_string(),
                 ("created", p, _) => format!("new +{}", p),
@@ -107,6 +115,9 @@ impl Shared {
     fn back_file(&self, sid: &str, at: u64, n: usize) -> Result<Value, String> {
         let v = self.point_changes(sid, Some(at))?;
         let f = v["files"].get(n).ok_or("That file is not among them any more.")?;
+        if self.place_shut(sid)(str_of(f, "path"), false) {
+            return Err("This file stays on the PC.".into());
+        }
         let l = match f["diff"].as_str() {
             Some(d) => vec![note("Tap a line to say something about it. It goes to the chat as a message."), json!({"k": "diff", "key": "say", "path": f["path"], "diff": d})],
             None => vec![note(if f["long"] == json!(true) { "Too long to show here." } else { "It has no text to show." })],
@@ -116,7 +127,7 @@ impl Shared {
     pub(crate) fn set_back_do(self: &Arc<Self>, kind: &str, rest: &str, key: &str, v: &Value) -> Result<Value, String> {
         let (sid, at, n) = parts(rest);
         self.back_may(sid)?;
-        let left = |r: &Value| match r["left"].as_array().map_or(0, |l| l.len()) { 0 => String::new(), n => format!(" {} could not be put back. A program has them open, or they changed in the meantime.", files(n as u64)) };
+        let left = |r: &Value| match r["left"].as_array().map_or(0, |l| l.len()) { 0 => String::new(), n => format!(" {} stayed as they are: a program has them open, they were changed in the meantime, or they were not kept with that message.", files(n as u64)) };
         match (kind, key, at) {
             ("back", "undo", _) => {
                 let r = self.point_undo(sid)?;
@@ -125,7 +136,9 @@ impl Shared {
             ("back", "both" | "chat" | "files", Some(at)) => {
                 let r = self.point_back(sid, at, key != "files", key != "chat")?;
                 // (the words of that message stand in the box again)
-                Ok(json!({"say": format!("Went back.{}", left(&r)), "sid": sid, "draft": r["text"]}))
+                // (its files do not come along: a phone and a terminal have no place for them in the box)
+                let again = match r["along"].as_array().map_or(0, |l| l.len()) { 0 => String::new(), 1 => " Its file has to be attached again.".into(), n => format!(" Its {} files have to be attached again.", n) };
+                Ok(json!({"say": format!("Went back.{}{}", left(&r), again), "sid": sid, "draft": r["text"]}))
             }
             // a comment on one line (lines.rs names it)
             ("changes", k, Some(at)) if k.starts_with("say:") => {

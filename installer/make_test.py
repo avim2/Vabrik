@@ -58,7 +58,7 @@ def text(f): p = staged("rocm-10.0/licences/" + f); return open(p, encoding="utf
 no = [f for f in {f for v in rows.values() for f in v} if not (len(text(f)) > 900 and "Advanced Micro Devices, Inc." in text(f) and re.search("without modification|without restriction", text(f)) and "AS IS" in text(f))]
 ok("and each of these texts comes along, whole", rows and not no, no)
 page = staged("LICENCES.txt"); paths = re.findall(r"\s((?:[\w.-]+\\)+[\w.-]+)", open(page, encoding="utf-8").read()) if page else []
-ok("the page about licences names only what is there", len(paths) == 10 and all(staged(p.replace("\\", "/")) for p in paths), [p for p in paths if not staged(p.replace("\\", "/"))] or paths)
+ok("the page about licences names only what is there", len(paths) == 9 and all(staged(p.replace("\\", "/")) for p in paths), [p for p in paths if not staged(p.replace("\\", "/"))] or paths)
 
 # the libraries that are built in: each one of this very build is on the page, with its version (it was made anew after a library came)
 import libraries
@@ -93,8 +93,8 @@ ok("a file that Git has under several names goes in once, with a list of the oth
 
 # ---- the small update: each file of the setup is in it, or asked for on the PC it comes to, or one of those that a setup never exchanges there
 R = tempfile.mkdtemp(prefix="maketest-")
-for f, t in {"desk/vabrik.exe": "x", "bin/vabrik.exe": "x", "desk/extensions/a.mjs": "x", "llmroot.py": "x", "app/extensions/approve.ts": "x", "app/cards/lfm3-1.7b.json": "{}", "models/lfm3-1.7b/m.gguf": "x", make.CPU + "/llama-server.exe": "x",
-             "pi/package.json": "{}", "pi/package-lock.json": "{}", "pi/extensions/loopguard-core.ts": "x", "pi/node_modules/@earendil-works/pi-coding-agent/package.json": '{"version": "1.10.3-beta.2"}', "voice/models/model.onnx": "four", "lab/lcb/set-v1.jsonl": "problems", "lab/qlab.py": "x",
+for f, t in {"desk/vabrik.exe": "x", "bin/vabrik.exe": "x", "desk/extensions/a.mjs": "x", "llmroot.py": "x", "app/extensions/approve.ts": "x", make.CPU + "/llama-server.exe": "x",
+             "pi/package.json": "{}", "pi/package-lock.json": "{}", "pi/extensions/loopguard-core.ts": "x", "pi/node_modules/@earendil-works/pi-coding-agent/package.json": '{"version": "1.10.3-beta.2"}', "lab/lcb/set-v1.jsonl": "problems", "lab/qlab.py": "x",
              make.ORT + "lib/onnxruntime.dll": "x", "voice/licences/a.txt": "x", "rocm-10.0/bin/hipblas.dll": "x", "rocm-10.0/bin/rocblas/library/k.dat": "x", "rocm-10.0/licences/README.txt": "x", "runtime/python/python.exe": "x",
              "runtime/node/node.exe": "x", "runtime/git/cmd/git.exe": "x", "runtime/vc/msvcp140.dll": "x", "phone/vabrik-phone.apk": "x", "LICENCES.txt": "x"}.items():
     os.makedirs(os.path.dirname(os.path.join(R, f)), exist_ok=True); open(os.path.join(R, f), "w").write(t)
@@ -103,8 +103,8 @@ open(os.path.join(R, "pi/node_modules/@earendil-works/pi-coding-agent/package.js
 ok("a newer Pi on the PC the files are made on is not asked of the others", newer == make.OLDEST_PI, newer)
 ok("the small update holds the program's own files", small == sorted(["LICENCES.txt", "app/extensions/approve.ts", "bin/vabrik.exe", "desk/extensions/a.mjs", "desk/vabrik.exe", "lab/qlab.py", "llmroot.py", "phone/vabrik-phone.apk", "pi/extensions/loopguard-core.ts",
    "rocm-10.0/licences/README.txt", "runtime/vc/msvcp140.dll", "voice/licences/a.txt"]), small)
-ok("and asks for what it leaves out: voices by size, libraries by name, the run-times, and Pi in a version it is tried with", needs == {"pi": [1, 10, 3], "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"],
-   "files": {"lab/lcb/set-v1.jsonl": 8, "voice/models/model.onnx": 4, make.ORT + "lib/onnxruntime.dll": 1, "rocm-10.0/bin/hipblas.dll": 0, "rocm-10.0/bin/rocblas/library/k.dat": 0}}, needs)
+ok("and asks for what it leaves out: test problems by size, libraries by name, the run-times, and Pi in a version it is tried with", needs == {"pi": [1, 10, 3], "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"],
+   "files": {"lab/lcb/set-v1.jsonl": 8, make.ORT + "lib/onnxruntime.dll": 1, "rocm-10.0/bin/hipblas.dll": 0, "rocm-10.0/bin/rocblas/library/k.dat": 0}}, needs)
 s0 = open(os.path.join(HERE, "make.py"), encoding="utf-8").read()          # (the test problems are written by stage() itself)
 left = {t[1] + "/" for t in make.TAKE if (t[1] + "/").startswith(make.HEAVY)} | {t[1] for t in make.TAKE if t[1].startswith(make.HEAVY) or t[1] in make.HEAVY_TOO}
 ok("what is heavy is still named as make.py stages it", all(any(x.startswith(h) for x in left) for h in make.HEAVY) and all(f in left for f in make.HEAVY_TOO if f != "lab/lcb/set-v1.jsonl") and '"set-v1.jsonl"), "w"' in s0, left)
@@ -120,9 +120,13 @@ exe = os.path.join(make.DESK, "target", "release", "vabrik.exe")
 keys = [h for h in make.hits(open(exe, "rb").read()) if re.match(rb"-----BEGIN|gh[a-z]_|sk-|hf_|AIza|odrelay1", h, re.I)] if os.path.isfile(exe) else []
 ok("no text shaped like a key in the built program" + ("" if os.path.isfile(exe) else " (none is built here)"), not keys, keys)
 
-# ---- the small model: its card names the engine and the model that come along, and nothing of another PC
-c = json.load(open(staged("app/cards/lfm3-1.7b.json") or os.devnull, encoding="utf-8")) if staged("app/cards/lfm3-1.7b.json") else {}; sv = c.get("server") or {}
-ok("the small model comes with its engine, its licence and a card that names both", c.get("packed") is True and c.get("device") == "cpu" and c.get("id") == "lfm3-1.7b" and all(staged(p) for p in (sv["build"] + "/llama-server.exe", sv["model"].replace("\\", "/"), "models/lfm3-1.7b/LICENSE")), c)
+# ---- the small model is fetched later (updates\\parts.py): its card names the engine that comes along and the file that is fetched, and nothing of another PC
+sys.path.insert(0, os.path.join(make.DESK, "updates")); import parts
+c = json.load(open(staged("desk/updates/small/lfm3-1.7b.json") or os.devnull, encoding="utf-8")) if staged("desk/updates/small/lfm3-1.7b.json") else {}; sv = c.get("server") or {}
+ok("the small model's engine comes along with its licence, and its card names that engine and the file that is fetched", c.get("packed") is True and c.get("device") == "cpu" and c.get("id") == parts.CARD == "lfm3-1.7b" and all(staged(p) for p in (sv["build"] + "/llama-server.exe", sv["build"] + "/LICENSE-llama.cpp", "desk/updates/parts.py")) and sv["model"].replace("\\", "/") in [f[0] for f in parts.FILES], c)
+heavy = [t[1] for t in make.TAKE if t[1].startswith(("models/", "voice/models", "app/cards/"))]
+ok("no model and no voice is in the setup file: they are fetched when somebody wants them", not heavy, heavy)
+ok("each part that is fetched is named by its checksum and lies on Vabrik's own page", all(re.fullmatch(r"[0-9a-f]{64}", f[2]) and f[3] > 0 and f[1].startswith("https://github.com/avim2/Vabrik/releases/download/parts-1/") for f in parts.FILES))
 got = {os.path.basename(p).lower() for d in [os.path.join(make.LLM, make.CPU)] for p in os.listdir(d)}
 ok("its engine is the one for the processor alone", {"ggml-cpu-x64.dll", "ggml-cpu-haswell.dll", "libomp.dll", "license-llvm-openmp"} <= got and not [f for f in got if re.search("cuda|hip|vulkan|rocm|amd", f)], got)
 

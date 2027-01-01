@@ -144,10 +144,15 @@ pub struct Seen {
     pub pieces: Vec<Piece>,
 }
 
+/// where a stretch ends: as it was measured, else where it was asked to, else at the end that the file names (many name none, or a wrong one)
+fn end_of(to: Option<f64>, heard: Option<f64>, named: f64) -> f64 {
+    heard.unwrap_or_else(|| to.unwrap_or(f64::MAX).min(if named > 0.0 { named } else { f64::MAX }))
+}
+
 /// go through a stretch of a file once. `h`: the same stretch, measured; then of a long one only a part is taken (see MOST).
 /// `go` is told how far it is (seconds) and says whether to go on
 pub fn look(cfg: &Config, p: &Path, from: f64, to: Option<f64>, h: Option<&Heard>, go: &dyn Fn(f64) -> bool) -> Result<Seen, String> {
-    let secs = to.unwrap_or(f64::MAX).min(crate::media::sound_kind(p)?.map(|k| k.secs).filter(|s| *s > 0.0).unwrap_or(f64::MAX)) - from;
+    let secs = end_of(to, h.map(|h| h.from + h.secs), crate::media::sound_kind(p)?.map_or(0.0, |k| k.secs)) - from;
     let hop = pieces::hop_for(secs);
     // which pieces: all, or those where most happens and some spread evenly
     let all = (secs / hop).ceil() as usize;
@@ -434,4 +439,15 @@ pub fn kept(d: &Path) -> Option<Vec<Piece>> {
         out.push(Piece { from, to, print: Print { own, deep, mixed: false } });
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// a recording that was written to a pipe names no length, and some name a wrong one
+    #[test]
+    fn where_a_stretch_ends() {
+        assert_eq!((end_of(None, Some(9.0), 0.0), end_of(Some(600.0), Some(599.5), 250.0)), (9.0, 599.5));
+        assert_eq!((end_of(Some(5.0), None, 0.0), end_of(None, None, 7.0), end_of(Some(5.0), None, 3.0)), (5.0, 7.0, 3.0));
+    }
 }

@@ -17,7 +17,7 @@ is("a film studio is no form", p("a cat in a film studio looks up"), ["a cat in 
 is("tall", p("a tall video of rain on a window"), ["rain on a window", 704, 1280, 5, 1, null]); is("tall, short words", p("make a short vertical 6 second video of rain"), ["rain", 704, 1280, 6, 1, null]);
 is("a tall tree is no tall clip", p("a tall tree falls"), ["a tall tree falls", 1280, 704, 5, 1, null]); is("square at the end", p("3 clips of a cat, square"), ["a cat", 960, 960, 5, 3, null]);
 is("a seed", p("a bell rings, seed 7"), ["a bell rings", 1280, 704, 5, 1, 7]); is("longer than it can", p("a storm, 60 seconds"), ["a storm", 1280, 704, 10, 1, null, "cut"]);
-is("a size past the most is made to fit", p("a wave 1920x1080"), ["a wave", 1280, 704, 5, 1, null, "cut"]); is("a small size", p("a wave 640x384"), ["a wave", 640, 384, 5, 1, null]);
+is("a size past the most is made to fit", p("a wave 1920x1080"), ["a wave", 1280, 704, 5, 1, null, "cut"]); is("too large keeps its form", p("a wave 3840x2160"), p("a wave 1920x1080")); is("a small size", p("a wave 640x384"), ["a wave", 640, 384, 5, 1, null]);
 for (const [t, w] of [["8 seconds", [L.prompt, 1280, 704, 8, 1, 9]], ["make it 8 seconds long", [L.prompt, 1280, 704, 8, 1, 9]], ["longer", [L.prompt, 1280, 704, 10, 1, 9]], ["shorter please", [L.prompt, 1280, 704, 3, 1, 9]], ["tall", [L.prompt, 704, 1280, 5, 1, 9]],
   ["again", [L.prompt, 1280, 704, 5, 1, null]], ["two more", [L.prompt, 1280, 704, 5, 2, null]], ["another clip", [L.prompt, 1280, 704, 5, 1, null]], ["the same, but at night", ["A red boat on a lake, at night", 1280, 704, 5, 1, 9]], ["make it snowy", ["A red boat on a lake, snowy", 1280, 704, 5, 1, 9]]]) is("about the one before: " + t, p(t, L), w);
 for (const t of ["again", "8 seconds", "in 4k", "", "  "]) is("nothing to do it with: " + JSON.stringify(t), p(t), "say"); is("not larger", p("make it 4k", L), "say");
@@ -83,7 +83,7 @@ try {
   const g = child({ sessionFile: mixed, film: undefined }); r = await g.ask("upscale it"); ok("a clip is no picture that could be made larger", /no picture in this chat yet/.test(text(r.ev)), text(r.ev)); g.c.stdin.end();
   ok("two pictures are refused in words", /one picture/.test((await b.send("prompt", { message: "x", images: [{ data: pic }, { data: pic }] })).error || ""));
   r = await b.ask("this", { images: [{ type: "image", data: Buffer.from("GIF89a, not one").toString("base64"), mimeType: "image/gif" }] }); ok("what is no PNG or JPEG is said", /PNG or JPEG/.test(text(r.ev)), text(r.ev));
-  r = await b.ask("a FAILS cat"); ok("a failure is said, and nothing is left", r.ev.some((x) => /^No clip: not enough memory/.test(x.message?.errorMessage || "")) && !made().some((x) => /cat/.test(x)), r.ev.at(-2));
+  r = await b.ask("a FAILS cat"); ok("a failure is said, and nothing is left", r.ev.some((x) => /^No clip: the graphics card has not enough free memory/.test(x.message?.errorMessage || "")) && !made().some((x) => /cat/.test(x)), r.ev.at(-2));
   const n0 = made().length; await b.send("prompt", { message: "two clips of a SLOW river" }); await b.until((x) => x.type === "tool_execution_update" && /step 2/.test(x.partialResult.content[0].text)); const e = (await b.send("abort"), await b.until((x) => x.type === "agent_settled"));
   ok("Stop ends the work at the engine and leaves no half clip", !!e.type && reqs().at(-1).cancel && made().length === n0, [e, reqs().at(-1), made()]); b.c.stdin.end();
   // a kind that was set up by one of the engine's own recipes (recipes.mjs)

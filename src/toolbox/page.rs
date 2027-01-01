@@ -55,10 +55,10 @@ const EACH: usize = 6;
 mod steps;
 use steps::Step;
 
-/// is there a browser that can draw? (asked before every turn, so only once)
+/// is there a browser that can draw? (asked before every turn, so a yes is kept; one may be installed while Vabrik runs)
 pub fn there() -> bool {
-    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *THERE.get_or_init(|| pagewin::find_browser().is_some())
+    static THERE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    THERE.get().is_some() || pagewin::find_browser().is_some() && { let _ = THERE.set(()); true }
 }
 
 /// what happened while the page was open
@@ -292,7 +292,8 @@ impl<'a> Window<'a> {
             "Log.entryAdded" if p["entry"]["level"] == json!("error") => {
                 let t = str_of(&p["entry"], "text");
                 if t.contains("CORS policy") {
-                    let what = p["entry"]["url"].as_str().filter(|u| !u.is_empty()).or(t.split('\'').nth(1)).unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                    // (its text names the file, its address the page that asked)
+                    let what = t.split('\'').nth(1).or(p["entry"]["url"].as_str()).unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
                     once(&mut self.heard.errors, format!("{} was refused by the browser: a page opened as a file cannot load a module (type=\"module\") or fetch a file. Use a plain <script src>, or put it into the page.", code::one_line(&what, 80)));
                 } else if !t.starts_with("Failed to load resource") {
                     once(&mut self.heard.errors, code::one_line(t, 260));
@@ -412,14 +413,27 @@ fn ask(q: &Value, h: &Here) -> Result<Answer, String> {
 fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[Step]) -> Result<Answer, String> {
     let url = pagewin::file_url(&f.path)?;
     let (mut seen, mut after, mut pictures): (Vec<Value>, Vec<String>, Vec<(&'static str, Vec<u8>)>) = (vec![], vec![], vec![]);
+    let mut not = vec![];
     for (i, width) in widths.iter().enumerate() {
+        if i > 0 {
+            // (as somebody who comes for the first time: a message that was closed is there again)
+            let _ = w.run("(() => { try { localStorage.clear(); sessionStorage.clear(); } catch {} })()");
+        }
         w.go(&url, *width)?;
         let mut v = w.run(LOOK)?;
         for p in press {
             let old = w.heard.errors.len();
             let was = w.place()?;
             let words = w.run(WORDS)?;
-            let changed = w.act(p)?;
+            // (a menu may be there for a phone only: what was seen at the other width counts all the same)
+            let changed = match w.act(p) {
+                Err(e) if widths.len() > 1 => {
+                    after.push(format!("At {} px: {}", width, e));
+                    not.push(e);
+                    break;
+                }
+                r => r?,
+            };
             let place = w.place()?;
             if place.starts_with("chrome-error:") {
                 after.push(format!("After {} at {} px: it leads away, to a page that was not loaded.", p.said(), width));
@@ -442,6 +456,9 @@ fn look(w: &mut Window, f: &Found, widths: &[u32], press: &[Step]) -> Result<Ans
             pictures.push(w.picture(*width, v["high"].as_u64().unwrap_or(800))?);
         }
         seen.push(v);
+    }
+    if not.len() == widths.len() {
+        return Err(not.remove(0));
     }
     let list = |i: usize| -> Vec<&Value> { seen[i]["faults"].as_array().into_iter().flatten().collect() };
     let mut out = String::new();
@@ -659,6 +676,18 @@ mod tests {
                 }
             }
             assert!(bad.is_empty() && n >= 40, "{} of {}: {}", bad.len(), n, bad.join("\n"));
+        });
+    }
+    /// a menu that only a phone has, and a script that a page opened as a file may not load
+    #[test]
+    fn what_is_there_at_one_width_only() {
+        let menu = whole("<style>button{display:none}@media(max-width:600px){button{display:block;font-size:20px;padding:12px}}</style><h1>Shop</h1><button onclick=\"document.querySelector('h1').textContent='Opened'\">Menu</button>");
+        page("page-one-width", &[("a.html", &menu), ("b.html", &whole("<h1>Hi</h1><script type=\"module\" src=\"game.js\"></script>")), ("game.js", "1")], 0, |h, _| {
+            let a = ask(&json!({"file": "a.html", "press": "Menu"}), h).unwrap().text;
+            assert!(a.contains("At 1280 px: There is nothing to press with the words \"Menu\"") && a.contains("at 390 px: the page changed"), "{a}");
+            assert!(ask(&json!({"file": "a.html", "press": "Nope"}), h).is_err_and(|e| e.contains("nothing to press")));
+            let b = ask(&json!({"file": "b.html"}), h).unwrap().text;
+            assert!(b.contains("game.js was refused by the browser"), "{b}");
         });
     }
     /// a page that is longer than what is looked at says so

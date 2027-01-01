@@ -45,7 +45,7 @@ pub fn gone_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let done = wait_until(60000, || [&pid, &pond].iter().all(|p| subs(p).first().is_some_and(|s| str_of(s, "status") == "done"))) && rests(&own) && rests(&other);
     // ... and one is being worked on
     let _ = be.chat_send(&own, "Go on.\n@call delegate {\"role\": \"coder\", \"task\": \"@write half.txt half\\n@sleep 30000\\n@say never said\", \"fresh\": true}\n@say never", &[]);
-    let half = wait_until(30000, || subs(&pid).get(1).is_some_and(|s| wt(s).join("half.txt").is_file()));
+    let half = wait_until(30000, || subs(&pid).get(1).is_some_and(|s| std::fs::read_to_string(wt(s).join("half.txt")).is_ok_and(|t| t.trim() == "half")));
     let l = subs(&pid);
     let branch = |i: usize| l.get(i).map(|s| str_of(&s["worktree"], "branch").to_string()).unwrap_or_default();
 
@@ -68,6 +68,17 @@ pub fn gone_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         format!("{} {} {}", b, first, wrong),
     );
 
+    // (Claude's own records of each of these conversations, made up here: the stand-in keeps none)
+    let numbers = |p: &str, c: &str| -> Vec<String> {
+        let subs = std::fs::read_dir(cfg.sessions_dir.join("subs").join(p)).into_iter().flatten().flatten().map(|e| e.path());
+        let own = be.row_of(c).map(|r| PathBuf::from(str_of(&r, "file")));
+        subs.chain(own).flat_map(|f| crate::listen::numbers(&std::fs::read_to_string(f).unwrap_or_default())).map(|v| str_of(&v, "claudeSession").to_string()).filter(|n| n.len() == 36).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    };
+    let kept = |n: &String| cfg.claude_config.join("projects").join("a").join(format!("{}.jsonl", n));
+    let (its, theirs) = (numbers(&pid, &own), numbers(&pond, &other));
+    let _ = std::fs::create_dir_all(cfg.claude_config.join("projects").join("a"));
+    its.iter().chain(&theirs).for_each(|n| drop(std::fs::write(kept(n), "x")));
+
     // ---- it goes
     let from = now_ms();
     let r = press(q["mark"].as_str()).unwrap_or_default();
@@ -84,6 +95,7 @@ pub fn gone_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let left = || state.join("worktrees").join(&pid).exists() || cfg.sessions_dir.join("subs").join(&pid).exists() || state.join("gone.json").exists();
     let clean = wait_until(45000, || !left());
     t.check("delete a project: soon nothing of it is left where Vabrik keeps its things", clean && files(&pid) == 0, format!("clean {} files {:?} {:?}", clean, named(&pid), std::fs::read_dir(state.join("worktrees").join(&pid)).map(|d| d.count())));
+    t.check("delete a project: what Claude's own program kept of its chat and its roles went with it, and of no other", its.len() >= 3 && theirs.len() >= 2 && its.iter().all(|n| !kept(n).exists()) && theirs.iter().all(|n| kept(n).exists()), format!("{:?} {:?}", its, theirs));
     let (one, two) = (git(&["show", &format!("{}:one.txt", branch(0))], &dir), git(&["show", &format!("{}:half.txt", branch(1))], &dir));
     let names: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != ".git" && n != ".agents").collect();
     t.check(

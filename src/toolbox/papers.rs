@@ -119,6 +119,8 @@ struct Out {
     hide: bool,
     hiding: bool,
     hidden: bool,
+    /// the notes at the foot and at the end that the text names, in its order: that is their number on the page
+    named: [Vec<String>; 2],
 }
 impl Out {
     fn add(&mut self, s: &str) {
@@ -228,7 +230,8 @@ fn sign(font: &str, code: &str) -> char {
     l.iter().find(|x| x.0 == c).map_or('\u{fffd}', |x| x.1)
 }
 /// for a style of letters: is it raised (1) or lowered (-1), and is it hidden
-type Styles = HashMap<String, (i8, bool)>;
+/// of each style: set small above or below the line, hidden, a heading
+type Styles = HashMap<String, (i8, bool, bool)>;
 fn level(v: Option<String>) -> i8 {
     match v.as_deref() {
         Some("superscript") => 1,
@@ -239,6 +242,9 @@ fn level(v: Option<String>) -> i8 {
 fn is_on(g: &Tag) -> bool {
     !g.get("w:val").is_some_and(|v| ["0", "false", "off"].contains(&v.as_str()))
 }
+fn heads(name: &str) -> bool {
+    name.to_lowercase().starts_with("heading") || name.eq_ignore_ascii_case("title")
+}
 fn styles(x: &str) -> Styles {
     let (mut m, mut id) = (Styles::new(), String::new());
     for s in steps(x) {
@@ -247,6 +253,9 @@ fn styles(x: &str) -> Styles {
             "style" => id = g.get("w:styleId").unwrap_or_default(),
             "vertAlign" => m.entry(id.clone()).or_default().0 = level(g.get("w:val")),
             "vanish" => m.entry(id.clone()).or_default().1 = is_on(&g),
+            // (its number is in the language of the Word that made it, berschrift1; the name and the level are not)
+            "name" if g.get("w:val").is_some_and(|v| heads(&v)) => m.entry(id.clone()).or_default().2 = true,
+            "outlineLvl" if g.get("w:val").is_some_and(|v| v.parse::<u8>().is_ok_and(|n| n < 9)) => m.entry(id.clone()).or_default().2 = true,
             _ => {}
         }
     }
@@ -294,7 +303,7 @@ fn flow(x: &str, styles: &Styles, mut page: impl FnMut(&mut Out, bool)) -> Out {
                 "rPr" if run > 0 => if let Some(b) = g.get("baseline").and_then(|b| b.trim_end_matches('%').parse::<f64>().ok()) { o.small.level = (b > 0.0) as i8 - (b < 0.0) as i8 },
                 "vertAlign" if run > 0 => o.small.level = level(g.get("w:val")),
                 "vanish" if run > 0 => o.hide = is_on(&g),
-                "rStyle" if run > 0 => if let Some(s) = g.get("w:val").and_then(|v| styles.get(&v)) { (o.small.level, o.hide) = *s },
+                "rStyle" if run > 0 => if let Some(s) = g.get("w:val").and_then(|v| styles.get(&v)) { (o.small.level, o.hide) = (s.0, s.1) },
                 "tab" if run > 0 => o.add(if cells.is_empty() { "\t" } else { " " }),
                 "br" | "cr" if g.get("w:type").as_deref() == Some("page") => if cells.is_empty() { page(&mut o, false) } else { later[0] = true },
                 "lastRenderedPageBreak" => if cells.is_empty() { page(&mut o, true) } else { later[1] = true },
@@ -303,8 +312,13 @@ fn flow(x: &str, styles: &Styles, mut page: impl FnMut(&mut Out, bool)) -> Out {
                 "sym" => o.say(&sign(&g.get("w:font").unwrap_or_default(), &g.get("w:char").unwrap_or_default()).to_string()),
                 // (a word that lies across the page: DRAFT)
                 "textpath" => if let Some(t) = g.get("string") { o.say(&t); o.add("\n") },
-                "footnoteReference" | "endnoteReference" => o.add(&format!("[{} {}]", if g.name.starts_with('f') { "note" } else { "endnote" }, g.get("w:id").unwrap_or_default())),
-                "pStyle" if cells.is_empty() && g.get("w:val").is_some_and(|v| v.to_lowercase().starts_with("heading") || v.eq_ignore_ascii_case("title")) => o.add("# "),
+                "footnoteReference" | "endnoteReference" => {
+                    let end = g.name.starts_with('e');
+                    let (l, id) = (&mut o.named[end as usize], g.get("w:id").unwrap_or_default());
+                    let n = l.iter().position(|x| *x == id).unwrap_or_else(|| { l.push(id); l.len() - 1 }) + 1;
+                    o.add(&format!("[{} {}]", if end { "endnote" } else { "note" }, n));
+                }
+                "pStyle" if cells.is_empty() && g.get("w:val").is_some_and(|v| heads(&v) || styles.get(&v).is_some_and(|s| s.2)) => o.add("# "),
                 "tc" if !g.empty => cells.push((o.t.len(), 1)),
                 "gridSpan" => if let (Some(c), Some(n)) = (cells.last_mut(), g.get("w:val").and_then(|v| v.parse::<usize>().ok())) { c.1 = n.clamp(1, 64) },
                 "gridBefore" if cells.is_empty() => o.add(&"\t".repeat(g.get("w:val").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(64))),
@@ -454,6 +468,7 @@ fn word(z: &Zip) -> Result<Paper, String> {
     for (part, tag, what) in [("word/footnotes.xml", "footnote", "Note"), ("word/endnotes.xml", "endnote", "Endnote"), ("word/comments.xml", "comment", "Comment")] {
         for (id, who, t) in each(&z.text(part), tag) {
             let t = words(t);
+            let id = match tag { "comment" => id, _ => o.named[(tag == "endnote") as usize].iter().position(|x| *x == id).map_or("without a place in the text".into(), |n| (n + 1).to_string()) };
             if !t.is_empty() {
                 more.push_str(&format!("{} {}{}: {}\n", what, id, if who.is_empty() { String::new() } else { format!(" by {}", line(&who)) }, t.replace('\n', " ")));
             }
@@ -585,6 +600,8 @@ enum Shown {
     Percent,
     /// how long something took: hours go on after 24
     Span(bool),
+    /// with as many digits as this at least: 01067
+    Zeros(usize),
 }
 /// from the way Excel writes it down: "yyyy\-mm\-dd", "0.00%", "[$-409]h:mm AM/PM", "[h]:mm"
 fn shown(code: &str) -> Shown {
@@ -607,6 +624,9 @@ fn shown(code: &str) -> Shown {
     }
     if s.contains("general") {
         return Shown::Plain;
+    }
+    if s.len() > 1 && s.bytes().all(|b| b == b'0') {
+        return Shown::Zeros(s.len());
     }
     let (time, day) = (s.contains(['h', 's']), s.contains(['y', 'd']));
     match (day || s.contains('m') && !time && !s.contains(['0', '#']), time) {
@@ -668,6 +688,8 @@ fn value(v: &str, how: Shown, from_1904: bool) -> String {
     let x = v.parse::<f64>().ok();
     match (how, x) {
         (Shown::Plain, _) | (_, None) => number(v),
+        (Shown::Zeros(n), _) if v.bytes().all(|b| b.is_ascii_digit()) => format!("{:0>n$}", v),
+        (Shown::Zeros(_), _) => number(v),
         (Shown::Percent, Some(x)) => format!("{}%", number(&(x * 100.0).to_string())),
         (_, Some(x)) => day(x, how, from_1904).unwrap_or_else(|| number(v)),
     }
@@ -675,9 +697,12 @@ fn value(v: &str, how: Shown, from_1904: bool) -> String {
 fn excel(z: &Zip) -> Result<Paper, String> {
     let to = links(z, "xl/workbook.xml");
     let (mut l, mut from_1904): (Vec<(String, String, bool)>, bool) = (vec![], false);
+    // (a program that wrote formulas and worked out none of them: it says so, and has put 0 for each)
+    let mut later = false;
     for s in steps(&z.text("xl/workbook.xml")) {
         if let Step::Open(g) = s {
             match g.name {
+                "calcPr" => later = g.get("fullCalcOnLoad").is_some_and(|v| v == "1" || v == "true"),
                 "workbookPr" => from_1904 = g.get("date1904").is_some_and(|v| v == "1" || v == "true"),
                 "sheet" => {
                     if let Some(f) = g.get("r:id").and_then(|i| to.get(&i)).filter(|f| z.has(f) && !f.contains("chartsheets")) {
@@ -724,7 +749,7 @@ fn excel(z: &Zip) -> Result<Paper, String> {
     let how = looks(&z.text("xl/styles.xml"));
     let (mut pages, mut notes, mut size) = (vec![], vec![], 0);
     for (name, f, hidden) in l.into_iter().take(1_000) {
-        let (o, rows, columns) = sheet(&z.text(&f), &shared, &how, from_1904, MOST.saturating_sub(size));
+        let (o, rows, columns) = sheet(&z.text(&f), &shared, &how, (from_1904, later), MOST.saturating_sub(size));
         size += o.t.len();
         if hidden {
             notes.push(format!("The sheet {} is hidden in Excel.", name));
@@ -866,7 +891,7 @@ impl Grid {
     }
 }
 /// one sheet, and which of its rows and columns with something in them are hidden
-fn sheet(x: &str, shared: &[String], how: &[Shown], from_1904: bool, most: usize) -> (Grid, Vec<usize>, Vec<usize>) {
+fn sheet(x: &str, shared: &[String], how: &[Shown], (from_1904, later): (bool, bool), most: usize) -> (Grid, Vec<usize>, Vec<usize>) {
     let mut o = Grid::new(most);
     // the row and the column (from 1) of the cell that is being read
     let (mut row, mut col, mut widest) = (0usize, 0usize, 0usize);
@@ -913,7 +938,7 @@ fn sheet(x: &str, shared: &[String], how: &[Shown], from_1904: bool, most: usize
                             "inlineStr" | "str" | "e" | "d" => cell(&v),
                             "b" => if v.trim() == "1" { "TRUE".into() } else { "FALSE".into() },
                             // (a file no Excel has opened yet has the formula and not what comes out of it)
-                            _ if v.trim().is_empty() && !f.is_empty() => format!("={}", cell(&f)),
+                            _ if (v.trim().is_empty() || later && v.trim() == "0") && !f.is_empty() => format!("={}", cell(&f)),
                             _ => cell(&value(v.trim(), how.get(style).copied().unwrap_or(Shown::Plain), from_1904)),
                         };
                         own.as_str()
@@ -949,7 +974,7 @@ fn is_true(g: &Tag, k: &str) -> bool {
 /// what the names of styles stand for: raised or lowered letters, hidden words, hidden slides and sheets
 #[derive(Default)]
 struct Looks {
-    letters: Styles,
+    letters: HashMap<String, (i8, bool)>,
     hidden: HashSet<String>,
 }
 impl Looks {
@@ -1147,7 +1172,7 @@ fn open_document(z: &Zip, of: &str) -> Result<Paper, String> {
                 "s" => to.add(&" ".repeat(many(&g, "text:c").min(100))),
                 // (a formula is a file of its own in there)
                 "object" if !sheets => if let Some(f) = g.get("xlink:href") {
-                    let f = z.text(&format!("{}/content.xml", f.trim_start_matches("./")));
+                    let f = z.text(&format!("{}/content.xml", f.trim_start_matches("./").trim_end_matches('/')));
                     if f.len() < 1 << 20 && f.contains("math") { to.add(&html(&f.replace("math:", "")).replace('\n', " ")) }
                 },
                 _ => {}
@@ -1429,7 +1454,8 @@ fn rtf(b: &[u8]) -> (String, Vec<String>) {
                     byte = b.get(i..i + 2).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
                     i += 2;
                 }
-                b'*' => if let Some(l) = open.last_mut() { l.out = true },
+                // (what follows is for programs that know it; a footnote is known here)
+                b'*' => if !b[i..].trim_ascii_start().starts_with(b"\\footnote") && let Some(l) = open.last_mut() { l.out = true },
                 b'~' => byte = Some(b' '),
                 b'_' => byte = Some(b'-'),
                 b'\\' | b'{' | b'}' => byte = Some(n),
@@ -1577,34 +1603,55 @@ fn quoted(s: &[u8], heading: bool) -> Vec<u8> {
 /// "=?utf-8?B?...?=" in a heading of a mail, as one reads it
 fn heading(v: &str) -> String {
     let (mut out, mut r) = (String::new(), v);
+    // (a letter of several bytes may be cut in two between one piece and the next: the bytes of an alphabet are put together first)
+    let mut had: Option<(u32, Vec<u8>)> = None;
+    let flush = |out: &mut String, had: &mut Option<(u32, Vec<u8>)>| if let Some((page, b)) = had.take() { out.push_str(&letters(&b, page)) };
     while let Some(i) = r.find("=?") {
         let p: Vec<&str> = r[i + 2..].splitn(4, '?').collect();
         let [set, how, text, rest] = p[..] else { break };
         let Some(rest) = rest.strip_prefix('=') else {
+            flush(&mut out, &mut had);
             out.push_str(&r[..i + 2]);
             r = &r[i + 2..];
             continue;
         };
         // (blanks between two such pieces do not count)
-        if !(r[..i].trim().is_empty() && !out.is_empty()) {
+        if !(r[..i].trim().is_empty() && had.is_some()) {
+            flush(&mut out, &mut had);
             out.push_str(&r[..i]);
         }
         let b = if how.eq_ignore_ascii_case("b") { base64(text.as_bytes()) } else { quoted(text.as_bytes(), true) };
-        out.push_str(&letters(&b, alphabet(set.split('*').next().unwrap_or(""))));
+        let page = alphabet(set.split('*').next().unwrap_or(""));
+        if had.as_ref().is_some_and(|h| h.0 != page) {
+            flush(&mut out, &mut had);
+        }
+        had.get_or_insert_with(|| (page, vec![])).1.extend(b);
         r = rest;
     }
+    flush(&mut out, &mut had);
     out.push_str(r);
     out.chars().map(|c| if c.is_control() { ' ' } else { c }).take(2_000).collect::<String>().trim().to_string()
 }
-/// what stands behind name= in a heading such as Content-Type
+/// what stands behind name= in a heading such as Content-Type. A long one comes in numbered pieces (name*0=, name*1*=), and a ; within quotes
+/// ends nothing
 fn field(v: &str, name: &str) -> Option<String> {
-    v.split(';').skip(1).find_map(|p| {
-        let (k, x) = p.split_once('=')?;
-        let k = k.trim().trim_end_matches('*').to_lowercase();
+    let mut on = false;
+    let mut pieces: Vec<(usize, String)> = vec![];
+    for p in v.split(|c: char| { on ^= c == '"'; c == ';' && !on }).skip(1) {
+        let Some((k, x)) = p.split_once('=') else { continue };
+        let k = k.trim().to_lowercase();
+        let Some(k) = k.strip_prefix(name).filter(|r| r.is_empty() || r.starts_with('*')) else { continue };
         let x = x.trim().trim_matches('"');
-        // (utf-8''na%C3%AFve.pdf)
-        (k == name).then(|| x.split_once("''").map_or_else(|| x.to_string(), |(_, r)| unquote(r)))
-    })
+        let coded = k.ends_with('*');
+        // (utf-8''na%C3%AFve.pdf; only the first piece says the alphabet)
+        let x = if coded { x.split_once("''").map_or(x, |x| x.1).to_string() } else { x.replace('%', "%25") };
+        match k.trim_matches('*').parse() {
+            Ok(n) => pieces.push((n, x)),
+            Err(_) => return Some(unquote(&x)),
+        }
+    }
+    pieces.sort_by_key(|p| p.0);
+    (!pieces.is_empty()).then(|| unquote(&pieces.iter().map(|p| p.1.as_str()).collect::<String>()))
 }
 struct Mail {
     text: String,
@@ -1718,7 +1765,12 @@ mod tests {
             p("<w:t>One</w:t><w:tab/><w:t xml:space=\"preserve\"> two</w:t><w:footnoteReference w:id=\"2\"/>"), p("<w:br w:type=\"page\"/>"), p("<w:lastRenderedPageBreak/><w:t>Second</w:t><w:delText>gone</w:delText>"), p("<w:t>a</w:t>"), p("<w:t>b</w:t>"), p("<w:t>c</w:t>"));
         let notes = "<w:footnotes><w:footnote w:id=\"2\"><w:p><w:r><w:t>See law</w:t></w:r></w:p></w:footnote></w:footnotes>";
         let r = of("a.docx", &[("word/document.xml", &body), ("word/footnotes.xml", notes), ("word/comments.xml", "<w:comments><w:comment w:id=\"0\" w:author=\"Ann\nB\"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>")], None);
-        assert_eq!(r.pages, [("page 1".into(), "# Lease & rules\nOne\t two[note 2]".into()), ("page 2".into(), "Second\na b\tc".into()), ("notes".into(), "Note 2: See law\nComment 0 by Ann B: Really?".to_string())]);
+        assert_eq!(r.pages, [("page 1".into(), "# Lease & rules\nOne\t two[note 1]".into()), ("page 2".into(), "Second\na b\tc".into()), ("notes".into(), "Note 1: See law\nComment 0 by Ann B: Really?".to_string())]);
+        // a German Word gives its styles numbers of its own
+        let look = "<w:styles><w:style w:styleId=\"berschrift1\"><w:name w:val=\"heading 1\"/></w:style><w:style w:styleId=\"Kapitel\"><w:name w:val=\"Kapitel\"/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr></w:style><w:style w:styleId=\"Standard\"><w:name w:val=\"Normal\"/></w:style></w:styles>";
+        let s = |id: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"{}\"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>", id, id);
+        let r = of("g.docx", &[("word/document.xml", &format!("<w:document>{}{}{}</w:document>", s("berschrift1"), s("Kapitel"), s("Standard"))), ("word/styles.xml", look)], None);
+        assert_eq!(r.pages[0].1, "# berschrift1\n# Kapitel\nStandard");
         // no page marks in it: one text
         let r = of("b.docx", &[("word/document.xml", &format!("<w:document>{}{}</w:document>", p("<w:t>x</w:t>"), p("<w:t>y</w:t>")))], None);
         assert_eq!((r.unit, r.pages), ("", vec![(String::new(), "x\ny".to_string())]));
@@ -1736,6 +1788,25 @@ mod tests {
         assert_eq!([shown("General"), shown("#,##0.00 \"days\""), shown("[$-409]h:mm AM/PM"), shown("mmm\\ yy"), shown("[Red]0.0%"), shown("mm:ss")], [Shown::Plain, Shown::Plain, Shown::Time(false), Shown::Day, Shown::Percent, Shown::Time(false)]);
         assert_eq!([day(1.0, Shown::Day, false), day(61.0, Shown::Day, false), day(0.75, Shown::Time(false), false), day(0.0, Shown::Day, true), day(1e9, Shown::Day, false)], [Some("1900-01-01".into()), Some("1900-03-01".into()), Some("18:00".into()), Some("1904-01-01".into()), None]);
         assert_eq!([number("0.1"), number("1234567.8900000001"), number("12345678901234567890"), number("x")], ["0.1", "1234567.89", "12345678901234600000", "x"]);
+    }
+    /// a workbook that a script wrote: codes with their zeros, and formulas that nobody has worked out yet, with a 0 for each
+    #[test]
+    fn excel_before_excel_has_seen_it() {
+        let of = |calc: &str| {
+            let wb = format!("<workbook><sheets><sheet name=\"A\" r:id=\"r1\"/></sheets>{}</workbook>", calc);
+            of("a.xlsx", &[("xl/workbook.xml", &wb), (RELS, "<R><Relationship Id=\"r1\" Target=\"worksheets/sheet1.xml\"/></R>"), ("xl/styles.xml", "<s><numFmts><numFmt numFmtId=\"164\" formatCode=\"00000\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs></s>"),
+                ("xl/worksheets/sheet1.xml", "<w><sheetData><row r=\"1\"><c r=\"A1\" s=\"1\"><v>1067</v></c><c r=\"B1\"><f>SUM(A1:A3)</f><v>0</v></c><c r=\"C1\"><v>0</v></c></row></sheetData></w>")], None).pages[0].1.clone()
+        };
+        assert_eq!((of("<calcPr calcId=\"1\" fullCalcOnLoad=\"1\"/>"), of("")), ("01067\t=SUM(A1:A3)\t0".to_string(), "01067\t0\t0".to_string()));
+    }
+    /// notes have the number that stands on the page, not the one the file has for them
+    #[test]
+    fn notes_are_counted_as_the_page_counts_them() {
+        let body = "<w:document><w:p><w:r><w:t>One</w:t><w:footnoteReference w:id=\"7\"/><w:t xml:space=\"preserve\"> two</w:t><w:footnoteReference w:id=\"3\"/><w:endnoteReference w:id=\"9\"/></w:r></w:p></w:document>";
+        let note = |tag: &str, id: u32, t: &str| format!("<w:{tag} w:id=\"{id}\"><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:{tag}>");
+        let r = of("n.docx", &[("word/document.xml", body), ("word/footnotes.xml", &format!("<w:f>{}{}</w:f>", note("footnote", 3, "second"), note("footnote", 7, "first"))), ("word/endnotes.xml", &format!("<w:e>{}</w:e>", note("endnote", 9, "last")))], None);
+        assert_eq!(r.pages[0].1, "One[note 1] two[note 2][endnote 1]\n\nNote 2: second\nNote 1: first\nEndnote 1: last");
+        assert_eq!(rtf(b"{\\rtf1\\ansi Word{\\*\\footnote See law}{\\*\\other no}.\\par}").0, "Word[note: See law].");
     }
     #[test]
     fn slides_in_their_order_with_notes() {
@@ -1759,6 +1830,11 @@ mod tests {
         let m = mail(b"From: =?iso-8859-1?Q?J=FCrgen_K?= <j@example.invalid>\r\nSubject: =?utf-8?B?w5xiZXI=?=\r\n =?utf-8?Q?_uns?=\r\nContent-Type: multipart/mixed;\r\n boundary=\"XX\"\r\n\r\nno\r\n--XX\r\nContent-Type: multipart/alternative; boundary=YY\r\n\r\n--YY\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPrice 5 =E2=82=AC, a long=\r\n line\r\n--YY\r\nContent-Type: text/html\r\n\r\n<p>no</p>\r\n--YY--\r\n--XX\r\nContent-Type: application/pdf; name=\"bill\n.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nQUJDRA==\r\n--XX--\r\n");
         assert_eq!(m, "From: J\u{fc}rgen K <j@example.invalid>\nSubject: \u{dc}ber uns\nFiles that came with it (they cannot be opened from here): bill (4 bytes)\n\nPrice 5 \u{20ac}, a long line");
         assert_eq!(mail(b"Subject: x\n\n<b>"), "Subject: x\n\n<b>");
+        // a letter cut in two between two pieces; a name in pieces; a ; within quotes
+        assert_eq!(heading("=?utf-8?Q?K=C3?= =?utf-8?Q?=A4se?= =?iso-8859-1?Q?_=E4?= x"), "K\u{e4}se \u{e4} x");
+        assert_eq!(field("attachment; filename*1*=%A4se.pdf; filename*0*=utf-8''K%C3", "filename").as_deref(), Some("K\u{e4}se.pdf"));
+        assert_eq!(field("attachment; filename*0=\"a; 50%\"; filename*1=\" b.pdf\"; size=5", "filename").as_deref(), Some("a; 50% b.pdf"));
+        assert_eq!((field("x; name=\"a;b.pdf\"; y=1", "name").as_deref(), field("x; names=1", "name"), field("x; name*=utf-8''na%C3%AFve", "name").as_deref()), (Some("a;b.pdf"), None, Some("na\u{ef}ve")));
         assert_eq!((base64(b"QQ=="), base64(b"QUI="), heading("a =?x?=? b")), (b"A".to_vec(), b"AB".to_vec(), "a =?x?=? b".into()));
     }
     #[test]

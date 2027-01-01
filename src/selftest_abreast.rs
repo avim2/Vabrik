@@ -153,6 +153,49 @@ pub fn abreast_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         format!("{} {} {} {} {} {} {} | {}", rests, told, waits, quiet, ok, stands(), last(&be, &pid, "coder")["status"], h.chars().take(1500).collect::<String>()),
     );
 
+    // ---- work that was handed out is stopped, by its architect and by the owner: it ends, and nobody takes it up again by himself
+    // (31 Dec 2026: a role that was stopped was reminded of its report, then sent back by a red test, then followed by a stronger model)
+    let state = |tid: &str| be.lock().projects.recs.get(&pid).and_then(|r| r["board"].as_array()?.iter().find(|x| x["id"] == json!(tid)).map(|x| str_of(x, "status").to_string())).unwrap_or_default();
+    let asked = |s: &Value| std::fs::read_to_string(str_of(s, "file")).unwrap_or_default().contains(crate::board::REASK);
+    let c = chat(&pid);
+    let _ = be.chat_send(&c, &format!("Go\n{}\n@callall team_wait\n@say FIRST", give("coder", 60000, "long.txt")), &[]);
+    let began = wait_until(30000, || last(&be, &pid, "coder")["status"] == json!("working") && last(&be, &pid, "coder")["sid"].is_string());
+    ev.wait(5000, |_| false);
+    let (s, many) = (last(&be, &pid, "coder"), subs(&be, &pid).len());
+    let tid = str_of(&s, "board").to_string();
+    let none = |id: &str| format!("@callall stop_work {}", json!({"id": id, "why": "The owner wants a pond instead."}));
+    let _ = be.chat_send(&c, &format!("A pond, please\n{}\n@callall board_update {}\n{}\n@callall team_wait\n{}\n@say STOPPED", none("t-999"), json!({"id": tid, "status": "cancelled"}), none(&tid), none(&tid)), &[]);
+    let _ = be.queue_now(&c, str_of(&queue(&be, &c)["list"][0], "id"));
+    let (t0, ok) = (now_ms(), still(&c));
+    let (took, h, s) = (now_ms() - t0, hist(&be, &c).join("|"), last(&be, &pid, "coder"));
+    t.check(
+        "stop: the architect stops what it handed out; the role ends at once, and the board says so",
+        began && ok && took < 40_000 && s["status"] == json!("stopped") && str_of(&s, "error") == "Stopped by the architect: The owner wants a pond instead." && state(&tid) == "stopped" && h.contains(&format!("Stopped: coder ({}, {})", str_of(&s, "id"), tid)) && h.contains("was stopped, as you asked"),
+        format!("{} {} {} ms {} {} {} | {}", began, ok, took, s["status"], s["error"], state(&tid), h.chars().take(3000).collect::<String>()),
+    );
+    t.check(
+        "stop: nobody is reminded of a report or takes it over, and a wrong number, a task at work and a second stop are told plainly",
+        !asked(&s) && subs(&be, &pid).len() == many && h.contains("no work with the number") && h.contains("Somebody is at work on") && h.contains("is at work any more"),
+        format!("{} {} {} | {}", asked(&s), subs(&be, &pid).len(), many, h.chars().take(3000).collect::<String>()),
+    );
+    let _ = be.chat_send(&c, &format!("Do it after all\n@callall delegate {}\n@callall team_wait\n@say AGAIN", json!({"role": "coder", "task": "@write long.txt x\n@say long.txt is there", "board_id": tid})), &[]);
+    let ok = wait_until(20000, || works(&be, &c)) && still(&c);
+    t.check("stop: handed out again it is a task like any other", ok && last(&be, &pid, "coder")["status"] == json!("done") && state(&tid) == "review", format!("{} {} {}", ok, last(&be, &pid, "coder")["status"], state(&tid)));
+
+    let c = chat(&pid);
+    let _ = be.chat_send(&c, &format!("Go\n{}\n@callall team_wait\n@say ON", give("coder", 60000, "more.txt")), &[]);
+    let began = wait_until(30000, || last(&be, &pid, "coder")["status"] == json!("working") && last(&be, &pid, "coder")["sid"].is_string());
+    ev.wait(5000, |_| false);
+    let (s, many) = (last(&be, &pid, "coder"), subs(&be, &pid).len());
+    let pressed = be.session_abort(str_of(&s, "sid"));
+    let (t0, ok) = (now_ms(), still(&c));
+    let (took, h, s) = (now_ms() - t0, hist(&be, &c).join("|"), last(&be, &pid, "coder"));
+    t.check(
+        "stop: Stop in a role's own chat ends its piece for good, and its architect hears whose wish that was and goes on",
+        began && pressed.is_ok() && ok && took < 30_000 && s["status"] == json!("stopped") && s["error"] == json!("Stopped by you.") && state(str_of(&s, "board")) == "stopped" && !asked(&s) && subs(&be, &pid).len() == many && h.contains("was stopped by the owner") && h.contains("ON"),
+        format!("{} {:?} {} {} ms {} {} {} {} {}/{} | {}", began, pressed.err(), ok, took, s["status"], s["error"], state(str_of(&s, "board")), asked(&s), subs(&be, &pid).len(), many, h.chars().take(2500).collect::<String>()),
+    );
+
     // ---- nobody else could start: it waits as it always did
     let (solo, e) = make("hut", &[role("coder", 1), json!({"name": "judge", "model": claude(), "maxCopies": 1, "permission": "read", "job": "judges"})]);
     let c = chat(&solo);
@@ -196,9 +239,13 @@ pub fn reopen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ev = Ev { rx, log: vec![] };
     be.claude_check();
     let _ = be.aside_set(false);
-    let (pid, e) = project(&be, &cfg, &ab, "orchard", &[role("coder", 1), role("modeler", 1)]);
+    let mut judge = role("judge", 1);
+    judge["permission"] = json!("read");
+    let (pid, e) = project(&be, &cfg, &ab, "orchard", &[role("coder", 1), role("modeler", 1), judge]);
     let c = be.chat_new(Some(&pid), None, Some(&claude()), None, Some(Freedom::Plus)).unwrap_or_default();
-    let _ = be.chat_send(&c, &format!("Go\n{}\n@say LATER", give("coder", 9000, "eight.txt")), &[]);
+    // (its judge will say no: judged.rs)
+    let work = json!({"role": "coder", "task": "@sleep 9000\n@write eight.rs // WRONG\n@say eight.rs is there"});
+    let _ = be.chat_send(&c, &format!("Go\n@callall delegate {}\n@say LATER", work), &[]);
     let rests = wait_until(30000, || hist(&be, &c).join("|").contains("LATER") && !works(&be, &c)) && last(&be, &pid, "coder")["status"] == json!("working");
     let old = last(&be, &pid, "coder")["id"].clone();
     // (another chat's report was just on its way)
@@ -227,6 +274,9 @@ pub fn reopen_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         e.is_none() && rests && again && ok && h.matches("your team has something").count() == 1 && last(&be, &pid, "coder")["status"] == json!("done"),
         format!("{} {} {} {} {:?} | chat {} owes {} | {}", rests, again, ok, last(&be, &pid, "coder")["status"], said, state, owes, h.chars().take(1200).collect::<String>()),
     );
+    let s = last(&be, &pid, "coder");
+    let task = be.lock().projects.recs.get(&pid).and_then(|r| r["board"].as_array()?.iter().find(|x| x["id"] == s["board"]).cloned()).unwrap_or_default();
+    t.check("side by side: what the judge said of it reaches the architect too, and its task waits for a better one", s["rejected"].is_object() && h.contains("LAST-POINT: the loop never ends") && task["status"] == json!("blocked"), format!("{} {} {}", s["rejected"], task["status"], h.chars().take(1500).collect::<String>()));
     let state = be.lock().index["chats"][&d].clone();
     t.check("side by side: a report that was on its way when Vabrik was closed is brought again, once", brought, format!("{:?} {}", hist(&be, &d), state));
     desk_end(&be, pids);

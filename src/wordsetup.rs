@@ -47,12 +47,23 @@ fn walk(p: Result<Payload, String>, dir: Option<String>, listed: bool) -> Result
         let Some(t) = line(&format!("Which folder? Enter takes {}:", there)) else { return Err("Nothing was changed.".into()) };
         let d = typed(&t, &there, os::home().as_deref());
         match install::may(&p, &d) {
-            Ok(_) => break d,
+            Ok(_) => match install::older_than(&d) {
+                Some(v) if !line(&format!("Vabrik {} is there, and this file holds the older {}. Go back to the older one? [y/N]", v, crate::renew::VERSION)).is_some_and(|a| a.to_lowercase().starts_with('y')) => return Err("Nothing was changed.".into()),
+                _ => break d,
+            },
             Err(e) => println!("{}", e),
         }
     };
+    let mut wants = vec![];
+    if !dir.join(install::INSTALLED).is_file() {
+        let (id, name, say) = install::PARTS[0];
+        println!("{} It can come later, too.", say);
+        if line(&format!("{}? y or n, Enter takes n:", name)).is_some_and(|t| matches!(t.trim().to_lowercase().as_str(), "y" | "yes")) {
+            wants.push(id.to_string());
+        }
+    }
     let pr = Arc::new(Mutex::new(Progress::default()));
-    install::start(p, dir.clone(), listed, pr.clone(), || ());
+    install::start(p, dir.clone(), listed, wants, pr.clone(), || ());
     let mut was = String::new();
     let note = loop {
         let (what, part, done) = {

@@ -312,7 +312,7 @@ impl Shared {
         if items.len() == 1 {
             items.push(note("There is none yet."));
         }
-        items.push(note("Add and remove plugins at the PC: More, Plugins."));
+        items.push(note("Add and remove plugins at the PC: Settings, Add-ons, Plugins."));
         json!({"title": "Plugins", "items": items})
     }
 }

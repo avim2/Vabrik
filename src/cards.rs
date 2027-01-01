@@ -38,7 +38,7 @@ fn non_blank(v: Option<&Value>) -> bool {
     v.and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false)
 }
 
-/// the small model that came with the setup file. A PC that has only this one is not set up yet, and another model goes before it
+/// the small model for the processor of any PC (updates\parts.py). A PC that has only this one is not set up yet, and another model goes before it
 pub fn packed(c: &Value) -> bool {
     c["packed"] == json!(true)
 }
@@ -376,7 +376,7 @@ mod tests {
     /// the card that goes into the setup file (installer/make.py) is one this program takes
     #[test]
     fn the_small_model_comes_with_a_good_card() {
-        let c: Value = serde_json::from_str(include_str!("../installer/small/lfm3-1.7b.json")).unwrap();
+        let c: Value = serde_json::from_str(include_str!("../updates/small/lfm3-1.7b.json")).unwrap();
         assert_eq!(card_error(&c, "lfm3-1.7b", false), "");
         assert!(packed(&c) && c["device"] == json!("cpu") && c["api"]["effortDefault"] == json!("off"));
     }

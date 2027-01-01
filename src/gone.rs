@@ -9,6 +9,7 @@
 // go is noted in gone.json, so it goes on after a restart.
 use crate::chain::git;
 use crate::core::{close_live, LiveKind, Shared};
+use crate::projects::at_work;
 use crate::util::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -21,9 +22,6 @@ fn list(v: &Value) -> &[Value] {
 }
 fn many(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {}", one) } else { format!("{} {}s", n, one) }
-}
-fn at_work(s: &Value) -> bool {
-    matches!(str_of(s, "status"), "queued" | "working" | "waiting")
 }
 /// the question. `chats`, `timed`: how many of them there are
 fn words(rec: &Value, chats: usize, timed: usize, busy: bool) -> String {
@@ -165,7 +163,11 @@ impl Shared {
             let _ = std::fs::remove_dir(&top);
         }
         let _ = std::fs::remove_dir_all(self.cfg.state_dir.join("resume").join(pid));
-        let _ = std::fs::remove_dir_all(self.cfg.sessions_dir.join("subs").join(pid));
+        // (what the makers' own programs keep of its roles' and helpers' work goes with it: listen.rs)
+        let subs = self.cfg.sessions_dir.join("subs").join(pid);
+        let of: Vec<Value> = std::fs::read_dir(&subs).into_iter().flatten().flatten().filter_map(|e| std::fs::read(e.path()).ok()).flat_map(|b| crate::listen::numbers(&String::from_utf8_lossy(&b))).collect();
+        crate::listen::forget(&self.cfg, &of);
+        let _ = std::fs::remove_dir_all(&subs);
         // (its timeline and the list of what it sent: whoever was at work wrote into them to the end)
         let own = format!("{}.", pid);
         for e in std::fs::read_dir(self.cfg.state_dir.join("projects")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&own)) {

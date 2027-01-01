@@ -373,12 +373,12 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let before = log("claude.jsonl.prompts").len();
     let free = be.session_prompt_with(&sid2, "x", &[id(&held)]);
     let own = be.attach_take(&[id(&held)], &forced.to_string_lossy());
-    // (this one only holds the folder that stays here: its projects may use cloud models)
+    // (this one holds the folder that stays here, so it stays here itself)
     let out = be.attach_take(&[id(&held)], &ws.to_string_lossy());
     let far = be.attach_take(&[id(&held)], &ws.join("claude").to_string_lossy());
     t.check(
-        "a file from a folder that stays on this PC goes only into a chat inside such a folder, not into one beside or above it",
-        held["stays"] == json!(true) && note["stays"] == json!(false) && free.as_ref().is_err_and(|e| e.contains("stays on this PC")) && own.is_ok() && out.is_err() && far.is_err() && log("claude.jsonl.prompts").len() == before,
+        "a file from a folder that stays on this PC goes only into a chat that stays here itself, not into one beside it",
+        held["stays"] == json!(true) && note["stays"] == json!(false) && free.as_ref().is_err_and(|e| e.contains("stays on this PC")) && own.is_ok() && out.is_ok() && far.is_err() && log("claude.jsonl.prompts").len() == before,
         format!("{:?} {:?} {:?} {:?} {}", free, own.map(|o| o.len()), out.map(|o| o.len()), far.map(|o| o.len()), held),
     );
     let there = |v: &Value| attach::dir(cfg).join(id(v)).exists();
@@ -388,8 +388,15 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     attach::drop_one(cfg, &id(&foreign));
     attach::drop_one(cfg, &id(&pic));
     t.check("a file taken off a message is deleted, one that was sent is not, and one of today is not swept away", had && kept && !there(&foreign) && there(&pic), "");
+    // (the same picture went into other chats too: it goes with the last of them)
+    let has = |r: &Value| std::fs::read_to_string(str_of(r, "file")).is_ok_and(|t| t.contains(&id(&pic)));
     let _ = be.session_delete(&sid2, true);
-    t.check("the files of a deleted chat go with it", !there(&pic), "");
+    let others: Vec<Value> = be.list_sessions().into_iter().filter(|r| has(r)).collect();
+    let stays = there(&pic);
+    for r in &others {
+        let _ = be.session_delete(&id(r), true);
+    }
+    t.check("the files of a deleted chat go with it, once no other chat has them", !others.is_empty() && stays && !there(&pic), format!("{} {}", others.len(), stays));
 }
 
 /// Files in chain mode (chain.rs) with the stand-in chain program (test\fake-qchain.mjs), which writes down what it is asked.

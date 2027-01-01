@@ -32,11 +32,11 @@ impl App {
             0 => {
                 self.ut_check("UI: Look: Vabrik's own colours are there to begin with", self.look.look == Look::default() && theme::BG() == egui::Color32::from_rgb(0x14, 0x1b, 0x19), format!("{:?}", self.look.look));
                 self.ut_shoot("look-before.png");
-                wait!(self.ut_click("lookbtn", PointerButton::Primary), 5.0, "UI: the Look button in the sidebar");
+                wait!(self.ut_click("set:look", PointerButton::Primary), 5.0, "UI: Look is a page of Settings");
                 Some(stage + 1)
             }
             1 => {
-                wait!(self.look.open && probe_rect("look:vabrik").is_some(), 5.0, "UI: the Look panel opens");
+                wait!(self.set_at() == Some(("look", "")) && probe_rect("look:vabrik").is_some(), 5.0, "UI: the Look page opens");
                 if frames < 20 {
                     return None;
                 }
@@ -103,8 +103,8 @@ impl App {
                 Some(stage + 1)
             }
             6 => {
-                wait!(!self.look.open, 5.0, "UI: Look: Esc closes the panel");
-                self.ut_check("UI: Look: the gradient can be switched off, and Esc closes the panel", true, String::new());
+                wait!(self.set_at().is_none(), 5.0, "UI: Look: Esc closes Settings");
+                self.ut_check("UI: Look: the gradient can be switched off, and Esc closes Settings", true, String::new());
                 self.ut.as_mut().unwrap().look = 0;
                 Some(stage + 1)
             }
@@ -145,7 +145,7 @@ impl App {
         }
     }
     fn ut_look_end(&mut self, ctx: &egui::Context) -> u32 {
-        self.look.open = false;
+        self.set_close();
         self.look_set(ctx, Look::default());
         if std::env::var("QD_UITEST_LOOK_ONLY").as_deref() == Ok("1") {
             return END_STAGE;

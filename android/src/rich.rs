@@ -130,41 +130,75 @@ impl Text {
         }
     }
     fn inline(&mut self, t: &str, font: &FontId, col: Color32) {
-        let mut rest = t;
-        let plain = fmt(font.clone(), col, Color32::TRANSPARENT);
-        while !rest.is_empty() {
-            let next = [("**", rest.find("**")), ("`", rest.find('`')), ("[", rest.find('['))].into_iter().filter_map(|(m, i)| i.map(|i| (i, m))).min();
-            let Some((i, m)) = next else { break };
-            let after = &rest[i + m.len()..];
-            if m == "[" {
-                // [words](address)
-                let l = after.find("](").and_then(|a| after[a + 2..].find(')').map(|b| (&after[..a], &after[a + 2..a + 2 + b], a + 3 + b)));
-                match l.filter(|(w, u, _)| !w.contains(['\n', '[']) && !w.is_empty() && !u.contains(char::is_whitespace)) {
-                    Some((w, u, n)) => {
-                        self.push(&rest[..i], &plain);
-                        let from = self.chars;
-                        let web = u.starts_with("https://") || u.starts_with("http://");
-                        self.push(w, &fmt(font.clone(), if web { ACCENT() } else { col }, Color32::TRANSPARENT));
-                        if web {
-                            self.links.push((from..self.chars, u.to_string()));
+        self.part(t, font, col, false)
+    }
+    /// a stretch of a line in one font: what has a mark of its own is taken out of it, and may have marks in it again
+    fn part(&mut self, t: &str, font: &FontId, col: Color32, slanted: bool) {
+        let plain = egui::TextFormat { italics: slanted, ..fmt(font.clone(), col, Color32::TRANSPARENT) };
+        // (`from`: up to there it is known to be plain)
+        let (mut rest, mut from) = (t, 0);
+        while let Some(i) = rest[from..].find(['\\', '`', '*', '[', '<', 'h']).map(|i| i + from) {
+            let (l, before) = (&rest[i..], rest[..i].chars().next_back());
+            let word = before.is_some_and(char::is_alphanumeric);
+            let used = match l.as_bytes()[0] {
+                // a sign that is meant as itself (not the backslash of a place on a PC: "D:\\shop")
+                b'\\' if before != Some(':') && l[1..].starts_with(['*', '_', '[', ']', '`', '#', '(', ')', '$', '~', '<', '>', '|', '{', '}']) || l[1..].starts_with('.') && before.is_some_and(|c| c.is_ascii_digit()) => {
+                    self.push(&rest[..i], &plain);
+                    self.push(&l[1..2], &plain);
+                    2
+                }
+                b'`' => {
+                    let n = l.bytes().take_while(|b| *b == b'`').count();
+                    match l[n..].find(&l[..n]) {
+                        Some(e) => {
+                            self.push(&rest[..i], &plain);
+                            self.push(&l[n..n + e], &fmt(mono(font.size - 2.0), PRE_TEXT(), BG3()));
+                            2 * n + e
                         }
-                        rest = &after[n..];
-                    }
-                    None => {
-                        self.push(&rest[..i + 1], &plain);
-                        rest = after;
+                        None => 0,
                     }
                 }
-                continue;
-            }
-            let Some(e) = after.find(m) else { break };
-            self.push(&rest[..i], &plain);
-            if m == "`" {
-                self.push(&after[..e], &fmt(mono(font.size - 2.0), PRE_TEXT(), BG3()));
+                b'*' => match starred(l, word) {
+                    Some((n, inner)) => {
+                        self.push(&rest[..i], &plain);
+                        self.part(inner, &if n > 1 { strong(font.size) } else { font.clone() }, col, slanted || n != 2);
+                        2 * n + inner.len()
+                    }
+                    None => 0,
+                },
+                // [words](address)
+                b'[' => match linked(l) {
+                    Some((words, u, n)) => {
+                        self.push(&rest[..i], &plain);
+                        let begin = self.chars;
+                        let web = is_web(u);
+                        self.push(words, &egui::TextFormat { color: if web { ACCENT() } else { col }, ..plain.clone() });
+                        if web {
+                            self.links.push((begin..self.chars, u.to_string()));
+                        }
+                        n
+                    }
+                    None => 0,
+                },
+                // an address by itself, also in <...>
+                c @ (b'<' | b'h') => match address(&l[(c == b'<') as usize..]).filter(|u| !word && (c == b'h' || l[1 + u.len()..].starts_with('>'))) {
+                    Some(u) => {
+                        self.push(&rest[..i], &plain);
+                        let begin = self.chars;
+                        self.push(u, &egui::TextFormat { color: ACCENT(), ..plain.clone() });
+                        self.links.push((begin..self.chars, u.to_string()));
+                        u.len() + if c == b'<' { 2 } else { 0 }
+                    }
+                    None => 0,
+                },
+                _ => 0,
+            };
+            if used > 0 {
+                (rest, from) = (&l[used..], 0);
             } else {
-                self.push(&after[..e], &fmt(strong(font.size), col, Color32::TRANSPARENT));
+                // (a run of stars is looked at once)
+                from = i + l.bytes().take_while(|b| matches!(b, b'*' | b'`')).count().max(1);
             }
-            rest = &after[e + m.len()..];
         }
         self.push(rest, &plain);
     }
@@ -184,16 +218,74 @@ impl Text {
         l.paint(ui.painter(), r.min);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, l.galley.text()));
         if let (true, Some(at)) = (resp.clicked(), resp.interact_pointer_pos()) {
-            let n = l.galley.cursor_from_pos(at - r.min).index;
-            if let Some((_, u)) = l.links.iter().find(|(x, _)| x.contains(&n.into())) {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(u));
-            }
+            l.press(ui, at - r.min);
         }
         if resp.long_touched() || resp.secondary_clicked() {
             copy(ui.ctx(), all);
         }
         resp
     }
+}
+fn is_web(u: &str) -> bool {
+    u.starts_with("https://") || u.starts_with("http://")
+}
+/// *slanted*, **bold** or ***both*** at the beginning of `l`: how many stars, and what is between them. `word`: a letter stands right
+/// before them (2*3*4 is a sum)
+fn starred(l: &str, word: bool) -> Option<(usize, &str)> {
+    (1..=l.bytes().take_while(|b| *b == b'*').count().min(3)).rev().find_map(|n| {
+        let (inner, mark) = (&l[n..], &l[..n]);
+        let e = inner.find(mark).filter(|e| *e > 0)?;
+        let after = &inner[e + n..];
+        // (bold is taken as it always was; one star alone is often only a star)
+        let ok = n > 1 || !word && !inner.starts_with(char::is_whitespace) && !inner[..e].ends_with(char::is_whitespace) && !inner[..e].contains('\n') && !after.starts_with(|c: char| c == '*' || c.is_alphanumeric());
+        ok.then_some((n, &inner[..e]))
+    })
+}
+/// up to the bracket that closes the one `l` begins with
+fn closed(l: &str, open: char, close: char) -> Option<usize> {
+    let mut deep = 0;
+    for (i, c) in l.char_indices() {
+        if c == open {
+            deep += 1;
+        } else if c == close {
+            deep -= 1;
+            if deep == 0 {
+                return Some(i);
+            }
+        } else if c == '\n' {
+            return None;
+        }
+    }
+    None
+}
+/// "[words](address)" at the beginning of `l`: the words, the address, and how long all of it is
+fn linked(l: &str) -> Option<(&str, &str, usize)> {
+    let a = closed(l, '[', ']').filter(|a| *a > 1)?;
+    let to = l[a + 1..].strip_prefix('(').map(|_| &l[a + 1..])?;
+    let b = closed(to, '(', ')')?;
+    let u = to[1..b].trim();
+    // (behind the address may stand what is said while the mouse is over it)
+    let (u, more) = u.split_once(char::is_whitespace).unwrap_or((u, ""));
+    (more.is_empty() || more.trim_start().starts_with(['"', '\''])).then_some((&l[1..a], u.trim_start_matches('<').trim_end_matches('>'), a + 1 + b + 1))
+}
+/// a web address at the beginning of `l`, without the marks that end the sentence it stands in
+fn address(l: &str) -> Option<&str> {
+    let begins = ["https://", "http://"].into_iter().find(|p| l.starts_with(p))?.len();
+    let mut u = &l[..l.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '|' | '\\')).unwrap_or(l.len())];
+    loop {
+        let count = |c: char| u.chars().filter(|x| *x == c).count();
+        let cut = match u.chars().next_back()? {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' | '\u{2026}' => true,
+            ')' => count(')') > count('('),
+            ']' => count(']') > count('['),
+            _ => false,
+        };
+        if !cut {
+            break;
+        }
+        u = &u[..u.len() - u.chars().next_back().map_or(1, char::len_utf8)];
+    }
+    (u.len() > begins).then_some(u)
 }
 /// a text that is laid out and can be painted anywhere
 pub struct Laid {
@@ -204,6 +296,13 @@ pub struct Laid {
 impl Laid {
     pub fn size(&self) -> Vec2 {
         self.galley.size()
+    }
+    /// a press at this place in it: a link opens
+    fn press(&self, ui: &Ui, at: Vec2) {
+        let n = self.galley.cursor_from_pos(at).index;
+        if let Some((_, u)) = self.links.iter().find(|(x, _)| x.contains(&n.into())) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+        }
     }
     pub fn paint(&self, p: &egui::Painter, at: egui::Pos2) {
         p.galley(at, self.galley.clone(), TEXT());
@@ -415,7 +514,11 @@ fn grid(ui: &mut Ui, rows: &[Vec<String>], col: Color32, all: &str) {
             }
             let mut x = rect.left();
             for (i, l) in laid.iter().enumerate() {
-                l.paint(ui.painter(), pos2(x, rect.top() + 7.0));
+                let at = pos2(x, rect.top() + 7.0);
+                l.paint(ui.painter(), at);
+                if let Some(p) = resp.interact_pointer_pos().filter(|p| resp.clicked() && Rect::from_min_size(at, l.size()).contains(*p)) {
+                    l.press(ui, p - at);
+                }
                 x += widths[i] + gap;
             }
             if resp.long_touched() || resp.secondary_clicked() {
@@ -541,6 +644,31 @@ mod tests {
         let t = Text::marked("see [the docs](https://example.com/a) and [1] or [x](file:///c)", sans(16.0), TEXT());
         assert_eq!(t.job.text, "see the docs and [1] or x");
         assert_eq!(t.links, [(4..12, "https://example.com/a".to_string())]);
+    }
+
+    /// marks that models write: an address by itself, one with brackets in it, slanted words, a sign that is meant as itself, and
+    /// marks inside of others. And what only looks like one stays as it was written
+    #[test]
+    fn marks_are_read_and_the_rest_stays() {
+        let of = |t: &str| {
+            let x = Text::marked(t, sans(16.0), TEXT());
+            let l: Vec<String> = x.links.iter().map(|(r, u)| format!("{}={}", x.job.text.chars().skip(r.start).take(r.len()).collect::<String>(), u)).collect();
+            let slanted: String = x.job.sections.iter().filter(|s| s.format.italics).map(|s| &x.job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
+            (x.job.text.clone(), l.join(" "), slanted)
+        };
+        let is = |t: &str, text: &str, links: &str, slanted: &str| assert_eq!(of(t), (text.to_string(), links.to_string(), slanted.to_string()), "{}", t);
+        is("See https://a.example/x_(y), then go.", "See https://a.example/x_(y), then go.", "https://a.example/x_(y)=https://a.example/x_(y)", "");
+        is("(http://a.example)", "(http://a.example)", "http://a.example=http://a.example", "");
+        is("<https://a.example/b>.", "https://a.example/b.", "https://a.example/b=https://a.example/b", "");
+        is("[the (big) map](https://a.example/m_(1)) here", "the (big) map here", "the (big) map=https://a.example/m_(1)", "");
+        is("[a [b]](https://a.example \"title\")", "a [b]", "a [b]=https://a.example", "");
+        is("this is *not so* bad", "this is not so bad", "", "not so");
+        is("***both*** and **bold *with* it**", "both and bold with it", "", "bothwith");
+        is(r"\[1\] and 1\. and a\_b", "[1] and 1. and a_b", "", "");
+        for raw in ["2*3*4 = 24", "5 * 3 * 2", "*.txt, *.rs and *", r"D:\shop\html", "the http:// part", "a [b] c", "[ ](x", "h*", "`open", "** alone"] {
+            is(raw, raw, "", "");
+        }
+        assert_eq!(of("**`npm test`** and `a*b*c`").0, "npm test and a*b*c");
     }
 
     /// what every picture of a long chat costs (a list that runs is drawn anew for each): `-- --ignored --nocapture a_long_chat`

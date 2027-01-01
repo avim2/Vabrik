@@ -146,7 +146,7 @@ impl G2p {
         if lower.chars().all(|c| c.is_ascii_digit()) {
             return self.word(&number_words(&lower), None, depth + 1);
         }
-        let clean: String = lower.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+        let clean: String = lower.chars().flat_map(|c| nearest(c).chars().chain(c.is_ascii_alphabetic().then_some(c))).collect();
         if clean.is_empty() {
             return String::new();
         }
@@ -451,6 +451,70 @@ fn ordinal_words(n: u64) -> String {
     format!("{}{}", head, o)
 }
 
+/// a letter with a mark, by the letters that sound most like it in English; "" for all others
+fn nearest(c: char) -> &'static str {
+    match c {
+        '\u{e4}' | '\u{e8}'..='\u{eb}' | '\u{119}' | '\u{11b}' => "e",
+        '\u{f6}' | '\u{151}' => "ur",
+        '\u{fc}' | '\u{171}' => "ue",
+        '\u{df}' => "ss",
+        '\u{e0}'..='\u{e3}' | '\u{e5}' | '\u{105}' => "a",
+        '\u{e6}' => "a",
+        '\u{ec}'..='\u{ef}' | '\u{131}' => "i",
+        '\u{f2}'..='\u{f5}' | '\u{f8}' => "o",
+        '\u{f9}'..='\u{fb}' | '\u{16f}' => "u",
+        '\u{e7}' | '\u{15b}' => "s",
+        '\u{161}' | '\u{15f}' => "sh",
+        '\u{107}' | '\u{10d}' => "ch",
+        '\u{f1}' | '\u{144}' => "n",
+        '\u{fd}' | '\u{ff}' => "y",
+        '\u{17a}' | '\u{17c}' | '\u{17e}' => "z",
+        '\u{142}' => "l",
+        '\u{159}' => "r",
+        _ => "",
+    }
+}
+
+/// digits with points and commas: (the whole, what stands behind the decimal sign). "3.5", "3,5", "1,234.56" and "1.234,56"; None: a version, an address, a list
+fn parts_of(num: &str) -> Option<(String, Option<&str>)> {
+    let grouped = |s: &str, by: char| {
+        let mut g = s.split(by);
+        g.next().is_some_and(|f| (1..=3).contains(&f.len()) && !f.starts_with('0')) && g.all(|x| x.len() == 3)
+    };
+    let (Some(last), n) = (num.rfind([',', '.']), num.matches([',', '.']).count()) else { return Some((num.into(), None)) };
+    let (whole, rest) = (&num[..last], &num[last + 1..]);
+    let sign = if num[last..].starts_with(',') { ',' } else { '.' };
+    let address = sign == '.' && n == 3 && num.split('.').all(|x| x.parse::<u16>().is_ok_and(|x| x < 256));
+    if n > 1 && grouped(num, sign) && !address || n == 1 && sign == ',' && grouped(num, ',') {
+        return Some((num.replace(sign, ""), None));
+    }
+    let other = if sign == ',' { '.' } else { ',' };
+    (n == 1 || !whole.contains(sign) && grouped(whole, other)).then(|| (whole.replace(other, ""), Some(rest)))
+}
+fn amount_words(num: &str) -> String {
+    match parts_of(num) {
+        Some((a, None)) => number_words(&a),
+        Some((a, Some(b))) => format!("{} point {}", number_words(&a), b.chars().map(|d| ONES[d.to_digit(10).unwrap_or(0) as usize]).collect::<Vec<_>>().join(" ")),
+        None => num.split(',').map(|p| p.split('.').map(number_words).collect::<Vec<_>>().join(" point ")).collect::<Vec<_>>().join(", "),
+    }
+}
+/// 9:05, 12:00:00
+fn time_words(num: &str) -> String {
+    let p: Vec<&str> = num.split(':').collect();
+    if p[1..].iter().all(|x| *x == "00") {
+        return format!("{} o'clock", number_words(p[0]));
+    }
+    p.iter().map(|x| if x.len() == 2 && x.starts_with('0') && *x != "00" { format!("oh {}", number_words(x)) } else { amount_words(x) }).collect::<Vec<_>>().join(" ")
+}
+fn coin(c: Option<&char>) -> Option<&'static str> {
+    match c? {
+        '$' => Some("dollar"),
+        '\u{20ac}' => Some("euro"),
+        '\u{a3}' => Some("pound"),
+        _ => None,
+    }
+}
+
 /// digits, symbols and units into words, before tokenising
 pub fn normalize(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
@@ -458,37 +522,69 @@ pub fn normalize(s: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        let digit = |k: usize| chars.get(k).is_some_and(|c| c.is_ascii_digit());
+        // "-5" on its own; between two numbers it is no minus
+        if matches!(c, '-' | '\u{2212}') && (i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '(') && (digit(i + 1) || coin(chars.get(i + 1)).is_some() && digit(i + 2)) {
+            out.push_str(" minus ");
+            i += 1;
+            continue;
+        }
         if c.is_ascii_digit() {
+            let half = match (c, chars.get(i + 1), chars.get(i + 2)) {
+                ('1', Some('/'), Some('2')) => "one half",
+                ('1', Some('/'), Some('3')) => "one third",
+                ('2', Some('/'), Some('3')) => "two thirds",
+                ('1', Some('/'), Some('4')) => "one quarter",
+                ('3', Some('/'), Some('4')) => "three quarters",
+                _ => "",
+            };
+            if !half.is_empty() && !digit(i + 3) && chars.get(i + 3) != Some(&'/') && (i == 0 || chars[i - 1] != '/') {
+                out.push_str(&format!(" {} ", half));
+                i += 3;
+                continue;
+            }
             // a number: digits with , . : inside
             let st = i;
             while i < chars.len() && (chars[i].is_ascii_digit() || ((chars[i] == ',' || chars[i] == '.' || chars[i] == ':') && i + 1 < chars.len() && chars[i + 1].is_ascii_digit())) {
                 i += 1;
             }
             let num: String = chars[st..i].iter().collect();
-            let money = st > 0 && chars[st - 1] == '$';
+            let mut money = if st > 0 { coin(chars.get(st - 1)) } else { None };
             // a following suffix: st nd rd th %, or a letter unit
             let rest: String = chars[i..chars.len().min(i + 2)].iter().collect::<String>().to_lowercase();
             let mut words = if num.contains(':') {
-                num.split(':').map(|p| if p == "00" { "o'clock".to_string() } else if p.starts_with('0') && p.len() == 2 { format!("oh {}", number_words(p)) } else { number_words(p) }).collect::<Vec<_>>().join(" ")
-            } else if num.matches('.').count() >= 2 {
-                // a version: 1.32.0
-                num.split('.').map(number_words).collect::<Vec<_>>().join(" point ")
-            } else if let Some((a, b)) = num.split_once('.') {
-                format!("{} point {}", number_words(&a.replace(',', "")), b.chars().map(|d| ONES[d.to_digit(10).unwrap_or(0) as usize]).collect::<Vec<_>>().join(" "))
+                time_words(&num)
+            } else if !matches!(parts_of(&num), Some((_, None))) {
+                amount_words(&num)
             } else {
-                let plain = num.replace(',', "");
+                let plain = num.replace([',', '.'], "");
                 let n: u64 = plain.parse().unwrap_or(0);
                 if (rest.starts_with("st") || rest.starts_with("nd") || rest.starts_with("rd") || rest.starts_with("th")) && !chars.get(i + 2).map(|c| c.is_alphanumeric()).unwrap_or(false) {
                     i += 2;
                     ordinal_words(n)
-                } else if plain.len() == 4 && !num.contains(',') && (1100..2100).contains(&n) && !money {
+                } else if plain.len() == 4 && num.len() == 4 && (1100..2100).contains(&n) && money.is_none() && coin(chars.get(i)).or(coin(chars.get(i + 1))).is_none() {
                     year_words(n)
                 } else {
                     number_words(&plain)
                 }
             };
-            if money {
-                words.push_str(if words == "one" { " dollar" } else { " dollars" });
+            // "$5 million" is said as five million dollars
+            if money.is_some() {
+                let word: String = chars[i..].iter().skip(1).take_while(|c| c.is_alphabetic()).collect();
+                if chars.get(i) == Some(&' ') && matches!(word.as_str(), "thousand" | "million" | "billion" | "trillion") {
+                    words = format!("{} {}", words, word);
+                    i += 1 + word.len();
+                }
+            } else {
+                // "5 \u{20ac}" (a sign with a number behind it belongs to that one)
+                let at = i + (chars.get(i) == Some(&' ')) as usize;
+                if !digit(at + 1) && let Some(m) = coin(chars.get(at)) {
+                    money = Some(m);
+                    i = at + 1;
+                }
+            }
+            if let Some(m) = money {
+                words = format!("{} {}{}", words, m, if words == "one" { "" } else { "s" });
             }
             if i < chars.len() && chars[i] == '%' {
                 words.push_str(" percent");
@@ -501,6 +597,9 @@ pub fn normalize(s: &str) -> String {
         }
         match c {
             '$' => {}
+            '\u{20ac}' | '\u{a3}' if digit(i + 1) => {}
+            '\u{20ac}' => out.push_str(" euros "),
+            '\u{a3}' => out.push_str(" pounds "),
             '&' => out.push_str(" and "),
             '+' => out.push_str(" plus "),
             '=' => out.push_str(" equals "),
@@ -663,6 +762,30 @@ mod tests {
         assert!(normalize("v1.32.0").contains("one point thirty-two point zero"));
         assert!(normalize("the 3rd try").contains("third"));
         assert!(normalize("$5").contains("five dollars"));
+        for (s, want) in [
+            ("-5 \u{b0}C", "minus five degrees C"),
+            ("from 5-7", "from five - seven"),
+            ("3,5 GB", "three point five GB"),
+            ("1.234,56", "one thousand two hundred thirty-four point five six"),
+            ("1,234.5", "one thousand two hundred thirty-four point five"),
+            ("12,000 and 0,500", "twelve thousand and zero point five zero zero"),
+            ("1.234.567", "one million two hundred thirty-four thousand five hundred sixty-seven"),
+            ("1.2.3", "one point two point three"),
+            ("192.168.100.200", "one hundred ninety-two point one hundred sixty-eight point one hundred point two hundred"),
+            ("1 \u{20ac}, \u{a3}20 and 3,50 \u{20ac}", "one euro , twenty pounds and three point five zero euros"),
+            ("$5 million", "five million dollars"),
+            ("5 million \u{20ac}", "five million euros"),
+            ("2000 \u{20ac}", "two thousand euros"),
+            ("00:30", "zero thirty"),
+            ("12:00:00", "twelve o'clock"),
+            ("09:05", "oh nine oh five"),
+            ("3:0", "three zero"),
+            ("1/2 of it, on 1/2/2026", "one half of it, on one two twenty twenty-six"),
+        ] {
+            assert_eq!(normalize(s).split_whitespace().collect::<Vec<_>>().join(" "), want, "{}", s);
+        }
+        let g = G2p { lex: HashMap::from([("cafe".to_string(), "kæfˈA".to_string())]), respell: HashMap::new() };
+        assert_eq!((g.word("caf\u{e9}", None, 0), g.word("f\u{fc}r", None, 0)), ("kæfˈA".to_string(), lts("fuer")));
     }
     #[test]
     fn letter_rules() {

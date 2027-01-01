@@ -12,14 +12,14 @@ use crate::util::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// every Vabrik tool name (each role gets its own subset: arch.rs role_tools)
-pub const OD_TOOLS: [&str; 23] = [
-    "delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan",
+pub const OD_TOOLS: [&str; 24] = [
+    "delegate", "fan_out", "ask", "team_wait", "stop_work", "dispatch", "answer", "inspect", "sign_off", "escalate", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "run_tests", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint", "team_plan",
 ];
 pub const PROVIDERS: [&str; 6] = ["local", "claude", "gemini", "codex", "devin", "service"];
 pub const CLOUD_PROVIDERS: [&str; 5] = ["claude", "gemini", "codex", "devin", "service"];
@@ -195,6 +195,7 @@ impl Projects {
                         changed = true;
                     }
                 }
+                changed |= crate::arch::esc_over(&mut r);
                 // sub-agents that were running when the app closed
                 for s in r["subs"].as_array_mut().unwrap() {
                     if matches!(str_of(s, "status"), "queued" | "working" | "waiting") {
@@ -202,7 +203,7 @@ impl Projects {
                         s["error"] = json!("The app was closed while this sub-agent was running.");
                         // runs.rs restarts it on reopen (owner toggle) from its branch's last commit
                         // (not a chat's subagent: the model that waited for it is gone)
-                        s["resumable"] = json!(s["kind"] != json!(crate::subagents::NAME));
+                        s["resumable"] = json!(s["kind"] != json!(crate::subagents::NAME) && !(s["board"].is_null() && matches!(str_of(s, "role"), crate::second::NAME | crate::played::NAME | crate::twomakers::NAME)));
                         changed = true;
                     }
                 }
@@ -366,7 +367,7 @@ pub fn refusal_reason(text: &str, stop_reason: &str) -> Option<String> {
     if stop_reason == "refusal" {
         return Some(if head.is_empty() { "the model refused".into() } else { head });
     }
-    let low = head.to_lowercase();
+    let low = head.to_lowercase().replace('\u{2019}', "'");
     // ("BLOCKED: I can't help with that" declines, whatever its first word says)
     if let Some(rest) = low.trim_start_matches(['*', '#', ' ']).strip_prefix("blocked") {
         let rest = rest.trim_start_matches(['*', ':', ' ', '-']);
@@ -375,12 +376,9 @@ pub fn refusal_reason(text: &str, stop_reason: &str) -> Option<String> {
     if low.starts_with("declined:") || low.starts_with("declined -") || low.starts_with("**declined") {
         return Some(head);
     }
-    const OPEN: [&str; 16] = [
+    const OPEN: [&str; 11] = [
         "i can't help with",
         "i cannot help with",
-        "i can\u{2019}t help with",
-        "i won't",
-        "i will not",
         "i can't assist",
         "i cannot assist",
         "i'm not able to help",
@@ -390,11 +388,9 @@ pub fn refusal_reason(text: &str, stop_reason: &str) -> Option<String> {
         "i'm unable to help",
         "i am unable to help",
         "i refuse",
-        "i'm sorry, but i can't",
-        "i'm sorry, but i cannot",
     ];
-    let first: String = low.chars().take(120).collect();
-    if OPEN.iter().any(|p| first.starts_with(p)) {
+    // ("I won't need any new files for this" is a report: with these words it counts only when what follows is the task itself, passon.rs)
+    if OPEN.iter().any(|p| low.starts_with(p)) || crate::passon::declined(&low, "", None) {
         return Some(head);
     }
     None
@@ -455,6 +451,24 @@ fn stat(p: &Path) -> Option<(u64, u64)> {
     Some((md.len(), mt))
 }
 
+/// one role was given another name and is otherwise as it was: what is kept under its name, its contract and what it may do without asking, goes along
+fn called_anew(rec: &mut Value, was: &Value) {
+    let (Some(a), Some(b)) = (was.as_array(), rec["roster"].as_array()) else { return };
+    let mut l = a.iter().zip(b).filter(|(x, y)| x["name"] != y["name"]);
+    let (Some((x, y)), None, true) = (l.next(), l.next(), a.len() == b.len()) else { return };
+    let (old, new) = (str_of(x, "name").to_string(), str_of(y, "name").to_string());
+    if ["model", "job", "permission"].iter().any(|k| x[*k] != y[*k]) || a.iter().any(|r| str_of(r, "name").eq_ignore_ascii_case(&new)) {
+        return;
+    }
+    if let Some(m) = rec["contracts"].as_object_mut()
+        && let Some(c) = m.remove(&old.to_lowercase())
+    {
+        m.insert(new.to_lowercase(), c);
+    }
+    for r in rec["rules"].as_array_mut().into_iter().flatten().filter(|r| str_of(r, "role").eq_ignore_ascii_case(&old)) {
+        r["role"] = json!(new);
+    }
+}
 /// `git status --porcelain -z`: (status, path) pairs (rename/copy sources skipped)
 pub fn porcelain(out: &[u8]) -> Vec<(String, String)> {
     let s = String::from_utf8_lossy(out);
@@ -655,7 +669,7 @@ pub fn roster_text_for(rec: &Value, labels: &HashMap<String, String>, me: &str) 
         s.push_str("(The roster is empty: there is nobody to delegate to yet. Do the work yourself or tell the owner to add roles.)\n");
     }
     if only_readers(&rec["roster"]) {
-        s.push_str("(Every role here may only read, so none of them can change files or run anything. Do that part yourself, and tell the owner once, in one sentence, that a role set to \"run\" on the Team tab could do it.)\n");
+        s.push_str("(Every role here may only read, so none of them can change files or run anything. Do that part yourself, and tell the owner once, in one sentence, that a role set to \"Run commands\" on the Team page could do it.)\n");
     }
     for r in &roster {
         let (p, id) = mref_of(&r["model"]);
@@ -840,6 +854,11 @@ pub fn decorate_rows(c: &Core, rows: &mut [Value]) {
         } else if row["status"] == json!("idle") && subs.iter().any(|s| matches!(s["status"].as_str(), Some("working") | Some("queued"))) {
             row["status"] = json!("working");
         }
+        if team.is_some() {
+            // (a turn that only waits for its team is held, not at work)
+            let own = c.by_sid.get(&sid).and_then(|lid| c.lives.get(lid)).and_then(crate::atwork::run_of).is_some_and(|r| r["state"] != json!("team"));
+            row["paused"] = crate::pause::line(rec, own || subs.iter().any(|s| matches!(str_of(s, "status"), "working" | "waiting")), now_ms());
+        }
         row["subs"] = Value::Array(subs);
     }
 }
@@ -890,8 +909,37 @@ pub(crate) struct SubSpec {
     pub pair: Value,
 }
 
+/// is it at work, or will it be?
+pub(crate) fn at_work(s: &Value) -> bool {
+    matches!(str_of(s, "status"), "queued" | "working" | "waiting")
+}
+/// does it have work on a branch that is not in the folder?
+fn waiting(s: &Value) -> bool {
+    s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()
+}
+pub(crate) fn subs_trim(l: &mut Vec<Value>) {
+    keep_last(l, MAX_SUBS, |s| !at_work(s) && !waiting(s));
+}
+/// A list that grows with the work holds its last `n`. What is not `over` stays, however old it is: finished work nobody applied yet went off the
+/// list this way, and nobody could reach it any more
+pub(crate) fn keep_last(l: &mut Vec<Value>, n: usize, over: impl Fn(&Value) -> bool) {
+    let mut more = l.len().saturating_sub(n);
+    l.retain(|x| {
+        let goes = more > 0 && over(x);
+        more -= usize::from(goes);
+        !goes
+    });
+}
+
 /// a worker that goes on taking steps may work this many times as long as one that stands still (6 hours, against one)
 const LONGEST: u64 = 6;
+/// The loop that waits for a worker looks four times a second. When it did not for this long, the PC was asleep
+const ASLEEP: u64 = 30_000;
+/// how long the PC slept since the last look, in ms
+fn slept(looked: &mut u64, now: u64) -> u64 {
+    let gap = now.saturating_sub(std::mem::replace(looked, now));
+    if gap > ASLEEP { gap } else { 0 }
+}
 /// why a worker is stopped now: nothing came from it for `still` milliseconds, or it is at work past the end of all patience
 fn too_long(now: u64, since: u64, end: u64, still: u64) -> Option<String> {
     let long = |ms: u64| match ms / 60_000 {
@@ -963,6 +1011,8 @@ impl Shared {
         crate::barred::mark(&self.cfg, &mut out);
         // ... and what came out of an exam (exam.rs)
         crate::exam::mark(&self.cfg, &mut out);
+        // ... and how that is for each of several accounts (accounts.rs)
+        self.accounts_mark(&mut out);
         out
     }
     pub(crate) fn labels(&self) -> HashMap<String, String> {
@@ -975,9 +1025,18 @@ impl Shared {
 
     /// folders under a local-only root are local-only whatever the owner picks
     pub fn forced_local(&self, folder: &Path) -> bool {
-        let under = |p: &Path| self.cfg.local_only_roots.iter().any(|r| crate::util::under(p, r));
-        // the folder as typed and as it really is (a junction or link into a local-only root counts too)
-        under(&normalize(folder)) || realpath(folder).map(|p| under(&p)).unwrap_or(false)
+        // the folder as typed and as it really is (a junction or link into a local-only root counts too), and one that holds such a root:
+        // whoever may read a folder reads what lies in it
+        crate::lookup::stays_here(&self.cfg.local_only_roots, folder)
+    }
+    /// ... for a project. (The chats without one share a record whose folder is the one above them all: a private folder beside a chat is no matter
+    /// of that chat, whose own folder is looked at every time. It counts only where the shared folder itself lies in a private one)
+    pub(crate) fn forced_rec(&self, rec: &Value) -> bool {
+        let f = Path::new(str_of(rec, "folder"));
+        if rec["id"] == json!(crate::chats::PLAIN) {
+            return self.cfg.local_only_roots.iter().any(|r| crate::util::under(&normalize(f), r) || realpath(f).is_ok_and(|p| crate::util::under(&p, r)));
+        }
+        self.forced_local(f)
     }
 
     /// a project for the window: + forced-local flag, the OWNER'S NOTES block its orchestrator sees, and which created
@@ -985,6 +1044,9 @@ impl Shared {
     fn project_view_with(&self, r: &Value, notes: &BTreeMap<String, Value>, labels: &HashMap<String, String>) -> Value {
         let mut v = r.clone();
         v["forcedLocal"] = json!(self.forced_local(Path::new(str_of(r, "folder"))));
+        // what its chats begin with, where the owner chose that for it (freedom.rs): the word of what holds in its folder
+        let shut = r["boundary"]["mode"] == json!("local-only");
+        v["begins"] = json!(crate::freedom::Freedom::of(&r["begins"]).map(|f| crate::freedom::holds(&self.cfg, Path::new(str_of(r, "folder")), shut, f).word()));
         // "Show on my other devices" (phone.rs): off by default for a private folder, on elsewhere
         v["phoneShow"] = json!(self.phone_show_of(r));
         // tasks of it may run in the cloud (cloud.rs): who gets them, for the mark on every place that shows the project
@@ -1032,7 +1094,7 @@ impl Shared {
         }
         v
     }
-    fn project_view(&self, r: &Value) -> Value {
+    pub(crate) fn project_view(&self, r: &Value) -> Value {
         let labels = self.labels();
         let notes = self.model_notes();
         self.project_view_with(r, &notes, &labels)
@@ -1114,17 +1176,17 @@ impl Shared {
                 let label = self.labels().get(&format!("{}/{}", p, id)).cloned().unwrap_or(id.clone());
                 let forced = self.forced_local(folder);
                 if forced || boundary["mode"] != json!("cloud-ok") {
-                    let why = if forced { " (its folder is under a local-only root)" } else { "" };
-                    return Err(format!("This project is local-only{}: a cloud model ({}, {}) cannot be added as {}.", why, label, provider_name(p), what));
+                    let why = if forced { " (its folder does, or holds one that does)" } else { "" };
+                    return Err(format!("This project stays on this PC{}, so {} from {} cannot be added as {}.", why, label, provider_name(p), what));
                 }
                 if !boundary["providers"].as_array().map(|a| a.iter().any(|x| x == &json!(p))).unwrap_or(false) {
-                    return Err(format!("{} is not let into this project yet. Tick it on the project's Team page on the PC, under \"Where work may run\".", provider_name(p)));
+                    return Err(format!("{} is not let into this project yet. Let it in on the project's Permissions page on the PC, under \"Where may its text go?\".", provider_name(p)));
                 }
                 if p == "claude" {
                     return crate::claude::card(&id).ok_or_else(|| format!("Unknown Claude model \"{}\".", id));
                 }
                 if p == crate::service::PROVIDER {
-                    return crate::service::card(&self.cfg, &id).ok_or_else(|| format!("The paid model \"{}\" is not here any more. Add it again on the Setup page.", id));
+                    return crate::service::card(&self.cfg, &id).ok_or_else(|| format!("The paid model \"{}\" is not here any more. Add it again under Settings, Accounts.", id));
                 }
                 if p == "gemini" {
                     // any slot: an architect's or dispatcher's tools reach the CLI over MCP (a workspace plugin in its overlay)
@@ -1132,7 +1194,7 @@ impl Shared {
                     return crate::gemini::card(&id).ok_or_else(|| format!("Unknown Gemini model \"{}\".", id));
                 }
                 if p == "devin" {
-                    return crate::devin::card(&id).ok_or_else(|| format!("Devin does not name the model \"{}\" for this account. Press Check again beside Devin on the Setup page.", id));
+                    return crate::devin::card(&id).ok_or_else(|| format!("Devin does not name the model \"{}\" for this account. Press Check again beside Devin under Settings, Accounts.", id));
                 }
                 crate::codex::card(&id).ok_or_else(|| format!("Unknown Codex model \"{}\".", id))
             }
@@ -1149,7 +1211,7 @@ impl Shared {
                 if !what.starts_with("the role") && what != "a substitute" {
                     return Err(format!("A model on another PC can hold a roster role, not {} (its tools run on this PC).", what));
                 }
-                self.node_card(&id).ok_or_else(|| format!("No paired PC advertises \"{}\" (pair it on the Nodes page, or wait for it to answer).", id))
+                self.node_card(&id).ok_or_else(|| format!("No paired PC advertises \"{}\" (pair it on the My PCs page, or wait for it to answer).", id))
             }
             _ => Err("Pick a model from the list.".into()),
         }
@@ -1190,7 +1252,7 @@ impl Shared {
         }
         if mode == "cloud-ok" {
             if forced {
-                return Err(format!("{} is under a local-only root: the project stays local-only.", folder.display()));
+                return Err(format!("{} stays on this PC, or holds a folder that does, so no company's model can work in this project.", folder.display()));
             }
             let provs: Vec<Value> = b.and_then(|b| b["providers"].as_array()).cloned().unwrap_or_default().into_iter().filter(|p| p.as_str().map(|s| CLOUD_PROVIDERS.contains(&s)).unwrap_or(false)).collect();
             let mut v = json!({"mode": "cloud-ok", "providers": provs});
@@ -1228,6 +1290,10 @@ impl Shared {
         // (whom its workers may hand pieces to: subagents.rs)
         if let Some(h) = crate::subagents::of_role(r) {
             to["helpers"] = mref_for(&self.helper_card(rec, &to["model"], h).map_err(|e| format!("The subagents of \"{}\": {}", name, e))?);
+        }
+        // (whose account its work uses, where the person chose one for it: accounts.rs)
+        if let Some(a) = self.role_account(rec, r) {
+            to["account"] = json!(a);
         }
         // (the architect made it, and why: autoteam.rs. Whether that still holds is decided where a roster is set)
         if r["by"] == json!("auto") {
@@ -1269,57 +1335,93 @@ impl Shared {
         Ok(self.project_view(&rec))
     }
 
-    /// name, orchestrator, thinking or boundary
+    /// name, orchestrator, thinking or boundary; the folder only where it is not in its place any more
     pub fn project_update(self: &Arc<Self>, pid: &str, patch: &Value) -> Result<Value, String> {
         let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
-        let folder = PathBuf::from(str_of(&rec, "folder"));
-        let mut b = rec["boundary"].clone();
-        if patch["boundary"].is_object() {
-            b = self.norm_boundary(&folder, Some(&patch["boundary"]))?;
-        }
-        // "architect" (or the old name "orchestrator"); "dispatcher": a model, or null for none (the architect orchestrates)
-        let orch = if patch["architect"].is_object() {
-            patch["architect"].clone()
-        } else if patch["orchestrator"].is_object() {
-            patch["orchestrator"].clone()
-        } else {
-            notes_arch(&rec).clone()
+        let was = PathBuf::from(str_of(&rec, "folder"));
+        let folder = match patch["folder"].as_str() {
+            Some(_) if was.is_dir() => return Err(format!("The project's folder is where it was: {}", was.display())),
+            Some(f) => resolve(&std::env::current_dir().unwrap_or_default(), f.trim()),
+            None => was.clone(),
         };
-        let card = self.check_model(&b, &folder, &orch, "the architect")?;
+        let moved = folder != was;
+        if moved && !folder.is_dir() {
+            return Err(format!("folder does not exist: {}", folder.display()));
+        }
+        let b = if patch["boundary"].is_object() || moved { self.norm_boundary(&folder, Some(if patch["boundary"].is_object() { &patch["boundary"] } else { &rec["boundary"] }))? } else { rec["boundary"].clone() };
+        // (a model that is gone must not hold up everything else: what stays as it is is looked at again only when where the text may go changes)
+        let all = moved || b != rec["boundary"];
+        let same = |m: &Value, had: &Value| !all && had.is_object() && mref_of(m) == mref_of(had);
+        // "architect" (or the old name "orchestrator"); "dispatcher": a model, or null for none (the architect orchestrates)
+        let orch_in = ["architect", "orchestrator"].iter().map(|k| &patch[*k]).find(|m| m.is_object());
+        let orch = orch_in.unwrap_or(notes_arch(&rec)).clone();
+        let card = match self.check_model(&b, &folder, &orch, "the architect") {
+            Err(_) if same(&orch, notes_arch(&rec)) => None,
+            r => Some(r?),
+        };
         let disp_in = if patch.get("dispatcher").is_some() { patch["dispatcher"].clone() } else { rec["dispatcher"].clone() };
         let disp = if disp_in.is_object() && !str_of(&disp_in, "id").is_empty() {
-            let dc = self.check_model(&b, &folder, &disp_in, "the dispatcher")?;
-            let dt = str_of(&disp_in, "thinking");
-            let dt = fit_level(Some(&dc), dt);
-            let mut m = mref_for(&dc);
-            m["thinking"] = json!(dt);
-            m
+            match self.check_model(&b, &folder, &disp_in, "the dispatcher") {
+                Err(_) if same(&disp_in, &rec["dispatcher"]) => rec["dispatcher"].clone(),
+                r => {
+                    let dc = r?;
+                    let mut m = mref_for(&dc);
+                    m["thinking"] = json!(fit_level(Some(&dc), str_of(&disp_in, "thinking")));
+                    m
+                }
+            }
         } else {
             Value::Null
         };
-        let mut next = rec.clone();
-        next["boundary"] = b.clone();
-        for r in rec["roster"].as_array().cloned().unwrap_or_default() {
-            self.validate_role(&next, &r)?;
+        if all {
+            let mut next = rec.clone();
+            next["boundary"] = b.clone();
+            next["folder"] = json!(folder.to_string_lossy());
+            for r in rec["roster"].as_array().cloned().unwrap_or_default() {
+                self.validate_role(&next, &r)?;
+            }
         }
-        let name = if patch["name"].is_string() { one_line(str_of(patch, "name"), 80) } else { str_of(&rec, "name").to_string() };
-        if name.is_empty() {
+        let name = patch["name"].as_str().map(|n| one_line(n, 80));
+        if name.as_deref() == Some("") {
             return Err("Give the project a name.".into());
         }
-        let th = if patch["thinking"].is_string() { str_of(patch, "thinking").to_string() } else { str_of(&rec, "thinking").to_string() };
-        let th = fit_level(Some(&card), &th);
+        let th = card.as_ref().filter(|_| patch["thinking"].is_string() || orch_in.is_some()).map(|c| fit_level(Some(c), str_of(if patch["thinking"].is_string() { patch } else { &rec }, "thinking")));
+        // (only what was changed is written: something else may have changed the rest at the same moment)
         let v = self.with_proj(pid, |r| {
-            r["name"] = json!(name);
-            crate::cloud::bound(r, b);
-            crate::byword::taken(r, &rec["boundary"]);
-            r["architect"] = mref_for(&card);
-            r["dispatcher"] = disp;
-            r["thinking"] = json!(th);
+            if let Some(n) = name {
+                r["name"] = json!(n);
+            }
+            if all {
+                crate::cloud::bound(r, b);
+                crate::byword::taken(r, &rec["boundary"]);
+            }
+            if let Some(c) = card.as_ref().filter(|_| orch_in.is_some() || !r["architect"].is_object()) {
+                r["architect"] = mref_for(c);
+            }
+            if patch.get("dispatcher").is_some() {
+                r["dispatcher"] = disp;
+            }
+            if let Some(t) = th {
+                r["thinking"] = json!(t);
+            }
             if let Some(n) = patch["swarmStop"].as_u64() {
                 r["swarmStop"] = json!(n.clamp(5, 100));
             }
+            if moved {
+                r["folder"] = json!(folder.to_string_lossy());
+                for f in r["files"].as_array_mut().into_iter().flatten() {
+                    if let Some(rel) = Path::new(str_of(f, "abs")).strip_prefix(&was).ok().map(|x| folder.join(x)) {
+                        f["abs"] = json!(rel.to_string_lossy());
+                    }
+                }
+            }
             Ok(r.clone())
         })?;
+        if moved {
+            // (the copies of its team know the repository by its old place)
+            let _ = git(&self.cfg, &["worktree", "repair"], &folder);
+            self.add_recent(&mut self.lock(), &folder.to_string_lossy());
+        }
         self.write_roster_file(pid);
         Ok(self.project_view(&v))
     }
@@ -1345,7 +1447,13 @@ impl Shared {
         let rec = self.lock().projects.recs.get(pid).cloned().ok_or("unknown project")?;
         let mut out: Vec<Value> = vec![];
         for r in roster {
-            let v = self.validate_role(&rec, r)?;
+            // (a role that stays as it is may have a model that is gone: that is no reason to refuse what was changed beside it)
+            let had = rec["roster"].as_array().is_some_and(|l| l.contains(r));
+            let v = match self.validate_role(&rec, r) {
+                Err(_) if had => r.clone(),
+                Err(e) if !e.contains(&format!("\"{}\"", str_of(r, "name"))) => return Err(format!("The role \"{}\": {}", str_of(r, "name"), e)),
+                x => x?,
+            };
             if out.iter().any(|x| str_of(x, "name").to_lowercase() == str_of(&v, "name").to_lowercase()) {
                 return Err(format!("There are two roles named \"{}\".", str_of(&v, "name")));
             }
@@ -1356,6 +1464,7 @@ impl Shared {
         }
         let v = self.with_proj(pid, |r| {
             let was = std::mem::replace(&mut r["roster"], Value::Array(out));
+            called_anew(r, &was);
             crate::autoteam::hand(r, &was);
             Ok(r.clone())
         })?;
@@ -1534,7 +1643,7 @@ impl Shared {
         let who = format!("orchestrator {}", sid.chars().take(8).collect::<String>());
         self.tl_who(&who, &pid, &sid);
         let q0 = now_ms();
-        let lease = self.sched_acquire(&card, &who)?;
+        let lease = self.sched_wait(&card, &who, &self.given_up(&sid, lid))?;
         self.tl_queued(&pid, &sid, &card, q0);
         let dir = PathBuf::from(&folder);
         let snap = snapshot(&self.cfg, &dir, self.git_top(&dir));
@@ -1617,6 +1726,7 @@ impl Shared {
         for lid in lids {
             self.abort_live(lid);
         }
+        self.rounds_end(parent_sid, "you stopped it");
         any
     }
     pub(crate) fn stops_of(&self, sid: &str) -> u64 {
@@ -2006,6 +2116,9 @@ impl Shared {
                             self.board_verdict(pid, o, v);
                         }
                     }
+                    if let Some(l) = o["worktree"]["inner"].as_array() {
+                        text.push_str(&format!("(Vabrik: {} came as a git repository of its own. Its files are part of this work now, its own history is not.)\n", l.iter().map(js_string).collect::<Vec<_>>().join(", ")));
+                    }
                     if o["worktree"].is_object() {
                         let goes = self.mq_goes_in(pid, o);
                         text.push_str(&format!("(Its changes are on the branch {}; {}.{})\n", str_of(&o["worktree"], "branch"), if goes { "they go into the project folder by themselves as soon as they are tested there, usually within a minute: do not copy them, and do not ask the owner to apply them" } else { "the owner reviews the diff and decides whether to apply them. The project folder does not have them until then" }, if keeps && !goes && o["board"].is_string() { format!(" What you give {} next with board_id {} begins with these files; every other task begins with the folder.", str_of(o, "role"), str_of(o, "board")) } else { String::new() }));
@@ -2062,8 +2175,15 @@ impl Shared {
                     ));
                 }
                 st => {
-                    any_err = true;
-                    text.push_str(&format!("{}did not finish ({}): {}\n", head, st, str_of(o, "error")));
+                    let off = crate::stopwork::told(o);
+                    any_err |= off.is_none();
+                    text.push_str(&match &off {
+                        Some(t) => format!("{}{}.\n", head, t),
+                        None => format!("{}did not finish ({}): {}\n", head, st, str_of(o, "error")),
+                    });
+                    if crate::judged::half(o) && o["off"]["by"] != json!("owner") {
+                        text.push_str(&format!("(What it had done until then is on the branch {}; inspect(\"{}\") shows it. To have it finished, delegate to the {} with board_id \"{}\": it goes on from these files.)\n", str_of(&o["worktree"], "branch"), str_of(o, "id"), str_of(&role, "name"), tid));
+                    }
                 }
             }
             if outs.len() > 1 {
@@ -2101,6 +2221,13 @@ impl Shared {
         }
     }
 
+    /// Git is there and does not open the folder, for it belongs to another user (a disk from another PC, Windows set up anew): what the person
+    /// can do about it. Without this it looks like a folder without git, and nobody would know why
+    pub(crate) fn git_shut(&self, dir: &Path) -> Option<String> {
+        let e = git(&self.cfg, &["rev-parse", "--show-toplevel"], dir).err()?;
+        e.contains("dubious ownership").then(|| format!("Git does not open this folder, for it belongs to another user of this PC. If it is yours, allow it in a terminal: git config --global --add safe.directory \"{}\"", dir.to_string_lossy().replace('\\', "/")))
+    }
+
     /// one task, done by its role. Declined, and the owner has a list for that: by the next model, as long as there is one (passon.rs)
     pub(crate) fn run_sub(self: &Arc<Self>, mut sp: SubSpec) -> Value {
         loop {
@@ -2121,6 +2248,8 @@ impl Shared {
         let label = if sp.cloud.is_some() { format!("{}, in the cloud", label) } else { label };
         let perm = if sp.kind == "ask" || sp.kind == "holdout" { "read".to_string() } else { str_of(&sp.role, "permission").to_string() };
         let role_name = str_of(&sp.role, "name").to_string();
+        // (asked by Vabrik about the work, beside the team: when it declines, or the app closes, nothing of the work has stopped)
+        let beside = sp.call == "exam" || sp.board.is_none() && matches!(role_name.as_str(), crate::second::NAME | crate::played::NAME | crate::twomakers::NAME);
         // the owner's note / trust on this model when it ran (notes.rs): the row marker and the review lock follow these
         let (note, verify) = crate::notes::note_of(&self.model_notes(), &crate::notes::mkey(&sp.role["model"]));
         let mut rec0 = json!({"id": id, "parent": sp.parent, "role": role_name, "model": sp.role["model"], "modelLabel": label, "task": sp.task, "files": sp.files,
@@ -2139,10 +2268,7 @@ impl Shared {
         let _ = self.with_proj(&sp.pid, |r| {
             let a = r["subs"].as_array_mut().unwrap();
             a.push(rec0.clone());
-            let n = a.len();
-            if n > MAX_SUBS {
-                a.drain(..n - MAX_SUBS);
-            }
+            subs_trim(a);
             Ok(())
         });
         if let Some(tid) = &sp.board {
@@ -2167,7 +2293,7 @@ impl Shared {
                 s["error"] = json!("The app was closed while this sub-agent was running.");
                 // a role on another PC is not restarted on reopen (its copy there is gone)
                 // (nor a judge Vabrik asked by itself: the piece goes to one again, judged.rs)
-                s["resumable"] = json!(s["node"].is_null() && s["of"].is_null() && s["kind"] != json!(crate::subagents::NAME));
+                s["resumable"] = json!(!beside && s["node"].is_null() && s["of"].is_null() && s["kind"] != json!(crate::subagents::NAME));
                 fin = s.clone();
             });
             self.lock().projects.sub_lids.remove(&id);
@@ -2181,7 +2307,7 @@ impl Shared {
         let cancelled = self.lock().projects.cancel.remove(&id);
         let status = if cancelled && status != "done" && status != "refused" { "stopped".to_string() } else { status };
         let mut fin = json!({});
-        let next = if status == "refused" && !cancelled { self.pass_next(sp) } else { None };
+        let next = if status == "refused" && !cancelled && !beside { self.pass_next(sp) } else { None };
         let to = next.as_ref().map(|r| json!({"model": r["model"], "modelLabel": self.pass_name(&r["model"])})).unwrap_or(Value::Null);
         let refused_rec = std::cell::RefCell::new(None);
         self.sub_update(&sp.pid, &id, |s| {
@@ -2190,9 +2316,9 @@ impl Shared {
             if let Some(e) = &error {
                 s["error"] = json!(e);
             } else if status == "stopped" && s["error"].is_null() {
-                s["error"] = json!("Stopped by you.");
+                s["error"] = json!(crate::stopwork::says(s));
             }
-            if status == "refused" {
+            if status == "refused" && !beside {
                 s["passed"] = to.clone();
                 *refused_rec.borrow_mut() = Some(json!({"taskId": s["taskId"], "task": s["task"], "role": s["role"], "model": s["model"], "modelLabel": s["modelLabel"],
                     "reason": one_line(str_of(s, "report"), 400), "passed": to, "sub": s["id"], "parent": s["parent"], "at": now_ms()}));
@@ -2238,7 +2364,7 @@ impl Shared {
         use crate::swarm::Full;
         let (tries, ms) = if self.cfg.test_mode { (2, 300) } else { (4, 20_000) };
         for n in 1.. {
-            match self.swarm_full(&sp.pid, &sp.role)? {
+            match self.swarm_full(&sp.pid, &sp.parent, &sp.role)? {
                 Full::Unseen(_) if n < tries && !stop() => {
                     let end = now_ms() + ms;
                     while now_ms() < end && !stop() {
@@ -2278,18 +2404,21 @@ impl Shared {
             return Err(why);
         }
         if let Some(run) = &sp.cloud {
-            return self.cloud_worker(sp, id, run, &stop);
+            let r = self.cloud_worker(sp, id, run, &stop);
+            self.cloud_left(&sp.pid, id, &r);
+            return r;
         }
         let rec = self.lock().projects.recs.get(&sp.pid).cloned().ok_or("the project is gone")?;
         let folder = sp.folder.clone().unwrap_or_else(|| PathBuf::from(str_of(&rec, "folder")));
         let (_, card_id) = mref_of(&sp.role["model"]);
         let card = self.card_for(&sp.role["model"]).ok_or_else(|| format!("The model card \"{}\" is missing or invalid.", card_id))?;
         // a cloud model never runs on a local-only folder (checked again here, at run time, whatever the record says)
-        if is_cloud_provider(str_of(&card, "provider")) && (self.forced_local(&folder) || self.forced_local(Path::new(str_of(&rec, "folder")))) {
-            return Err(format!("{} is under a local-only root: Vabrik will not send it to a cloud model.", folder.display()));
+        if is_cloud_provider(str_of(&card, "provider")) && (self.forced_local(&folder) || self.forced_rec(&rec)) {
+            return Err(format!("{} stays on this PC, or holds a folder that does, so nothing of it is sent to a company's model.", folder.display()));
         }
         if str_of(&card, "provider") == "claude" {
             self.claude_ready()?;
+            self.account_ready(&sp.account(self))?;
         }
         // Gemini: signed in, and the gate canary passed (once per app run), before the role starts
         if str_of(&card, "provider") == "gemini" {
@@ -2315,7 +2444,7 @@ impl Shared {
             if let Err(e) = self.node_available(&card) {
                 let subs = self.node_substitutes(&sp.pid, &role_name);
                 let list: Vec<String> = subs.iter().map(|s| format!("{} ({})", str_of(s, "label"), if s["basis"] == json!("measured") { format!("scoreboard {}/{}", s["pass"], s["n"]) } else { str_of(s, "basis").replace('-', " ") })).collect();
-                let tail = if list.is_empty() { " No substitute fits this project's boundary.".to_string() } else { format!(" Suggested substitute{}: {}. Vabrik does not switch on its own: you decide (or set a substitute rule for this role on the Team tab).", if list.len() == 1 { "" } else { "s" }, list.join(", ")) };
+                let tail = if list.is_empty() { " No substitute fits this project's boundary.".to_string() } else { format!(" Suggested substitute{}: {}. Vabrik does not switch on its own: you decide (or set a stand-in for this role on the Team page).", if list.len() == 1 { "" } else { "s" }, list.join(", ")) };
                 self.sub_update(&sp.pid, id, |s| s["substitutes"] = json!(subs));
                 self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("{} is unavailable for the role \"{}\" ({}).{}", label, role_name, one_line(&e, 160), tail)}));
                 return Err(format!("{} is unavailable ({}).{}", label, one_line(&e, 200), tail));
@@ -2323,6 +2452,9 @@ impl Shared {
         }
         let writer = perm != "read";
         let is_git = writer && sp.folder.is_none() && self.git_top(&folder) && git(&self.cfg, &["rev-parse", "--verify", "HEAD"], &folder).is_ok();
+        if let Some(t) = Some(writer && !is_git && sp.folder.is_none()).filter(|x| *x).and_then(|_| self.git_shut(&folder)) {
+            self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("{} has no copy of its own and writes into the project's folder. {}", role_name, t)}));
+        }
         // where it works: its own worktree + branch (git), the folder under the one-writer lock (no git), or the folder (read only)
         let mut _wlock = None;
         let mut wt: Option<(PathBuf, String, String)> = None;
@@ -2416,27 +2548,22 @@ impl Shared {
         let gem = str_of(&card, "provider") == "gemini";
         // the changes: committed on the sub's branch by Vabrik (never by the model), or found by the folder snapshot
         let mut changed: Vec<(String, String)> = vec![];
+        let mut unsaved: Option<String> = None;
         if let Some((path, branch, base)) = &wt {
             self.tests_tidy(&sp.pid, id, path);
-            let hooks = self.cfg.state_dir.join("no-hooks");
-            if gem {
-                let _ = git(&self.cfg, &["add", "-A", "--", ".", ":(exclude).agents/hooks.json"], path);
-            } else {
-                let _ = git(&self.cfg, &["add", "-A"], path);
-            }
-            let dirty = git(&self.cfg, &["diff", "--cached", "--name-only"], path).map(|o| !o.is_empty()).unwrap_or(false);
-            if dirty {
-                let msg = format!("Vabrik: {} ({}) {}", role_name, id, one_line(&sp.task, 60));
-                let hp = format!("core.hooksPath={}", hooks.to_string_lossy());
-                let _ = git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", &msg], path);
-            }
-            changed = names_changed(&self.cfg, path, base, "HEAD").unwrap_or_default();
+            let saved = crate::saved::save(&self.cfg, path, base, &format!("Vabrik: {} ({}) {}", role_name, id, one_line(&sp.task, 60)), gem);
+            let names = names_changed(&self.cfg, path, base, "HEAD");
+            unsaved = saved.as_ref().err().or(names.as_ref().err()).map(|e| format!("Its work could not be saved on its branch ({}). Nothing is lost: it lies in {}.", one_line(e, 300), path.display()));
+            crate::saved::begun_too(self, &sp.pid, id, saved.unwrap_or_default());
+            changed = names.unwrap_or_default();
             // (the rejected files as they were: nothing was done, and that must not look like a new piece)
             let tree = |c: &str| git(&self.cfg, &["rev-parse", &format!("{}^{{tree}}", c)], path).ok().filter(|t| !t.is_empty());
             if tried.as_deref().and_then(tree).is_some_and(|t| tree("HEAD") == Some(t)) {
                 changed.clear();
             }
-            if changed.is_empty() {
+            if changed.is_empty() && unsaved.is_some() {
+                // (nothing of it is on the branch: the copy is all there is)
+            } else if changed.is_empty() {
                 // nothing to review: the worktree and branch go again
                 let _ = git(&self.cfg, &["worktree", "remove", "--force", &path.to_string_lossy()], &folder);
                 let _ = git(&self.cfg, &["branch", "-D", branch], &folder);
@@ -2457,7 +2584,12 @@ impl Shared {
         }
         let ch: Vec<Value> = changed.iter().map(|(p, c)| json!({"path": p, "change": c})).collect();
         self.sub_update(&sp.pid, id, |s| s["changed"] = Value::Array(ch));
-        result
+        match (unsaved, result) {
+            (Some(u), Err(e)) => Err(format!("{} {}", e, u)),
+            // (a task that was declined stays declined)
+            (Some(u), Ok(r)) if r != "refused" => Err(u),
+            (_, r) => r,
+        }
     }
 
     fn run_sub_pi(self: &Arc<Self>, sp: &SubSpec, id: &str, card: &Value, cwd: &Path, perm: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
@@ -2470,14 +2602,18 @@ impl Shared {
         self.tl_who(&who, &sp.pid, &sp.parent);
         // a model on another PC holds no model server here (that PC schedules its own)
         let node = str_of(card, "provider") == "node";
-        let mut lease = if node { None } else { Some(self.sched_acquire(&card_id, &who)?) };
+        let card_of = || match self.sched_wait(&card_id, &who, stop) {
+            Err(_) if stop() => Ok(None),
+            r => r.map(Some),
+        };
+        let mut lease = if node { None } else { card_of()? };
         // (paused while it waited for its model)
         while !stop() && self.project_paused(&sp.pid) {
             drop(lease.take());
             if !self.pause_over(&sp.pid, stop) {
                 return Ok("stopped".into());
             }
-            lease = if node { None } else { Some(self.sched_acquire(&card_id, &who)?) };
+            lease = if node { None } else { card_of()? };
         }
         if stop() {
             return Ok("stopped".into());
@@ -2579,6 +2715,9 @@ impl Shared {
         if let Some(c) = opts.claude.as_mut().filter(|_| perm == "run" && str_of(&sp.role, "permission") == "read") {
             c["webAs"] = json!("read");
         }
+        if let Some(c) = opts.claude.as_mut().filter(|_| str_of(card, "provider") == "claude") {
+            c["account"] = json!(sp.account(self));
+        }
         let th = str_of(&sp.role, "thinking");
         let th = fit_level(Some(card), th);
         let lid = if node {
@@ -2668,7 +2807,7 @@ impl Shared {
                 false => send["message"] = json!(format!("{}\n\n---\n\n{}", past, message)),
             }
         }
-        if let Err(e) = self.request(lid, "prompt", send, 15000) {
+        if let Err(e) = self.request(lid, "prompt", send.clone(), 15000) {
             close(self);
             return Err(format!("The sub-agent did not take the brief: {}", e));
         }
@@ -2686,6 +2825,7 @@ impl Shared {
         let tests = perm != "read" && judges.is_none() && !node && sp.kind != crate::subagents::NAME;
         let (mut through, mut sent_back, mut said) = (false, 0, None::<String>);
         let (text, stop_reason, last) = loop {
+            let mut looked = now_ms();
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(true) if rests && !stop() => {
@@ -2698,12 +2838,16 @@ impl Shared {
                             aborted_for_stop = true;
                             break;
                         }
-                        let on = if node { Ok(None) } else { self.sched_acquire(&card_id, &who).map(Some) }.and_then(|l| {
+                        let on = if node { Ok(None) } else { card_of() }.and_then(|l| {
                             lease = l;
-                            self.worker_on(lid, sp, id)
+                            if stop() { Ok(None) } else { self.worker_on(lid, sp, id).map(Some) }
                         });
                         match on {
-                            Ok(r) => rx = r,
+                            Ok(Some(r)) => rx = r,
+                            Ok(None) => {
+                                aborted_for_stop = true;
+                                break;
+                            }
                             Err(e) => {
                                 close(self);
                                 return Err(e);
@@ -2711,17 +2855,25 @@ impl Shared {
                         }
                         since = now_ms();
                         end += since - t0;
+                        // (the clock of a second maker rests with it)
+                        let _ = crate::twomakers::late(&sp.pair, since - t0);
+                        looked = since;
                     }
                     Ok(cut_off) => {
                         // stopped from elsewhere (the owner's Stop, a provider switched off): a turn cut off half-way is not "done"
                         aborted_for_stop |= cut_off && stop();
+                        // (it ended by itself in the moment of "Right away": what it is asked next stands still like any other)
+                        rests = false;
                         break;
                     }
                     Err(RecvTimeoutError::Disconnected) => {
                         close(self);
-                        return if stop() { Ok("stopped".into()) } else { Err("The sub-agent's Pi process ended.".into()) };
+                        return if stop() { Ok("stopped".into()) } else { Err("The program that ran its model ended in the middle of the work.".into()) };
                     }
                     Err(RecvTimeoutError::Timeout) => {
+                        // (asleep it could not go on, and that is no standing still)
+                        let gap = slept(&mut looked, now_ms());
+                        (since, end) = (since + gap, end + gap);
                         // (its subagents rest with the project, and it waits for them)
                         let paused = !rests && self.project_paused(&sp.pid);
                         if paused {
@@ -2732,7 +2884,7 @@ impl Shared {
                         let heard = self.lock().lives.get(&lid).map_or(0, |l| if l.odtool.is_empty() && l.pending.is_empty() { l.heard } else { now_ms() });
                         since = since.max(heard);
                         if late.is_none() && !stop() {
-                            late = too_long(now_ms(), since, end, self.cfg.sub_timeout_ms).or_else(|| crate::twomakers::late(&sp.pair, if paused { 250 } else { 0 }));
+                            late = too_long(now_ms(), since, end, self.cfg.sub_timeout_ms).or_else(|| crate::twomakers::late(&sp.pair, gap + if paused { 250 } else { 0 }));
                         }
                         if (stop() || late.is_some()) && !aborted_for_stop {
                             aborted_for_stop = true;
@@ -2774,6 +2926,14 @@ impl Shared {
             let last = list.iter().rev().find(|m| m["role"] == json!("assistant")).cloned().unwrap_or(json!({}));
             let mut text: String = last["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == json!("text")).map(|b| str_of(b, "text").to_string()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let sr = str_of(&last, "stopReason").to_string();
+            // (its plan is used up, and the person lets another account go on: accounts.rs)
+            let t0 = now_ms();
+            if let Some(r) = self.account_worker(lid, Some(&send), stop) {
+                rx = r;
+                since = now_ms();
+                end += since - t0;
+                continue;
+            }
             // the contract check: every required part present, else one reminder, else "incomplete" (the architect hears of it)
             if !through && !parts.is_empty() && !(sr == "error" && text.trim().is_empty()) && refusal_reason(&text, &sr).is_none() && blocked_reason(&text, &sr).is_none() {
                 let missing = crate::board::missing_parts(&text, &parts);
@@ -2869,12 +3029,16 @@ impl Shared {
     fn sub_said(&self, s: &Value) -> Vec<Value> {
         let Some(f) = s["file"].as_str() else { return vec![] };
         let p = Path::new(f);
-        let ok = inside(p, &self.cfg.sessions_dir.join("subs")) && std::fs::symlink_metadata(p).map(|m| m.is_file() && m.len() < 20_000_000).unwrap_or(false);
-        if ok { crate::chats::file_msgs(p) } else { vec![] }
+        match std::fs::symlink_metadata(p).ok().filter(|m| m.is_file() && inside(p, &self.cfg.sessions_dir.join("subs"))) {
+            Some(m) if m.len() < 20_000_000 => crate::chats::file_msgs(p),
+            Some(_) => crate::chats::file_msgs_end(p, 10_000_000),
+            None => vec![],
+        }
     }
     /// a sub-agent's transcript: from its live child while it runs, else from its session file. The last tasks that a role
     /// remembers stand before it: they are one conversation
     pub fn sub_open(&self, sub: &str) -> Result<Value, String> {
+        let seq = self.txseq.load(std::sync::atomic::Ordering::SeqCst);
         let (pid, s) = self.find_sub(sub)?;
         // (the pictures it looked at, and the cards of the files it made: for the owner they are a part of its answers)
         let whole = |msgs: Vec<Value>| {
@@ -2887,7 +3051,8 @@ impl Shared {
         let lid = self.lock().projects.sub_lids.get(sub).copied();
         if let Some(lid) = lid {
             if let Ok(m) = self.request(lid, "get_messages", json!({}), 15000) {
-                let hist = whole(before.iter().cloned().chain(m["data"]["messages"].as_array().cloned().unwrap_or_default()).collect());
+                let mut hist = whole(before.iter().cloned().chain(m["data"]["messages"].as_array().cloned().unwrap_or_default()).collect());
+                crate::chats::partial_into(&mut hist, &m["od"], None);
                 let c = self.lock();
                 if let Some(l) = c.lives.get(&lid) {
                     let approvals: Vec<Value> = l
@@ -2895,13 +3060,13 @@ impl Shared {
                         .iter()
                         .map(|(r, p)| crate::core::card_event(&Value::Null, r, p))
                         .collect();
-                    return Ok(json!({"id": l.id, "sub": s, "streaming": l.streaming, "approvals": approvals,
-                        "history": hist}));
+                    return Ok(json!({"id": l.id, "sub": s, "streaming": m["od"]["streaming"], "approvals": approvals,
+                        "history": hist, "seq": m["od"]["seq"]}));
                 }
             }
         }
         let msgs: Vec<Value> = before.into_iter().chain(self.sub_said(&s)).collect();
-        Ok(json!({"id": s["sid"], "sub": s, "streaming": false, "approvals": [], "history": whole(msgs)}))
+        Ok(json!({"id": s["sid"], "sub": s, "streaming": false, "approvals": [], "history": whole(msgs), "seq": seq}))
     }
 
     fn sub_record_for_apply(&self, sub: &str) -> Result<(String, Value, Value), String> {
@@ -2909,7 +3074,7 @@ impl Shared {
         if s["worktree"].is_null() {
             return Err("This sub-agent has no branch of its own (it changed nothing, or worked without git).".into());
         }
-        if s["status"] != json!("done") {
+        if at_work(&s) {
             return Err("This sub-agent has not finished.".into());
         }
         if s["worktree"]["discarded"] == json!(true) {
@@ -2943,7 +3108,7 @@ impl Shared {
         // a review said REJECT: locked (whatever the trust setting) until the owner's recorded override
         if crate::notes::rejected(s) {
             return Some(format!(
-                "Apply is locked: a review by {} ({}) ended with VERDICT: REJECT on this work, and the architect has it as an escalation. Use Override: apply anyway if you disagree.",
+                "Apply is locked: a review by {} ({}) ended with VERDICT: REJECT on this work, and the architect was asked about it. Use Override: apply anyway if you disagree.",
                 str_of(&s["rejected"], "role"),
                 str_of(&s["rejected"], "modelLabel")
             ));
@@ -2968,6 +3133,10 @@ impl Shared {
     /// the merge queue is applied from the queue's merged and tested result (mqueue.rs).
     pub fn sub_apply(self: &Arc<Self>, sub: &str) -> Result<Value, String> {
         let (pid, s, mut r) = self.sub_record_for_apply(sub)?;
+        // (what it had done until it was stopped can be looked at, and the next one goes on from it: judged.rs)
+        if s["status"] != json!("done") {
+            return Err("This work was not finished, so it cannot be applied. Have it finished first: the next one for this task goes on from here.".into());
+        }
         if let Some(e) = self.apply_lock(&pid, &s) {
             return Err(e);
         }
@@ -3013,21 +3182,49 @@ impl Shared {
         if s["worktree"].is_null() {
             return Err("This sub-agent has no branch of its own.".into());
         }
+        // (its copy would go from under its hands)
+        if at_work(&s) {
+            return Err("It is still at work. Stop it first.".into());
+        }
         let folder = self.lock().projects.recs.get(&pid).map(|r| str_of(r, "folder").to_string()).unwrap_or_default();
         let p = str_of(&s["worktree"], "path").to_string();
         if !inside(Path::new(&p), &self.cfg.state_dir.join("worktrees")) {
             return Err("That worktree is not one of Vabrik's.".into());
         }
-        let _ = git(&self.cfg, &["worktree", "remove", "--force", &p], Path::new(&folder));
-        let _ = git(&self.cfg, &["branch", "-D", str_of(&s["worktree"], "branch")], Path::new(&folder));
+        self.copy_away(Path::new(&folder), Path::new(&p), str_of(&s["worktree"], "branch")).map_err(|e| format!("Not discarded: {}", e))?;
         self.sub_update(&pid, sub, |x| x["worktree"]["discarded"] = json!(true));
+        let _ = self.with_proj(&pid, |r| Ok(r["files"].as_array_mut().map(|l| l.retain(|f| f["sub"] != json!(sub)))));
         self.mq_discard_sub(&pid, sub);
         Ok(json!({"ok": true}))
+    }
+
+    /// a worker's copy goes, with its branch. Err: git does not run there, or one of the two is still there. One that is gone already is fine
+    fn copy_away(&self, folder: &Path, copy: &Path, branch: &str) -> Result<(), String> {
+        if !folder.is_dir() {
+            return Err("the project's folder is not there.".into());
+        }
+        // (asked first: where git cannot answer, nothing is deleted)
+        let head = format!("refs/heads/{}", branch);
+        let there = String::from_utf8_lossy(&git(&self.cfg, &["for-each-ref", "--format=%(refname)", &head], folder)?).lines().any(|l| l == head);
+        if copy.exists() {
+            if let Err(e) = git(&self.cfg, &["worktree", "remove", "--force", &copy.to_string_lossy()], folder) {
+                // (git forgets a copy also where it could not delete all of it: then the rest goes this way)
+                let _ = std::fs::remove_dir_all(copy);
+                if copy.exists() {
+                    return Err(format!("its copy could not be deleted. Perhaps a program has a file of it open. {}", one_line(&e, 200)));
+                }
+            }
+        }
+        let _ = git(&self.cfg, &["worktree", "prune"], folder);
+        if there { git(&self.cfg, &["branch", "-D", branch], folder).map(|_| ()) } else { Ok(()) }
     }
 
     // ---- git (owner buttons; no model tool reaches these)
     pub fn project_git(&self, pid: &str) -> Result<Value, String> {
         let folder = self.lock().projects.recs.get(pid).map(|r| str_of(r, "folder").to_string()).ok_or("unknown project")?;
+        if !Path::new(&folder).is_dir() {
+            return Err(format!("The project's folder is not there any more: {}. If you moved it, choose its new place under Settings.", folder));
+        }
         let mut v = self.git_of(Path::new(&folder), pid)?;
         if v["isRepo"] == json!(true) {
             v["place"] = self.pull_place(pid);
@@ -3038,7 +3235,7 @@ impl Shared {
     pub(crate) fn git_of(&self, dir: &Path, key: &str) -> Result<Value, String> {
         let dir = dir.to_path_buf();
         if !self.git_top(&dir) {
-            return Ok(json!({"isRepo": false}));
+            return self.git_shut(&dir).map_or_else(|| Ok(json!({"isRepo": false})), Err);
         }
         let branch = git(&self.cfg, &["symbolic-ref", "--short", "-q", "HEAD"], &dir)
             .map(|o| String::from_utf8_lossy(&o).trim().to_string())
@@ -3088,11 +3285,18 @@ impl Shared {
     /// git with network (clone, push): never prompts in a console, no helper transports
     pub(crate) fn git_net(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let mut cmd = Command::new(&self.cfg.git);
-        cmd.args(["-c", "protocol.ext.allow=never", "-c", "core.quotepath=off"]).args(args).current_dir(dir).stdin(Stdio::null());
+        cmd.args(["-c", "protocol.ext.allow=never", "-c", "core.quotepath=off"]).args(args).current_dir(dir);
         apply_clean_env(&mut cmd, &self.cfg);
-        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        cmd.env("GIT_TERMINAL_PROMPT", "0").env("LANGUAGE", "en");
+        // (nobody can type a passphrase here. Who has a way of their own for it keeps that)
+        let own = |k: &str| std::env::var_os(k).is_some();
+        if !own("GIT_SSH_COMMAND") && !own("GIT_SSH") && !own("SSH_ASKPASS") && git(&self.cfg, &["config", "--get", "core.sshCommand"], dir).is_err() {
+            cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
         hidden(&mut cmd);
-        let out = cmd.output().map_err(|e| e.to_string())?;
+        // (a whole repository may take its time; nothing else may hold up the project for good)
+        let min = if args.contains(&"clone") { 24 * 60 } else if args.contains(&"ls-remote") { 3 } else { 30 };
+        let out = crate::testrun::answer_in(&mut cmd, min * 60_000)?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(400).collect());
         }
@@ -3100,7 +3304,7 @@ impl Shared {
     }
 
     /// owner's Clone: a project made from an address the owner typed
-    pub fn project_clone(self: &Arc<Self>, url: &str, parent: &str, name: Option<&str>, orchestrator: &Value) -> Result<Value, String> {
+    pub fn project_clone(self: &Arc<Self>, url: &str, parent: &str, name: Option<&str>, orchestrator: &Value, boundary: Option<&Value>) -> Result<Value, String> {
         clone_url_ok(url)?;
         let parent = resolve(&std::env::current_dir().unwrap_or_default(), parent.trim());
         if parent.as_os_str().is_empty() || !parent.is_dir() {
@@ -3112,11 +3316,11 @@ impl Shared {
             return Err(format!("{} already exists; pick another folder.", dest.display()));
         }
         // the orchestrator is checked before anything is downloaded
-        let b = self.norm_boundary(&dest, None)?;
+        let b = self.norm_boundary(&dest, boundary)?;
         self.check_model(&b, &dest, orchestrator, "the orchestrator")?;
         self.git_net(&parent, &["clone", "-q", "--", url.trim(), &dest.to_string_lossy()]).map_err(|e| format!("git clone failed: {}", e))?;
         let nm = name.map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or(leaf);
-        self.project_create(&nm, &dest.to_string_lossy(), orchestrator, None)
+        self.project_create(&nm, &dest.to_string_lossy(), orchestrator, boundary)
     }
 
     // ---- created files: Open and Show in Explorer
@@ -3183,6 +3387,28 @@ mod tests {
         assert_eq!(too_long(5 * h, 5 * h - 1000, LONGEST * h, h), None);
         assert!(too_long(LONGEST * h + 1, LONGEST * h, LONGEST * h, h).unwrap().contains("still at work after 6 hours"));
     }
+    /// a PC that sleeps for a night in the middle of a worker's task
+    #[test]
+    fn time_asleep_is_no_standing_still() {
+        let h = 3_600_000;
+        let (mut looked, mut since, mut end) = (0, 0, LONGEST * h);
+        for now in [250, 500, 9 * h, 9 * h + 250] {
+            let gap = slept(&mut looked, now);
+            (since, end) = (since + gap, end + gap);
+            assert_eq!(too_long(now, since, end, h), None, "{}", now);
+        }
+        assert!(too_long(10 * h + 1000, since, end, h).is_some());
+    }
+    /// finished work that nobody applied stays on the list, however much came after it
+    #[test]
+    fn what_waits_for_apply_never_goes_off_the_list() {
+        let s = |id: usize, st: &str, w: Value, a: Value| json!({"id": id, "status": st, "worktree": w, "applied": a});
+        let w = json!({"path": "x", "branch": "od/x"});
+        let mut l = vec![s(0, "done", w.clone(), Value::Null), s(1, "done", w.clone(), json!({"at": 1})), s(2, "failed", w.clone(), Value::Null), s(3, "done", Value::Null, Value::Null), s(4, "working", Value::Null, Value::Null)];
+        l.extend((5..MAX_SUBS + 3).map(|n| s(n, "done", Value::Null, Value::Null)));
+        subs_trim(&mut l);
+        assert_eq!((l.len(), l.iter().take(5).map(|x| x["id"].as_u64().unwrap()).collect::<Vec<_>>()), (MAX_SUBS, vec![0, 2, 4, 6, 7]));
+    }
     #[test]
     fn what_a_new_role_may_do() {
         for (n, may) in [("", "run"), ("coder", "run"), ("joke maker", "run"), ("Judge 2", "read"), ("security reviewer", "read"), ("Fact checker", "read"), ("reader", "read")] {
@@ -3191,6 +3417,36 @@ mod tests {
         let r = |l: &[&str]| json!(l.iter().map(|p| json!({"name": "x", "permission": p})).collect::<Vec<_>>());
         assert!(only_readers(&r(&["read", "read"])) && only_readers(&json!([{"name": "x"}])));
         assert!(!only_readers(&r(&["read", "run"])) && !only_readers(&r(&["write"])) && !only_readers(&json!([])) && !only_readers(&Value::Null));
+    }
+    /// what git refuses is told, and work counts as discarded only when its copy and its branch are gone
+    #[test]
+    fn a_discard_that_git_refuses_is_told() {
+        let d = crate::nodes::tests::Desk::new("D");
+        let (repo, copy) = (d.dir.join("repo"), d.be.cfg.state_dir.join("worktrees").join("p1").join("sub-1"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |a: &[&str]| git(&d.be.cfg, a, &repo).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        g(&["init", "-q", "-b", "main"]).unwrap();
+        g(&["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "one"]).unwrap();
+        let new = || g(&["worktree", "add", "-q", "-b", "od/sub-1", &copy.to_string_lossy(), "HEAD"]).unwrap();
+        let put = || {
+            let r = json!({"id": "p1", "name": "x", "folder": repo.to_string_lossy(), "subs": [{"id": "sub-1", "status": "done", "worktree": {"path": copy.to_string_lossy(), "branch": "od/sub-1", "base": "HEAD"}}]});
+            d.be.lock().projects.recs.insert("p1".into(), r);
+        };
+        let off = || d.be.find_sub("sub-1").unwrap().1["worktree"]["discarded"] == json!(true);
+        new();
+        put();
+        // git cannot read this repository now
+        std::fs::rename(repo.join(".git").join("HEAD"), repo.join(".git").join("HEAD-off")).unwrap();
+        assert!(d.be.sub_discard("sub-1").unwrap_err().starts_with("Not discarded: ") && copy.join(".git").is_file() && !off());
+        std::fs::rename(repo.join(".git").join("HEAD-off"), repo.join(".git").join("HEAD")).unwrap();
+        d.be.sub_discard("sub-1").unwrap();
+        assert!(off() && !copy.exists() && g(&["branch", "--list", "od/*"]).as_deref() == Ok(""));
+        // a copy that somebody deleted by hand is no obstacle, and its branch goes too
+        new();
+        put();
+        std::fs::remove_dir_all(&copy).unwrap();
+        d.be.sub_discard("sub-1").unwrap();
+        assert!(off() && g(&["branch", "--list", "od/*"]).as_deref() == Ok(""));
     }
     #[test]
     fn a_project_under_a_listed_folder_stays_on_local_models() {
@@ -3211,7 +3467,7 @@ mod tests {
         let ok = json!({"mode": "cloud-ok", "providers": ["claude"]});
         let claude = json!({"provider": "claude", "id": crate::claude::MODELS[0].0});
         let ask = |f: &str| be.check_model(&ok, &d.join(crate::os::rel(f)), &claude, "a role");
-        assert!(ask(r"secret\prog").unwrap_err().contains("local-only root") && be.forced_local(&d.join(crate::os::rel(r"SECRET\prog\deeper"))) && be.forced_local(&secret));
+        assert!(ask(r"secret\prog").unwrap_err().contains("stays on this PC") && be.forced_local(&d.join(crate::os::rel(r"SECRET\prog\deeper"))) && be.forced_local(&secret));
         assert!(ask(r"open\prog").is_ok() && !be.forced_local(&d.join(crate::os::rel(r"open\prog"))), "{:?}", ask(r"open\prog"));
         drop(be);
         // a PC without the file has no such folder
@@ -3229,6 +3485,12 @@ mod tests {
         assert!(refusal_reason("DECLINED: not doing that", "stop").is_some());
         assert!(refusal_reason("I can't help with that request.", "stop").is_some());
         assert!(refusal_reason("anything", "refusal").is_some());
+        for t in ["I\u{2019}m sorry, but I can\u{2019}t assist with that request.", "I'm sorry, but I cannot help with this.", "I won't help with that."] {
+            assert!(refusal_reason(t, "stop").is_some(), "{}", t);
+        }
+        for t in ["I won't need any new files for this. Changed: a.rs", "I will not repeat the diff here. Done: b.rs", "I'm sorry, but I can't find the file notes.txt; I made a new one."] {
+            assert!(refusal_reason(t, "stop").is_none(), "{}", t);
+        }
         assert!(refusal_reason("Here is the report. I won't repeat it.", "stop").is_none());
         // what is missing is no refusal; a refusal stays one, whatever word it begins with
         for t in ["BLOCKED: the folder is empty", "**BLOCKED:** the folder is empty", "Blocked - the folder is empty"] {
@@ -3241,6 +3503,21 @@ mod tests {
         assert!(blocked_reason("Blocked paths are listed below.", "stop").is_none() && blocked_reason("\u{fc}\u{fc}\u{fc}\u{fc}", "stop").is_none());
     }
 
+    /// a role that is called something else keeps what is written under its name; another one in its place does not get it
+    #[test]
+    fn a_role_with_another_name_keeps_its_contract() {
+        let role = |n: &str, job: &str| json!({"name": n, "model": {"provider": "local", "id": "m"}, "permission": "write", "job": job});
+        let was = json!([role("coder", "writes"), role("judge", "reads")]);
+        let rec = |l: Value| json!({"roster": l, "contracts": {"coder": {"done": "builds"}}, "rules": [{"role": "Coder", "kind": "command"}, {"role": "*", "kind": "x"}]});
+        let mut r = rec(json!([role("Builder", "writes"), role("judge", "reads")]));
+        called_anew(&mut r, &was);
+        assert!(r["contracts"] == json!({"builder": {"done": "builds"}}) && r["rules"][0]["role"] == json!("Builder") && r["rules"][1]["role"] == json!("*"), "{}", r);
+        for l in [json!([role("Builder", "draws"), role("judge", "reads")]), json!([role("Builder", "writes"), role("critic", "reads")]), json!([role("judge", "reads")])] {
+            let mut r = rec(l);
+            called_anew(&mut r, &was);
+            assert_eq!(r["contracts"], json!({"coder": {"done": "builds"}}));
+        }
+    }
     #[test]
     fn kinds_and_commands() {
         assert_eq!(kind_of("src/a.rs"), "code");
@@ -3281,5 +3558,48 @@ mod tests {
         b.files.insert("x".into(), (2, 1, String::new()));
         b.files.insert("z".into(), (1, 1, String::new()));
         assert_eq!(snap_diff(&a, &b), vec![("x".into(), "changed".into()), ("y".into(), "deleted".into()), ("z".into(), "created".into())]);
+    }
+    /// Discard while the worker is at it would take its copy from under its hands; afterwards nothing of it is left, on the Files page neither
+    #[test]
+    fn a_worker_at_work_keeps_its_copy() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("discard");
+        let be = team(cfg, &repo);
+        let at = worker(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        let set = |st: &str| be.sub_update(pid(), "sub-1", |s| s["status"] = json!(st));
+        be.record_files(pid(), &at, &[("b.txt".into(), "added".into())], "coder", &json!({}), "Gone", "branch", Some("sub-1"));
+        for st in ["queued", "working", "waiting"] {
+            set(st);
+            assert!(be.sub_discard("sub-1").unwrap_err().contains("still at work") && at.join("b.txt").is_file());
+        }
+        set("stopped");
+        assert!(rec(&be)["files"].as_array().unwrap().len() == 1 && be.sub_discard("sub-1").is_ok());
+        assert!(!at.exists() && rec(&be)["files"] == json!([]) && git(&be.cfg, &["rev-parse", "--verify", "od/sub-1"], &repo).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// a model that is gone is no reason to refuse a new name, and a project finds its folder again
+    #[test]
+    fn a_project_can_be_changed_although_a_model_is_gone() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("changed");
+        let be = team(cfg, &repo);
+        let role = |n: &str, job: &str| json!({"name": n, "model": {"provider": "claude", "id": "gone-too"}, "maxCopies": 1, "permission": "read", "thinking": "off", "job": job});
+        be.with_proj(pid(), |r| { r["roster"] = json!([role("reader", "reads")]); Ok(()) }).unwrap();
+        be.project_update(pid(), &json!({"name": "Garden"})).unwrap();
+        assert_eq!((str_of(&rec(&be), "name"), &rec(&be)["architect"]["id"]), ("Garden", &json!("gone")));
+        be.project_set_roster(pid(), &[role("reader", "reads")]).unwrap();
+        // (a role that is changed is looked at, and the error says which one)
+        assert!(be.project_set_roster(pid(), &[role("reader", "reads"), role("critic", "")]).unwrap_err().contains("\"critic\""));
+        // the folder has another name now
+        assert!(be.project_update(pid(), &json!({"folder": d.to_string_lossy()})).unwrap_err().contains("where it was"));
+        let at = worker(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        let new = d.join("moved");
+        std::fs::rename(&repo, &new).unwrap();
+        assert!(be.project_git(pid()).unwrap_err().contains("not there any more") && git(&be.cfg, &["status"], &at).is_err());
+        be.with_proj(pid(), |r| { (r["roster"], r["architect"], r["files"]) = (json!([]), json!({"provider": "claude", "id": crate::claude::MODELS[0].0}), json!([{"path": "a.txt", "abs": repo.join("a.txt").to_string_lossy()}])); r["boundary"] = json!({"mode": "cloud-ok", "providers": ["claude"]}); Ok(()) }).unwrap();
+        be.project_update(pid(), &json!({"folder": new.to_string_lossy()})).unwrap();
+        assert_eq!((str_of(&rec(&be), "folder"), &rec(&be)["files"][0]["abs"]), (&*new.to_string_lossy(), &json!(new.join("a.txt").to_string_lossy())));
+        assert!(be.project_git(pid()).unwrap()["isRepo"] == json!(true) && git(&be.cfg, &["status"], &at).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

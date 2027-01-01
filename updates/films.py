@@ -145,7 +145,7 @@ def right(U, at, sha):
 
 def get(U, i, build):
     """its files: those that are here, and the others from their pages"""
-    f = U.st()["finds"][i]; fam = f["family"]; s = small(U, fam)
+    f = U.st()["finds"][i]; fam = f["family"]; s = small(U, fam); pictures.gone(U, f)
     if not f.get("model"):
         x = f["parts"][0]; at = lies(U, os.path.basename(x["path"]), x["size"])
         if at:
@@ -184,8 +184,8 @@ def smaller(U, f, p, s, build):
     def away():
         try: os.remove(tmp)
         except OSError: pass
-    away(); keep = min(U.settings()["keepFreeGb"], 15)
-    if U.free_gb(os.path.dirname(to)) - s["size"] / GB < keep: raise U.Wait("making its text part smaller needs %.1f GB for a while and would leave less than the %d GB you keep free" % (s["size"] / GB, keep))
+    away(); keep = min(U.settings()["keepFreeGb"], 15); free = U.free_gb(os.path.dirname(to))
+    if free - s["size"] / GB < keep: raise U.Wait(U.short_of("making its text part smaller", s["size"], free, keep, to))
     try:
         r = subprocess.run(exe + ["-M", "convert", "-m", big, "--type", s["type"], "-o", tmp], stdin=subprocess.DEVNULL, capture_output=True, timeout=3600, creationflags=NOWIN)
         with open(tmp, "rb") as f: good = f.read(4) == b"GGUF"
@@ -237,7 +237,7 @@ def card(U, i):
     # (a second one of the same kind has its grade behind its name)
     q = re.search(r"(?i)\b(i?q\d\w*|bf16|f16)\b", os.path.basename(f["model"]).replace("-", " ")); name = c["name"] + (" " + q.group(1).upper() if q and any(x.get("id") != cid and x.get("label") == c["name"] for x in pictures.cards(U)) else "")
     U.wr(dst, {"id": cid, "label": name, "description": "Makes videos with sound (%s). A clip of %d seconds takes about %s on this PC." % (c["name"], c["seconds"], spoken(f["measured"]["film_s"])), "kind": pictures.KIND,
-        "server": {"port": (old.get("server") or {}).get("port") or pictures.port_for(U), "build": f["build"], "model": f["model"], "parts": f["beside"], "args": f.get("args") or []},
+        "server": {"port": (old.get("server") or {}).get("port") or pictures.port_for(U), "build": f["build"], "model": f["model"], "parts": f["beside"], "args": f.get("args") or [], **pictures.pinned(U)},
         "api": {"modelId": cid, "contextWindow": 4096, "maxTokens": 1, "reasoning": False}, "guard": {"budgetChars": 8000}, "video": {"family": f["family"], "fps": c["fps"], "seconds": c["seconds"], "most": c["most"]}, "measured": f["measured"]})
     f.update(card=cid, status="added", why=""); U.save(); U.note("model", "%s is in your model list. It makes videos." % name, kind="added", key=i)
 

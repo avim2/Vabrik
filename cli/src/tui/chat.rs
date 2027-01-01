@@ -257,7 +257,9 @@ impl App {
                     let shown = flow.show(text, now, !*done).to_string();
                     flows = flow.going();
                     let mut h = std::hash::DefaultHasher::new();
-                    (w, shown.len(), *done, 7u8).hash(&mut h);
+                    // (the words themselves: old steps are let go, and then another text stands in this place)
+                    (w, *done, 7u8).hash(&mut h);
+                    shown.hash(&mut h);
                     let sum = h.finish();
                     let lines = match self.laid.get(&i).filter(|x| x.0 == sum) {
                         Some(x) => x.1.clone(),
@@ -609,12 +611,14 @@ impl App {
         let team = self.team_lines(w);
         let has_team = !team.is_empty();
         above.extend(team.into_iter().map(|x| (x, vec![])));
+        let mut mine = 0..0;
         if let Some(c) = &card {
             if has_team {
                 above.push((blank(), vec![]));
             }
             let (lines, spots) = self.card_lines(c, w);
             let n = lines.len();
+            mine = above.len()..above.len() + n;
             above.extend(lines.into_iter().enumerate().map(|(i, x)| (x, if i + 1 == n { spots.clone() } else { vec![] })));
         }
         if let Some(t) = &self.talk {
@@ -628,6 +632,11 @@ impl App {
         let room = y.saturating_sub(4);
         let skip = above.len().saturating_sub(room);
         let top = y - (above.len() - skip);
+        // (a card whose beginning has no room says so, and a yes to it opens it first: read_first)
+        self.cut = card.as_ref().filter(|_| skip > mine.start).map(|c| s(c, "reqId").to_string());
+        if self.cut.is_some() && skip + 1 < mine.end {
+            above[skip].0 = vec![span("┃ ", Style::fg(l.wait)), span(cut("There is more above: e shows everything", w - 2), Style::fg(l.warn))];
+        }
         for (i, (line, spots)) in above.into_iter().skip(skip).enumerate() {
             g.line(x0, top + i, g.w - 1, &line);
             for (x, w, k) in spots {

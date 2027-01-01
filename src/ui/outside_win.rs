@@ -76,6 +76,12 @@ pub fn show_open_window() -> bool {
     }
 }
 
+/// why no window opens, in a small one of Windows' own
+pub fn tell(text: &str) {
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w(NAME).as_ptr(), MB_ICONINFORMATION | MB_SETFOREGROUND) };
+}
+
 // ---------------------------------------------------------------- Windows notices
 thread_local! {
     /// the notice on screen: was it clicked, and is it over?

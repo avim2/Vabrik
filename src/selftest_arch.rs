@@ -129,7 +129,7 @@ pub fn arch_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let moved = put(&b) && std::fs::remove_file(&a).is_ok() && mc.claude_now() == b;
     t.check(
         "Claude: an update that puts the CLI into another folder is followed by a window that is already open",
-        first && moved && crate::claude::check_status(&mc)["state"] != json!("missing"),
+        first && moved && crate::claude::check_status(&mc, "")["state"] != json!("missing"),
         format!("first {first} moved {moved} {}", mc.claude_now().display()),
     );
 
@@ -214,7 +214,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
     let r4 = be.project_update(&lp_id, &json!({"dispatcher": claude("claude-haiku-5-5")}));
     t.check(
         "boundary: a project under the private folders list refuses Claude (architect, role, dispatcher)",
-        r1.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false) && r2.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false) && (lp.is_err() || (r3.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false) && r4.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false))),
+        r1.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false) && r2.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false) && (lp.is_err() || (r3.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false) && r4.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false))),
         format!("{:?} {:?} {:?} {:?} {:?}", r1.err(), r2.err(), lp.as_ref().err(), r3.err(), r4.err()),
     );
     if !lp_id.is_empty() {
@@ -259,7 +259,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
                 let allowed = after(&a0, "--allowedTools");
                 let mut got: Vec<&str> = allowed.split(',').collect();
                 got.sort();
-                let mut want: Vec<&str> = "mcp__vabrik__delegate,mcp__vabrik__fan_out,mcp__vabrik__ask,mcp__vabrik__team_wait,mcp__vabrik__inspect,mcp__vabrik__sign_off,mcp__vabrik__board_list,mcp__vabrik__board_get,mcp__vabrik__board_add,mcp__vabrik__board_update,mcp__vabrik__decision_log,mcp__vabrik__propose_brief,mcp__vabrik__contract_set,mcp__vabrik__run_tests,mcp__vabrik__propose_rule,mcp__vabrik__publish_page,mcp__vabrik__order_holdout,mcp__vabrik__holdout_accept,mcp__vabrik__holdout_hint".split(',').collect();
+                let mut want: Vec<&str> = "mcp__vabrik__delegate,mcp__vabrik__fan_out,mcp__vabrik__ask,mcp__vabrik__team_wait,mcp__vabrik__stop_work,mcp__vabrik__inspect,mcp__vabrik__sign_off,mcp__vabrik__board_list,mcp__vabrik__board_get,mcp__vabrik__board_add,mcp__vabrik__board_update,mcp__vabrik__decision_log,mcp__vabrik__propose_brief,mcp__vabrik__contract_set,mcp__vabrik__run_tests,mcp__vabrik__propose_rule,mcp__vabrik__publish_page,mcp__vabrik__order_holdout,mcp__vabrik__holdout_accept,mcp__vabrik__holdout_hint".split(',').collect();
                 let own: Vec<String> = crate::toolbox::way::names().iter().map(|n| format!("mcp__vabrik__{}", n)).collect();
                 want.extend(own.iter().map(|s| s.as_str()));
                 want.sort();

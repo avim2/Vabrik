@@ -1,10 +1,10 @@
 // Stepping up: when a piece of work keeps failing, a stronger model takes it over.
-//   . "Failing" is what somebody checked: its tests still fail after it had two tries at them (tested.rs), or the judge rejected the task's
+//   - "Failing" is what somebody checked: its tests still fail after it had two tries at them (tested.rs), or the judge rejected the task's
 //     work for the second time (judged.rs). Never after a refusal, never for what was broken before, never when a program is missing here
-//   . First more effort for the same model, then a stronger one of the same maker, then another maker's. Only makers that the project may
+//   - First more effort for the same model, then a stronger one of the same maker, then another maker's. Only makers that the project may
 //     use anyway, and none whose plan is nearly used up; so nothing here opens a company, the cloud, a paid service or another PC
-//   . The next one begins with the files as they are, and hears what went wrong. Once for a piece, twice where the team aims at "Best"
-//   . The owner's switch, for each project. On by itself only where the architect sets up the team (autoteam.rs)
+//   - The next one begins with the files as they are, and hears what went wrong. Once for a piece, twice where the team aims at "Best"
+//   - The owner's switch, for each project. On by itself only where the architect sets up the team (autoteam.rs)
 use crate::autoteam::{models, Aim};
 use crate::core::Shared;
 use crate::ladder::{dear, weight, LOW};
@@ -95,9 +95,9 @@ impl Shared {
         if !ok || tried.iter().filter(|s| s["stepped"].is_object()).count() >= most(&rec) {
             return None;
         }
-        let (records, plans) = (self.score_records(), self.plans_view());
+        let (records, plans) = (self.score_records(), self.plans_of(&rec));
         let l: Vec<String> = tried.iter().map(|s| mkey(&s["model"])).collect();
-        next(&rec, &self.team_rows(), &records, &|r| Self::plan_used(&plans, r), &sp.role, &l)
+        next(&rec, &self.team_rows_of(&rec), &records, &|r| Self::plan_used(&plans, r), &sp.role, &l)
     }
     /// every piece of this task so far
     fn tries(&self, sp: &SubSpec) -> Vec<Value> {
@@ -112,13 +112,17 @@ impl Shared {
     /// A piece came back. Some: who takes it over, and with what
     pub(crate) fn step_up(self: &Arc<Self>, sp: &SubSpec, s: &Value, judge: Option<&Value>) -> Option<SubSpec> {
         let id = str_of(s, "id");
+        // (called off while its judge looked at it: stopwork.rs)
+        if self.find_sub(id).is_ok_and(|(_, x)| x["off"].is_object()) {
+            return None;
+        }
         if s["status"] != json!("done") || !s["worktree"].is_object() || self.stops_of(&sp.parent) != sp.stops || self.quitting.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
         let l = self.tries(sp);
         let s = l.iter().find(|x| x["id"] == json!(id))?;
         let (red, said) = (crate::tested::red(s), s["judged"]["verdict"] == json!("REJECT"));
-        if !(red || said && l.iter().filter(|x| failed(x)).count() >= 2) {
+        if !(red || said && l.iter().filter(|x| failed(x) && !x["lost"].is_object()).count() >= 2) {
             return None;
         }
         let r = self.rung(sp, &l)?;

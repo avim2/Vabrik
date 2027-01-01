@@ -412,6 +412,15 @@ impl Shared {
     }
     pub(crate) fn phone_peers_drop(&self, id: &str) {
         self.peers_edit(|p| p.retain(|x| !(x["id"] == json!(id) && x["kind"] == json!("phone"))));
+        self.peers_backup();
+    }
+    /// what was removed is in the last good copy as well: that one counts when the list is damaged, and would let it in again
+    fn peers_backup(&self) {
+        let f = ndir(&self.cfg).join("peers.json");
+        let _g = self.nodes_st();
+        if std::fs::copy(&f, crate::store::backup_of(&f)).is_err() {
+            let _ = std::fs::remove_file(crate::store::backup_of(&f));
+        }
     }
     /// a phone connected: when it was last seen
     pub(crate) fn peers_touch(&self, id: &str) {
@@ -457,7 +466,7 @@ impl Shared {
         self.emit(json!({"t": "nodes"}));
     }
 
-    /// the Nodes page: this PC, listening, the code on show, paired PCs with what each advertised last
+    /// the My PCs page: this PC, listening, the code on show, paired PCs with what each advertised last
     pub fn nodes_view(&self) -> Value {
         let me = self.node_ident();
         let st = self.settings();
@@ -486,13 +495,16 @@ impl Shared {
                     "error": c["error"], "info": c["info"], "at": c["at"]})
             })
             .collect();
+        // (it was left on and does not listen: the owner is told, and what it waits for)
+        let (want, bind, port) = (st["listen"] == json!(true), str_of(&st, "bind"), st["port"].as_u64().unwrap_or(DEFAULT_PORT as u64));
+        let why = (want && listen.is_none()).then(|| if addrs.iter().any(|a| a == bind) { format!("Perhaps another program has port {}. Another port stands under \"More options\".", port) } else { "This PC does not have that address now. To use the one it has, switch this off and on again.".into() });
         let phones: Vec<Value> = self
             .phone_peers()
             .into_iter()
             .map(|p| json!({"id": p["id"], "name": p["name"], "own": p["own"], "nick": p["nick"], "fp": p["fp"], "form": p["form"], "app": p["app"], "pairedAt": p["pairedAt"], "seen": p["seen"], "connected": self.phones.connected(str_of(&p, "id"))}))
             .collect();
         json!({"me": {"id": me.id, "name": me.name, "fp": fingerprint(&me.public)}, "phones": phones,
-            "listen": {"on": listen.is_some(), "addr": listen, "bind": st["bind"], "port": st["port"].as_u64().unwrap_or(DEFAULT_PORT as u64)},
+            "listen": {"on": listen.is_some(), "want": want, "why": why, "addr": listen, "bind": st["bind"], "port": port},
             "relay": self.relay_view(), "accept": st["accept"] != json!(false), "code": code, "peers": peers, "log": log, "addrs": addrs, "hosted": hosted})
     }
 
@@ -668,6 +680,13 @@ impl Shared {
         self.nodes_view()
     }
 
+    /// a PC that just started, or came back into its network, may have had no address yet: what the owner left on goes on by itself
+    fn listen_again(self: &Arc<Self>) {
+        let st = self.settings();
+        if st["listen"] == json!(true) && self.nodes_st().listen.is_none() {
+            let _ = self.node_listen(str_of(&st, "bind"), st["port"].as_u64().unwrap_or(DEFAULT_PORT as u64) as u16);
+        }
+    }
     /// the app window: listen again if the owner left it on, and check the paired PCs every 30 s
     pub fn nodes_start(self: &Arc<Self>) {
         let st = self.settings();
@@ -692,11 +711,7 @@ impl Shared {
                     if !me.node_peers().is_empty() {
                         me.nodes_refresh();
                     }
-                    // (a PC that just started may have no address yet: a box has nobody who presses Listen again)
-                    let st = me.settings();
-                    if me.asks.stay.load(Ordering::SeqCst) && st["listen"] == json!(true) && me.nodes_st().listen.is_none() {
-                        let _ = me.node_listen(str_of(&st, "bind"), st["port"].as_u64().unwrap_or(DEFAULT_PORT as u64) as u16);
-                    }
+                    me.listen_again();
                     next = now_ms() + 30000;
                 }
                 std::thread::sleep(Duration::from_millis(500));
@@ -789,6 +804,7 @@ impl Shared {
     /// `but` = the link that asked for it, which still gets its answer. Returns how many links and runs ended.
     fn node_drop(&self, id: &str, but: Option<u64>) -> (usize, usize) {
         self.peers_edit(|p| p.retain(|x| x["id"] != json!(id) || x["kind"] == json!("phone")));
+        self.peers_backup();
         let pids: Vec<u64> = {
             let mut n = self.nodes_st();
             n.cache.remove(id);
@@ -892,6 +908,10 @@ impl Shared {
             self.peers_edit(|p| p.iter_mut().filter(|x| x["id"] == peer["id"]).for_each(|x| x["name"] = json!(now)));
         }
         Ok(v)
+    }
+    /// the addresses this PC has are looked up once (another program is started for it): anew when the owner opens the page or asks
+    pub fn addrs_anew(&self) {
+        self.nodes_st().addrs = None;
     }
     /// ask every paired PC what it has now (models, load, boundary)
     pub fn nodes_refresh(&self) -> Value {
@@ -1427,14 +1447,10 @@ impl Shared {
         drop(lease);
         // the work: committed by Vabrik (never the model), sent back as a bundle of base..od/<sub>
         let mut bundle: Vec<u8> = vec![];
-        let mut head = Value::Null;
+        let (mut head, mut left) = (Value::Null, Value::Null);
         if writer {
-            let _ = g(&["add", "-A"], &repo);
-            let dirty = g(&["diff", "--cached", "--name-only"], &repo).map(|o| !o.is_empty()).unwrap_or(false);
-            if dirty {
-                let hp = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
-                let msg = format!("Vabrik: {} ({}) on {}", role, sub, self.node_ident().name);
-                let _ = g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", &msg], &repo);
+            if let Err(e) = self.hosted_save(&repo, &format!("Vabrik: {} ({}) on {}", role, sub, self.node_ident().name)) {
+                left = json!(e);
             }
             let h = g(&["rev-parse", "HEAD"], &repo).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
             if !h.is_empty() && h != base {
@@ -1455,12 +1471,23 @@ impl Shared {
                 session = t.lines().take(20000).map(String::from).collect();
             }
         }
-        let _ = link.send(&json!({"op": "result", "ok": true, "head": head, "session": session}), &bundle);
+        let _ = link.send(&json!({"op": "result", "ok": true, "head": head, "left": left, "session": session}), &bundle);
         clean(&work);
         let _ = std::fs::remove_dir_all(&sess);
         self.nodes_st().hosted.retain(|h| h["sub"] != json!(sub) || h["peer"] != json!(pdir));
         self.node_log("run", format!("{} \"{}\" for {}; its copy is removed", if gone { "stopped" } else { "finished" }, role, str_of(peer, "name")));
         Ok(())
+    }
+    /// what a role of another PC made here becomes a commit of Vabrik's (unsigned: nobody is here who could unlock a key). No copy stays
+    /// here, so what git did not take is told
+    fn hosted_save(&self, repo: &Path, msg: &str) -> Result<(), String> {
+        let g = |args: &[&str]| crate::chain::git(&self.cfg, args, repo);
+        g(&["add", "-A"])?;
+        if g(&["diff", "--cached", "--name-only"])?.is_empty() {
+            return Ok(());
+        }
+        let hp = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
+        g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "-c", &hp, "commit", "-q", "--no-verify", "-m", msg]).map(|_| ())
     }
     /// this PC as a node is closing: its hosted Pi children go
     pub fn nodes_shutdown(&self) {
@@ -1485,7 +1512,7 @@ impl Shared {
         let fps = self.fps_of(r.pid);
         let ent = self.entropy_of(r.pid);
         let mut hits: Vec<Value> = vec![];
-        for (rel, fs, hs) in crate::egress::scan_folder(r.cwd, ent) {
+        for (rel, fs, hs) in crate::egress::scan_folder(r.cwd, ent).0 {
             if let Some(why) = fs.name_rule {
                 let h = json!({"rule": "secret-file-name", "label": why, "masked": rel, "where": rel, "line": 0, "fp": crate::egress::fingerprint("secret-file-name", &rel.to_lowercase())});
                 if !fps.contains(str_of(&h, "fp")) {
@@ -1514,7 +1541,7 @@ impl Shared {
         if !hits.is_empty() {
             self.egress_log(r.pid, None, Some(r.sub), &lane, "node", &model, "files", &listing, 0, files.iter().take(300).cloned().collect(), hits.clone(), "blocked", &format!("not sent to {}: the secrets scan flagged files in the project", nname));
             let why: Vec<String> = hits.iter().take(3).map(|h| format!("{} ({}) in {}", str_of(h, "label"), str_of(h, "masked"), str_of(h, "where"))).collect();
-            return Err(format!("Vabrik's secrets scan flagged {} in the project, so nothing was sent to {}: {}. Remove them, or mark them false positives on the Egress tab.", if hits.len() == 1 { "a possible secret".to_string() } else { format!("{} possible secrets", hits.len()) }, nname, why.join("; ")));
+            return Err(format!("Vabrik's secrets check found {} in the project, so nothing was sent to {}: {}. Remove them, or mark them as no secrets under Records, Sent to companies.", if hits.len() == 1 { "a possible secret".to_string() } else { format!("{} possible secrets", hits.len()) }, nname, why.join("; ")));
         }
         // the bundle: exactly the base commit and its history
         let rf = format!("refs/od/nb-{}", r.sub);
@@ -1705,7 +1732,8 @@ impl Shared {
         if r["ok"] != json!(true) {
             return Err(str_of(&r, "error").to_string());
         }
-        let Some(bf) = r["bundleFile"].as_str().map(PathBuf::from) else { return Ok(()) };
+        let left = r["left"].as_str().map_or(Ok(()), |e| Err(format!("it could not be saved there: {}", e)));
+        let Some(bf) = r["bundleFile"].as_str().map(PathBuf::from) else { return left };
         let res = (|| -> Result<(), String> {
             let Some((path, _branch, base)) = wt else { return Err("the work came back for a role without a worktree".into()) };
             let g = |args: &[&str], d: &Path| crate::chain::git(&self.cfg, args, d);
@@ -1722,7 +1750,7 @@ impl Shared {
             Ok(())
         })();
         let _ = std::fs::remove_file(&bf);
-        res
+        res.and(left)
     }
 
     /// substitutes for a role whose model (or node) is unavailable: ranked by the scoreboard and the owner's notes, within the
@@ -2031,6 +2059,59 @@ pub(crate) mod tests {
         l.send(&json!({"op": "hello", "name": "P", "kind": "phone", "form": "phone"}), &[]).is_ok() && l.recv().map(|r| r.0["ok"] == json!(true)).unwrap_or(false)
     }
 
+    /// a role's work on the other PC becomes a commit although git signs there and cannot, and what is not saved is told
+    #[test]
+    fn work_for_another_pc_is_saved_unsigned() {
+        let d = Desk::new("H");
+        let repo = d.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |a: &[&str]| crate::chain::git(&d.be.cfg, a, &repo).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "commit.gpgsign", "true"], &["config", "gpg.program", "no-such-program"]] {
+            g(a).unwrap();
+        }
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        d.be.hosted_save(&repo, "Vabrik: coder").unwrap();
+        assert_eq!(g(&["log", "--format=%s"]).as_deref(), Ok("Vabrik: coder"));
+        std::fs::write(repo.join("a.txt"), "two").unwrap();
+        std::fs::write(repo.join(".git").join("index.lock"), "").unwrap();
+        assert!(d.be.hosted_save(&repo, "again").is_err());
+    }
+    /// left on, but the address or the port is not to be had: the page says so, and it listens as soon as it can
+    #[test]
+    fn it_listens_again_by_itself() {
+        let d = Desk::new("L");
+        let port = d.addr.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
+        d.be.node_unlisten_inner(false);
+        let other = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            TcpListener::bind(("127.0.0.1", port)).ok()
+        });
+        assert!(other.is_some());
+        d.be.listen_again();
+        d.be.nodes_st().addrs = Some(vec!["127.0.0.1".into()]);
+        let l = d.be.nodes_view()["listen"].clone();
+        assert!(l["on"] == json!(false) && l["want"] == json!(true) && str_of(&l, "why").contains("port"), "{}", l);
+        d.be.nodes_st().addrs = Some(vec![]);
+        assert!(str_of(&d.be.nodes_view()["listen"], "why").contains("address"));
+        drop(other);
+        d.be.listen_again();
+        let l = d.be.nodes_view()["listen"].clone();
+        assert!(l["on"] == json!(true) && l["why"].is_null(), "{}", l);
+        // and one that the owner switched off stays off
+        d.be.node_unlisten();
+        d.be.listen_again();
+        assert_eq!(d.be.nodes_view()["listen"]["on"], json!(false));
+    }
+    /// another network since the start: the page shows the addresses of now
+    #[test]
+    fn the_addresses_are_those_of_now() {
+        let d = Desk::new("N");
+        d.be.nodes_st().addrs = Some(vec!["10.9.9.9".into()]);
+        assert_eq!(d.be.nodes_view()["addrs"], json!(["10.9.9.9"]));
+        d.be.addrs_anew();
+        let v = d.be.nodes_view()["addrs"].clone();
+        assert!(v[0] == json!("127.0.0.1") && !v.to_string().contains("10.9.9.9"), "{}", v);
+    }
     #[test]
     fn a_code_is_for_one_kind_of_device() {
         let (a, b) = (Desk::new("A"), Desk::new("B"));

@@ -39,7 +39,7 @@ const MOST: usize = 5;
 
 fn text(p: &Path) -> String {
     // (a file nobody writes by hand is none of these)
-    if std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() < 2_000_000) { std::fs::read_to_string(p).unwrap_or_default() } else { String::new() }
+    if std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() < 2_000_000) { std::fs::read_to_string(p).unwrap_or_default().trim_start_matches('\u{feff}').to_string() } else { String::new() }
 }
 fn names(d: &Path) -> Vec<String> {
     let mut l: Vec<String> = std::fs::read_dir(d).into_iter().flatten().flatten().take(3000).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -50,7 +50,7 @@ fn names(d: &Path) -> Vec<String> {
 pub fn says_how(path: &str) -> bool {
     let n = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
     ["cargo.toml", "cargo.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json", "go.mod", "go.sum", "pom.xml", "pyproject.toml", "requirements.txt", "pytest.ini", "cmakelists.txt", "makefile", "deno.json", "project.godot", "package.blood"].contains(&n.as_str())
-        || [".csproj", ".sln", ".gradle", ".kts", ".tscn", ".tres"].iter().any(|e| n.ends_with(e))
+        || [".csproj", ".sln", ".slnx", ".gradle", ".kts", ".tscn", ".tres"].iter().any(|e| n.ends_with(e))
 }
 fn part(cmd: String, from: String) -> Part {
     Part { cmds: vec![cmd], from, setup: None }
@@ -158,7 +158,7 @@ fn of(d: &Path, sub: &str) -> Vec<(&'static str, Part)> {
     if has("go.mod") {
         out.push(("go", part(at("go test ./...", format!("go test -C {} ./...", q)), from("go.mod"))));
     }
-    if let Some(f) = have.iter().find(|n| n.to_lowercase().ends_with(".sln")).or_else(|| have.iter().find(|n| n.to_lowercase().ends_with(".csproj"))) {
+    if let Some(f) = have.iter().find(|n| [".sln", ".slnx"].iter().any(|e| n.to_lowercase().ends_with(e))).or_else(|| have.iter().find(|n| n.to_lowercase().ends_with(".csproj"))) {
         out.push(("dotnet", part(at("dotnet test", format!("dotnet test {}", q)), from(f))));
     }
     let wrap = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
@@ -199,8 +199,8 @@ fn of(d: &Path, sub: &str) -> Vec<(&'static str, Part)> {
     if has("mix.exs") && sub.is_empty() {
         out.push(("mix", part("mix test".into(), from("mix.exs"))));
     }
-    if out.is_empty() && (has("Makefile") || has("makefile")) && text(&d.join("Makefile")).lines().any(|l| l.starts_with("test:")) {
-        out.push(("make", part(at("make test", format!("make -C {} test", q)), from("Makefile"))));
+    if out.is_empty() && let Some(name) = ["Makefile", "makefile"].into_iter().find(|n| have.iter().any(|h| h == n)) && text(&d.join(name)).lines().any(|l| l.starts_with("test:")) {
+        out.push(("make", part(at("make test", format!("make -C {} test", q)), from(name))));
     }
     out
 }
@@ -255,6 +255,9 @@ mod tests {
         one(&[("package.json", r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1","build":"vite build"}}"#), ("pnpm-lock.yaml", "x")], &["pnpm run build"]);
         one(&[("package.json", r#"{"scripts":{"start":"x"}}"#)], &[]);
         one(&[("go.mod", "module a")], &["go test ./..."]);
+        one(&[("package.json", "\u{feff}{\"scripts\":{\"test\":\"vitest run\"}}")], &["npm run test"]);
+        one(&[("App.slnx", "<Solution/>")], &["dotnet test"]);
+        one(&[("makefile", "all:\n\ntest:\n\techo\n")], &["make test"]);
         one(&[("tests/test_a.py", "x")], &[&format!("{} -m pytest -q", python())]);
         one(&[("pom.xml", "x")], &["mvn -q test"]);
         one(&[("CMakeLists.txt", "project(a)\nenable_testing()")], &["cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure"]);

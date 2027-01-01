@@ -198,10 +198,15 @@ impl App {
         }
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
         probe("atwork", &resp);
-        let head = format!("{} at work", plural(busy.max(1), "model"));
+        // (nobody is at work where all of them wait or rest)
+        let head = match busy {
+            0 if list.iter().all(|a| a.state == "paused") => "Paused".to_string(),
+            0 => "Waiting in line".to_string(),
+            n => format!("{} at work", plural(n, "model")),
+        };
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &head));
         row_bg(ui, rect, &resp, false);
-        ui.painter().text(egui::pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &head, bold(13.0), ACCENT());
+        ui.painter().text(egui::pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &head, bold(13.0), if busy > 0 { ACCENT() } else { MUTED() });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Every model at work, from all projects").clicked() {
             self.desk.inbox = !self.desk.inbox;
         }

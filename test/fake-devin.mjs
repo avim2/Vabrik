@@ -108,7 +108,8 @@ async function turn(prompt) {
   const text = []; let verdict = null; cancelled = false;
   context = hook("UserPromptSubmit", { prompt }).map((h) => h.hookSpecificOutput?.additionalContext || "").join("\n");
   await connect();
-  const lines = prompt.split(/\r?\n/);
+  // (what was said in a conversation that is gone orders nothing any more)
+  const lines = (/^\(Vabrik: your program no longer has/m.test(prompt) ? prompt.slice(prompt.lastIndexOf("\n---\n")) : prompt).split(/\r?\n/);
   if (/went on beside you while you answered/.test(prompt)) await call("bash", { command: "vabrik-wait c1" });
   const takeIn = () => { const l = more.splice(0); for (const t of l) lines.push(...t.split(/\r?\n/)); return l.length > 0; };
   for (let at = 0; at < lines.length || takeIn(); at++) {

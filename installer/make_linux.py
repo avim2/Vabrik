@@ -22,7 +22,7 @@ M.TAKE = [t for t in M.TAKE if not t[1].startswith(GONE)] + [
 M.EMPTY = [e for e in M.EMPTY]
 M.PROGRAMS = ("desk/vabrik", "bin/vabrik")
 M.THEIRS = ("pi/node_modules/", "runtime/", "models/", "llama.cpp-cpu-")
-M.HEAVY = ("models/", "runtime/", "pi/node_modules/", "llama.cpp-cpu-")
+M.HEAVY = ("runtime/", "pi/node_modules/", "llama.cpp-cpu-")
 M.START = os.path.join(M.SETUP, HOST, "release", "vabrik"); M.CLI = os.path.join(M.DESK, "cli", "target", HOST, "release", "vabrik")
 M.TAR = lambda tgz: ["tar", "-I", "gzip -9", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-cf", tgz]
 APP = os.path.join(M.SHIP, "release", "vabrik")

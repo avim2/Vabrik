@@ -55,7 +55,9 @@ impl PhoneApp {
     }
     /// one row on the first page while the app is older than it should be
     pub(super) fn fit_row(&mut self, ui: &mut Ui) {
-        if self.app_fit.fit == Fit::Old && soft(ui, Some(Ic::Up), "A new version of this app is ready", "", ACCENT()).clicked() {
+        // (only where it can be had: the PC may not have its file)
+        let say = if self.app_fit.bytes.is_some() { "A new version of this app is ready" } else { "This app is older than Vabrik on your PC" };
+        if self.app_fit.fit == Fit::Old && soft(ui, Some(Ic::Up), say, "", ACCENT()).clicked() {
             self.go(Screen::Pc);
         }
     }
@@ -81,7 +83,7 @@ impl PhoneApp {
                 muted(ui, format!("This is version {}. {} goes with version {}.", VERSION, self.pc_name(), f.wants), 13.5);
                 match f.bytes {
                     Some(bytes) => {
-                        let a = Att { id: format!("{}{}", APP_FILE, f.wants), name: format!("Vabrik {}.apk", f.wants), kind: "file".into(), bytes, pic: false, size: (0, 0), secs: None };
+                        let a = Att { id: format!("{}{}", APP_FILE, f.wants), name: format!("Vabrik {}.apk", f.wants), kind: "file".into(), bytes, pic: false, size: (0, 0), secs: None, when: 0 };
                         let w = ui.available_width();
                         self.file_card(ui, "", false, &a, w);
                         muted(ui, "Save it, press Show, and open it there. Android puts it over this one; your PCs and settings stay.", 13.5);

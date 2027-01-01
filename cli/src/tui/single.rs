@@ -18,7 +18,7 @@ pub fn single(p: crate::Place, what: &str, args: &[String]) -> i32 {
     }
     match done(&p, what, json, project.or_else(|| Some(words.join(" ")).filter(|w| !w.is_empty())), &words) {
         Ok(t) => {
-            println!("{}", if json { t } else { crate::safe(t.trim_end()) });
+            crate::put(&format!("{}\n", if json { t } else { crate::safe(t.trim_end()) }));
             0
         }
         Err(e) => {
@@ -99,14 +99,17 @@ fn whole(c: &Value) -> String {
     let mut o = vec![format!("{} wants to use {}{}:", if s(c, "role").is_empty() { "A chat" } else { s(c, "role") }, s(c, "tool"), if s(c, "projectName").is_empty() { String::new() } else { format!(" ({})", s(c, "projectName")) })];
     o.extend(s(c, "what").lines().map(|l| format!("    {}", l)));
     o.extend(list(c, "warn").iter().filter_map(Value::as_str).map(|w| format!("Look closely: {}", w)));
-    // (what a file would become, as far as it fits)
-    let new = ["content", "new_string", "newText"].iter().find_map(|k| c["input"][*k].as_str()).unwrap_or("");
-    o.extend(new.lines().take(30).map(|l| format!("  + {}", l)));
-    let more = new.lines().count().saturating_sub(30);
-    if more > 0 {
-        o.push(format!("  and {} more lines: \"vabrik\" shows them all", more));
-    }
+    o.extend(changed(&c["input"]));
     crate::safe(&o.join("\n"))
+}
+/// what a file would become, every place of it, as far as it fits
+pub(crate) fn changed(input: &Value) -> Vec<String> {
+    let l = chat::change(input).map(|x| x.1).unwrap_or_default();
+    let mut o: Vec<String> = l.iter().take(30).map(|(k, t)| if *k == '~' { "  ...".into() } else { format!("  {} {}", k, t) }).collect();
+    if l.len() > 30 {
+        o.push(format!("  and {} more lines: \"vabrik\" shows them all", l.len() - 30));
+    }
+    o
 }
 fn card(c: &Value) -> String {
     let wh = if s(c, "projectName").is_empty() { String::new() } else { format!("  ({}, {})", s(c, "projectName"), s(c, "role")) };

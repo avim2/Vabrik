@@ -37,13 +37,15 @@ impl Drop for Opening<'_> {
 }
 
 pub struct Shared {
-    pub cfg: Config,
+    pub cfg: LiveCfg,
     pub core: Mutex<Core>,
     tx: Mutex<Sender<Value>>,
     notify: Mutex<Option<Notify>>,
     sessions_sched: AtomicBool,
     /// the chats whose program is being started now (Opening)
     opening: (Mutex<HashSet<String>>, Condvar),
+    /// chats whose waiting message has a thread that sees to it (chats.rs, chat_start)
+    pub(crate) goers: Mutex<HashSet<String>>,
     pub(crate) chain_sched: AtomicBool,
     pub quitting: AtomicBool,
     pub sched: crate::sched::SchedBox,
@@ -53,6 +55,8 @@ pub struct Shared {
     pub spawned: Mutex<Vec<u32>>,
     /// the Claude Code CLI's sign-in state (claude.rs), checked in the background
     pub claude: Mutex<Value>,
+    /// the other accounts of Claude's on this PC (accounts.rs)
+    pub(crate) accounts: crate::accounts::Here,
     /// the Antigravity CLI's sign-in state (gemini.rs), and its gate canary (once per app run)
     pub gemini: Mutex<Value>,
     pub gemini_canary: Mutex<Option<Result<String, String>>>,
@@ -115,6 +119,8 @@ pub struct Shared {
     pub(crate) txseq: AtomicU64,
     /// when the owner last changed the level at which a chat is summed up (context.rs)
     pub(crate) room_at: AtomicU64,
+    /// one write at a time of what Settings shows (options.rs)
+    pub(crate) options_gate: Mutex<()>,
     /// chats whose cap was changed, and when: a child from before that has the old size (context.rs)
     pub(crate) cap_at: Mutex<HashMap<String, u64>>,
     /// the local models' names by card id and by the name their server knows them by (chats.rs)
@@ -123,6 +129,32 @@ pub struct Shared {
 /// events that build up a chat on the screen. Each carries a number, and a transcript says up to which number it holds them
 /// ("seq", chats.rs): whoever loads a chat while it goes on shows nothing twice
 pub const NUMBERED: [&str; 8] = ["user", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_end", "working"];
+
+/// what a model's program is to hear goes over a thread of its own. Whoever speaks to it holds the core's lock, and a program that does not
+/// read just then (its own answer fills the way out, or it hangs) would hold up all of Vabrik with it. The lines go in the order in which
+/// they were said; when nobody has anything to say any more, the program hears the end (close_live)
+struct Mail(Sender<Vec<u8>>);
+impl Mail {
+    fn to(mut w: impl Write + Send + 'static) -> Box<dyn Write + Send> {
+        let (tx, rx) = channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for b in rx {
+                if w.write_all(&b).and_then(|_| w.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        Box::new(Mail(tx))
+    }
+}
+impl Write for Mail {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.send(b.to_vec()).map(|_| b.len()).map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// what a Pi child is for: a plain session, a project's architect (the owner's chat; "orchestrator" when it has no
 /// dispatcher), the architect's dispatcher, or a sub-agent run by either
@@ -226,7 +258,12 @@ pub struct Live {
     asked_at: u64,
     pub file: Option<String>,
     pub streaming: bool,
+    /// a message is on its way to it, and its turn has not begun yet (prompt_with); and the owner stopped it meanwhile
+    pub sending: bool,
+    pub halted: bool,
     pub got_delta: bool,
+    /// its older messages are being summed up (context.rs)
+    pub summing: bool,
     pub error: Option<String>,
     pub last_active: u64,
     /// when its program last said anything by itself (a worker that is silent for too long stands still: projects.rs)
@@ -250,6 +287,8 @@ pub struct Live {
     exited: Arc<AtomicBool>,
     pub kind: LiveKind,
     pub card_id: Option<String>,
+    /// whose account of Claude's it works with (accounts.rs)
+    pub(crate) account: crate::accounts::Mine,
     /// its model as the owner knows it, when its turn began, and the end of the last text it wrote (atwork.rs)
     pub label: String,
     pub turn_at: u64,
@@ -332,11 +371,14 @@ struct Header {
     id: Option<String>,
     cwd: Option<String>,
     first: String,
+    /// nothing was ever said in it
+    empty: bool,
     research: bool,
     /// a research chat: the sites its last answer came from
     about: String,
-    /// a research chat that a model asked for (lookup.rs): that model's name
+    /// a research chat that a model asked for (lookup.rs): that model's name, and the chat it asked in
     asked: String,
+    asker: String,
     /// the beginning of the last thing said in it, and which model said something last ("provider/model")
     last: String,
     by: String,
@@ -356,7 +398,7 @@ pub struct Core {
 
 const RUNNING: [&str; 3] = ["starting", "loading", "ready"];
 /// a second answer while the first is still being carried out (approval_hold)
-const HELD: &str = "This card is being answered on another device now.";
+pub(crate) const HELD: &str = "This card is being answered on another device now.";
 
 impl Core {
     pub fn running(&self) -> bool {
@@ -403,7 +445,7 @@ impl Shared {
             let _ = write_json(&gp, &json!({"enabled": true}));
         }
         let mut index = crate::store::read_state(&cfg.sessions_dir.join("index.json"), Value::is_object).unwrap_or(json!({}));
-        for k in ["titles", "pinned", "archived", "unread", "chats", "loads", "brought"] {
+        for k in ["titles", "pinned", "archived", "unread", "chats", "loads", "brought", "turns"] {
             if !index[k].is_object() {
                 index[k] = json!({});
             }
@@ -413,6 +455,7 @@ impl Shared {
             index["recent"] = json!([]);
         }
         crate::attach::sweep(&cfg, &index);
+        crate::research::forget_old_keys(&cfg);
         crate::toolbox::sweep(&cfg);
         let chains = Chains::load(&cfg);
         let projects = crate::projects::Projects::load(&cfg);
@@ -429,18 +472,20 @@ impl Shared {
             projects,
         };
         let sh = Arc::new(Shared {
-            cfg,
+            cfg: LiveCfg::new(cfg),
             core: Mutex::new(core),
             tx: Mutex::new(tx),
             notify: Mutex::new(None),
             sessions_sched: AtomicBool::new(false),
             opening: Default::default(),
+            goers: Default::default(),
             chain_sched: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             sched: Default::default(),
             slots: Default::default(),
             spawned: Mutex::new(vec![]),
             claude: Mutex::new(json!({"state": "checking", "text": "Claude: checking the sign-in..."})),
+            accounts: Default::default(),
             gemini: Mutex::new(json!({"state": "checking", "text": "Gemini: checking the sign-in..."})),
             gemini_canary: Mutex::new(None),
             codex: Mutex::new(json!({"state": "checking", "text": "Codex: checking the sign-in..."})),
@@ -477,6 +522,7 @@ impl Shared {
             txseq: AtomicU64::new(now_ms()),
             team_at: Default::default(),
             room_at: AtomicU64::new(0),
+            options_gate: Default::default(),
             cap_at: Mutex::new(HashMap::new()),
             card_names: Default::default(),
         });
@@ -609,7 +655,9 @@ impl Shared {
         let mut id = None;
         let mut cwd = None;
         let mut first = String::new();
-        let (mut research, mut about, mut asked) = (false, String::new(), String::new());
+        // (the first message may be longer than what is read here, or hold a picture and no words)
+        let mut said = size > 128 * 1024;
+        let (mut research, mut about, mut asked, mut asker) = (false, String::new(), String::new(), String::new());
         if let Ok(mut f) = std::fs::File::open(file) {
             let mut buf = vec![0u8; (size as usize).min(128 * 1024)];
             let n = f.read(&mut buf).unwrap_or(0);
@@ -623,12 +671,17 @@ impl Shared {
             buf.truncate(got);
             let text = String::from_utf8_lossy(&buf);
             for line in text.split('\n') {
-                let Ok(o) = serde_json::from_str::<Value>(line) else { continue };
+                let Ok(o) = serde_json::from_str::<Value>(line) else {
+                    said |= !line.trim().is_empty();
+                    continue;
+                };
+                said |= o["type"] == json!("message");
                 if o["type"] == json!("session") {
                     id = o["id"].as_str().map(String::from);
                     cwd = o["cwd"].as_str().map(String::from);
                     research = o["provider"] == json!("research");
                     asked = str_of(&o["askedBy"], "model").to_string();
+                    asker = str_of(&o["askedBy"], "sid").to_string();
                 } else if o["type"] == json!("message") && o["message"]["role"] == json!("user") && first.is_empty() {
                     first = text_of(&o["message"]["content"]);
                 }
@@ -641,7 +694,7 @@ impl Shared {
             about = crate::research::sites(file, size);
         }
         let (last, by) = crate::chats::last_said(file, size);
-        let h = Header { mtime, size, id, cwd, first, research, about, asked, last, by };
+        let h = Header { mtime, size, id, cwd, first, empty: !said, research, about, asked, asker, last, by };
         c.header_cache.insert(file.to_path_buf(), h.clone());
         h
     }
@@ -653,9 +706,11 @@ impl Shared {
             cwd: String,
             updated: u64,
             first: String,
+            empty: bool,
             research: bool,
             about: String,
             asked: String,
+            asker: String,
             last: String,
             by: String,
         }
@@ -670,7 +725,7 @@ impl Shared {
             let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
             let h = Self::read_header(c, &f, mtime, md.len());
             let Some(id) = h.id else { continue };
-            let row = Row { id: id.clone(), file: Some(f.to_string_lossy().into_owned()), cwd: h.cwd.unwrap_or_default(), updated: mtime, first: h.first, research: h.research, about: h.about, asked: h.asked, last: h.last, by: h.by };
+            let row = Row { id: id.clone(), file: Some(f.to_string_lossy().into_owned()), cwd: h.cwd.unwrap_or_default(), updated: mtime, first: h.first, empty: h.empty, research: h.research, about: h.about, asked: h.asked, asker: h.asker, last: h.last, by: h.by };
             if let Some(&i) = pos.get(&id) {
                 rows[i] = row;
             } else {
@@ -687,11 +742,14 @@ impl Shared {
                 rows[i].updated = rows[i].updated.max(l.last_active);
             } else {
                 pos.insert(id.clone(), rows.len());
-                rows.push(Row { id: id.clone(), file: l.file.clone(), cwd: l.cwd.clone(), updated: l.last_active, first: String::new(), research: l.kind == LiveKind::Research, about: String::new(), asked: String::new(), last: String::new(), by: String::new() });
+                rows.push(Row { id: id.clone(), file: l.file.clone(), cwd: l.cwd.clone(), updated: l.last_active, first: String::new(), empty: true, research: l.kind == LiveKind::Research, about: String::new(), asked: String::new(), asker: if l.asked { "?".into() } else { String::new() }, last: String::new(), by: String::new() });
             }
         }
-        let any_working = c.lives.values().filter(|l| l.streaming).count();
+        // (only a model on this PC is shared by those that ask it: a maker's answers all of them side by side)
+        let behind = |l: &Live| !l.got_delta && crate::chats::by_card(l.card_id.as_deref(), "")["provider"] == json!("local") && c.lives.values().any(|o| o.lid != l.lid && o.streaming && o.card_id == l.card_id);
         let (all, plain) = (self.freedom_all(), self.nocode_all());
+        // (a chat without a mode of its own has that of its project, where it has one)
+        let theirs: HashMap<String, crate::freedom::Freedom> = c.projects.recs.iter().filter_map(|(p, r)| Some((crate::freedom::begins(&c.projects, p)?, r))).flat_map(|(f, r)| r["sessions"].as_array().into_iter().flatten().map(move |s| (js_string(s), f))).collect();
         let mut out = vec![];
         for r in rows {
             let l = c.by_sid.get(&r.id).and_then(|lid| c.lives.get(lid));
@@ -700,7 +758,7 @@ impl Shared {
                     if !l.pending.is_empty() {
                         "waiting"
                     } else if l.streaming {
-                        if any_working > 1 && !l.got_delta { "queued" } else { "working" }
+                        if behind(l) { "queued" } else { "working" }
                     } else if l.error.is_some() {
                         "error"
                     } else {
@@ -723,16 +781,16 @@ impl Shared {
             let folder = if !r.asked.is_empty() { format!("{}{}", r.asked, if r.about.is_empty() { String::new() } else { format!(": {}", r.about) }) } else if r.research { r.about.clone() } else { let b = basename(&home); if b.is_empty() { home.clone() } else { b } };
             let title = c.index["titles"][&r.id].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| crate::attach::title(&self.cfg, &r.first));
             out.push(json!({
-                "id": r.id, "file": r.file, "cwd": r.cwd, "home": home, "folder": folder, "updated": r.updated, "title": title, "research": r.research, "asked": r.asked,
+                "id": r.id, "file": r.file, "cwd": r.cwd, "home": home, "folder": folder, "updated": r.updated, "title": title, "research": r.research, "asked": r.asked, "asker": r.asker,
                 "pinned": c.index["pinned"][&r.id] == json!(true), "archived": c.index["archived"][&r.id] == json!(true), "offRecord": c.index["chats"][&r.id]["offRecord"] == json!(true), "nocode": c.index["chats"][&r.id]["nocode"].as_bool().unwrap_or(plain), "style": c.index["chats"][&r.id]["style"],
                 "status": status, "live": l.is_some(), "run": l.and_then(crate::atwork::run_of), "unread": c.index["unread"][&r.id], "levels": l.map(|l| l.levels.clone()), "thinking": l.map(|l| l.thinking_level.clone()),
-                "last": r.last, "model": self.row_model(c, &r.id, &r.by, l), 
+                "last": r.last, "model": self.account_row(c, &r.id, l, self.row_model(c, &r.id, &r.by, l)), 
             }));
-            let free = crate::freedom::Freedom::of(&c.index["chats"][&r.id]).unwrap_or(all);
+            let free = crate::freedom::Freedom::of(&c.index["chats"][&r.id]).or(theirs.get(&r.id).copied()).unwrap_or(all);
             let itself = free < crate::freedom::Freedom::Plus && !r.research && c.index["chats"][&r.id]["nocode"].as_bool().unwrap_or(plain);
             if itself { crate::freedom::Freedom::Alone } else { free }.put(out.last_mut().unwrap());
             // a chat that was made and never got a message: list_sessions leaves it out
-            if r.first.is_empty() && l.is_none() && crate::chats::unused(c, &r.id) {
+            if r.empty && l.is_none() && crate::chats::unused(c, &r.id) {
                 out.last_mut().unwrap()["unused"] = json!(true);
             }
         }
@@ -991,7 +1049,6 @@ impl Shared {
 
     pub fn start_model(self: &Arc<Self>, id: &str) -> Result<Value, String> {
         self.updates_yield();
-        self.refresh_guard();
         let cards = load_cards(&self.cfg.cards, self.cfg.test_mode);
         let p = cards.into_iter().find(|x| x["id"] == json!(id)).ok_or("unknown card")?;
         if p["valid"] != json!(true) {
@@ -1005,6 +1062,15 @@ impl Shared {
         if self.card_is_cpu(id) {
             return self.cpu_acquire(id, "loaded by hand").map(|_| self.model_view());
         }
+        // one start at a time: chosen by hand and wanted by a chat in the same moment, both would find the card free. The second one looks once more
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // (the same one is coming already: that is what was asked for)
+        let coming = { let c = self.lock(); c.model.card_id.as_deref() == Some(id) && matches!(c.model.phase.as_str(), "starting" | "loading") };
+        if coming {
+            return Ok(self.model_view());
+        }
+        self.refresh_guard();
         if p["kind"] == json!("endpoint") {
             if self.lock().running() {
                 return Err("A model server is already running; stop it first.".into());
@@ -1234,15 +1300,30 @@ impl Shared {
     }
 
     /// health every 1 s, guard every 5 s while no server of ours runs, metrics every 10 s, idle closer
+    /// the owner's list of folders that stay on this PC is read again when its file has changed: before anything is sent, and each second
+    pub(crate) fn boundary_look(self: &Arc<Self>) {
+        if self.cfg.look() {
+            self.boundary_tell();
+            self.emit_projects();
+            self.push_sessions();
+        }
+    }
+    /// a folder on that list that is nowhere guards nothing, and nobody would notice
+    fn boundary_tell(&self) {
+        if let Some(t) = boundary_lost(&self.cfg) {
+            self.emit(json!({"t": "tell", "text": t}));
+        }
+    }
     pub fn start_timers(self: &Arc<Self>) {
         self.notices_start();
+        self.boundary_tell();
         let me = self.clone();
         std::thread::spawn(move || crate::points::tidy(&me.cfg));
         let me = self.clone();
         std::thread::spawn(move || {
             let idle_every = (me.cfg.idle_ms / 3).clamp(200, 30000);
             let tick = idle_every.min(1000);
-            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls, mut t_timed, mut t_cloud) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+            let (mut t_health, mut t_guard, mut t_metrics, mut t_idle, mut t_pulls, mut t_timed, mut t_cloud, mut t_keep) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             loop {
                 std::thread::sleep(Duration::from_millis(tick));
                 if me.quitting.load(Ordering::SeqCst) {
@@ -1251,6 +1332,7 @@ impl Shared {
                 let now = now_ms();
                 if now - t_health >= 1000 {
                     t_health = now;
+                    me.boundary_look();
                     let m2 = me.clone();
                     std::thread::spawn(move || m2.health_tick());
                     me.films_tick();
@@ -1269,6 +1351,12 @@ impl Shared {
                     t_cloud = now;
                     let m2 = me.clone();
                     std::thread::spawn(move || m2.cloud_tick());
+                }
+                // (recordings that are older than the owner said: at the start, and four times a day)
+                if now - t_keep >= 6 * 3_600_000 {
+                    t_keep = now;
+                    let m2 = me.clone();
+                    std::thread::spawn(move || crate::voice::keep::tidy(&m2.cfg.state_dir));
                 }
                 if now - t_pulls >= 300_000 {
                     t_pulls = now;
@@ -1311,7 +1399,9 @@ impl Shared {
             let idle: Vec<u64> = c
                 .lives
                 .values()
-                .filter(|l| l.id.is_some() && !l.streaming && l.pending.is_empty() && l.odtool.is_empty() && !l.kind.is_worker())
+                .filter(|l| l.id.is_some() && !l.streaming && !l.sending && l.pending.is_empty() && l.odtool.is_empty() && !l.kind.is_worker())
+                // (a message waits for its model there: its program takes it)
+                .filter(|l| !l.id.as_ref().is_some_and(|i| crate::chats::waits(&c.index, i)))
                 // (one that started before the owner changed the level of its context, or the settings of its model, has the old one: context.rs, sets.rs)
                 .filter(|l| now.saturating_sub(l.last_active) > self.cfg.idle_ms || (old(l) && now.saturating_sub(l.last_active) > 1500))
                 // (a chat without a word in it is nowhere but in its child: closed, it could not be opened again)
@@ -1340,12 +1430,13 @@ impl Shared {
         if let Some(prov) = card.as_ref().map(|k| str_of(k, "provider")).filter(|p| crate::projects::is_cloud_provider(p)) {
             if let Some(pid) = opts.kind.record() {
                 if c.projects.recs.get(pid).map(|r| r["egressOff"][prov] == json!(true)).unwrap_or(false) {
-                    return Err(format!("{} is switched off for this project (Egress tab): nothing is sent to {}.", crate::projects::provider_name(prov), crate::projects::provider_company(prov)));
+                    return Err(format!("{} is stopped for this project (its Permissions page): nothing is sent to {}.", crate::projects::provider_name(prov), crate::projects::provider_company(prov)));
                 }
             }
         }
+        let acc = self.account_start(c, opts);
         let mut cmd = if let Some(k) = card.as_ref().filter(|k| str_of(k, "provider") == "claude") {
-            self.claude_command(k, cwd, file, thinking, opts)?
+            self.claude_command(k, cwd, file, thinking, opts, &acc)?
         } else if let Some(k) = card.as_ref().filter(|k| str_of(k, "provider") == "gemini") {
             // Gemini: the Antigravity CLI adapter (gemini.rs, extensions\gemini-rpc.mjs) behind Vabrik's gate hook
             let (c, g) = self.gemini_command(k, cwd, file, thinking, opts)?;
@@ -1407,7 +1498,7 @@ impl Shared {
                 return Err(format!("Pi did not start: {}", e));
             }
         };
-        let (lid, exited) = match self.attach_child(c, &mut child, cwd, file, thinking, opts, card) {
+        let (lid, exited, read) = match self.attach_child(c, &mut child, cwd, file, thinking, opts, card) {
             Ok(x) => x,
             Err(e) => {
                 kill_tree(child.id());
@@ -1418,11 +1509,17 @@ impl Shared {
                 return Err(e);
             }
         };
+        if let Some(l) = c.lives.get_mut(&lid) {
+            l.account.id = acc;
+        }
         self.service_bind(&pass, lid);
         let me = self.clone();
         std::thread::spawn(move || {
             let code = child.wait().ok().and_then(|s| s.code());
             exited.store(true, Ordering::SeqCst);
+            // (its last words may still be on their way here: both readers let go of this when they are through. Not longer than this: something
+            // it left running can hold its output open)
+            let _ = read.recv_timeout(std::time::Duration::from_secs(2));
             if let Some(g) = &gate {
                 crate::gemini::remove_gate(g);
             }
@@ -1499,7 +1596,7 @@ impl Shared {
 
     /// a started child (Pi or the Claude adapter): its Live record and the stdout / stderr readers
     #[allow(clippy::too_many_arguments)]
-    fn attach_child(self: &Arc<Self>, c: &mut Core, child: &mut std::process::Child, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts, card: Option<Value>) -> Result<(u64, Arc<AtomicBool>), String> {
+    fn attach_child(self: &Arc<Self>, c: &mut Core, child: &mut std::process::Child, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts, card: Option<Value>) -> Result<(u64, Arc<AtomicBool>, std::sync::mpsc::Receiver<()>), String> {
         self.note_spawned(child.id());
         let lid = c.next_lid;
         c.next_lid += 1;
@@ -1512,7 +1609,10 @@ impl Shared {
             cwd: cwd.to_string(),
             file: file.map(String::from),
             streaming: false,
+            sending: false,
+            halted: false,
             got_delta: false,
+            summing: false,
             error: None,
             last_active: now_ms(),
             heard: now_ms(),
@@ -1525,7 +1625,7 @@ impl Shared {
             ctx_window: card.as_ref().and_then(|k| k["api"]["contextWindow"].as_u64()).unwrap_or(131072),
             first_delta_at: 0,
             stderr: String::new(),
-            stdin: child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>),
+            stdin: child.stdin.take().map(Mail::to),
             pid: child.id(),
             remote: None,
             exited: exited.clone(),
@@ -1533,6 +1633,7 @@ impl Shared {
             card_id: card.as_ref().map(|k| str_of(k, "id").to_string()),
             label: card.as_ref().map(card_name).unwrap_or_default(),
             turn_at: 0,
+            account: Default::default(),
             last_text: String::new(),
             stop: String::new(),
             ask: None,
@@ -1555,9 +1656,11 @@ impl Shared {
             tool_now: None,
         };
         c.lives.insert(lid, live);
+        let (through, read) = channel::<()>();
         // stdout: strict LF framing
-        let me = self.clone();
+        let (me, t2) = (self.clone(), through.clone());
         std::thread::spawn(move || {
+            let _t = t2;
             let mut out = stdout;
             let mut fr = LineFramer::default();
             let mut buf = vec![0u8; 65536];
@@ -1575,6 +1678,7 @@ impl Shared {
         });
         let me = self.clone();
         std::thread::spawn(move || {
+            let _t = through;
             let mut err = stderr;
             let mut buf = vec![0u8; 8192];
             loop {
@@ -1590,7 +1694,7 @@ impl Shared {
                 }
             }
         });
-        Ok((lid, exited))
+        Ok((lid, exited, read))
     }
 
     /// a role's Pi on another PC (nodes.rs): a Live with no local process; its lines arrive through `on_pi` from the link
@@ -1606,7 +1710,10 @@ impl Shared {
             cwd: cwd.to_string(),
             file: None,
             streaming: false,
+            sending: false,
+            halted: false,
             got_delta: false,
+            summing: false,
             error: None,
             last_active: now_ms(),
             heard: now_ms(),
@@ -1627,6 +1734,7 @@ impl Shared {
             card_id: Some(format!("node:{}", str_of(card, "id"))),
             label: card_name(card),
             turn_at: 0,
+            account: Default::default(),
             last_text: String::new(),
             stop: String::new(),
             ask: None,
@@ -1655,16 +1763,28 @@ impl Shared {
     pub(crate) fn child_exited(self: &Arc<Self>, lid: u64, code: Option<i32>) {
         let mut dead = None;
         let mut asked = vec![];
+        let (mut disp, mut over) = (None, None);
         {
             let mut c = self.lock();
-            if let Some(l) = c.lives.remove(&lid) {
-                asked.extend(l.pending.iter().map(|(r, _)| json!({"t": "approval_done", "sid": l.id, "reqId": r, "allow": false})));
-                if let Some(id) = &l.id {
-                    if c.by_sid.get(id) == Some(&lid) {
-                        c.by_sid.remove(id);
-                    }
-                    let tail = tail_chars(&l.stderr, 300);
-                    let msg = format!("Pi exited (code {}). {}", code.map(|c| c.to_string()).unwrap_or("null".into()), tail);
+            // (nobody finds it any more: the next message starts another one)
+            let sid = c.lives.get(&lid).and_then(|l| l.id.clone());
+            if let Some(id) = sid.as_ref().filter(|id| c.by_sid.get(*id) == Some(&lid)) {
+                c.by_sid.remove(id);
+            }
+            if let Some(l) = c.lives.get_mut(&lid) {
+                if let LiveKind::Disp { pid, sub, .. } = &l.kind {
+                    disp = Some((pid.clone(), sub.clone()));
+                }
+                asked.extend(std::mem::take(&mut l.pending).into_iter().map(|(r, _)| json!({"t": "approval_done", "sid": l.id, "reqId": r, "allow": false})));
+                let who = if l.label.is_empty() { "The model".to_string() } else { l.label.clone() };
+                let tail = tail_chars(l.stderr.trim(), 300);
+                let msg = format!("{}'s program ended by itself{}.{}{}", who, code.map(|c| format!(" (code {})", c)).unwrap_or_default(), if l.streaming { " Send your message again." } else { "" }, if tail.is_empty() { tail } else { format!(" Its last words: {}", tail) });
+                if l.streaming && !l.kind.is_worker() {
+                    l.streaming = false;
+                    l.error = Some(msg.clone());
+                    over = sid.clone();
+                }
+                if let Some(id) = &sid {
                     c.dead_errors.insert(id.clone(), msg.clone());
                     dead = Some((id.clone(), msg));
                 }
@@ -1674,8 +1794,21 @@ impl Shared {
         for e in asked {
             self.emit(e);
         }
+        // it died in the middle of an answer: that turn is over, as one that failed
+        if let Some(sid) = over {
+            self.point_over(lid, false);
+            let e = self.turn_ended(lid, false);
+            let n = self.txseq.fetch_add(1, Ordering::SeqCst) + 1;
+            self.emit(json!({"t": "working", "sid": sid, "on": false, "aborted": false, "seq": n}));
+            e.into_iter().for_each(|e| self.emit(e));
+        }
+        let gone = self.lock().lives.remove(&lid);
+        drop(gone);
         if let Some((sid, text)) = dead {
             self.emit(json!({"t": "error", "sid": sid, "text": text}));
+        }
+        if let Some((pid, sub)) = disp.filter(|_| !self.quitting.load(std::sync::atomic::Ordering::SeqCst)) {
+            self.disp_died(&pid, &sub);
         }
         self.push_sessions();
     }
@@ -1742,7 +1875,7 @@ impl Shared {
         let mut sendcheck: Option<(String, Value)> = None;
         let mut disp_end: Option<bool> = None;
         let mut usage_rec: Option<(LiveKind, Value, Option<String>)> = None;
-        let mut plan: Option<(Value, Option<String>)> = None;
+        let mut plan: Option<(Value, Option<String>, String)> = None;
         let mut suggest: Option<(String, String)> = None;
         let mut _lease = None;
         let mut auto_yes: Option<(crate::rules::ApprovalCtx, Value, Value, Option<String>)> = None;
@@ -1753,6 +1886,8 @@ impl Shared {
         let mut deleting: Option<(String, Value, Vec<PathBuf>, crate::freedom::Known)> = None;
         // what the owner has not seen yet (atwork.rs): a turn that began takes the mark away, one that ended sets it
         let (mut unmark, mut over): (Option<String>, Option<bool>) = (None, None);
+        // cards that nobody waits for any more
+        let mut void: Vec<String> = vec![];
         {
             let mut guard = self.lock();
             // one &mut Core, so a live child and the project records can be used together (approval rules)
@@ -1792,7 +1927,10 @@ impl Shared {
                 // the next message, as Claude's own program expects it (suggest.rs)
                 "od_suggest" => suggest = l.id.clone().map(|id| (id, str_of(&ev, "text").to_string())),
                 "od_steer" => held_back = Some(str_of(&ev, "qid").to_string()),
-                "od_plan" => plan = Some((ev["info"].clone(), l.id.clone().filter(|_| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })))),
+                "od_plan" => {
+                    crate::accounts::heard(&mut l.account, &ev["info"]);
+                    plan = Some((ev["info"].clone(), l.id.clone().filter(|_| matches!(l.kind, LiveKind::Plain | LiveKind::Orch { .. })), crate::accounts::key(&l.account.id)));
+                }
                 "response" => {
                     if let Some(tx) = l.reqs.remove(str_of(&ev, "id")) {
                         let mut ev = ev.clone();
@@ -1812,6 +1950,7 @@ impl Shared {
                 }
                 "agent_start" => {
                     l.streaming = true;
+                    l.sending = false;
                     l.got_delta = false;
                     l.error = None;
                     l.turn_at = now_ms();
@@ -1833,6 +1972,12 @@ impl Shared {
                     l.far.clear();
                     l.last_active = now_ms();
                     l.turns += 1;
+                    // a card belongs to the turn that asked: an answer to it now would let something run that nobody waits for
+                    for (r, _) in std::mem::take(&mut l.pending) {
+                        l.say(&json!({"type": "extension_ui_response", "id": r, "cancelled": true}));
+                        out.push(json!({"t": "approval_done", "sid": sid, "reqId": r, "allow": false}));
+                        void.push(r);
+                    }
                     for tx in l.settled.drain(..) {
                         let _ = tx.send(truthy(&ev["aborted"]));
                     }
@@ -1852,6 +1997,16 @@ impl Shared {
                             e["d"] = json!({"aborted": true});
                         }
                         tl_out.push(e);
+                    }
+                }
+                // whoever asked waits no longer (gemini-rpc.mjs)
+                "card_gone" => {
+                    let id = str_of(&ev, "id");
+                    if let Some(k) = l.pending.iter().position(|p| p.0 == id) {
+                        l.pending.remove(k);
+                        out.push(json!({"t": "approval_done", "sid": sid, "reqId": id, "allow": false}));
+                        void.push(id.to_string());
+                        push = true;
                     }
                 }
                 "message_start" => {
@@ -1903,7 +2058,7 @@ impl Shared {
                     }
                     if m["role"] == json!("assistant") {
                         // (a model that this account may not use is said in plain words: barred.rs)
-                        let why = self.barred_heard(m).or_else(|| crate::cards::said_no(str_of(m, "errorMessage"))).map(|t| json!(t)).unwrap_or_else(|| m["errorMessage"].clone());
+                        let why = self.barred_heard(m, &l.account.id).or_else(|| crate::cards::said_no(str_of(m, "errorMessage"))).map(|t| json!(t)).unwrap_or_else(|| m["errorMessage"].clone());
                         l.partial = None;
                         let o = m["usage"]["output"].as_f64().unwrap_or(0.0);
                         let dt = if l.first_delta_at > 0 { (now_ms() - l.first_delta_at) as f64 / 1000.0 } else { 0.0 };
@@ -1930,9 +2085,11 @@ impl Shared {
                 // older messages are being summed up, or were (context.rs)
                 "compaction_start" => {
                     l.last_active = now_ms();
+                    l.summing = true;
                     out.push(json!({"t": "room", "sid": sid, "on": true, "why": ev["reason"]}));
                 }
                 "compaction_end" => {
+                    l.summing = false;
                     let r = &ev["result"];
                     let failed = r.is_null().then(|| ev["errorMessage"].as_str().unwrap_or(if ev["aborted"] == json!(true) { "stopped" } else { "it did not work" }).to_string());
                     out.push(json!({"t": "room", "sid": sid, "on": false, "why": ev["reason"], "before": r["tokensBefore"], "after": r["estimatedTokensAfter"], "error": failed}));
@@ -2063,7 +2220,7 @@ impl Shared {
                                     }
                                 } else {
                                     // (the chat has Auto, and it asks all the same: the card says why)
-                                    if let Err(Some(w)) = go {
+                                    if let Some(w) = go.err().flatten().or_else(|| crate::freedom::kept_word(&self.cfg, &c.projects, &l.kind, &l.cwd, &p)) {
                                         p["why"] = json!(w);
                                     }
                                     if l.remote.is_none() && itself.is_none() && self.many_by_hand(&l.kind, l.id.as_deref()) && crate::freedom::goes(&self.cfg, &c.projects, &l.kind, &l.cwd, &p, crate::freedom::Freedom::Auto).is_ok() {
@@ -2191,6 +2348,9 @@ impl Shared {
             }
         }
         drop(_lease);
+        for r in void {
+            self.tl_answer(&r, "cancel");
+        }
         if let Some((ctx, rule, p, sid)) = auto_yes {
             if let Some((_, st)) = &tl_ag {
                 let what = crate::rules::card_what(&p);
@@ -2214,17 +2374,17 @@ impl Shared {
             let me = self.clone();
             std::thread::spawn(move || me.suggest_got(&id, Some(t.as_str()).filter(|t| !t.is_empty()), true));
         }
-        if let Some((rows, id)) = plan.map(|(v, id)| (crate::plans::claude_event(&v), id)).filter(|r| !r.0.is_empty()) {
-            self.plans_put("claude", rows, false);
+        if let Some((rows, id, whose)) = plan.map(|(v, id, whose)| (crate::plans::claude_event(&v), id, whose)).filter(|r| !r.0.is_empty()) {
+            self.plans_put(&whose, rows, false);
             // (it may come after the count of this answer)
             if let Some(id) = id {
-                self.plans_warn("claude", &id);
+                self.plans_warn(&whose, &id);
             }
         }
         if let Some((kind, total, id)) = usage_rec {
             self.record_usage(&kind, &ev, &total);
             // (said in the owner's own chats, not in a role's work)
-            let (me, maker, id) = (self.clone(), str_of(&ev, "provider").to_string(), id.filter(|_| matches!(kind, LiveKind::Plain | LiveKind::Orch { .. })));
+            let (me, maker, id) = (self.clone(), self.plan_key(lid, str_of(&ev, "provider")), id.filter(|_| matches!(kind, LiveKind::Plain | LiveKind::Orch { .. })));
             std::thread::spawn(move || me.plans_after(&maker, id));
         }
         if let Some((req, p, to, known)) = deleting {
@@ -2257,12 +2417,19 @@ impl Shared {
         }
         if let Some(id) = unmark {
             let mut c = self.lock();
-            if c.index["unread"].as_object_mut().and_then(|m| m.remove(&id)).is_some() {
+            let had = c.index["unread"].as_object_mut().and_then(|m| m.remove(&id)).is_some();
+            // (a turn that Vabrik does not live to see the end of is told after the next start: chats.rs, after_restart)
+            let chat = c.lives.get(&lid).is_some_and(|l| !l.kind.is_worker());
+            if chat {
+                c.index["turns"][&id] = json!(now_ms());
+            }
+            if had || chat {
                 self.save_index(&c);
             }
         }
-        // (declined, and somebody else takes it over: that turn has no end yet. passon.rs)
-        if let Some(aborted) = over.filter(|aborted| *aborted || !self.pass_on(lid)) {
+        // (declined, and somebody else takes it over, or its plan is used up and another account goes on: that turn has no end yet.
+        // passon.rs, accounts.rs)
+        if let Some(aborted) = over.filter(|aborted| *aborted || !(self.account_on(lid) || self.pass_on(lid))) {
             self.point_over(lid, aborted);
             out.extend(self.turn_ended(lid, aborted));
         }
@@ -2331,19 +2498,24 @@ impl Shared {
                     return Ok(lid);
                 }
             }
+            // (each maker's program would say this in words of its own)
+            if matches!(opts.kind, LiveKind::Plain | LiveKind::Orch { .. }) && !Path::new(cwd).is_dir() {
+                return Err(match opts.kind {
+                    LiveKind::Plain => format!("The folder of this chat is not there any more: {}. Put it back, or choose another folder for the chat.", cwd),
+                    _ => format!("The folder of this project is not there any more: {}. Put it back.", cwd),
+                });
+            }
             let is_sub = opts.kind.is_worker();
             let sessions = c.lives.values().filter(|x| !x.kind.is_worker()).count();
             if !is_sub && sessions >= self.cfg.max_live {
-                let idle = c
-                    .lives
-                    .values()
-                    .filter(|x| !x.kind.is_worker() && !x.streaming && x.pending.is_empty() && x.odtool.is_empty())
-                    .min_by_key(|x| x.last_active)
-                    .map(|x| x.lid);
-                match idle {
+                match self.may_close(&c) {
                     Some(l) => close_live(&mut c, l),
-                    None => return Err(format!("{} sessions are busy; wait for one to finish", self.cfg.max_live)),
+                    None => return Err(ALL_BUSY.into()),
                 }
+            }
+            // (the program writes behind the last line, also behind one that was cut off)
+            if let Some(f) = file {
+                whole_end(Path::new(f));
             }
             self.spawn_pi(&mut c, cwd, file, thinking, opts)?
         };
@@ -2377,6 +2549,21 @@ impl Shared {
         }
     }
 
+    /// the chat's program that has rested the longest and may make room for another chat's. (One whose message waits for its model, or
+    /// is on its way to it just now, does not rest)
+    fn may_close(&self, c: &Core) -> Option<u64> {
+        c.lives
+            .values()
+            .filter(|x| !x.kind.is_worker() && !x.streaming && !x.sending && x.pending.is_empty() && x.odtool.is_empty())
+            .filter(|x| !x.id.as_ref().is_some_and(|i| crate::chats::waits(&c.index, i)))
+            .min_by_key(|x| x.last_active)
+            .map(|x| x.lid)
+    }
+    /// would another chat's program find a place now?
+    pub(crate) fn has_room(&self) -> bool {
+        let c = self.lock();
+        c.lives.values().filter(|x| !x.kind.is_worker()).count() < self.cfg.max_live || self.may_close(&c).is_some()
+    }
     /// For whoever changes a chat's file under it: its program ends, one that is just starting too, and as long as this is held no other one
     /// starts. (One that had read the older file would answer from it, and write its next words behind it.)
     pub(crate) fn chat_rests(&self, id: &str) -> Opening<'_> {
@@ -2472,7 +2659,18 @@ impl Shared {
             l.last_active = now_ms();
         }
         crate::util::dlog(&format!("open_live ok lid={}", lid));
-        let m = self.request(lid, "get_messages", json!({}), 15000)?;
+        let m = match self.request(lid, "get_messages", json!({}), 15000) {
+            Ok(m) => m,
+            // (it is at work on something else, or the chat is very long: what was said stands in the chat's file as well)
+            Err(e) => {
+                let (cwd, streaming) = self.lock().lives.get(&lid).map(|l| (json!(l.cwd), l.streaming)).ok_or(e.clone())?;
+                let mut v = self.file_history(id).map_err(|_| e)?;
+                (v["id"], v["cwd"], v["streaming"]) = (json!(id), cwd, json!(streaming));
+                let mut c = self.lock();
+                v["approvals"] = json!(c.live_by_sid(id).map(|l| l.pending.iter().map(|(r, p)| card_event(&Value::Null, r, p)).collect::<Vec<_>>()).unwrap_or_default());
+                return Ok(v);
+            }
+        };
         crate::util::dlog("get_messages ok");
         let msgs = m["data"]["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
         let mut c = self.lock();
@@ -2499,34 +2697,112 @@ impl Shared {
         if text.trim().is_empty() && files.is_empty() {
             return Err("empty".into());
         }
-        self.prompt_with(id, None, &mut || Some((text.to_string(), files.to_vec())))
+        loop {
+            match self.prompt_with(id, None, &mut || Some((text.to_string(), files.to_vec()))) {
+                // (two in the same moment, from two devices: the second one waits for its turn, as with any chat at work)
+                Err(e) if e == ON_ITS_WAY => {
+                    if let Some(r) = self.queue_add(id, text, files) {
+                        return r;
+                    }
+                }
+                r => return r,
+            }
+        }
     }
     /// the same for a message that may have waited for its model (chats.rs): `take` gives it when the model is there, or
     /// None when the owner took it back meanwhile. `qid`: its number in the queue, when it goes to a model at work (the maker's program
     /// says it again once the model has it; by its number, as the same words may be on their way twice)
     pub(crate) fn prompt_with(self: &Arc<Self>, id: &str, qid: Option<&str>, take: &mut dyn FnMut() -> Option<(String, Vec<String>)>) -> Result<Value, String> {
-        let lid = self.chat_ready(id)?;
-        let kind = self.lock().lives.get(&lid).map(|l| (l.kind.clone(), l.streaming)).ok_or("pi exited")?;
-        match kind {
-            (LiveKind::Sub { .. }, _) => return Err("A sub-agent works only from its orchestrator's brief; talk to the orchestrator session instead.".into()),
-            (LiveKind::Disp { .. }, _) => return Err("The dispatcher works only from the architect's plan; talk to the architect session instead.".into()),
-            (LiveKind::Orch { .. }, false) => self.orch_turn_start(lid)?,
-            (LiveKind::Plain, false) => self.plain_turn_start(id, lid)?,
-            _ => {}
-        }
-        let r = match take() {
-            Some((text, files)) => self.prompt_now(id, lid, text.trim(), &files, qid),
-            None => Ok(json!({"ok": true, "disposition": "taken back"})),
-        };
-        if !matches!(&r, Ok(v) if v["disposition"] != json!("taken back")) {
-            // a prompt that never started a turn must not keep the model card held
-            let lease = self.lock().lives.get_mut(&lid).filter(|l| !l.streaming).and_then(|l| {
-                l.snap = None;
-                l.lease.take()
-            });
+        let mut round = 0;
+        loop {
+            round += 1;
+            let lid = self.chat_ready(id)?;
+            // from now on the chat is at work, though its model has not heard anything yet (queue.rs, at_work): what is written meanwhile
+            // waits for its turn, and a Stop counts
+            let (kind, streams) = loop {
+                let mut c = self.lock();
+                let l = c.lives.get_mut(&lid).ok_or("pi exited")?;
+                match l.kind {
+                    LiveKind::Sub { .. } => return Err("A role works only on what its architect gave it. Write to the architect instead.".into()),
+                    LiveKind::Disp { .. } => return Err("The dispatcher works only from the architect's plan; talk to the architect session instead.".into()),
+                    _ => {}
+                }
+                if !l.sending {
+                    (l.sending, l.halted) = (!l.streaming, false);
+                    break (l.kind.clone(), l.streaming);
+                }
+                if qid.is_none() {
+                    return Err(ON_ITS_WAY.into());
+                }
+                drop(c);
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let r = self.prompt_turn(id, lid, qid, (&kind, streams), round > 3, take);
+            let went = matches!(&r, Ok(Some(v)) if v["disposition"] != json!("taken back"));
+            if went && !streams {
+                // (its turn begins with the program's next line; a message that begins none leaves the chat at rest)
+                let end = now_ms() + 3000;
+                while now_ms() < end && self.lock().lives.get(&lid).is_some_and(|l| l.sending) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let (mut lease, mut next) = (None, None);
+            {
+                let mut c = self.lock();
+                let mut none = false;
+                if let Some(l) = c.lives.get_mut(&lid) {
+                    if !streams {
+                        none = !l.streaming && (l.sending || !went);
+                        (l.sending, l.halted) = (false, false);
+                    }
+                    // a prompt that never started a turn must not keep the model card held
+                    if !went && !l.streaming {
+                        l.snap = None;
+                        lease = l.lease.take();
+                    }
+                }
+                // (what was written meanwhile waits in the queue, and no turn is there whose end would send it)
+                if none && !matches!(r, Ok(None)) && c.index["chats"][id]["queue"].is_array() {
+                    next = Some(crate::queue::goes_on(&mut c, id, went));
+                }
+            }
             drop(lease);
+            if let Some(go) = next {
+                let (me, id) = (self.clone(), id.to_string());
+                std::thread::spawn(move || me.queue_after(&id, go));
+            }
+            if let Some(v) = r? {
+                return Ok(v);
+            }
         }
-        r
+    }
+    /// ... from its model's readiness to the send. None: the chat has another model by now, which gets the message (unless `last`)
+    fn prompt_turn(self: &Arc<Self>, id: &str, lid: u64, qid: Option<&str>, (kind, streams): (&LiveKind, bool), last: bool, take: &mut dyn FnMut() -> Option<(String, Vec<String>)>) -> Result<Option<Value>, String> {
+        let begun = match (kind, streams) {
+            (LiveKind::Orch { .. }, false) => self.orch_turn_start(lid),
+            (LiveKind::Plain, false) => self.plain_turn_start(id, lid),
+            _ => Ok(()),
+        };
+        match begun {
+            // (its message was taken back while it waited for the model)
+            Err(e) if e == STOPPED && self.lock().lives.get(&lid).is_some_and(|l| !l.halted) => return Ok(Some(json!({"ok": true, "disposition": "taken back"}))),
+            r => r?,
+        }
+        if !streams {
+            let c = self.lock();
+            let l = c.lives.get(&lid).ok_or("pi exited")?;
+            let m = &c.index["chats"][id]["model"];
+            if !last && matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && m.is_object() && l.card_id.as_deref() != Some(&crate::chats::card_id(m)) {
+                return Ok(None);
+            }
+            if l.halted {
+                return Err(STOPPED.into());
+            }
+        }
+        match take() {
+            Some((text, files)) => self.prompt_now(id, lid, text.trim(), &files, qid).map(Some),
+            None => Ok(Some(json!({"ok": true, "disposition": "taken back"}))),
+        }
     }
     /// a chat's turn is at its end: the next message of its queue goes, or the owner has something to see
     pub(crate) fn turn_ended(self: &Arc<Self>, lid: u64, aborted: bool) -> Option<Value> {
@@ -2549,7 +2825,8 @@ impl Shared {
         });
         let halt = halt.filter(|_| !on && !aborted);
         let e = if on { None } else { crate::atwork::turn_over(&mut c, lid, aborted, halt.as_deref()) };
-        if e.is_some() {
+        let ran = who.as_ref().is_some_and(|(id, _)| c.index["turns"].as_object_mut().is_some_and(|m| m.remove(id).is_some()));
+        if e.is_some() || ran {
             self.save_index(&c);
         }
         if aborted {
@@ -2665,6 +2942,10 @@ impl Shared {
         // (the chat's program reads it before it answers: mind.rs, taste.rs)
         self.taste_pick(id, text);
         self.mind_now(id);
+        // (the last moment for a Stop: from here on it goes behind the message, to its program)
+        if self.lock().lives.get(&lid).is_some_and(|l| l.halted) {
+            return Err(STOPPED.into());
+        }
         let r = self.request(lid, "prompt", extra, 15000)?;
         self.taste_heard(id, text);
         if !head.is_empty() && steer.is_none() {
@@ -2684,12 +2965,19 @@ impl Shared {
 
     /// pending approvals count as denied, then abort
     pub fn session_abort(self: &Arc<Self>, id: &str) -> Result<Value, String> {
+        // (a role's own chat: its piece of work ends, and nobody takes it up again by himself: stopwork.rs)
+        let piece = self.stop_piece_of(id);
+        self.turn_abort(id).or_else(|e| if piece { Ok(json!({"ok": true})) } else { Err(e) })
+    }
+    /// only the turn that runs in this chat (also when a message of the owner's is to go in its place: queue.rs)
+    pub(crate) fn turn_abort(self: &Arc<Self>, id: &str) -> Result<Value, String> {
         // a command of the owner's that runs here ends with it (shorts.rs), and a message that waits for its model is taken back first
-        let back = self.waiting_back(id) | crate::shorts::stop_runs(id);
+        let taken = self.waiting_back(id);
+        let back = taken | crate::shorts::stop_runs(id);
         let lid = match self.need_live(id) {
             Ok(l) => l,
             // (nothing of the chat itself runs, but its helpers may: those that began again after a restart)
-            Err(e) => return if self.stop_subs_of(id) || back { Ok(json!({"ok": true})) } else { Err(e) },
+            Err(e) => return if self.stop_subs_of(id) || back || self.row_of(id).is_some() { Ok(json!({"ok": true})) } else { Err(e) },
         };
         {
             let mut c = self.lock();
@@ -2699,6 +2987,8 @@ impl Shared {
             }
             if let Some(l) = c.lives.get_mut(&lid) {
                 l.pending.clear();
+                // (a message on its way to it, unless that is the one just taken back)
+                l.halted |= l.sending && !taken;
             }
             self.queue_stop(&mut c, lid, id);
             self.send(&mut c, lid, &json!({"type": "abort"}));
@@ -2862,33 +3152,53 @@ impl Shared {
         if !confirm {
             return Err("confirm required".into());
         }
-        if crate::abreast::owes(&self.lock(), id) {
-            self.stop_subs_of(id);
+        // (whatever it handed out: nobody would see it any more, or could stop it)
+        self.stop_subs_of(id);
+        let pids: Vec<String> = self.lock().projects.recs.iter().filter(|(_, r)| r["sessions"].as_array().is_some_and(|l| l.iter().any(|s| s == id))).map(|(p, _)| p.clone()).collect();
+        for p in pids {
+            self.halt_over(&p, id, "Its chat was deleted.");
+            let _ = self.with_proj(&p, |r| Ok(r["sessions"].as_array_mut().map(|l| l.retain(|s| s != id))));
         }
+        self.rounds_end(id, "its chat was deleted");
         crate::byword::forget(id);
         let mut c = self.lock();
         if let Some(&lid) = c.by_sid.get(id) {
             close_live(&mut c, lid);
         }
         let rows = self.list_sessions_locked(&mut c);
+        let mut text = String::new();
         if let Some(f) = rows.iter().find(|r| r["id"] == json!(id)).and_then(|r| r["file"].as_str()) {
-            crate::attach::forget(&self.cfg, Path::new(f));
+            text = String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()).into_owned();
             let _ = std::fs::remove_file(f);
             c.header_cache.remove(Path::new(f));
+            // (what was written down for its model to read before each answer: mind.rs)
+            if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                let _ = std::fs::remove_file(self.cfg.state_dir.join("mind").join("now").join(format!("{}.md", id)));
+            }
         }
+        let below = c.projects.recs.get(crate::chats::PLAIN).cloned().unwrap_or_default();
         let copy = c.index["chats"][id]["copy"].clone();
-        for k in ["titles", "pinned", "archived", "unread", "chats"] {
+        for k in ["titles", "pinned", "archived", "unread", "chats", "turns"] {
             c.index[k].as_object_mut().map(|m| m.remove(id));
         }
         self.save_index(&c);
         drop(c);
+        crate::voice::keep::forget(&self.cfg.state_dir, id);
+        crate::attach::forget(&self.cfg, &text);
+        crate::listen::forget(&self.cfg, &crate::listen::numbers_below(&self.cfg, &below, id));
+        // (and what its subagents wrote themselves)
+        crate::listen::below(&self.cfg, &below, id).iter().for_each(|f| drop(std::fs::remove_file(f)));
+        if below["subs"].as_array().is_some_and(|l| l.iter().any(|s| s["parent"] == json!(id))) {
+            let _ = self.with_proj(crate::chats::PLAIN, |r| Ok(r["subs"].as_array_mut().map(|l| l.retain(|s| s["parent"] != json!(id)))));
+        }
         self.chat_pages_forget(id);
         self.points_drop(id);
         self.seen_drop(id);
-        self.copy_drop(&copy);
+        let kept = self.copy_drop(&copy);
         self.checkin_gone(id);
+        self.asks_gone(id);
         self.push_sessions();
-        Ok(json!({"ok": true}))
+        Ok(json!({"ok": true, "kept": kept}))
     }
 
     pub fn live_count(&self) -> usize {
@@ -2936,6 +3246,27 @@ impl Shared {
         self.updates_shutdown();
         self.flush_chains();
     }
+}
+
+/// as many chats as can be at once are at work (chats.rs waits then)
+pub(crate) const ALL_BUSY: &str = "As many chats as can work at once are at work. Wait until one of them is done.";
+/// the owner pressed Stop while their message was still on its way
+pub(crate) const STOPPED: &str = "You stopped this before it went out.";
+/// another message is on its way to the chat's model in this very moment (session_prompt_with)
+pub(crate) const ON_ITS_WAY: &str = "Another message is on its way to this chat's model.";
+
+/// a chat's file ends with a whole line. (The power went, or the disk was full, while one was written: the next message would stand on the
+/// same line, and neither could be read)
+fn whole_end(f: &Path) {
+    use std::io::{Seek, SeekFrom};
+    let _ = std::fs::OpenOptions::new().read(true).append(true).open(f).and_then(|mut h| {
+        let mut b = [b'\n'];
+        if h.seek(SeekFrom::End(0))? > 0 {
+            h.seek(SeekFrom::End(-1))?;
+            h.read_exact(&mut b)?;
+        }
+        if b[0] != b'\n' { h.write_all(b"\n") } else { Ok(()) }
+    });
 }
 
 /// closing a child: stdin EOF (Pi exits), killed 4 s later if still there
@@ -3009,10 +3340,24 @@ fn merge(o: &mut Value, p: &Value) {
     }
 }
 
+/// which thoughts of a saved answer were meant for the reader (extensions/claude-rpc.mjs writes them as text since 0.3.5; these are the
+/// chats from before): the second of two in a row, or the only one there is right after a message in the middle of the work
+fn told(msgs: &[Value], i: usize) -> Vec<usize> {
+    let m = &msgs[i];
+    let Some(a) = m["content"].as_array().filter(|_| m["provider"] == json!("claude")) else { return vec![] };
+    let is = |k: usize, t: &str| a.get(k).is_some_and(|b| b["type"] == json!(t));
+    let mut l: Vec<usize> = (1..a.len()).filter(|k| is(*k, "thinking") && is(*k - 1, "thinking")).collect();
+    let middle = i > 1 && msgs[i - 1]["role"] == json!("user") && msgs[i - 2]["role"] == json!("toolResult");
+    if middle && l.is_empty() && is(0, "thinking") && is(1, "toolCall") && !a.iter().any(|b| b["type"] == json!("text")) {
+        l.push(0);
+    }
+    l
+}
+
 /// history for the UI from Pi messages
 pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
     let mut out = vec![];
-    for m in msgs {
+    for (i, m) in msgs.iter().enumerate() {
         match m["role"].as_str() {
             Some("user") => {
                 let mut e = json!({"role": "user", "text": crate::keeps::shown(&text_of(&m["content"])), "at": m["timestamp"]});
@@ -3021,10 +3366,13 @@ pub fn to_history(cfg: &Config, msgs: &[Value]) -> Vec<Value> {
                 out.push(e);
             }
             Some("assistant") => {
+                let told = told(msgs, i);
                 let blocks: Vec<Value> = match m["content"].as_array() {
                     Some(a) => a
                         .iter()
-                        .map(|b| match b["type"].as_str() {
+                        .enumerate()
+                        .map(|(k, b)| match b["type"].as_str() {
+                            Some("thinking") if told.contains(&k) => json!({"type": "text", "text": str_of(b, "thinking").trim()}),
                             Some("thinking") => json!({"type": "thinking", "text": str_of(b, "thinking")}),
                             Some("toolCall") => json!({"type": "toolCall", "id": b["id"], "name": b["name"], "args": b["arguments"]}),
                             _ => json!({"type": "text", "text": str_of(b, "text")}),
@@ -3099,6 +3447,54 @@ fn servers_in(list: &[(u32, String)], image: &str) -> Vec<u32> {
 }
 #[cfg(test)]
 mod server_tests {
+    use super::*;
+    /// a program that does not read what it is given holds up nobody but itself
+    #[test]
+    fn a_program_that_does_not_read_holds_nobody_up() {
+        struct Stuck;
+        impl Write for Stuck {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                Ok(0)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Mail::to(Stuck);
+        let t0 = std::time::Instant::now();
+        for _ in 0..50 {
+            write_line(&mut w, &json!({"text": "x".repeat(200_000)}));
+        }
+        assert!(t0.elapsed().as_secs() < 5, "{:?}", t0.elapsed());
+        // ... and what is written comes, whole and in its order
+        let (tx, rx) = channel::<u8>();
+        struct To(Sender<u8>);
+        impl Write for To {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                b.iter().for_each(|b| drop(self.0.send(*b)));
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Mail::to(To(tx));
+        write_line(&mut w, &json!({"n": 1}));
+        write_line(&mut w, &json!({"n": 2}));
+        drop(w);
+        assert_eq!(String::from_utf8(rx.iter().collect()).unwrap(), "{\"n\":1}\n{\"n\":2}\n");
+    }
+    #[test]
+    fn a_line_that_was_cut_off_does_not_take_the_next_one_along() {
+        let f = std::env::temp_dir().join(format!("od-end-{}.jsonl", rand_hex(4)));
+        for (was, is) in [("{\"a\":1}\n{\"b\"", "{\"a\":1}\n{\"b\"\n"), ("{\"a\":1}\n", "{\"a\":1}\n"), ("", "")] {
+            std::fs::write(&f, was).unwrap();
+            whole_end(&f);
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), is);
+        }
+        let _ = std::fs::remove_file(f);
+    }
     #[test]
     fn a_picture_server_is_a_running_model_too() {
         let l: Vec<(u32, String)> = [(0, "llama-server.exe"), (41, "llama-server.exe"), (42, "SD-server.exe"), (43, "notepad.exe")].map(|(p, n)| (p, n.to_string())).into();
@@ -3109,5 +3505,59 @@ mod server_tests {
         // this test itself is among the programs that run, under its own name
         let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert!(super::servers_in(&crate::util::programs(), &me).contains(&std::process::id()));
+    }
+}
+
+/// a Vabrik for a unit test, in an empty folder of its own: (that folder, it). `kept`: folders in there that stay on this PC, as the owner's file names them
+#[cfg(test)]
+pub(crate) fn of_test(kept: &[&str]) -> (PathBuf, Backend) {
+    let base = std::env::temp_dir().join(format!("od-test-{}", rand_hex(6)));
+    kept.iter().chain(&["state", "work"]).for_each(|d| std::fs::create_dir_all(base.join(d)).unwrap());
+    let l: Vec<String> = kept.iter().map(|k| base.join(k).to_string_lossy().into_owned()).collect();
+    std::fs::write(base.join("state").join("boundary.json"), json!({"localOnlyRoots": l}).to_string()).unwrap();
+    let b = base.clone();
+    let mut cfg = Config::load(&move |k| match k {
+        "QD_TEST" => Some("1".into()),
+        "QD_CLAUDE_AUTOCHECK" => Some("0".into()),
+        "QD_STATE" => Some(b.join("state").to_string_lossy().into()),
+        "QD_SESSIONS" | "QD_CARDS" | "QD_WORKSPACE" | "QD_QWEN_FLAG" | "QD_AGENT_DIR" | "QD_CLAUDE_CONFIG" => Some(b.join(k).to_string_lossy().into()),
+        _ => None,
+    });
+    cfg.logs_dir = base.join("logs");
+    (base, Shared::new(cfg).0)
+}
+/// a chat in it that works in `cwd`, with these messages of the person: its number
+#[cfg(test)]
+pub(crate) fn chat_of_test(be: &Shared, cwd: &Path, said: &[&str]) -> String {
+    let id = format!("s{}", rand_hex(6));
+    let mut l = vec![json!({"type": "session", "version": 3, "id": id, "timestamp": crate::chats::iso(now_ms()), "cwd": cwd.to_string_lossy()})];
+    l.extend(said.iter().map(|t| json!({"type": "message", "id": rand_hex(4), "message": {"role": "user", "timestamp": now_ms(), "content": [{"type": "text", "text": t}]}})));
+    std::fs::write(be.cfg.sessions_dir.join(format!("{}.jsonl", id)), l.iter().map(|x| format!("{}\n", x)).collect::<String>()).unwrap();
+    id
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::*;
+    #[test]
+    fn what_was_meant_for_the_reader_is_text_in_chats_from_before() {
+        let (base, be) = of_test(&[]);
+        let th = |t: &str| json!({"type": "thinking", "thinking": t});
+        let call = json!({"type": "toolCall", "id": "t1", "name": "read", "arguments": {}});
+        let by = |who: &str, content: Value| json!({"role": "assistant", "provider": who, "model": "m", "content": content});
+        let user = json!({"role": "user", "content": [{"type": "text", "text": "How long is the bed?"}]});
+        let result = json!({"role": "toolResult", "toolCallId": "t1", "toolName": "read", "content": [{"type": "text", "text": "basil"}]});
+        let kinds = |msgs: &[Value]| -> Vec<String> {
+            to_history(&be.cfg, msgs).iter().filter(|h| h["role"] == json!("assistant")).map(|h| h["blocks"].as_array().unwrap().iter().map(|b| str_of(b, "type").to_string()).collect::<Vec<_>>().join(",")).collect()
+        };
+        // two in a row: the second is for the reader. One alone is its thinking, but not right after a message in the middle of the work
+        let first = by("claude", json!([th("a"), th("Now I read."), call]));
+        let alone = by("claude", json!([th("It is ten metres long."), call]));
+        assert_eq!(kinds(&[user.clone(), first.clone(), result.clone(), alone.clone(), result.clone(), user.clone(), alone.clone()]), ["thinking,text,toolCall", "thinking,toolCall", "text,toolCall"]);
+        // the start of a turn is no middle, words of its own are enough, and other makers' thoughts stay thoughts
+        assert_eq!(kinds(&[user.clone(), alone]), ["thinking,toolCall"]);
+        assert_eq!(kinds(&[result.clone(), user.clone(), by("claude", json!([th("a"), {"type": "text", "text": "Ten."}, call]))]), ["thinking,text,toolCall"]);
+        assert_eq!(kinds(&[result, user, by("local", json!([th("a"), th("b"), call]))]), ["thinking,thinking,toolCall"]);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

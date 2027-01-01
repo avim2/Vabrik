@@ -177,11 +177,11 @@ impl Shared {
             return false;
         }
         let Some((kind, cwd, far)) = self.lock().lives.get(&lid).map(|l| (l.kind.clone(), l.cwd.clone(), l.remote.is_some())) else { return false };
-        !far && matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && !self.stays(std::path::Path::new(&cwd), kind.project())
+        !far && matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && !self.keeps_in(lid, std::path::Path::new(&cwd), kind.project())
     }
     pub(crate) fn web_call(self: &Arc<Self>, lid: u64, p: &Value) -> Value {
         if !self.web_here(lid) {
-            return json!({"text": "Websites cannot be used from this chat. The person switches it on under More, Use this PC.", "isError": true});
+            return json!({"text": "Websites cannot be used from this chat. The person switches it on under Settings, Permissions.", "isError": true});
         }
         match self.web_work(lid, p) {
             Ok((t, true)) => json!({"text": t}),

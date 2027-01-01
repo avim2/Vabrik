@@ -59,7 +59,7 @@ fn sessions() -> Value {
     json!({"list": [
         {"id": "s-1", "title": "Holiday photo page", "updated": t - 40_000, "status": "working", "run": {"label": "Claude Opus 5.6", "state": "work"}, "last": "", "projectName": "Family site", "project": "p-1", "subagents": "Qwen4 35B"},
         {"id": "s-2", "title": "Which bread for a sourdough beginner?", "updated": t - 780_000, "run": null, "unread": {"kind": "done"}, "last": "Start with a plain white loaf: it forgives the most mistakes."},
-        {"id": "s-3", "title": "Move the old invoices into one folder and name them by date", "updated": t - 9_000_000, "run": null, "last": "214 files moved, 3 had no date in them. They are in \"to check\".", "projectName": "Paperwork", "project": "p-2"},
+        {"id": "s-3", "title": "Move the old invoices into one folder and name them by date", "updated": t - 9_000_000, "status": "working", "paused": "Paused", "run": null, "last": "214 files moved, 3 had no date in them. They are in \"to check\".", "projectName": "Paperwork", "project": "p-2"},
         {"id": "s-4", "title": "Garden plan", "updated": t - 100_000_000, "run": null, "last": "The beans go where the tomatoes were last year."},
         {"id": "s-5", "title": "Read the letter from the insurance", "updated": t - 300_000_000, "run": null, "unread": {"kind": "failed", "text": "the model was not loaded"}, "last": ""},
     ]})
@@ -67,7 +67,7 @@ fn sessions() -> Value {
 fn projects() -> Value {
     json!({"list": [
         {"id": "p-1", "name": "Family site", "folder": "D:\\Projects\\family-site", "openTasks": 4, "pages": 3, "newPages": 1, "work": 2, "model": "Claude Opus 5.6", "working": true, "cards": 0, "escalations": 0, "architect": "Claude Opus 5.6"},
-        {"id": "p-2", "name": "Paperwork", "folder": "D:\\Projects\\paperwork", "openTasks": 0, "pages": 0, "newPages": 0, "work": 0, "model": "Qwen4 35B", "working": false, "cards": 0, "escalations": 0},
+        {"id": "p-2", "name": "Paperwork", "folder": "D:\\Projects\\paperwork", "paused": "Paused since 09:46.", "openTasks": 0, "pages": 0, "newPages": 0, "work": 0, "model": "Qwen4 35B", "working": false, "cards": 0, "escalations": 0},
         {"id": "p-3", "name": "A game about bees", "folder": "D:\\Projects\\bees", "openTasks": 1, "pages": 1, "newPages": 0, "work": 0, "model": "Claude Sonnet 5.6", "working": false, "cards": 1, "escalations": 0},
     ], "hidden": 1})
 }
@@ -98,6 +98,28 @@ fn talk(more: Value) -> Value {
         }
     }
     v
+}
+
+/// a file by its number alone
+fn named(id: &str) -> crate::talk::Att {
+    crate::talk::Att { id: id.into(), ..Default::default() }
+}
+/// a plan as the PC tells it (its phonework.rs, plan_view), with what can be done with it in this state
+fn plan(state: &str) -> Value {
+    let (step, can): (&str, &[&str]) = match state {
+        "planning" => ("pending", &["stop"]),
+        "running" => ("running", &["stop"]),
+        "plan_ready" => ("pending", &["run", "again"]),
+        "done" => ("passed", &["apply", "again"]),
+        "stopped" | "interrupted" => ("stopped", &["run", "again"]),
+        "failed" => ("failed", &["run", "again"]),
+        // ("applied" is a plan that is done, and in the folder)
+        _ => ("failed", &["again"]),
+    };
+    json!({"id": "l-1", "state": state, "say": state.replace('_', " "), "can": can, "text": "Give every photo the day it was taken.", "steps": [
+        {"name": "Read the day out of every photo", "about": "Photos without one are listed, not guessed.", "state": if step == "pending" { step } else { "passed" }},
+        {"name": "Show it below the photo", "about": "Small and quiet, in the words of the reader's language.", "state": step},
+        {"name": "Check it on a phone", "about": "", "state": if step == "passed" { step } else { "pending" }}]})
 }
 
 /// one state after the other: its name, and what brings it about
@@ -137,6 +159,21 @@ fn spotted() -> Value {
         h.push(json!({"role": "toolResult", "id": format!("c{}", i), "isError": i == 20, "text": if i == 20 { "not ok 3 - every lamp lights up\n  3 of 9 lamps stay dark" } else { "done" }}));
     }
     talk(json!({"history": h, "total": 181}))
+}
+/// the first page of the settings, as phoneset.rs on the PC describes it. `all`: "Show all options" is on
+fn settings(all: bool) -> Value {
+    let go = |page: &str, t: &str, end: &str, ic: &str| json!({"k": "go", "page": page, "t": t, "end": end, "ic": ic});
+    json!({"title": "Settings", "ten": true, "items": [
+        {"k": "find", "t": "Find a setting", "items": [
+            {"t": "How full your plans are", "say": "Accounts", "w": "usage limit week tokens", "page": "accounts"}, {"t": "Size", "say": "At the PC: Look", "w": "zoom", "page": ""},
+            {"t": "This chat holds at most", "say": "In a chat, its context panel", "w": "context tokens limit", "page": ""}, {"t": "Dark or light", "say": "Look", "w": "theme", "page": "look"},
+            {"t": "Tools for every model", "say": "Permissions", "w": "toolbox documents", "page": "permissions"}]},
+        go("accounts", "Accounts", "Claude, Codex", "person"), go("models", "Models on this PC", "Qwen4 35B", "chip"), {"k": "gap"},
+        go("chats", "Chats", "", "chat"), go("permissions", "Permissions", "Auto", "lock"), go("mind", "About you", "", "edit"), go("voice", "Voice at the PC", "off", "speaker"),
+        {"k": "own", "page": "look", "t": "Look", "ic": "look"}, {"k": "gap"},
+        go("pcs", "Phone and PCs", "", "phone"), go("addons", "Add-ons", "2 on", "link"), go("updates", "Updates and help", "", "refresh"), {"k": "gap"},
+        {"k": "switch", "key": "all", "t": "Show all options", "say": if all { "On: every page shows all it has." } else { "Off: what is rarely needed stands behind \"More options\"." }, "on": all}, {"k": "gap"},
+        go("more", "More", "", "more")]})
 }
 const SCENES: &[Scene] = &[
     ("home", |a| {
@@ -190,9 +227,9 @@ const SCENES: &[Scene] = &[
             {"role": "user", "text": "Make an app of this, please, and a film.", "files": [f("f7", "What I want.pdf", 88_000)]},
             {"role": "assistant", "by": {"provider": "claude", "id": "opus", "label": "Claude Opus 5.6"}, "blocks": [{"type": "text", "text": "The app is ready, and so is the film. Both are in the folder of this project."}], "made": made},
         ]})));
-        a.saves.show(&saves::key("s-1", true, "m1"), Some(saves::Save::Here));
-        a.saves.show(&saves::key("s-1", true, "m2"), Some(saves::Save::Going { got: 91_000_000, of: 214_000_000, waits: false }));
-        a.saves.show(&saves::key("s-1", true, "m3"), Some(saves::Save::Going { got: 9_000_000, of: 61_400_000, waits: true }));
+        a.saves.show(&saves::key("s-1", true, &named("m1")), Some(saves::Save::Here));
+        a.saves.show(&saves::key("s-1", true, &named("m2")), Some(saves::Save::Going { got: 91_000_000, of: 214_000_000, waits: false }));
+        a.saves.show(&saves::key("s-1", true, &named("m3")), Some(saves::Save::Going { got: 9_000_000, of: 61_400_000, waits: true }));
         a.at_top = true;
     }),
     ("chat-page-file", |a| {
@@ -402,10 +439,7 @@ const SCENES: &[Scene] = &[
     }),
     ("plan", |a| {
         a.go(Screen::Plan("l-1".into()));
-        a.answer_as("plan:l-1", json!({"state": "running", "text": "Give every photo the day it was taken.", "steps": [
-            {"name": "Read the day out of every photo", "about": "Photos without one are listed, not guessed.", "state": "done"},
-            {"name": "Show it below the photo", "about": "Small and quiet, in the words of the reader's language.", "state": "running"},
-            {"name": "Check it on a phone", "about": "", "state": "waiting"}]}));
+        a.answer_as("plan:l-1", plan("running"));
     }),
     ("search", |a| {
         a.go_root(Screen::Search);
@@ -417,14 +451,44 @@ const SCENES: &[Scene] = &[
     // the settings, as phoneset.rs on the PC describes them
     ("settings", |a| {
         a.go_root(Screen::Set("".into(), "".into()));
+        a.answer_as("setp:|", settings(false));
+    }),
+    ("settings-find", |a| a.set_find = "token".into()),
+    // (a PC from before: its own order, and the app's own lines around it)
+    ("settings-before", |a| {
+        a.set_find.clear();
         a.answer_as("setp:|", json!({"title": "Settings", "items": [
             {"k": "head", "t": "Models"}, {"k": "go", "page": "models", "t": "On this PC", "end": "Qwen4 35B"}, {"k": "go", "page": "updates", "t": "Updates and new models", "end": ""},
-            {"k": "go", "page": "notes", "t": "Your notes on models", "end": ""}, {"k": "go", "page": "scores", "t": "Scores", "end": ""}, {"k": "go", "page": "defaults", "t": "What models may do", "end": ""},
-            {"k": "head", "t": "Vabrik"}, {"k": "go", "page": "voice", "t": "Voice at the PC", "end": "off"}, {"k": "go", "page": "research", "t": "Research", "end": ""}, {"k": "go", "page": "away", "t": "While you are away", "end": ""},
-            {"k": "go", "page": "pcs", "t": "Your other PCs", "end": ""}, {"k": "head", "t": "In every chat"},
-            {"k": "pick", "key": "free", "t": "Permissions", "say": "A chat with a stricter mode of its own keeps it.", "value": "manual", "options": [{"v": "manual", "t": "Manual", "say": "Asks before every change and every command."}]},
-            {"k": "switch", "key": "guard", "t": "Stop the model when it repeats itself", "say": "Stops a local model that repeats itself.", "on": true}]}));
+            {"k": "head", "t": "In every chat"},
+            {"k": "pick", "key": "free", "t": "Permissions", "say": "A chat with a stricter mode of its own keeps it.", "value": "manual", "options": [{"v": "manual", "t": "Manual", "say": "Asks before every change and every command."}]}]}));
     }),
+    ("accounts", |a| {
+        a.answer_as("setp:|", settings(false));
+        a.go(Screen::Set("accounts".into(), "".into()));
+        a.answer_as("setp:accounts|", json!({"title": "Accounts", "items": [
+            {"k": "card", "items": [{"k": "line", "t": "Claude", "end": "signed in", "say": ""}, {"k": "line", "t": "This week", "end": "61% used", "say": "Starts again Sunday 08:00", "full": 0.61}]},
+            {"k": "card", "items": [{"k": "line", "t": "Codex", "end": "signed in", "say": ""}, {"k": "line", "t": "This week", "end": "12% used", "say": "Starts again Friday 10:00", "full": 0.12}]},
+            {"k": "card", "items": [{"k": "line", "t": "Gemini", "end": "signed out", "say": ""}]},
+            {"k": "head", "t": "Paid by use"}, {"k": "line", "t": "OpenRouter", "end": "$1.20 of $10", "say": "This month", "full": 0.12},
+            {"k": "note", "t": "You sign in, and add a paid service, at the PC: Settings, Accounts."}]}));
+    }),
+    ("permissions", |a| {
+        a.go_back();
+        a.go(Screen::Set("permissions".into(), "".into()));
+        let modes = [("manual", "Manual", "Asks before every change and every command."), ("edits", "Edits", "Edits files in its folder without asking. Asks before commands."),
+            ("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes this PC."),
+            ("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own.")].map(|(v, t, w)| json!({"v": v, "t": t, "say": w, "sure": v == "auto+"}));
+        a.answer_as("setp:permissions|", json!({"title": "Permissions", "items": [
+            {"k": "head", "t": "How much may a new chat do alone?"},
+            {"k": "pick", "key": "free", "t": "Permission mode", "say": "A chat with a stricter mode of its own keeps it.", "value": "auto", "options": modes, "open": true},
+            {"k": "head", "t": "What may models use?"},
+            {"k": "switch", "key": "weboff", "t": "Websites", "say": "Models can open websites and work there, in a browser window of their own on the PC. You can switch it off here, and on again only at the PC.", "on": true},
+            {"k": "line", "t": "Programs on this PC", "end": "off", "say": "Switched on at the PC only: Settings, Permissions."},
+            {"k": "pick", "key": "localWeb", "t": "The web, for models on this PC", "say": "", "value": "ask", "options": [{"v": "ask", "t": "Ask me first", "say": ""}]},
+            {"k": "head", "t": "More options", "fold": "tools, web for companies' models, declined tasks"},
+            {"k": "switch", "key": "gitCommit", "t": "Models may git commit on their own branch", "say": "", "on": true}]}));
+    }),
+    ("permissions-more", |a| _ = a.set_open.insert("permissions|".into())),
     ("colours", |a| a.go(Screen::Colours)),
     ("models", |a| {
         a.go_back();
@@ -481,14 +545,21 @@ const SCENES: &[Scene] = &[
         a.go_root(Screen::Project("p-1".into()));
         a.go(Screen::Set("p:".into(), "p-1".into()));
         a.answer_as("setp:p:|p-1", json!({"title": "Project settings", "of": "Family site", "items": [
-            {"k": "words", "key": "name", "t": "Name", "say": "", "value": "Family site", "max": 80, "lines": 1}, {"k": "head", "t": "Its models"}, {"k": "go", "page": "p:roles", "t": "Roles", "end": "3"},
-            {"k": "go", "page": "p:memory", "t": "Brief and memory", "end": "1 to decide"}, {"k": "go", "page": "p:policies", "t": "Permissions", "end": "1 to decide"},
+            {"k": "words", "key": "name", "t": "Name", "say": "", "value": "Family site", "max": 80, "lines": 1},
+            {"k": "go", "page": "p:memory", "t": "Brief, rules and memory", "end": "1 to decide"},
+            {"k": "head", "t": "Finished work"},
+            {"k": "pick", "key": "apply", "t": "Put it into the folder", "say": "", "value": "chat", "options": [{"v": "chat", "t": "As the chat's mode says", "say": "In Auto, Auto+ and \"Works by itself\" it goes into the folder by itself, once its tests and the judge are through. In Manual and Edits it waits for you."}, {"v": "auto", "t": "By itself", "say": "Once its tests and the judge are through, in every mode."}, {"v": "click", "t": "When I press Apply", "say": "It waits for you, in Auto+ too."}]},
+            {"k": "pick", "key": "rounds", "t": "Rounds of improvement", "say": "", "value": "few", "options": [{"v": "off", "t": "Off", "say": "The team stops when its plan is done."}, {"v": "few", "t": "A few", "say": "Up to 3 rounds."}, {"v": "long", "t": "Many", "say": "Up to 8 rounds. Uses much more of your plan."}]},
+            {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": "Wait for me"},
+            {"k": "head", "t": "Checks"},
+            {"k": "switch", "key": "testing", "t": "Test by itself", "say": "On: Vabrik tests every finished piece, and what fails goes back to whoever made it. Off: only when a model asks for it.", "on": true},
+            {"k": "switch", "key": "judging", "t": "Judge every piece of code", "say": "On: the reviewer looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", "on": true},
+            {"k": "head", "t": "More options", "fold": "more checks, big rounds, playbooks, its records"},
+            {"k": "switch", "key": "second", "t": "Another maker's model reads the plan first", "say": "On: a strong model of another maker reads a plan of three or more pieces once. Off: the work starts at once.", "on": false},
             {"k": "go", "page": "p:playbooks", "t": "Playbooks", "end": ""},
-            {"k": "head", "t": "Its work"}, {"k": "go", "page": "p:git", "t": "Repository and pull requests", "end": ""}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:pages", "t": "Weaves it made", "end": ""},
-            {"k": "go", "page": "p:subs", "t": "What each helper did", "end": ""}, {"k": "go", "page": "p:records", "t": "Records", "end": ""}, {"k": "go", "page": "p:scores", "t": "Scores", "end": ""}, {"k": "head", "t": "Finished work"},
-            {"k": "words", "key": "test", "t": "Test command", "say": "Runs on finished work before you see it, without asking you. Empty: no tests.", "value": "npm test", "max": 1000, "lines": 1},
-            {"k": "pick", "key": "apply", "t": "Finished work goes into the folder", "say": "", "value": "chat", "options": [{"v": "chat", "t": "As the chat's mode says", "say": "In Auto+ and \"Works by itself\" it goes into the folder by itself, once its tests and the judge are through. In the other modes it waits for you."}, {"v": "auto", "t": "By itself", "say": "Once its tests and the judge are through, in every mode."}, {"v": "click", "t": "When I press Apply", "say": "It waits for you, in Auto+ too."}]},
+            {"k": "head", "t": "What it did"}, {"k": "go", "page": "p:plans", "t": "Plans", "end": ""}, {"k": "go", "page": "p:records", "t": "Records", "end": ""}, {"k": "go", "page": "p:scores", "t": "Scores", "end": ""},
             {"k": "note", "t": "The folder, where its work may run, and whether it shows on your other devices are set at the PC."},
+            {"k": "gap", "out": true},
             {"k": "do", "key": "delete", "t": "Delete this project", "red": true}]}));
     }),
     ("project-delete", |a| {
@@ -497,7 +568,7 @@ const SCENES: &[Scene] = &[
     }),
     ("memory", |a| {
         a.go(Screen::Set("p:memory".into(), "p-1".into()));
-        a.answer_as("setp:p:memory|p-1", json!({"title": "Brief and memory", "of": "Family site", "items": [
+        a.answer_as("setp:p:memory|p-1", json!({"title": "Brief, rules and memory", "of": "Family site", "items": [
             {"k": "words", "key": "brief", "t": "Brief", "say": "What every model of this project is told first.", "value": "A small site with the family's photos. Plain words, large pictures, nothing that needs an account.", "max": 8000, "lines": 8},
             {"k": "card", "items": [{"k": "line", "t": "The architect suggests a change to the brief", "end": "5 min ago", "say": "The videos are part of it now"}, {"k": "note", "t": "A small site with the family's photos and videos. Plain words, large pictures, nothing that needs an account."}, {"k": "do", "key": "brief-yes:1", "t": "Take it"}, {"k": "do", "key": "brief-no:1", "t": "Leave it"}]},
             {"k": "switch", "key": "remember", "t": "Project memory", "say": "Models write down what they find out about this project and read it next time. Uses more tokens.", "on": true},
@@ -1509,7 +1580,10 @@ mod tests {
         ask(&mut b);
         sent(&asked, "chat_new");
         press(&mut b, "Let it in");
-        assert_eq!(sent(&asked, "chat_new"), [json!({"pid": "p-1", "text": words, "asks": true, "seen": "m3", "yes": true})]);
+        let mut l = sent(&asked, "chat_new");
+        // (each message has a number of its own)
+        assert!(l.iter_mut().all(|a| a.as_object_mut().unwrap().remove("once").is_some()));
+        assert_eq!(l, [json!({"pid": "p-1", "text": words, "asks": true, "seen": "m3", "yes": true})]);
         assert!(b.app.drafts.get("pid:p-1").is_none());
         // the card of the architect that asks for the same
         let c = json!({"tool": "team_plan", "input": {"what": "Let ChatGPT into this project?", "letIn": "ChatGPT", "pid": "p-1", "body": "x"}});
@@ -1539,13 +1613,13 @@ mod tests {
             asked.try_iter().filter_map(|c| if let Cmd::Call { op, args, .. } = c { (op == what).then_some(args) } else { None }).collect()
         };
         let (mut b, asked) = open("settings");
-        // (its two last lines, in sight)
-        let short = b.app.sets["|"]["items"].as_array().unwrap().iter().rev().take(2).rev().cloned().collect::<Vec<_>>();
+        // (its last lines, in sight)
+        let short = b.app.sets["|"]["items"].as_array().unwrap().iter().rev().take(3).rev().cloned().collect::<Vec<_>>();
         b.app.answer_as("setp:|", json!({"title": "Settings", "items": short}));
-        let on = |b: &Bench| b.app.sets["|"]["items"].as_array().unwrap().iter().find(|i| i["key"] == json!("guard")).unwrap()["on"].clone();
-        press(&mut b, "Stop the model when it repeats itself");
-        assert_eq!(sent(&asked, "set_do"), [json!({"page": "", "pid": "", "key": "guard", "value": false})]);
-        assert_eq!(on(&b), json!(false), "it moves under the finger");
+        let on = |b: &Bench| b.app.sets["|"]["items"].as_array().unwrap().iter().find(|i| i["key"] == json!("all")).unwrap()["on"].clone();
+        press(&mut b, "Show all options");
+        assert_eq!(sent(&asked, "set_do"), [json!({"page": "", "pid": "", "key": "all", "value": true})]);
+        assert_eq!(on(&b), json!(true), "it moves under the finger");
         b.app.on_reply("act:setdo@|".into(), Err("not now".into()));
         assert_eq!(sent(&asked, "set_page"), [json!({"page": "", "pid": ""})], "the PC is asked how it really is");
         {
@@ -1582,6 +1656,28 @@ mod tests {
         assert_ne!(crate::theme::look(), was);
         b.app.on_reply("act:look".into(), Err("not now".into()));
         assert_eq!(crate::theme::look(), was);
+
+        // "Find a setting": by its name or another word for it; one that only the PC has says so and leads nowhere
+        let (mut b, _asked) = open("settings-find");
+        let here = |b: &mut Bench| b.controls().into_iter().map(|c| c.0).collect::<Vec<_>>();
+        let l = here(&mut b);
+        assert!(l.iter().any(|n| n == "How full your plans are") && !l.iter().any(|n| n.starts_with("Accounts, ")), "{:?}", l);
+        press(&mut b, "How full your plans are");
+        assert!(b.app.screen == Screen::Set("accounts".into(), "".into()) && b.app.set_find.is_empty() && b.app.set_open.contains("accounts|"));
+        // what is rarely needed stands behind one line, which opens it
+        let (mut b, asked) = open("permissions");
+        assert!(!here(&mut b).iter().any(|n| n.starts_with("Models may git commit")));
+        press(&mut b, "More options");
+        assert!(here(&mut b).iter().any(|n| n.starts_with("Models may git commit")));
+        // ... and what never asks wants a second tap
+        press(&mut b, "Auto+");
+        assert!(sent(&asked, "set_do").is_empty());
+        press(&mut b, "Edits");
+        assert_eq!(sent(&asked, "set_do"), [json!({"page": "permissions", "pid": "", "key": "free", "value": "edits"})]);
+        // a PC from before: the app's own lines stand around what it says
+        let (mut b, _asked) = open("settings-before");
+        let l = here(&mut b);
+        assert!(l.iter().any(|n| n == "Colours, Vabrik, dark") && l.iter().any(|n| n.starts_with("Connection and notifications")), "{:?}", l);
 
         // model mode: what would stop is said, and only the yes goes on
         let (mut b, asked) = open("models-ask");
@@ -2559,5 +2655,445 @@ mod tests {
             let b: Vec<u8> = (0..l as u8).map(|x| x.wrapping_mul(77)).collect();
             assert_eq!(pics::unbase64(&base64(&b)), Some(b));
         }
+    }
+    // ------------------------------------------------------------ what the sweep of 31 Dec 2026 found, and stays mended
+
+    /// a scene, and what the phone asks the PC for from then on
+    struct Mended {
+        b: Bench,
+        asked: std::sync::mpsc::Receiver<Cmd>,
+        dir: std::path::PathBuf,
+    }
+    impl Mended {
+        fn at(scene: &str, name: &str) -> Mended {
+            Mended::sized(scene, name, SIZE)
+        }
+        fn sized(scene: &str, name: &str, size: egui::Vec2) -> Mended {
+            let dir = std::env::temp_dir().join(format!("od-phone-{}-{}", name, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let mut b = Bench::sized(&dir, SCENES.iter().position(|(n, _)| *n == scene).unwrap(), size);
+            let (net, asked) = Net::open_ended();
+            b.app.net = net;
+            Mended { b, asked, dir }
+        }
+        /// what it asked for since the last time: the name of the answer, and with what. (A message's own number is left out)
+        fn sent(&self, what: &str) -> Vec<(String, Value)> {
+            let l = self.asked.try_iter().filter_map(|c| if let Cmd::Call { tag, op, args } = c { (op == what).then_some((tag, args)) } else { None });
+            l.map(|(t, mut a)| { a.as_object_mut().map(|a| a.remove("once")); (t, a) }).collect()
+        }
+        fn has(&mut self, name: &str) -> bool {
+            self.b.controls().iter().any(|(n, _)| n == name)
+        }
+        fn tap(&mut self, name: &str) {
+            let l = self.b.controls();
+            let at = l.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {} among {:?}", name, l)).1;
+            self.b.press(at);
+            self.b.rest();
+        }
+        /// two taps as fast as a finger makes them, both felt by the same button
+        fn tap_twice(&mut self, name: &str) {
+            let l = self.b.controls();
+            let at = l.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {} among {:?}", name, l)).1;
+            let e = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.b.frame(vec![egui::Event::PointerMoved(at)]);
+            // (the second before the sheet has begun to go)
+            for _ in 0..2 {
+                self.b.frame(vec![e(true), e(false)]);
+            }
+        }
+        fn link(&mut self, up: bool) {
+            if up { self.b.app.show_up() } else { self.b.app.on_msg(crate::net::Msg::State(Conn::Down("the link to the PC closed".into()))) }
+        }
+        fn box_of(&self, place: &str) -> String {
+            self.b.app.drafts.get(place).cloned().unwrap_or_default()
+        }
+    }
+    impl Drop for Mended {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    fn pin(name: &str, n: u8) -> PcPin {
+        PcPin { name: name.into(), addr: format!("127.0.0.1:{}", n), public: vec![n; 32], relay: None }
+    }
+
+    /// without a link, or when an answer comes late, a chat is never called what another one is: Delete and Rename go by that name
+    #[test]
+    fn a_chat_has_its_own_name_or_none() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "own-name");
+        assert_eq!(m.b.app.title(), "Holiday photo page");
+        m.link(false);
+        m.b.app.go(Screen::Session("s-4".into()));
+        m.b.rest();
+        assert!(m.b.app.tx.is_none() && m.b.app.title() == "Garden plan", "{}", m.b.app.title());
+        // the first one's words come now
+        m.link(true);
+        m.b.app.answer_as("transcript:s-1", talk(json!({})));
+        m.b.rest();
+        assert!(m.b.app.tx.is_none() && m.b.app.title() == "Garden plan", "{}", m.b.app.title());
+        m.b.app.answer_as("transcript:s-4", talk(json!({"sid": "s-4", "title": "Garden plan"})));
+        assert!(m.b.app.tx.as_ref().is_some_and(|t| t.sid == "s-4"));
+        // one that is in no list, and has not come yet
+        m.b.app.go(Screen::Session("s-77".into()));
+        assert_eq!(m.b.app.title(), "");
+    }
+    /// an archived chat stands in no list: what came with it says so, and its menu brings it back
+    #[test]
+    fn an_archived_chat_can_be_brought_back() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "archived");
+        m.b.app.go(Screen::Session("s-77".into()));
+        m.b.app.answer_as("transcript:s-77", talk(json!({"sid": "s-77", "title": "Last winter", "archived": true, "pinned": false, "helpers": null})));
+        m.b.app.open_sheet(Sheet::Chat("s-77".into(), "Last winter".into()));
+        assert!(m.has("Unarchive") && !m.has("Archive"));
+    }
+    /// the key that did not match is that of the PC just paired, also when a notice of another PC was opened meanwhile; and before the
+    /// question is answered nothing leads away from it
+    #[test]
+    fn the_pc_whose_key_differs_is_the_one_forgotten() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "differ");
+        let (old, new) = (pin("Study PC", 7), pin("Somebody's PC", 9));
+        m.b.app.open_pc(Some(old.clone()));
+        m.b.app.on_msg(crate::net::Msg::Paired(Ok(new.clone())));
+        m.b.app.go_back();
+        m.b.rest();
+        assert!(m.b.app.screen == Screen::Pair && m.has("They match"));
+        m.b.app.open_pc(Some(old.clone()));
+        m.b.rest();
+        m.tap("They differ: forget it");
+        assert_eq!(m.b.app.store.pcs().iter().map(|p| p.name.clone()).collect::<Vec<_>>(), ["Study PC"]);
+        assert!(m.b.app.pc.as_ref().is_some_and(|p| p.public == old.public) && m.b.app.compare.is_none());
+    }
+    /// a task for the board and a question for the web are words of the owner's like a message: what did not go is in its box again
+    #[test]
+    fn what_did_not_go_is_back_in_its_box() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "back-in-box");
+        let lost = || Err("the link to the PC closed".to_string());
+        m.b.app.send("board:p-1", "add@board:p-1", "Water the beds".into()).unwrap();
+        assert_eq!(m.sent("board_add")[0].1, json!({"pid": "p-1", "title": "Water the beds"}));
+        m.b.app.on_reply("act:add@board:p-1".into(), lost());
+        assert_eq!(m.box_of("board:p-1"), "Water the beds");
+        m.b.app.set_mode(Mode::Web);
+        m.b.app.send("new:chat", "new@new:chat", "When do bees sleep?".into()).unwrap();
+        m.b.app.drafts.insert("new:chat".into(), "And ants?".into());
+        m.b.app.on_reply("act:new@new:chat".into(), lost());
+        assert_eq!(m.box_of("new:chat"), "When do bees sleep?\nAnd ants?");
+        // and one that went is not
+        m.b.app.drafts.clear();
+        m.b.app.send("board:p-1", "add@board:p-1", "Water the beds".into()).unwrap();
+        m.b.app.on_reply("act:add@board:p-1".into(), Ok(json!({})));
+        assert_eq!(m.box_of("board:p-1"), "");
+    }
+    /// a message whose answer was lost goes again under the same number, so that the PC does it once; other words are another message
+    #[test]
+    fn a_message_sent_again_keeps_its_number() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "number");
+        let mut go = |m: &mut Mended, t: &str, r: Result<Value, String>| {
+            m.b.app.send("sid:s-1", "send@sid:s-1", t.into()).unwrap();
+            let n = m.asked.try_iter().find_map(|c| if let Cmd::Call { op, args, .. } = c { (op == "send").then(|| s(&args, "once").to_string()) } else { None }).unwrap();
+            m.b.app.on_reply("act:send@sid:s-1".into(), r);
+            n
+        };
+        let lost = || Err("the link to the PC closed".to_string());
+        let a = go(&mut m, "Make it blue", lost());
+        assert!(!a.is_empty());
+        assert_eq!(go(&mut m, "Make it blue", Ok(json!({"ok": true, "again": true}))), a);
+        // (it stands in the chat already, and not a second time as one on its way)
+        assert!(m.b.app.tx.as_ref().is_some_and(|t| t.sent.is_none()));
+        let b = go(&mut m, "Make it blue", lost());
+        assert!(b != a && go(&mut m, "Make it green", lost()) != b);
+    }
+    /// words written into a sheet that the PC does not take: the name is what it was, and the sheet is there again with them
+    #[test]
+    fn words_of_a_sheet_are_not_lost() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "sheet-words");
+        for off in [false, true] {
+            m.b.app.open_sheet(Sheet::Rename("s-1".into()));
+            m.b.rest();
+            m.b.app.field = "Summer by the sea".into();
+            m.tap("Save");
+            m.b.rest();
+            assert!(m.b.app.sheet.is_none() && m.sent("chat_rename").len() == 1 && m.b.app.title() == "Summer by the sea");
+            if off {
+                // (another address: no answer will come)
+                m.b.app.unanswered();
+            } else {
+                m.b.app.on_reply("act:rename@s-1".into(), Err("This name is too long.".into()));
+            }
+            m.b.rest();
+            assert!(m.b.app.sheet == Some(Sheet::Rename("s-1".into())) && m.b.app.field == "Summer by the sea", "{}", m.b.app.field);
+            assert_eq!(m.b.app.tx.as_ref().unwrap().title, "Holiday photo page");
+            m.b.app.sheet = None;
+            m.b.app.field.clear();
+            m.b.rest();
+        }
+    }
+    /// what is written and not sent is kept on the phone, for each PC: Android ends an app whenever it likes
+    #[test]
+    fn unsent_words_outlive_the_app() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "unsent");
+        let (one, two) = (pin("Study PC", 7), pin("Workshop", 9));
+        m.b.app.open_pc(Some(two.clone()));
+        m.b.app.open_pc(Some(one.clone()));
+        m.b.app.drafts.insert("sid:s-1".into(), "Half a thought".into());
+        m.b.app.drafts_tick(10.0, true);
+        let again = |m: &Mended| PhoneApp::new(m.b.ctx.clone(), Platform::desktop(m.dir.clone()), None);
+        assert!(again(&m).drafts.is_empty(), "not at every letter");
+        m.b.app.drafts_tick(11.5, true);
+        assert_eq!(again(&m).drafts["sid:s-1"], "Half a thought");
+        // (away from the app it is written down at once)
+        m.b.app.drafts.insert("sid:s-1".into(), "Half a thought, and more".into());
+        m.b.app.drafts_tick(12.0, false);
+        assert_eq!(again(&m).drafts["sid:s-1"], "Half a thought, and more");
+        // each PC has its own, and one that is forgotten leaves nothing
+        m.b.app.drafts.insert("pid:p-1".into(), "A plan".into());
+        m.b.app.open_pc(Some(two));
+        assert!(m.b.app.drafts.is_empty());
+        m.b.app.open_pc(Some(one.clone()));
+        assert_eq!(m.box_of("pid:p-1"), "A plan");
+        m.b.app.forget();
+        assert!(m.b.app.store.drafts(&one.public).is_empty() && m.b.app.drafts.is_empty());
+    }
+    /// what is put into a box by a page, a command or another choice joins what is written there
+    #[test]
+    fn nothing_takes_the_place_of_what_is_written() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "joined");
+        m.b.app.drafts.insert("sid:s-1".into(), "My own words".into());
+        m.b.app.set_done("back:s-1:300|", &json!({"sid": "s-1", "draft": "Put the newest first"}));
+        assert_eq!(m.box_of("sid:s-1"), "My own words\n\nPut the newest first");
+        // another project for the message
+        m.b.app.go_root(Screen::Home);
+        m.b.app.set_where(None);
+        m.b.app.drafts.insert("new:chat".into(), "First".into());
+        m.b.app.drafts.insert("pid:p-1".into(), "Second".into());
+        m.b.app.set_where(Some("p-1".into()));
+        assert_eq!((m.box_of("pid:p-1"), m.box_of("new:chat")), ("Second\n\nFirst".into(), String::new()));
+    }
+    /// the web has a box of its own, whichever project is chosen: the words go along, and a file is refused before it is lost
+    #[test]
+    fn a_question_for_the_web_goes_out_whole() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "web-box");
+        m.b.app.set_mode(Mode::Say);
+        m.b.app.set_where(Some("p-1".into()));
+        m.b.app.drafts.insert("pid:p-1".into(), "When do bees sleep?".into());
+        m.b.app.set_mode(Mode::Web);
+        assert_eq!((m.b.app.place_now().as_deref(), m.box_of("new:chat").as_str()), (Some("new:chat"), "When do bees sleep?"));
+        m.b.rest();
+        m.tap("Send");
+        assert_eq!(m.sent("research_ask").iter().map(|x| x.1.clone()).collect::<Vec<_>>(), [json!({"q": "When do bees sleep?"})]);
+    }
+    /// the microphone belongs to the box it was pressed in. Away from there it is off, and what was said waits in that box
+    #[test]
+    fn the_microphone_goes_off_with_its_page() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "mic-left");
+        m.b.app.drafts.clear();
+        m.tap("Speak");
+        assert!(matches!(m.b.app.speech.ear, Some((_, speech::Ear::On(..)))));
+        m.b.app.go(Screen::Pc);
+        m.b.app.speech_tick();
+        assert!(!matches!(m.b.app.speech.ear, Some((_, speech::Ear::On(..)))), "it still listens");
+        let hear = |m: &Mended| m.asked.try_iter().filter_map(|c| if let Cmd::Hear { tag, data, .. } = c { Some((tag, data.len())) } else { None }).collect::<Vec<_>>();
+        let l = hear(&m);
+        assert!(l.len() == 1 && l[0].1 > 0, "{:?}", l);
+        // another chat's microphone does not throw that away
+        m.b.app.go(Screen::Session("s-4".into()));
+        m.b.app.answer_as("transcript:s-4", talk(json!({"sid": "s-4", "title": "Garden plan"})));
+        m.b.rest();
+        m.tap("Speak");
+        m.b.app.on_reply(l[0].0.clone(), Ok(json!({"text": "Make it blue"})));
+        assert_eq!((m.box_of("sid:s-1").as_str(), m.box_of("sid:s-4").as_str()), ("Make it blue", ""));
+        assert!(m.sent("send").is_empty() && matches!(&m.b.app.speech.ear, Some((p, speech::Ear::On(..))) if p == "sid:s-4"));
+    }
+    /// a message that waits for its model has a Stop, and stopped here its words are in the box again. Stopped elsewhere they are not
+    #[test]
+    fn a_waiting_message_can_be_stopped() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "waits");
+        m.b.app.drafts.clear();
+        m.b.app.hear(9001, "working", json!({"on": false}));
+        let waits = json!({"waiting": {"text": "Draw me a map", "files": [], "why": "Qwen is being loaded"}});
+        let back = json!({"waiting": null, "back": {"text": "Draw me a map", "files": []}});
+        m.b.app.hear(9002, "waiting", waits.clone());
+        m.b.rest();
+        m.sent("stop");
+        m.tap("Stop");
+        assert_eq!(m.sent("stop").len(), 1);
+        m.b.app.on_reply("act:stop@s-1".into(), Ok(json!({"ok": true})));
+        m.b.app.hear(9003, "waiting", back.clone());
+        assert_eq!(m.box_of("sid:s-1"), "Draw me a map");
+        m.b.app.drafts.clear();
+        m.b.app.hear(9004, "waiting", waits);
+        m.b.app.hear(9005, "waiting", back);
+        assert_eq!(m.box_of("sid:s-1"), "");
+    }
+    /// two quick taps are one: they ask, and do not forget the PC; and one yes is one
+    #[test]
+    fn two_quick_taps_are_one() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "quick-taps");
+        let one = pin("Study PC", 7);
+        m.b.app.open_pc(Some(one));
+        m.link(true);
+        m.b.app.go_root(Screen::Pc);
+        m.b.rest();
+        m.tap_twice("Forget this PC");
+        m.b.rest();
+        assert!(m.b.app.pc.is_some());
+        m.tap("Tap again to forget");
+        assert!(m.b.app.pc.is_none());
+
+        let mut m = Mended::at("home", "one-yes");
+        m.b.app.open_sheet(Sheet::Ask("Delete \"Garden plan\"? It cannot be brought back.".into(), "chat_delete".into(), json!({"sid": "s-4"}), "gone@s-4".into(), String::new()));
+        m.b.rest();
+        m.tap_twice("Yes, do it");
+        m.b.rest();
+        assert_eq!(m.sent("chat_delete").len(), 1);
+    }
+    /// what never asks is switched on with two taps that are two: a double tap only asks, in a chat and on a page of the settings
+    #[test]
+    fn a_double_tap_does_not_switch_auto_plus_on() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("chat-end", "plus-twice");
+        m.b.app.open_sheet(Sheet::Free);
+        m.b.rest();
+        m.tap_twice("Auto+");
+        m.b.rest();
+        assert!(m.b.app.sheet == Some(Sheet::Free) && m.sent("chat_set").is_empty());
+        m.tap("Tap again for Auto+");
+        assert_eq!(m.sent("chat_set").len(), 1);
+
+        let mut m = Mended::at("home", "plus-page");
+        let opt = |v: &str, t: &str, sure: bool| json!({"v": v, "t": t, "say": "", "sure": sure});
+        m.b.app.go(Screen::Set("p:roles".into(), "p-1".into()));
+        m.b.app.answer_as("setp:p:roles|p-1", json!({"title": "Permissions", "items": [{"k": "pick", "key": "free", "t": "Permission mode", "say": "", "value": "auto", "options": [opt("auto", "Auto", false), opt("auto+", "Auto+", true)]}]}));
+        m.b.app.open_sheet(Sheet::Pick("p:roles".into(), "p-1".into(), "free".into()));
+        m.b.rest();
+        m.tap_twice("Auto+");
+        m.b.rest();
+        assert!(m.sent("set_do").is_empty());
+        // (its name for a screen reader stays the same)
+        m.tap("Auto+");
+        assert_eq!(m.sent("set_do").iter().map(|x| x.1["value"].clone()).collect::<Vec<_>>(), [json!("auto+")]);
+    }
+    /// a plan has the buttons that the PC says, under the names of its states
+    #[test]
+    fn a_plan_has_the_buttons_it_needs() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("plan", "plan-does");
+        let all = ["Do it", "Go on", "Apply", "Plan it again", "Stop"];
+        for (state, want) in [("planning", &["Stop"][..]), ("plan_ready", &["Do it", "Plan it again"]), ("running", &["Stop"]), ("stopped", &["Go on", "Plan it again"]), ("interrupted", &["Go on", "Plan it again"]), ("done", &["Apply", "Plan it again"]), ("refused", &["Plan it again"])] {
+            m.b.app.answer_as("plan:l-1", plan(state));
+            let l = m.b.controls();
+            let l: Vec<&str> = all.into_iter().filter(|n| l.iter().any(|x| x.0 == *n)).collect();
+            assert_eq!(l, want, "{}", state);
+        }
+        m.b.app.answer_as("plan:l-1", plan("plan_ready"));
+        m.b.rest();
+        m.sent("plan_do");
+        m.tap("Do it");
+        assert_eq!(m.sent("plan_do")[0].1, json!({"id": "l-1", "do": "run"}));
+    }
+    /// words to change that stand inside a card open their sheet, and what is written goes to the PC
+    #[test]
+    fn a_line_inside_a_card_can_be_changed() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "in-card");
+        m.b.app.go(Screen::Set("p:memory".into(), "p-1".into()));
+        m.b.app.answer_as("setp:p:memory|p-1", json!({"title": "Memory", "items": [{"k": "card", "items": [{"k": "words", "key": "goal", "t": "What it is for", "say": "", "value": "A page", "max": 400, "lines": 1}]}]}));
+        m.b.rest();
+        let l = m.b.controls();
+        let at = l.iter().find(|(n, _)| n.contains("What it is for")).unwrap_or_else(|| panic!("{:?}", l)).1;
+        m.b.press(at);
+        m.b.rest();
+        assert!(m.b.app.sheet == Some(Sheet::Words("p:memory".into(), "p-1".into(), "goal".into())) && m.b.app.field == "A page");
+        m.b.app.field = "A page for the family".into();
+        m.tap("Save");
+        assert_eq!(m.sent("set_do")[0].1["value"], json!("A page for the family"));
+    }
+    /// a chat or a page that did not come says why, and can be asked for once more
+    #[test]
+    fn what_did_not_come_can_be_asked_for_again() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "try-again");
+        m.b.app.go(Screen::Session("s-4".into()));
+        m.b.app.on_reply("transcript:s-4".into(), Err("no answer from the PC in time".into()));
+        m.b.rest();
+        m.sent("transcript");
+        m.tap("Try again");
+        assert_eq!(m.sent("transcript").len(), 1);
+        m.b.app.answer_as("transcript:s-4", talk(json!({"sid": "s-4", "title": "Garden plan"})));
+        m.b.rest();
+        assert!(!m.has("Try again"));
+    }
+    /// a text that was put away for others is asked for when its page is opened again
+    #[test]
+    fn a_page_that_was_put_away_comes_again() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "put-away");
+        m.b.app.read.clear();
+        m.b.app.go(Screen::Read("sid:s-1|w-9|2".into()));
+        let l = m.sent("page");
+        assert!(l.len() == 1 && l[0].1["id"] == json!("w-9") && l[0].1["n"] == json!(2), "{:?}", l);
+    }
+    /// another address for the PC: with the usual port when none is written, kept in the list too, and nothing waits for an answer
+    /// that will not come
+    #[test]
+    fn another_address_is_taken_whole() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("home", "address");
+        m.b.app.open_pc(Some(pin("Study PC", 7)));
+        m.link(true);
+        m.b.app.go_root(Screen::Pc);
+        m.b.app.act("pause@p-1", "pause", json!({"pid": "p-1", "how": "now"}));
+        m.b.app.addr_edit = "10.0.0.5".into();
+        m.b.rest();
+        let l = m.b.controls();
+        let at = l.iter().find(|(n, _)| n == "Use").unwrap_or_else(|| panic!("{:?}", l)).1;
+        m.b.press(at);
+        let want = format!("10.0.0.5:{}", odlink::DEFAULT_PORT);
+        assert_eq!((m.b.app.pc.as_ref().map(|p| p.addr.clone()), m.b.app.pcs[0].addr.clone()), (Some(want.clone()), want));
+        assert!(m.b.app.busy.is_empty());
+    }
+    /// a phone on its side with its keyboard open: Send is in sight, whatever stands in the box and over it
+    #[test]
+    fn send_is_in_sight_over_the_keyboard() {
+        let _turn = crate::theme::turn();
+        for size in [egui::vec2(915.0, 200.0), egui::vec2(780.0, 170.0), egui::vec2(412.0, 420.0)] {
+            let mut m = Mended::sized("long-message", "low", size);
+            for queue in [0, 3] {
+                let l: Vec<Value> = (0..queue).map(|n| json!({"id": format!("q{}", n), "text": "One more thing", "files": []})).collect();
+                m.b.app.hear(9001 + queue, "queue", json!({"queue": l}));
+                let l = m.b.controls();
+                let at = l.iter().find(|(n, _)| n == "Send" || n == "Send when it is done").unwrap_or_else(|| panic!("{:?}: {:?}", size, l)).1;
+                assert!(at.y < size.y - 12.0 && at.y > 0.0, "{:?} at {:?}", size, at);
+            }
+        }
+    }
+    /// something can be tried, or something waits in a project that only the PC shows: the line on the first page says so and its sheet stays
+    #[test]
+    fn what_can_be_tried_stays_in_sight() {
+        let _turn = crate::theme::turn();
+        let mut m = Mended::at("try", "stays");
+        assert!(m.b.app.needs_count() == 0 && m.b.app.for_owner());
+        let v = m.b.app.needs.clone().unwrap();
+        m.b.app.answer_as("needs", v);
+        m.b.rest();
+        assert!(m.b.app.sheet == Some(Sheet::Needs));
+        m.b.app.answer_as("needs", json!({"cards": [], "escalations": [], "hidden": 1}));
+        m.b.rest();
+        assert!(m.b.app.sheet == Some(Sheet::Needs) && m.b.app.for_owner());
+        m.b.app.answer_as("needs", json!({"cards": [], "escalations": [], "hidden": 0}));
+        m.b.rest();
+        assert!(m.b.app.sheet != Some(Sheet::Needs) || m.b.app.sheet_off);
     }
 }

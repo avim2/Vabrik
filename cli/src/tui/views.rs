@@ -619,6 +619,9 @@ impl App {
                 let p = self.pages.get(&Tab::Changes).cloned().unwrap_or_default();
                 let one_of = list(&p, "list").get(i).cloned();
                 let work = |what: &str, id: &Value| json!({"pid": pid, "id": id, "do": what});
+                // (one letter changes the folder, or sends something out: it asks first)
+                let sure = |a: &mut Self, t: &str, yes: &str, req: Value| a.pop.push(Pop::ask(t, yes, "do", "work_do", req));
+                let name = |x: &Value| cut(&one(s(x, "title")), 80);
                 match (k, one_of) {
                     (Key::Enter, Some(x)) => self.ask(&format!("diff:{}", one(s(&x, "title")).replace(':', "")), "work_diff", json!({"pid": pid, "id": x["id"]})),
                     (Key::Enter, None) => {
@@ -628,13 +631,13 @@ impl App {
                             self.copy = Some(u);
                         }
                     }
-                    (Key::Char('a'), Some(x)) if x["canApply"] == json!(true) => self.ask("do", "work_do", work("apply", &x["id"])),
+                    (Key::Char('a'), Some(x)) if x["canApply"] == json!(true) => sure(self, &format!("Put \"{}\" into the folder?", name(&x)), "Apply it", work("apply", &x["id"])),
                     (Key::Char('a'), Some(x)) => self.say(if s(&x, "why").is_empty() { "This is in the folder already" } else { s(&x, "why") }, false),
-                    (Key::Char('x'), Some(x)) => self.ask("do", "work_do", work("reject", &x["id"])),
-                    (Key::Char('r'), Some(x)) if x["canPull"] == json!(true) => self.ask("do", "work_do", work("pull_request", &x["id"])),
+                    (Key::Char('x'), Some(x)) => sure(self, &format!("Reject \"{}\"? It does not go into the folder.", name(&x)), "Reject it", work("reject", &x["id"])),
+                    (Key::Char('r'), Some(x)) if x["canPull"] == json!(true) => sure(self, &format!("Open a pull request for \"{}\"? The work leaves this PC.", name(&x)), "Open it", work("pull_request", &x["id"])),
                     (Key::Char('r'), Some(_)) => self.say("This cannot go out as a pull request now. It has to pass its tests, and the folder needs a place on GitHub or the like", false),
                     (Key::Char('c'), _) if p["git"].is_object() => self.pop.push(Pop::words("Commit what is in the folder", "A few words on what changed.", "", "do", "work_do", json!({"pid": pid, "do": "commit"}), "text")),
-                    (Key::Char('p'), _) if p["git"].is_object() => self.ask("do", "work_do", json!({"pid": pid, "do": "push"})),
+                    (Key::Char('p'), _) if p["git"].is_object() => sure(self, "Push this folder? What is committed leaves this PC.", "Push it", json!({"pid": pid, "do": "push"})),
                     (Key::Char('c' | 'p'), _) => self.say("This folder is not under git", false),
                     _ => {}
                 }

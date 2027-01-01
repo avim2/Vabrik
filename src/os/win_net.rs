@@ -27,7 +27,7 @@ pub fn https(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quie
     let no = || match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
         12002 => "It did not answer in time.".to_string(),
         12007 => format!("{} was not found. Is this PC online?", p.host),
-        12175 => "Its certificate is not right, so nothing was sent.".to_string(),
+        12175 => crate::service::no_certificate(&p.host),
         n => format!("{} could not be reached (Windows error {}).", p.host, n),
     };
     unsafe {

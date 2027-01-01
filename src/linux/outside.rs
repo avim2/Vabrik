@@ -16,6 +16,10 @@ pub fn covered_by() -> Option<String> {
 pub fn show_open_window() -> bool {
     false
 }
+/// why no window opens
+pub fn tell(text: &str) {
+    show("Vabrik", text);
+}
 /// one notice; true = it was clicked. Within 20 seconds, as on Windows
 pub fn show(title: &str, text: &str) -> bool {
     let mut c = Command::new("notify-send");

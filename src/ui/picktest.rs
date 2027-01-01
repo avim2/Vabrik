@@ -155,9 +155,15 @@ impl App {
             19 => {
                 wait!(self.pj.dlg.as_ref().is_some_and(|d| d.orch == "claude/claude-opus-4-8"), "UI: models: a press there chooses it, and the menu closes");
                 self.ut_check("UI: models: the menu closed", probe_rect("np:orch>claude:Claude").is_none() || el < 0.1, String::new());
+                self.ut.as_mut().unwrap().look = 0;
+                next
+            }
+            // (whose account of Claude's: accountstest.rs)
+            20 => {
+                self.ut_accs_menu(ctx, el)?;
                 Some(PICK_STAGE + 29)
             }
-            20..=28 => Some(PICK_STAGE + 29),
+            21..=28 => Some(PICK_STAGE + 29),
             _ => {
                 self.pj.dlg = None;
                 self.pick.open = None;

@@ -664,9 +664,14 @@ pub fn sound_kind(p: &Path) -> Result<Option<SoundKind>, String> {
 /// the sound of a file piece by piece, from `from` seconds on, so that a long one never lies in memory: `each` gets the samples
 /// with all channels of a moment side by side, until it says stop (false)
 pub fn sound_in(p: &Path, from: f64, each: &mut dyn FnMut(&[f32]) -> bool) -> Result<Option<SoundKind>, String> {
-    let Some((r, k)) = hearing(p)? else { return Ok(None) };
-    if from > 0.0 {
-        unsafe { r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from((from * 1e7) as i64)) }.map_err(say("Windows cannot jump to that place in the file"))?;
+    let Some((mut r, k)) = hearing(p)? else { return Ok(None) };
+    if from > 0.0 && let Err(e) = unsafe { r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from((from * 1e7) as i64)) } {
+        if from < k.secs {
+            return Err(say("Windows cannot jump to that place in the file")(e));
+        }
+        // (behind the end that the file names, and that may be wrong: from the beginning on to that place)
+        let Some((again, _)) = hearing(p)? else { return Ok(None) };
+        r = again;
     }
     // (a jump lands a little before: up to the place that was asked for, samples are left out)
     let mut skip: Option<usize> = None;

@@ -14,7 +14,8 @@ const N = "(\\d{1,3}(?:[.,]\\d)?|" + Object.keys(NUM).filter((k) => !/^(a|an|hal
 const FILM = "(?:videos?|clips?|films?|movies?|animations?)", FORM = "(wide|wider|widescreen|landscape|horizontal|tall|taller|portrait|vertical|upright|square)", X = "(\\d{3,4}) ?[x\u00d7] ?(\\d{3,4})(?: ?(?:px|pixels?))?";
 const num = (w) => NUM[w.toLowerCase()] ?? parseFloat(w.replace(",", "."));
 const shapeOf = (w) => (/^(wide|land|hori)/i.test(w) ? "wide" : /^sq/i.test(w) ? "square" : "tall");
-const side = (n) => Math.round(Math.min(1920, Math.max(256, n)) / GRID) * GRID;
+/// a size that was asked for, in steps of `grid`: too large, both sides become smaller by the same factor, so the form stays
+export const fit = (w, h, most, grid) => { const k = Math.min(1, most / Math.max(w, h)); return [w, h].map((n) => Math.round(Math.max(256, n * k) / grid) * grid); };
 /// The engine writes its script into each clip it makes, and with it the places of the model's files. Nobody who is sent the clip needs that: the
 /// block (EBML "Tags") becomes an empty one of the same length, and so does the line of the index that names it. Anything unexpected: the clip stays as it is.
 export function bare(b) {
@@ -47,7 +48,7 @@ function piece(s) {
   if ((m = p.match(MORE))) { const by = m[1] || m[3], up = /^l/i.test(m[2]); return by ? { by: up ? num(by) : -num(by) } : { times: up ? 2 : 0.5 }; }
   if ((m = p.match(TWICE))) return { times: m[1] ? 0.5 : 2 };
   if ((m = p.match(SHAPE))) return { form: shapeOf(m[1]) };
-  if ((m = p.match(SIZE))) return { size: [side(+m[1]), side(+m[2])] };
+  if ((m = p.match(SIZE))) return { size: fit(+m[1], +m[2], 1920, GRID) };
   if ((m = p.match(SEED))) return { seed: +m[1] };
   if ((m = p.match(COUNT))) return { n: Math.min(MOST, num(m[1])) };
   if (SHARP.test(p)) return { most: true };
@@ -87,7 +88,7 @@ const BEFORE = "(?:" + N + S + "(?: long)?|(?:half an?|an?|" + N.slice(1) + "[- 
 const START = re("^" + LEAD + "(?:(?:make|create|generate|show|film|shoot|do|give)(?: me)? )?(?:(?:an?|the|one)(?= ) )?((?:" + BEFORE + "[ ,]+)*)(?:" + FILM + "|versions|variants|tries|takes)(?: (?:that shows|that has|showing|about|of|with|where|in which|when|for)(?= |$)|[:,]|$) *");
 const FIRST = re("^" + ABOUT + "(" + N + S + "|(?:half an?|an?|" + N.slice(1) + " minutes?)(?: of|:) "), EACH = new RegExp(BEFORE, "gi");
 const END = [[re(" (?:(?:that |which )?last(?:s|ing) (?:for )?|for )" + ABOUT + N + S + "$"), (m) => ({ secs: num(m[1]) })], [re("[ ,]+" + N + S + " long$"), (m) => ({ secs: num(m[1]) })], [re(" for " + ABOUT + "(half an?|an?|" + N.slice(1) + " minutes?$"), (m) => ({ secs: 60 * num(m[1].split(" ")[0]) })],
-  [re(" (?:in|as) (?:an? )?" + FORM + "(?: format| mode| " + FILM + ")$"), (m) => ({ form: shapeOf(m[1]) })], [/ in (portrait|landscape|widescreen)$/i, (m) => ({ form: shapeOf(m[1]) })], [re(" (?:(?:in|at) )?" + X + "$"), (m) => ({ size: [side(+m[1]), side(+m[2])] })], [/ (?:with )?seed[ :=]*(\d{1,9})$/i, (m) => ({ seed: +m[1] })]];
+  [re(" (?:in|as) (?:an? )?" + FORM + "(?: format| mode| " + FILM + ")$"), (m) => ({ form: shapeOf(m[1]) })], [/ in (portrait|landscape|widescreen)$/i, (m) => ({ form: shapeOf(m[1]) })], [re(" (?:(?:in|at) )?" + X + "$"), (m) => ({ size: fit(+m[1], +m[2], 1920, GRID) })], [/ (?:with )?seed[ :=]*(\d{1,9})$/i, (m) => ({ seed: +m[1] })]];
 const ALIVE = "The scene comes to life with small, natural movements.";
 
 /// { prompt, w, h, secs, n, seed, cut } for a clip, or { say } when there is nothing to make. `last`: the clip before it (or, with `still`, the

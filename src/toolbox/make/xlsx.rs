@@ -63,11 +63,25 @@ pub fn tables(l: &[Block]) -> (Vec<Table>, usize, Vec<String>) {
     }
     (out, words_left, told)
 }
-/// CSV: the sign that stands most often in its first line, outside of quotes, parts the cells
+/// CSV: the sign that stands equally often in most of its lines, outside of quotes, parts the cells
+fn between(t: &str) -> char {
+    let l: Vec<String> = t.lines().filter(|l| !l.trim().is_empty()).take(200).map(|l| l.split('"').step_by(2).collect()).collect();
+    // in how many lines it stands the usual number of times, and how often that is. `inner`: also a comma between two digits, as in 3,50
+    let often = |c: char, inner: bool| {
+        let mut n: std::collections::HashMap<usize, usize> = Default::default();
+        for l in &l {
+            let b = l.as_bytes();
+            let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+            *n.entry(l.match_indices(c).filter(|(i, _)| inner || !(*i > 0 && digit(i - 1) && digit(i + 1))).count()).or_default() += 1;
+        }
+        n.into_iter().filter(|x| x.0 > 0).map(|(k, lines)| (lines, k)).max().unwrap_or((0, 0))
+    };
+    let other = ['|', ';', '\t'].into_iter().map(|c| (often(c, true), c)).max().unwrap();
+    // (where another sign parts most of the lines, such a comma is one of a number)
+    if often(',', other.0.0 * 2 <= l.len()) > other.0 { ',' } else if other.0.0 > 0 { other.1 } else { ',' }
+}
 pub fn csv(t: &str) -> Vec<Vec<(String, bool)>> {
-    let head = t.trim_start_matches('\u{feff}').lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let head: String = head.split('"').step_by(2).collect();
-    let by = [',', '|', ';', '\t'].into_iter().max_by_key(|c| head.matches(*c).count()).unwrap_or(',');
+    let by = between(t.trim_start_matches('\u{feff}'));
     let (mut rows, mut row, mut cur, mut quoted) = (vec![], vec![], String::new(), false);
     let t = t.trim_start_matches('\u{feff}');
     let last = t.rfind('"');
@@ -104,6 +118,7 @@ pub fn csv(t: &str) -> Vec<Vec<(String, bool)>> {
 /// the same as a table for a page or a slide: what is a number stands on the right
 pub fn as_block(rows: &[Vec<(String, bool)>]) -> Block {
     let n = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let point = point_of(rows.iter().skip(1).flatten().map(|c| c.0.as_str()));
     let al = (0..n)
         .map(|c| {
             // (more than anybody reads is refused later; here it only must not take long)
@@ -111,7 +126,7 @@ pub fn as_block(rows: &[Vec<(String, bool)>]) -> Block {
                 return Al::Left;
             }
             let l: Vec<&str> = rows.iter().skip(1).filter_map(|r| r.get(c)).map(|c| c.0.as_str()).filter(|t| !t.is_empty()).collect();
-            if !l.is_empty() && l.iter().all(|t| number(t).is_some()) { Al::Right } else { Al::Left }
+            if !l.is_empty() && l.iter().all(|t| number_in(t, point).is_some()) { Al::Right } else { Al::Left }
         })
         .collect();
     Block::Table(al, rows.iter().map(|r| r.iter().map(|(t, _)| vec![Run { text: t.clone(), ..Run::default() }]).collect()).collect())
@@ -119,12 +134,45 @@ pub fn as_block(rows: &[Vec<(String, bool)>]) -> Block {
 
 /// "1,250.00", "1.250,00", "12 %", "€ 3.50", "-4" -> the number and how Excel is to show it. None: it is no number
 pub fn number(s: &str) -> Option<(f64, String)> {
+    number_in(s, None)
+}
+/// which sign stands before the tenths in a table, by those of its cells that leave no doubt: "3,5", "0,125", "1.250,00" and "1,759 \u{20ac}" are written with a
+/// comma, "3.5" and "1,250.00" with a point. None: they do not say, or not the same
+pub fn point_of<'a>(l: impl Iterator<Item = &'a str>) -> Option<char> {
+    let mut had = [false; 2];
+    for s in l {
+        let is = |c: char| c.is_ascii_digit() || c == '.' || c == ',';
+        let t = s.trim();
+        let Some(a) = t.find(|c: char| c.is_ascii_digit()) else { continue };
+        let n = t[a..].trim_end_matches(|c: char| !c.is_ascii_digit());
+        if !n.chars().all(is) || t[..a].contains(char::is_alphabetic) && !t[..a].contains("EUR") && !t[..a].contains("CHF") || date(t).is_some() || t.ends_with('.') {
+            continue;
+        }
+        let Some(i) = n.rfind([',', '.']) else { continue };
+        let (w, p) = (&n[..i], &n[i + 1..]);
+        let comma = n[i..].starts_with(',');
+        let other = w.contains(if comma { '.' } else { ',' });
+        // more than one of the same: they part the thousands, so the other one stands before the tenths
+        if w.contains(if comma { ',' } else { '.' }) {
+            if !other && p.len() == 3 && n.split([',', '.']).count() != 4 { had[comma as usize] = true }
+        } else if other || p.len() != 3 || w == "0" || comma && t.ends_with('\u{20ac}') {
+            had[!comma as usize] = true;
+        }
+    }
+    match had {
+        [true, false] => Some(','),
+        [false, true] => Some('.'),
+        _ => None,
+    }
+}
+/// ... in a table whose numbers have `point` before the tenths
+pub fn number_in(s: &str, point: Option<char>) -> Option<(f64, String)> {
     let t = s.trim().replace(['\u{a0}', '\u{202f}'], " ");
     let (minus, t) = match t.strip_prefix(['-', '\u{2212}']) {
         Some(r) => (true, r.trim_start().to_string()),
         None => t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).map_or((false, t.clone()), |r| (true, r.to_string())),
     };
-    let money = |c: &str| ["\u{20ac}", "$", "\u{a3}", "\u{a5}", "CHF", "EUR", "USD", "GBP"].into_iter().find(|m| *m == c);
+    let money = |c: &str| ["\u{20ac}", "$", "\u{a3}", "\u{a5}", "CHF", "EUR", "USD", "GBP", "Euro"].into_iter().find(|m| *m == c);
     let cut = |t: &str| t.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(0);
     let (front, r) = t.split_at(cut(&t));
     let end = r.rfind(|c: char| c.is_ascii_digit()).map_or(0, |i| i + 1);
@@ -137,14 +185,19 @@ pub fn number(s: &str) -> Option<(f64, String)> {
     }
     let groups = |t: &str, by: char| {
         let l: Vec<&str> = t.split(by).collect();
-        l.len() > 1 && (1..=3).contains(&l[0].len()) && l[1..].iter().all(|g| g.len() == 3) && l.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit()))
+        // (192.168.178.100 is an address)
+        let address = by == '.' && l.len() == 4 && l.iter().all(|g| g.parse::<u8>().is_ok());
+        l.len() > 1 && !address && (1..=3).contains(&l[0].len()) && !l[0].starts_with('0') && l[1..].iter().all(|g| g.len() == 3) && l.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit()))
     };
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     // which sign is the point: the last one that is not a group's. "1,250" is a group, "1,5" and "1.250" are not; "1.250 \u{20ac}" is one,
     // for nobody writes tenths of a cent
-    let euro = [f, b].iter().flatten().any(|m| matches!(*m, "\u{20ac}" | "EUR"));
+    let euro = [f, b].iter().flatten().any(|m| matches!(*m, "\u{20ac}" | "EUR" | "Euro"));
     let (whole, part, grouped) = if euro && groups(n, '.') {
         (n.to_string(), String::new(), true)
+    } else if let Some(p) = point.filter(|_| n.contains([',', '.'])) {
+        let (w, t) = n.rsplit_once(p).unwrap_or((n, ""));
+        (w.to_string(), t.to_string(), groups(w, if p == ',' { '.' } else { ',' }) || groups(w, ' '))
     } else if let Some((w, p)) = n.rsplit_once('.').filter(|x| !x.1.contains(',') && !x.0.contains('.')) {
         (w.to_string(), p.to_string(), groups(w, ','))
     } else if let Some((w, p)) = n.rsplit_once(',').filter(|x| !x.1.contains('.') && (x.0.contains('.') || (!groups(n, ',') && !x.0.contains(',')))) {
@@ -286,6 +339,7 @@ pub fn make(mut l: Vec<Table>, title: &str, when: &str, stop: &dyn Fn() -> bool)
     };
     for (t, name) in l.iter().zip(&names) {
         let (mut rows, mut look) = (vec![], vec![]);
+        let point = point_of(t.rows.iter().skip(1).flatten().map(|c| c.0.as_str()));
         for (r, row) in t.rows.iter().enumerate() {
             if r % 1_000 == 0 && stop() {
                 return Err("It was stopped.".into());
@@ -319,7 +373,7 @@ pub fn make(mut l: Vec<Table>, title: &str, when: &str, stop: &dyn Fn() -> bool)
                             Cell::Is(Val::Text(cut(s, &at)))
                         }
                     }
-                } else if let Some((v, form)) = number(s).or_else(|| date(s)) {
+                } else if let Some((v, form)) = number_in(s, point).or_else(|| date(s)) {
                     k.form = form;
                     Cell::Is(Val::Num(v))
                 } else {
@@ -532,6 +586,21 @@ mod tests {
             assert_eq!(date(s).map_or("-".into(), |x| format!("{} {}", x.0, x.1)), want, "{s}");
         }
     }
+    /// what a table writes in one cell without a doubt counts for the others
+    #[test]
+    fn a_table_writes_its_numbers_in_one_way() {
+        let t = |l: &[&str]| {
+            let p = point_of(l.iter().copied());
+            l.iter().map(|s| number_in(s, p).map_or("-".to_string(), |x| x.0.to_string())).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(t(&["1.250", "3,5", "0,125", "12.000.000"]), "1250 3.5 0.125 12000000");
+        assert_eq!(t(&["1,250", "3.5", "0.125", "1.250"]), "1250 3.5 0.125 1.25");
+        assert_eq!(t(&["1,759 \u{20ac}", "1,689 \u{20ac}"]), "1.759 1.689");
+        assert_eq!(t(&["0,125"]), "0.125");
+        // nothing says how, or both ways stand in it
+        assert_eq!((t(&["1.250", "1,250"]), t(&["1,5", "2.5", "1,250"])), ("1.25 1250".into(), "1.5 2.5 1250".into()));
+        assert_eq!(t(&["192.168.178.100", "25.12.2026", "50 Euro", "x"]), "- - 50 -");
+    }
     #[test]
     fn sheets_have_names_excel_takes() {
         let mut had = vec![];
@@ -601,5 +670,9 @@ mod tests {
         assert_eq!(t("a,b\r\n1,\"x, \"\"y\"\"\nz\"\r\n"), "a|b/1|x, \"y\"\nz");
         assert_eq!(t("\u{feff}a;b\n1,5;2\n"), "a|b/1,5|2");
         assert_eq!(t("a\tb\n1\t\n"), "a|b/1|");
+        // lines of a bank above the table, and numbers with a comma
+        assert_eq!(t("My account\nFrom, to: May\n\nDay;Text;Sum\n1.5.;Rent;-500,00\n2.5.;Food, drink;-20,50\n3.5.;Pay;1.000,00\n"), "My account/From, to: May/Day|Text|Sum/1.5.|Rent|-500,00/2.5.|Food, drink|-20,50/3.5.|Pay|1.000,00");
+        assert_eq!(t("0,5;1,2;3,4\n1,5;2,2;4,4\n"), "0,5|1,2|3,4/1,5|2,2|4,4");
+        assert_eq!((t("1,2,3\n4,5,6\n"), t("one\ntwo\n")), ("1|2|3/4|5|6".into(), "one/two".into()));
     }
 }

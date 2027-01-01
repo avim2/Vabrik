@@ -28,6 +28,20 @@ pub fn apart(c: &mut Command, _window: bool) -> &mut Command {
         })
     }
 }
+/// what was typed so far is forgotten: it was no answer to a question that nobody had seen yet
+pub fn forget_keys() {
+    use std::os::fd::AsRawFd;
+    if let Ok(f) = File::open(KEYS) {
+        // SAFETY: the terminal's own end, open for this call
+        unsafe { libc::tcflush(f.as_raw_fd(), libc::TCIFLUSH) };
+    }
+}
+/// (somebody still reads a line of an earlier question: here forget_keys empties that too)
+pub fn end_line() {}
+/// is there no desktop here on which a window could open?
+pub fn no_screen() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
+}
 /// (a program that is double-clicked has no terminal here at all)
 pub fn alone() -> bool {
     false
@@ -62,6 +76,9 @@ pub fn on_break(f: fn() -> !) {
         let mut c = 0u8;
         // SAFETY: room for one letter
         if unsafe { libc::read(b, (&mut c as *mut u8).cast(), 1) } == 1 {
+            // (Vabrik may not answer the goodbye: a second Ctrl+C ends this at once)
+            // SAFETY: the system's own way for these
+            unsafe { [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(|s| libc::signal(s, libc::SIG_DFL)) };
             f()
         }
     });
@@ -70,6 +87,16 @@ pub fn on_break(f: fn() -> !) {
 /// while it lives the terminal is ours; dropped, it is as it was
 pub struct Raw {
     was: libc::termios,
+}
+/// how the terminal was, for a program that ends in the middle (nothing is dropped then)
+static WAS: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+pub fn give_back() {
+    if let Some(w) = WAS.get() {
+        write(LESS);
+        write(OUT);
+        // SAFETY: the terminal's own record
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, w) };
+    }
 }
 /// keys that a terminal tells only when it is asked (Shift+Enter), and the title it had
 const MORE: &str = "\x1b[>1u\x1b[22;0t";
@@ -86,6 +113,7 @@ impl Raw {
             if libc::tcgetattr(0, &mut was) != 0 {
                 return None;
             }
+            let _ = WAS.set(was);
             let mut now = was;
             libc::cfmakeraw(&mut now);
             if libc::tcsetattr(0, libc::TCSANOW, &now) != 0 {
@@ -117,8 +145,9 @@ pub fn size() -> (usize, usize) {
     };
     w.filter(|w| w.ws_col > 0 && w.ws_row > 0).map_or((80, 24), |w| (w.ws_col as usize, w.ws_row as usize))
 }
-/// put a text on the clipboard: by the desktop's own program where there is a desktop, else the terminal is asked to, which also works from afar
-pub fn copy(t: &str) -> bool {
+/// put a text on the clipboard: by the desktop's own program where there is a desktop, else the terminal is asked to, which also works from
+/// afar. (It never says whether it did.) None: not done
+pub fn copy(t: &str) -> Option<&'static str> {
     let there = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let far = there("SSH_CONNECTION") || there("SSH_TTY");
     let tools: &[(&str, &[&str])] = if far { &[] } else if there("WAYLAND_DISPLAY") { &[("wl-copy", &[])] } else if there("DISPLAY") { &[("xclip", &["-selection", "clipboard"]), ("xsel", &["-ib"])] } else { &[] };
@@ -126,15 +155,15 @@ pub fn copy(t: &str) -> bool {
         let Ok(mut ch) = Command::new(c).args(*a).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
         let sent = ch.stdin.take().is_some_and(|mut i| i.write_all(t.as_bytes()).is_ok());
         if sent && ch.wait().is_ok_and(|s| s.success()) {
-            return true;
+            return Some("Copied");
         }
     }
     // (terminals take no more than about this much)
     if t.len() > 74_000 {
-        return false;
+        return None;
     }
     write(&format!("\x1b]52;c;{}\x07", base64(t.as_bytes())));
-    true
+    Some("Given to your terminal to copy, if it allows that")
 }
 fn base64(b: &[u8]) -> String {
     const L: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

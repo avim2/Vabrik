@@ -1571,7 +1571,7 @@ impl P<'_> {
         while i < n {
             let p = self.prev(i);
             // (`x if y`: something stands before it)
-            let value = i > 0 && !self.nl(i) && (matches!(self.t[i - 1].k, K::Num | K::Str) || is(p, &[")", "]", "}"]) || (self.id(i - 1) && !is(p, &["then", "do", "else", "begin", "ensure", "return", "and", "or", "not", "when", "in"])));
+            let value = i > 0 && !self.nl(i) && (matches!(self.t[i - 1].k, K::Num | K::Str) || is(p, &[")", "]", "}"]) || (self.id(i - 1) && !is(p, &["then", "do", "else", "begin", "ensure", "and", "or", "not", "when", "in"])));
             if self.nl(i) || p == ";" {
                 loops = false;
             }

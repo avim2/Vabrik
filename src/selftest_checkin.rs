@@ -20,10 +20,10 @@ pub fn checkin_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ab = base.join("checkin");
     let home = ab.join("ws").join("diary");
     let _ = std::fs::create_dir_all(&home);
-    let (be, rx, _) = desk(&ab, llm, &[("QD_LOCAL_ONLY_ROOTS", format!("{};{}", home.display(), ab.join("ws").join("game").join("own").display()))]);
+    let (be, rx, _) = desk(&ab, llm, &[("QD_LOCAL_ONLY_ROOTS", home.display().to_string())]);
     let mut ev = Ev { rx, log: vec![] };
     let dir = ab.join("ws").join("game");
-    let made = picture(&dir.join("art").join("meadow.png"), 320, 180) && picture(&ab.join("ws").join("private.png"), 64, 64) && picture(&dir.join("own").join("b.png"), 64, 64);
+    let made = picture(&dir.join("art").join("meadow.png"), 320, 180) && picture(&ab.join("ws").join("private.png"), 64, 64);
     let p = be.project_create("Meadow", &dir.to_string_lossy(), &claude(), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]}))).unwrap_or_default();
     let pid = str_of(&p, "id").to_string();
     let _ = be.project_set_roster(&pid, &[json!({"name": "coder", "model": claude(), "maxCopies": 1, "permission": "write", "job": "writes"})]);
@@ -44,7 +44,7 @@ pub fn checkin_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = be.chat_send(&c, &sign(json!({"summary": "the tidy-up is in"})), &[]);
     let quiet = wait_until(30000, || talk().contains("signed")) && rests() && open().is_null();
     let from = ev.mark();
-    let _ = be.chat_send(&c, &sign(json!({"summary": "the meadow is in", "milestone": "You can walk through the meadow with the arrow keys.", "next": "The moths.", "pictures": ["art/meadow.png", "../private.png", "own/b.png"]})), &[]);
+    let _ = be.chat_send(&c, &sign(json!({"summary": "the meadow is in", "milestone": "You can walk through the meadow with the arrow keys.", "next": "The moths.", "pictures": ["art/meadow.png", "../private.png"]})), &[]);
     let there = wait_until(30000, || !open().is_null()) && rests();
     let e = open();
     let pic = e["pics"][0].clone();
@@ -56,8 +56,8 @@ pub fn checkin_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         format!("{} {} {} {}", made, quiet, there, e),
     );
     t.check(
-        "check-in: a picture outside of the project's folder, or from a part of it that stays on this PC, is not shown, and the architect hears that; it goes on and waits for nobody",
-        e["pics"].as_array().is_some_and(|a| a.len() == 1) && said.contains("a picture must lie in the project's folder") && said.contains(": ../private.png, own/b.png.") && said.contains("wait for no answer") && !be.project_paused(&pid),
+        "check-in: a picture outside of the project's folder is not shown, and the architect hears that; it goes on and waits for nobody",
+        e["pics"].as_array().is_some_and(|a| a.len() == 1) && said.contains("a picture must lie in the project's folder") && said.contains(": ../private.png.") && said.contains("wait for no answer") && !be.project_paused(&pid),
         said.chars().rev().take(700).collect::<String>().chars().rev().collect::<String>(),
     );
     let _ = ev.wait(4000, |x| x["t"] == json!("checkin"));
@@ -179,7 +179,7 @@ pub fn checkin_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     t.check("check-in: with its chat the card goes too, and the project rests no longer", sixth && gone.is_ok() && open().is_null() && !be.project_paused(&pid), format!("{} {:?} {}", sixth, gone, rec()["paused"]));
 
     // ---- a folder that stays on this PC
-    let ok = picture(&home.join("a.png"), 64, 64);
+    let ok = picture(&home.join("a.png"), 64, 64) && std::fs::write(home.join("index.html"), "<h1>Dear diary</h1><script>fetch('https://example.com/')</script>").is_ok();
     let local = json!({"provider": "local", "id": "fake-endpoint"});
     let q = be.project_create("Diary", &home.to_string_lossy(), &local, None).unwrap_or_default();
     let qid = str_of(&q, "id").to_string();
@@ -196,6 +196,10 @@ pub fn checkin_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         ok && here["pics"].as_array().is_some_and(|a| a.len() == 1) && str_of(&here, "text") == "The secret page opens." && str_of(&here, "tests") == "Not all of its tests pass." && l.len() == 1 && !json!(l).to_string().contains("ecret") && l[0]["tests"].is_null() && l.iter().all(|e| e["pics"] == json!([])),
         format!("{} {:?} {} {:?}", ok, shown.err(), here, l),
     );
+    let r = be.checkin_open(&qid).unwrap_or_default();
+    let args: Vec<String> = r["args"].as_array().into_iter().flatten().map(js_string).collect();
+    let page = args.iter().find_map(|a| url::Url::parse(a.strip_prefix("--app=")?).ok()?.to_file_path().ok()).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    t.check("check-in: \"Open it\" on a project that stays on this PC opens the page in the window without a network, with scripts off", args.iter().any(|a| a.starts_with("--proxy-server=")) && page.contains("Dear diary") && page.contains("sandbox=\"\"") && !page.contains("script-src"), format!("{} {}", r, page.len()));
     // ---- an app from before there were such cards
     let key = |b: &str| b.repeat(32);
     let id = |b: &str| odlink::node_id_of(&odlink::unhex(&key(b)).unwrap_or_default());

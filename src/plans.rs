@@ -20,17 +20,17 @@ const FRESH: u64 = 60_000;
 /// and this long after the last one an answer leads to a new one
 const AFTER: u64 = 300_000;
 pub(crate) const WEEK: &str = "This week";
-const HOURS: &str = "5 hours";
+pub(crate) const HOURS: &str = "5 hours";
 
 // ---------------------------------------------------------------- what the three programs say, as rows {t, used (percent), resets (ms)}
 fn row(t: String, used: f64, resets: Option<u64>) -> Value {
     json!({"t": t, "used": (used.max(0.0) * 10.0).round() / 10.0, "resets": resets})
 }
-fn time(v: &Value) -> Option<u64> {
+pub(crate) fn time(v: &Value) -> Option<u64> {
     v.as_str().and_then(parse_iso_ms).or_else(|| v.as_f64().filter(|n| *n > 0.0).map(|n| if n > 1e11 { n as u64 } else { (n * 1000.0) as u64 }))
 }
 /// the names Claude's program has for its limits
-fn window_name(k: &str) -> Option<String> {
+pub(crate) fn window_name(k: &str) -> Option<String> {
     Some(match k {
         "five_hour" | "session" => HOURS.into(),
         "seven_day" | "weekly_all" => WEEK.into(),
@@ -120,7 +120,7 @@ pub fn codex_rows(v: &Value) -> Vec<Value> {
     out
 }
 /// a limit whose time is over starts again from nothing
-fn aged(r: &Value, now: u64) -> Value {
+pub(crate) fn aged(r: &Value, now: u64) -> Value {
     let mut r = r.clone();
     if r["resets"].as_u64().is_some_and(|t| t <= now) {
         (r["used"], r["resets"]) = (json!(0.0), Value::Null);
@@ -188,12 +188,14 @@ pub(crate) fn talk<T: Send + 'static>(mut cmd: Command, lines: &[Value], ms: u64
     }
     r
 }
+/// `maker`: one of MAKERS, or another account of Claude's (accounts.rs, key)
 fn ask(cfg: &Config, maker: &str) -> Result<Vec<Value>, String> {
     let home = cfg.state_dir.join("plans");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    match maker {
+    let acc = crate::accounts::of_key(maker);
+    match acc.map_or(maker, |_| "claude") {
         "claude" => {
-            let mut c = crate::claude::cli_command(cfg);
+            let mut c = crate::claude::cli_command(cfg, acc.unwrap_or(""));
             // (this look is what that switch would leave out; no message, no tool and no file goes with it)
             c.env_remove("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").env("DISABLE_TELEMETRY", "1").env("DISABLE_ERROR_REPORTING", "1").env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1");
             c.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--restricted", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "manual", "--tools", ""]).current_dir(&home);
@@ -235,8 +237,7 @@ fn some(l: Vec<Value>) -> Result<Vec<Value>, String> {
 fn file(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("plans.json")
 }
-/// one look at a time for each maker, and one writer of the file
-static ASKING: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
+/// one writer of the file (and one look at a time for each maker: accounts.rs, turn)
 static WRITING: Mutex<()> = Mutex::new(());
 
 impl Shared {
@@ -248,9 +249,9 @@ impl Shared {
         let _ = write_json(&p, &v);
     }
     pub(crate) fn plan_signed(&self, maker: &str) -> bool {
-        let st = match maker {
-            "claude" => self.claude_status(),
-            "gemini" => self.gemini_status(),
+        let st = match (maker, crate::accounts::of_key(maker)) {
+            (_, Some(acc)) => self.account_status(acc),
+            ("gemini", _) => self.gemini_status(),
             _ => self.codex_status(),
         };
         st["state"] == json!("signed-in")
@@ -258,19 +259,41 @@ impl Shared {
     /// what is known now, for every maker the owner is signed in to: {list: [{maker, name, at, rows: [{t, used, resets, when}], why}]}
     pub fn plans_view(&self) -> Value {
         let (v, now) = (read_json(&file(&self.cfg)).unwrap_or(Value::Null), now_ms());
-        let list: Vec<Value> = MAKERS
+        let accounts = self.accounts();
+        let list: Vec<Value> = self
+            .plan_keys()
             .iter()
             .filter(|m| self.plan_signed(m))
             .map(|m| {
-                let p = &v[*m];
+                let p = &v[m.as_str()];
                 let rows: Vec<Value> = p["rows"].as_array().into_iter().flatten().map(|r| aged(r, now)).map(|mut r| {
                     r["when"] = json!(r["resets"].as_u64().map(|t| when(t, now)));
                     r
                 }).collect();
-                json!({"maker": m, "name": crate::projects::provider_name(m), "at": p["at"], "asked": p["asked"], "full": p["full"], "rows": rows, "why": p["why"]})
+                let mut e = json!({"maker": m, "name": self.plan_name(m), "at": p["at"], "asked": p["asked"], "full": p["full"], "rows": rows, "why": p["why"]});
+                if let Some(acc) = crate::accounts::of_key(m).filter(|a| !a.is_empty() || accounts.several()) {
+                    e["account"] = json!(acc);
+                }
+                e
             })
             .collect();
-        json!({"list": list})
+        // (whoever asks for Claude's plan means the one of the account for new chats: accounts.rs, plans_as)
+        crate::accounts::plans_as(json!({"list": list}), &accounts.first)
+    }
+    /// one maker's rows as they were kept, and `full`: when all of them were last known
+    pub(crate) fn plan_rows(&self, maker: &str) -> Value {
+        read_json(&file(&self.cfg)).map(|v| v[maker].clone()).unwrap_or(Value::Null)
+    }
+    /// its program said that this limit is used up, whatever the last look found
+    pub(crate) fn plan_full(&self, maker: &str, up: &crate::accounts::Up) {
+        let t = up.row.clone().unwrap_or_else(|| HOURS.into());
+        let had = self.plan_rows(maker)["rows"].as_array().into_iter().flatten().find(|r| r["t"] == json!(t)).and_then(|r| aged(r, now_ms())["resets"].as_u64());
+        self.plans_put(maker, vec![row(t, 100.0, up.until.or(had))], false);
+    }
+    pub(crate) fn plans_drop(&self, maker: &str) {
+        self.plans_change(|v| {
+            v.as_object_mut().map(|o| o.remove(maker));
+        });
     }
     /// numbers came in: all of a maker's (`whole`), or some of them
     pub(crate) fn plans_put(&self, maker: &str, rows: Vec<Value>, whole: bool) {
@@ -304,26 +327,13 @@ impl Shared {
     pub fn plans_look(self: &Arc<Self>, ms: u64) -> Value {
         // (and their lists of models, when those are old: models.rs)
         self.models_due();
-        let l: Vec<_> = MAKERS
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| self.plan_signed(m))
-            .map(|(i, m)| {
+        let l: Vec<_> = self
+            .plan_keys()
+            .into_iter()
+            .filter(|m| self.plan_signed(m))
+            .map(|m| {
                 let me = self.clone();
-                std::thread::spawn(move || {
-                    let _one = ASKING[i].lock().unwrap_or_else(|e| e.into_inner());
-                    // (somebody else looked while this one waited)
-                    if read_json(&file(&me.cfg)).and_then(|v| v[*m]["asked"].as_u64()).is_some_and(|t| now_ms().saturating_sub(t) < ms) {
-                        return;
-                    }
-                    match ask(&me.cfg, m) {
-                        Ok(r) => me.plans_put(m, r, true),
-                        Err(e) => {
-                            me.plans_change(|v| (v[*m]["why"], v[*m]["asked"]) = (json!(e), json!(now_ms())));
-                            me.emit(json!({"t": "plans"}));
-                        }
-                    }
-                })
+                std::thread::spawn(move || me.plan_look(&m, ms))
             })
             .collect();
         for t in l {
@@ -331,12 +341,26 @@ impl Shared {
         }
         self.plans_view()
     }
+    pub(crate) fn plan_look(&self, m: &str, ms: u64) {
+        let _one = crate::accounts::turn(&format!("plan of {}", m)).lock().unwrap_or_else(|e| e.into_inner());
+        // (somebody else looked while this one waited)
+        if self.plan_rows(m)["asked"].as_u64().is_some_and(|t| now_ms().saturating_sub(t) < ms) {
+            return;
+        }
+        match ask(&self.cfg, m) {
+            Ok(r) => self.plans_put(m, r, true),
+            Err(e) => {
+                self.plans_change(|v| (v[m]["why"], v[m]["asked"]) = (json!(e), json!(now_ms())));
+                self.emit(json!({"t": "plans"}));
+            }
+        }
+    }
     pub fn plans_now(self: &Arc<Self>) -> Value {
         self.plans_look(FRESH)
     }
     /// an answer on a subscription is done: look again if the last look is old, and say in the chat when a limit gets close
     pub(crate) fn plans_after(self: &Arc<Self>, maker: &str, sid: Option<String>) {
-        if !MAKERS.contains(&maker) {
+        if !MAKERS.contains(&maker) && crate::accounts::of_key(maker).is_none() {
             return;
         }
         // (a test looks by itself, when it wants to)
@@ -370,7 +394,7 @@ impl Shared {
             let t = str_of(&r, "t");
             let of = t.strip_prefix(WEEK).map(|m| format!("of this week's limit{}", m)).or_else(|| (t == HOURS).then(|| "of its 5-hour limit".into())).unwrap_or_else(|| format!("of its limit \"{}\"", t));
             let again = r["resets"].as_u64().map(|t| format!(" It starts again {}.", when(t, now))).unwrap_or_default();
-            self.emit(json!({"t": "notice", "sid": sid, "level": "info", "text": format!("{}: {} {} is used.{}", crate::projects::provider_name(maker), percent(r["used"].as_f64().unwrap_or(0.0)), of, again)}));
+            self.emit(json!({"t": "notice", "sid": sid, "level": "info", "text": format!("{}: {} {} is used.{}", self.plan_name(maker), percent(r["used"].as_f64().unwrap_or(0.0)), of, again)}));
         }
     }
     /// for /usage: one line for each subscription

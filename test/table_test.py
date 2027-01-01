@@ -60,7 +60,7 @@ def one(what, files, sql, want):
     check(what, got == [[want]], got)
 
 
-def xlsx(name, sheets, styles=(), shared=None, date1904=False, state=None):
+def xlsx(name, sheets, styles=(), shared=None, date1904=False, state=None, calc=False):
     """an Excel file. sheets: {title: rows of cells}; a cell: value, or (value, style), or raw XML that starts with <c"""
     p = os.path.join(D, name)
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -69,7 +69,7 @@ def xlsx(name, sheets, styles=(), shared=None, date1904=False, state=None):
         return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
     with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("xl/workbook.xml", "<workbook %s>%s<sheets>%s</sheets></workbook>" % (ns, '<workbookPr date1904="1"/>' if date1904 else "", "".join('<sheet name="%s" sheetId="%d" r:id="rId%d"%s/>' % (esc(t), i + 1, i + 1, ' state="%s"' % state[t] if state and t in state else "") for i, t in enumerate(sheets))))
+        z.writestr("xl/workbook.xml", "<workbook %s>%s<sheets>%s</sheets>%s</workbook>" % (ns, '<workbookPr date1904="1"/>' if date1904 else "", "".join('<sheet name="%s" sheetId="%d" r:id="rId%d"%s/>' % (esc(t), i + 1, i + 1, ' state="%s"' % state[t] if state and t in state else "") for i, t in enumerate(sheets)), '<calcPr calcId="1" fullCalcOnLoad="1"/>' if calc else ""))
         z.writestr("xl/_rels/workbook.xml.rels", "<Relationships>%s</Relationships>" % "".join('<Relationship Id="rId%d" Target="worksheets/sheet%d.xml"/>' % (i + 1, i + 1) for i in range(len(sheets))))
         z.writestr("xl/styles.xml", '<styleSheet %s><numFmts>%s</numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/>%s</cellXfs></styleSheet>' % (ns, "".join('<numFmt numFmtId="%d" formatCode="%s"/>' % (200 + i, esc(s)) for i, s in enumerate(styles)), "".join('<xf numFmtId="%s"/>' % (200 + i if isinstance(s, str) else s) for i, s in enumerate(styles))))
         if shared is not None:
@@ -215,6 +215,29 @@ check("a total that is wrong is pointed out", "rowid <> 5" in s and "add up to 7
 one("subtotals and a grand total", put("sub.csv", "a,x\nn1,1\nn2,2\nSubtotal,3\ns1,10\ns2,20\nSubtotal,30\nGrand total,33\n"), "SELECT sum(x) FROM sub", "33")
 one("... also where every second row is one", put("sub2.csv", "a,x\nn1,5\nSubtotal,5\nn2,7\nSubtotal,7\nTotal,12\n"), "SELECT sum(x) FROM sub2", "12")
 food = put("food.csv", "what,g\nTotal fat,5\nTotal sugar,7\nTotal salt,1\nTotal protein,9\nWater,50\n")
+one("German subtotals of Excel are left out", put("teil.csv", "Kunde;Betrag\nA;100\nA;200\nA Ergebnis;300\nB;450\nB;50\nB Ergebnis;500\nGesamtergebnis;800\n"), "SELECT sum(Betrag) FROM teil", "800")
+one("commas within numbers part no cells", put("mess.csv", "Zeit;Wert\n0;20\n0,5;21,5\n1;22\n1,5;23,5\n"), "SELECT sum(Wert) FROM mess", "87")
+one("... also where each line has as many of them", put("mess2.csv", "Zeit\tWert\n0,5\t1,5\n1,5\t2,5\n2,5\t3,5\n"), "SELECT sum(Wert) FROM mess2", "7.5")
+one("... and without names above", put("mess3.csv", "0,5;1,5\n1,5;2,5\n2,5;3,5\n"), "SELECT sum(column2) FROM mess3", "7.5")
+F = '<c r="@"><f>B2*2</f><v>0</v></c>'
+x = xlsx("script.xlsx", {"Sheet1": [["n", "x", "y"], ["a", 4, F], ["b", 0, F]]}, calc=True)
+check("formulas that nobody has worked out yet are no 0", rows(x, "SELECT count(y), count(x) FROM script") == [["0", "2"]] and "2 formulas have no result" in notes(x, "SELECT count(x) FROM script"), go(x)["text"])
+one("... where the file does not say so, a 0 is a 0", xlsx("real.xlsx", {"Sheet1": [["n", "x", "y"], ["a", 4, F]]}), "SELECT count(y) FROM real", "1")
+foot = "Date,Shop,Amount\n" + "".join("2026-01-%02d,Shop %d,%d.50\n" % (d, d % 3, d) for d in range(1, 11))
+b = put("foot.csv", foot + "\n* Amounts are in euros and include the tax.\nSource: made up for this test, no real shop.\n")
+one("footnotes below a table are no rows", b, "SELECT count(*) FROM foot", "10")
+check("and they are told", "Rows 13 to 14 stand below the table and are not in it: * Amounts are in euros" in go(b)["text"] and "fewer cells" not in go(b)["text"], go(b)["text"])
+one("a last row with one cell is a row", put("foot2.csv", foot + "2026-01-11,,\n\n2026-01-12,,\n"), "SELECT count(*) FROM foot2", "12")
+one("footnotes of a sheet", xlsx("foot.xlsx", {"Sales": [["Shop", "Amount"]] + [["Shop %d" % d, d] for d in range(5)] + [[], ["All amounts are in euros and with tax"]]}), "SELECT count(*) FROM foot", "5")
+b = put("giro.csv", "Kontonummer;DE00 0000\n\nTag;Laden;Zweck;Betrag;Geld\n" + "".join("%02d.01.2026;Laden %d;Einkauf;-%d,50;EUR\n" % (d, d, d) for d in range(1, 9)))
+check("the account above a bank's list names no groups of columns", "stands above the table" in go(b)["text"] and "belong to" not in go(b)["text"], go(b)["text"])
+one("an old Mac's line ends with one new one below", put("mac.csv", b"a;b;c\r1;2;3\r4;5;6\n"), "SELECT sum(c) FROM mac", "9")
+b = put("bank.csv", "name,sum\n\u00c4rger,200\n\u00e4rger,100\nx_y,5\nxay,7\n50%,1\n")
+one("LIKE finds \u00c4 for \u00e4", b, "SELECT sum(sum) FROM bank WHERE name LIKE '%\u00c4RG%'", "300")
+one("LIKE with its signs", b, "SELECT count(*) FROM bank WHERE name LIKE 'X_Y'", "2")
+one("LIKE with an escape", b, "SELECT count(*) FROM bank WHERE name LIKE 'x!_y' ESCAPE '!' OR name LIKE '%!%' ESCAPE '!'", "2")
+for p, v, want in (("a%b%c", "aXbXc", 1), ("a%b%c", "aXcXb", 0), ("ab%ba", "aba", 0), ("%", "", 1), ("", "", 1), ("", "a", 0), ("%a", "ba\n", 0), ("_%", "", 0), ("1%", 12.5, 1), ("a", None, None)):
+    check("LIKE %r %r" % (p, v), T.sql_like(p, v) == want)
 one("things that are only named like totals stay", food, "SELECT sum(g) FROM food", "72")
 check("... and are told", "Row 2 of food ('Total fat') may be a line with totals or not" in notes(food, "SELECT sum(g) FROM food"), notes(food, "SELECT sum(g) FROM food"))
 one("a name that only begins like a total stays", put("tools.csv", "name,x\nTotal Tools Ltd,5\nAcme,7\nSummer sale,1\nTotally,2\n"), "SELECT sum(x) FROM tools", "15")

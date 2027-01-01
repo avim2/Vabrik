@@ -210,7 +210,7 @@ export function readHtml(html, base) {
     if (name === "pre") pre++;
     const main = up.main || name === "main" || name === "article" || attr(a, "role") === "main";
     const words = main && (name === "main" || name === "article") || name === "body" || name === "html" ? [] : (attr(a, "class") + " " + attr(a, "id")).split(/\s+/);
-    const skip = up.skip || (ASIDE.has(name) && !(name === "form" && !up.main)) || (name === "header" && !up.main) || /(^|\s)hidden(\s|=|$)/i.test(a) || attr(a, "aria-hidden") === "true" || /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])/i.test(attr(a, "style")) || words.some((w) => EXTRA.test(w)) || (name === "sup" && words.includes("reference"));
+    const skip = up.skip || (ASIDE.has(name) && !(name === "form" && !up.main)) || (name === "header" && !up.main) || /(^|\s)hidden(\s|=|$)/i.test(a.replace(/"[^"]*"|'[^']*'/g, '""')) || attr(a, "aria-hidden") === "true" || /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])/i.test(attr(a, "style")) || words.some((w) => EXTRA.test(w)) || (name === "sup" && words.includes("reference"));
     if (name === "a" && !skip) { let url = ""; try { const h = new URL(attr(a, "href"), base); h.hash = ""; if (/^https?:$/.test(h.protocol)) url = h.href; } catch {} link = url && url !== base ? { text: "", url } : null; }
     st.push({ name, skip, main, cell: up.cell || name === "td" || name === "li", facts: up.facts || (name === "table" && words.includes("infobox") ? ++boxes : 0) });
   }
@@ -234,9 +234,14 @@ export function readHtml(html, base) {
 }
 const day = (s) => { const m = /(\d{4})[-/](\d{2})(?:[-/](\d{2}))?/.exec(String(s || "")); return m ? m[1] + "-" + m[2] + (m[3] ? "-" + m[3] : "") : ""; };
 const site = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
-function charset(r) {
-  const h = /charset=["']?([\w-]+)/i.exec(r.type)?.[1] || /<meta[^>]{0,200}charset=["']?([\w-]+)/i.exec(r.body.subarray(0, 4096).toString("latin1"))?.[1] || "utf-8";
-  try { return new TextDecoder(h).decode(r.body); } catch { return r.body.toString("utf8"); }
+/// a page's letters: by the mark at its start, by what the site or the page says, as UTF-8 if it is that, else as Windows writes western ones
+export function charset(r) {
+  const b = r.body, as = (h, o) => new TextDecoder(h, o).decode(b, { stream: true }); // (a page that was cut off may end within a letter)
+  const mark = b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? "utf-8" : "";
+  // (a page that can say so in plain letters is not UTF-16)
+  const h = mark || /charset=["']?([\w-]+)/i.exec(r.type)?.[1] || /<meta[^>]{0,200}charset=["']?([\w-]+)/i.exec(b.subarray(0, 4096).toString("latin1"))?.[1]?.replace(/^utf-?16.*/i, "utf-8");
+  if (h) try { return as(h); } catch {}
+  try { return as("utf-8", { fatal: true }); } catch { return as("windows-1252"); }
 }
 
 // ---------------------------------------------------------------- one page
@@ -288,7 +293,8 @@ export const terms = (s) => (String(s).toLowerCase().normalize("NFKD").replace(/
 export function passages(page, goal, max = 6000, shown = new Set()) {
   const chunks = []; let c = null, head = "";
   for (const b of page.blocks) {
-    if (/^# /.test(b)) { head = b; c = null; continue; }
+    // (one line: a piece of code may begin with "# a comment")
+    if (/^# [^\n]*$/.test(b)) { head = b; c = null; continue; }
     // a very long block is cut at sentence ends, code at the end of a line
     for (const part of b.length > 1400 ? b.match(b.includes("\n") ? /[\s\S]{1,1100}(?=\n|$)|[\s\S]{1,1100}/g : /[\s\S]{1,1100}(?:[.!?](?=\s)|$)|[\s\S]{1,1100}/g).map((x) => x.replace(/^\n/, "")) : [b]) {
       if (!c || c.len + part.length > 1100) { c = { head, t: [], len: 0, i: chunks.length }; chunks.push(c); }
@@ -364,11 +370,12 @@ function lcs(a, b) {
   while (i && j) { if (a[i - 1] === b[j - 1] && d[i][j] === d[i - 1][j - 1] + 1) { lo = Math.min(lo, j - 1); hi = Math.max(hi, j - 1); i--; j--; } else if (d[i - 1][j] >= d[i][j - 1]) i--; else j--; }
   return { n: d[a.length][b.length], a: lo, b: hi };
 }
-/// the numbers of a sentence that its source does not have (years, amounts, percentages; "1,200" and "1200" are the same)
+/// the numbers of a sentence that its source does not have (years, amounts, percentages; "1,200", "1.200" and "1200" are the same). "-5" and "5" are
+/// two numbers, but "it fell by 5" and "5 below zero" may stand for "-5"
 export function strayNumbers(sentence, text) {
-  const nums = (s) => (norm(s).match(/\d+(?:[.,]\d+)*/g) || []).map((x) => x.replace(/,(?=\d{3}(\D|$))/g, "").replace(/\.0+$/, ""));
-  const have = new Set(nums(text));
-  return [...new Set(nums(sentence))].filter((x) => !have.has(x));
+  const nums = (s) => (norm(s).match(/(?:(?<![\p{L}\p{N}.,%)\]])-)?\d+(?:[.,]\d+)*/gu) || []).map((x) => x.replace(/[.,](?=\d{3}(\D|$))/g, "").replace(/[.,]0+$/, ""));
+  const have = new Set(nums(text)), down = /minus|negativ|below|under|down|f[ae]ll|drop|lower|less|los[est]|declin|decreas|reduc|shr[aiu]nk|cut|unter|gefallen|gesunken|sank|weniger|r[u\u00fc]ckgang|verl(?:or|ust)/.test(norm(sentence));
+  return [...new Set(nums(sentence))].filter((x) => !have.has(x) && !(down && have.has("-" + x)));
 }
 /// a sentence about one year on a quote about another: "opened in 1920", with "opened in 1931" for proof (the year may come from the
 /// question, so it is no stray number)

@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import readline from "node:readline";
-import { job } from "./shared.mjs";
+import { GONE, job } from "./shared.mjs";
 import { serveAll, kill, rd } from "./served.mjs";
 
 const conf = JSON.parse(process.env.OD_CODEX_CONF || "{}");
@@ -28,11 +28,11 @@ let ctxWindow = conf.contextWindow || 272000;
 function childEnv() {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   for (const k of Object.keys(env)) if (/^(OD_|CODEX|OPENAI)/i.test(k)) delete env[k];
-  if (conf.node) env.PATH = path.dirname(conf.node) + ";" + (process.env.PATH || "");
+  if (conf.node) env.PATH = path.dirname(conf.node) + path.delimiter + (process.env.PATH || "");
   return env;
 }
 const V = serveAll({ conf, provider: "codex", childEnv });
-const { steer, settled, unread, out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
+const { steer, settled, unread, anew, stopAll, out, reply, notify, record, keep, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, delta, flush, say, CWD, WRITES, RUNS } = V;
 
 // ---------------------------------------------------------------- the CLI
 const toml = (s) => JSON.stringify(String(s)); // a JSON string is a TOML basic string
@@ -145,13 +145,13 @@ async function runTurn({ text, files, scan, before }) {
 }
 async function turn(text, files, scan, before) {
   const sys = systemText(), hash = createHash("sha256").update(sys).digest("hex"), b = rd(conf.boardFile);
-  const sent = before + (b ? "(Vabrik: the project's task board as of this turn. It is the record; trust it over your memory of the conversation.)\n" + b + "\n\n---\n\n" + text : text);
+  let sent = before + (b ? "(Vabrik: the project's task board as of this turn. It is the record; trust it over your memory of the conversation.)\n" + b + "\n\n---\n\n" + text : text);
   // nothing leaves before Vabrik's check (files it flags in the folder are withheld from the tools this turn)
   const ck = await sendCheck("prompt", sent, { system: hash !== lastSystem ? sys : null, files: scan, scanFolder: true });
   if (V.aborted) return;
   if (!ck.allow) throw new Error(ck.reason || "Vabrik blocked this send.");
   V.denyReads = Array.isArray(ck.denyReads) ? ck.denyReads : [];
-  let turnId = "", end, declined = 0, base = null, total = null, stopped = false, webSeen = new Set();
+  let turnId = "", end, declined = 0, base = null, total = null, stopped = false, retried = false, webSeen = new Set();
   let finished = new Promise((r) => { end = r; });
   const stop = (why) => { if (stopped) return; stopped = true; if (cx) kill(cx.pid); end({ why }); };
   V.stopTurn = () => stop("(Vabrik stopped this turn after the tool result above.)");
@@ -186,6 +186,8 @@ async function turn(text, files, scan, before) {
         return;
       }
       case "model/rerouted": return notify("OpenAI answered with " + p.toModel + " instead of " + p.fromModel + " (" + String(p.reason) + ").", "warning");
+      // (it asks again by itself: said once a turn, so that a long silence has a reason)
+      case "error": if (p.willRetry && !retried) { retried = true; notify("Codex's service is busy or cannot be reached. Codex keeps trying.", "warning"); } return;
       case "thread/compacted": return notify("Codex compacted its context.");
       case "turn/completed": return end({ turn: p.turn || {} });
       default: return;
@@ -210,7 +212,13 @@ async function turn(text, files, scan, before) {
   cx.done.then(() => end({ why: stopped || V.aborted ? "" : "!Codex ended without a result" + (cx?.stderr() ? ": " + cx.stderr().slice(-800) : "") }));
   await checkCli(cx);
   const common = { model: conf.model, cwd: CWD, approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only", developerInstructions: sys };
-  const th = V.thread ? await cx.request("thread/resume", { threadId: V.thread, excludeTurns: true, ...common }) : await cx.request("thread/start", common);
+  let th = null;
+  if (V.thread) {
+    // (its folder was emptied, or the number is from another PC: a new one that is told what was said)
+    try { th = await cx.request("thread/resume", { threadId: V.thread, excludeTurns: true, ...common }); }
+    catch (e) { if (V.aborted || !GONE.test(String(e?.message || e))) throw e; V.thread = ""; sent = await anew(sent); if (V.aborted) return; notify("Codex no longer has this conversation. A new one goes on from what stands here.", "warning"); }
+  }
+  th ||= await cx.request("thread/start", common);
   // the settings that count, as the CLI understood them (a managed setting on this PC could say otherwise)
   if (th.approvalPolicy !== "untrusted" || th.sandbox?.type !== "readOnly" || (th.approvalsReviewer ?? "user") !== "user") throw new Error("Vabrik did not start Codex: it did not take the read-only settings. Nothing was sent.");
   const own = (th.instructionSources || []).filter((f) => inside(CWD, real(f)) || (conf.mainFolder && inside(conf.mainFolder, real(f))));
@@ -280,7 +288,7 @@ function onRequest(r) {
       queue.length = 0;
       steer.close();
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
-      for (const pid of running) kill(pid);
+      stopAll();
       if (cx) kill(cx.pid);
       return reply(id, "abort", {});
     }
@@ -291,7 +299,7 @@ function onRequest(r) {
     default: return reply(id, r.type, null, "unsupported by the Codex adapter: " + r.type);
   }
 }
-function cleanup() { for (const pid of running) kill(pid); for (const a of asides) kill(a.pid); if (cx) kill(cx.pid); }
+function cleanup() { stopAll(); for (const a of asides) kill(a.pid); if (cx) kill(cx.pid); }
 process.on("exit", cleanup);
 
 V.loadOrCreate();

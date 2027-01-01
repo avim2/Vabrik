@@ -45,7 +45,7 @@ fn lang(f: &Found) -> Option<Lang> {
 fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
     let (name, file) = (given(q, "name"), given(q, "file"));
     // a folder: only what is in it
-    let folder = file.replace('/', "\\").trim_start_matches(".\\").trim_matches('\\').to_lowercase();
+    let folder = from_here(&file, &here.cwd).trim_start_matches(".\\").trim_matches('\\').to_lowercase();
     let part: Vec<&Found> = match folder.as_str() {
         "" | "." => here.seen.iter().collect(),
         f => here.seen.iter().filter(|x| x.name.replace('/', "\\").to_lowercase().starts_with(&format!("{}\\", f))).collect(),
@@ -344,6 +344,9 @@ fn find(q: &str, look: &[&Found], narrow: bool, here: &Here) -> Result<String, S
         1 => format!("{} is defined once:\n", name),
         n => format!("{} is defined {} times (found by name, not by type):\n", name, n),
     };
+    if all == 0 {
+        tail += &super::passed_over(here);
+    }
     if fit == 0 && all > 0 && !a.owner.is_empty() {
         out = format!("No {} in {}, but the name is defined {}:\n", name, one_line(&a.owner.join("::"), 80), if all == 1 { "once".into() } else { format!("{} times", all) });
     }
@@ -725,6 +728,29 @@ mod tests {
         }
         assert!(all > 700, "{}", all);
     }
+    /// the parts of a larger project lie in "packages" and its scripts in "bin"; what a build made is left out, and that is said
+    #[test]
+    fn folders_that_hold_the_owners_code() {
+        let (d, ws, c) = place(&[("packages\\shop\\a.js", "function invoiceTotal() {}\n"), ("bin\\run.py", "def start_up():\n    pass\n"), ("net\\n.js", ""), ("old\\o.js", ""), ("net\\bin\\b.js", "function fromBuild() {}\n"), ("net\\obj\\x.txt", ""), ("old\\packages\\J.1\\J.1.nupkg", ""), ("old\\packages\\J.1\\c.js", "function fetched() {}\n"), ("build\\d.js", "function made() {}\n")]);
+        let a = |q: Value| say(&c, &ws, q).unwrap();
+        assert!(a(json!({"name": "invoiceTotal"})).starts_with("invoiceTotal is defined once") && a(json!({"name": "start_up"})).starts_with("start_up is defined once"));
+        for n in ["fromBuild", "fetched", "made"] {
+            let t = a(json!({"name": n}));
+            assert!(t.starts_with(&format!("No definition of {} in 4 files of code.\nNot looked into", n)) && t.replace('\\', "/").contains(": build, net/bin, old/packages. If"), "{}", t);
+        }
+        // a folder by its whole path
+        let whole = ws.join("packages").to_string_lossy().into_owned();
+        for f in [whole.clone(), whole.to_uppercase(), whole + "/", "packages/".into()] {
+            assert_eq!(a(json!({"file": f})), a(json!({"file": "packages"})));
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn a_ruby_method_ends_where_it_ends() {
+        let s = "class A\n  def one(x)\n    return if x\n    return unless x.y\n    x\n  end\n\n  def two\n    3\n  end\nend\n";
+        let p = defs::parse(s, Lang::of("rb").unwrap());
+        assert_eq!(p.defs.iter().map(|d| (d.name.as_str(), d.line, d.end)).collect::<Vec<_>>(), [("A", 1, 11), ("one", 2, 6), ("two", 8, 10)]);
+    }
     #[test]
     fn a_name() {
         let (d, ws, c) = place(&[
@@ -861,7 +887,8 @@ mod tests {
     }
     #[test]
     fn nothing_that_is_nested_without_end_ends_the_program() {
-        alone("toolbox::code::tests::child_nested", 4_000, 100).unwrap();
+        // (35 s on a PC at rest; beside a build or other tests it needs far longer, and that is no fault of it)
+        alone("toolbox::code::tests::child_nested", 4_000, 300).unwrap();
     }
     /// with what a language's own parser says (cargo test dump -- --ignored)
     #[test]

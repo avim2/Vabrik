@@ -136,6 +136,11 @@ fn words(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
 }
 
+/// under this much room for the page and the box together, only the box and its buttons are there
+const LOW: f32 = 230.0;
+/// what stands under the words in the box: its buttons and the edges around them
+const UNDER: f32 = 84.0;
+const NO_FILES: &str = "A question for the web takes no files. Take them off, or send it as a message.";
 /// what the box says when a model that makes pictures reads it
 const PICTURE: &str = "What should be in the picture?";
 const CLIP: &str = "What should happen in the clip?";
@@ -153,6 +158,17 @@ const FREE: &[(&str, &str, &str)] = &[
 /// the one mode in place of the first three while the chat's owner does not write code (the PC's alone.rs)
 const ITSELF: (&str, &str, &str) = ("itself", "Works by itself", "Does the work in its folder without asking, and leaves everything else on the PC alone. Asks before it puts something online, sends, signs in, installs for the whole PC or deletes for good.");
 
+/// the permission that a word means (the PC's commands.rs, freedom_like)
+pub(super) fn free_like(q: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    let w = match q {
+        "ask" | "default" | "manual" => "manual",
+        "edit" | "accept" | "acceptedits" | "edits" => "edits",
+        "auto" | "automatic" => "auto",
+        "auto+" | "auto +" | "autoplus" | "auto plus" | "auto-plus" => "auto+",
+        _ => return None,
+    };
+    FREE.iter().find(|x| x.0 == w)
+}
 /// how much a team that the architect sets up may cost (autoteam.rs on the PC)
 const AIMS: [(&str, &str, &str); 3] = [
     ("quick", "Quick", "A small team on lighter models, looked at once at the end. Uses the least of your plans."),
@@ -163,7 +179,7 @@ const AIMS: [(&str, &str, &str); 3] = [
 impl PhoneApp {
     // ---------------------------------------------------------------- who answers
     /// a model of the PC's list as a choice; it thinks as hard as the last one did, if it can
-    fn as_pick(&self, m: &Value, was: Option<&Pick>) -> Pick {
+    pub(super) fn as_pick(&self, m: &Value, was: Option<&Pick>) -> Pick {
         let levels = words(&m["levels"]);
         let think = was.map(|p| p.thinking.clone()).filter(|t| levels.contains(t)).or_else(|| m["def"].as_str().map(String::from).filter(|t| levels.contains(t))).or_else(|| levels.first().cloned()).unwrap_or_default();
         Pick { model: Model::of(m).unwrap_or_default(), thinking: think, levels, free: was.map(|p| p.free.clone()).unwrap_or_default() }
@@ -202,7 +218,7 @@ impl PhoneApp {
         Some(p)
     }
     /// the owner chose: for the open chat it counts from the next message on
-    fn choose(&mut self, p: Pick, role: Option<&(String, String)>) {
+    pub(super) fn choose(&mut self, p: Pick, role: Option<&(String, String)>) {
         if let Some((pid, role)) = role {
             let mut a = json!({"pid": pid, "model": {"provider": p.model.provider, "id": p.model.id}, "thinking": p.thinking});
             if role.is_empty() { a["architect"] = json!(true) } else { a["role"] = json!(role) }
@@ -230,10 +246,9 @@ impl PhoneApp {
     }
     fn picked_for(&self, role: Option<&(String, String)>) -> Option<Pick> {
         let Some((pid, role)) = role else { return self.pick() };
-        let t = self.teams.get(pid)?;
-        let r = if role.is_empty() { &t["architect"] } else { t["roles"].as_array()?.iter().find(|r| s(r, "role") == role)? };
-        let m = if r["model"].is_object() { &r["model"] } else { r };
-        Some(Pick { model: Model::of(m)?, thinking: s(r, "thinking").into(), levels: words(&r["levels"]), free: String::new() })
+        let r = crew::who(self.teams.get(pid)?, role)?;
+        let m = if r["model"].is_object() { &r["model"] } else { &r };
+        Some(Pick { model: Model::of(m)?, thinking: s(&r, "thinking").into(), levels: words(&r["levels"]), free: String::new() })
     }
 
     /// the model of the box, when it can lead a new project. (Left to Vabrik, or one that makes pictures: the PC takes one)
@@ -280,12 +295,15 @@ impl PhoneApp {
     pub(super) fn composer(&mut self, ui: &mut Ui) {
         let Some((place, hint)) = self.box_of() else { return };
         let board = place.starts_with("board:");
-        let working = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working);
+        // (a message that waits for its model can be stopped too: it comes back into the box)
+        let working = matches!(self.screen, Screen::Session(_)) && self.tx.as_ref().is_some_and(|t| t.working || t.waiting.as_ref().is_some_and(|w| !w.failed));
         let send_key = Self::send_key(&place);
         let chats = self.can("chats");
         ui.spacing_mut().item_spacing.y = GAP;
+        // a phone on its side with its keyboard open has little more than the box: what stands over it is left out or said in one line then
+        let (top, low) = (ui.cursor().top(), self.room < LOW);
         // where a new chat goes, and what the message is meant to be: quiet words above the box
-        if self.screen == Screen::Home || self.mode != Mode::Say {
+        if (self.screen == Screen::Home || self.mode != Mode::Say) && !low {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TIGHT;
                 if self.screen == Screen::Home && self.mode != Mode::Web {
@@ -307,7 +325,7 @@ impl PhoneApp {
                 };
                 if let Some((ic, t)) = m {
                     if word(ui, ic, t, Ic::Close).clicked() {
-                        self.mode = Mode::Say;
+                        self.set_mode(Mode::Say);
                     }
                 }
             });
@@ -316,7 +334,9 @@ impl PhoneApp {
             self.hush();
         }
         self.queue_rows(ui, &place);
-        self.suggest_row(ui, &place);
+        if !low {
+            self.suggest_row(ui, &place);
+        }
         let id = egui::Id::unique(format!("box {}", place));
         // (only from here down: what lies above would be covered, and never feel a press)
         let whole = ui.interact(ui.available_rect_before_wrap(), id.with("tap"), Sense::click());
@@ -328,8 +348,11 @@ impl PhoneApp {
         // (a little of the glow comes through it)
         let glass = if look().shows_gradient() { alpha(BG2(), GLASS) } else { BG2() };
         Frame::new().fill(glass).stroke(Stroke::new(1.0, over(LINE(), MUTED(), lit * 0.35))).corner_radius(LARGE).inner_margin(Margin::same(8)).show(ui, |ui| {
-            if !board {
+            if !board && !low {
                 self.files_view(ui, &place);
+            } else if let n @ 1.. = self.files.of(&place).count() {
+                let ready = self.files.whole(&place);
+                muted(ui, if !ready { "The files are not ready yet".to_string() } else if n == 1 { "One file goes along".into() } else { format!("{} files go along", n) }, 13.0);
             }
             if self.speech_box(ui, &place) {
                 return;
@@ -349,8 +372,9 @@ impl PhoneApp {
             }
             let w = ui.available_width();
             let mics = if self.can_talk() && (!text.trim().is_empty() || working) { 48.0 } else { 0.0 };
-            // as high as the words, up to six lines or so; then they scroll
-            let area = ScrollArea::vertical().id_salt(("box", &place)).min_scrolled_height(150.0).max_height(150.0);
+            // as high as the words, up to six lines or so, and never so high that Send is under the keyboard; then they scroll
+            let most = (self.room - (ui.cursor().top() - top) - UNDER).clamp(40.0, 150.0);
+            let area = ScrollArea::vertical().id_salt(("box", &place)).min_scrolled_height(most).max_height(most);
             let r = crate::flick::list(ui, &format!("box {}", place), area, |ui| {
                     self.plat.text_field(ui, id, &mut text, Kind::Message, |ui, t| {
                         rich::edit(ui, t, sans(17.0), true, |e| e.id(id).hint_text(egui::RichText::new(&hint).line_height(Some(17.0 * rich::LEAD)).color(alpha(MUTED(), 0.85))).desired_rows(1).desired_width(w - 16.0).frame(Frame::new().inner_margin(Margin::symmetric(8, 8))))
@@ -377,7 +401,11 @@ impl PhoneApp {
                         let side = free.map_or(0.0, |t| galley(ui.painter(), t, sans(14.5), MUTED(), 90.0).size().x + 2.0 * STEP + GAP);
                         let r = ui.scope(|ui| {
                             ui.set_max_width((ui.available_width() - 48.0 - mics - side).max(80.0));
-                            soft(ui, None, short_model(&p.model.label), &level(&p.thinking), TEXT())
+                            // (the effort is left out before the name is cut)
+                            let (name, more) = (short_model(&p.model.label), level(&p.thinking));
+                            let wide = |t: &str, f| galley(ui.painter(), t, f, TEXT(), 1000.0).size().x;
+                            let fits = wide(name, strong(14.5)) + wide(&more, sans(14.5)) + 2.0 * (GAP + EDGE) <= ui.available_width();
+                            soft(ui, None, name, if fits { &more } else { "" }, TEXT())
                         }).inner;
                         self.spots.borrow_mut().insert("model".into(), r.rect);
                         if r.clicked() {
@@ -413,6 +441,7 @@ impl PhoneApp {
                         }
                         if b.clicked() && on {
                             let sid = place.trim_start_matches("sid:").to_string();
+                            self.took = Some(sid.clone());
                             self.act(&format!("stop@{}", place), "stop", json!({"sid": sid}));
                         }
                         return;
@@ -471,17 +500,23 @@ impl PhoneApp {
             return;
         }
         // (its words begin where those of the rows do)
+        let low = self.room < LOW;
+        let say = if working { "Sent when the model is done" } else { "Not sent: the model was stopped" };
         ui.horizontal(|ui| {
             ui.add_space(STEP);
-            muted(ui, if working { "Sent when the model is done" } else { "Not sent: the model was stopped" }, 13.0);
+            muted(ui, if low { format!("{} waiting. {}", l.len(), say) } else { say.into() }, 13.0);
         });
+        if low {
+            return;
+        }
         let mut act: Option<(usize, &str)> = None;
-        ScrollArea::vertical().id_salt("queue").max_height(3.0 * 52.0).min_scrolled_height(3.0 * 52.0).show(ui, |ui| {
+        let most = (self.room - 52.0 - 40.0 - UNDER).clamp(52.0, 3.0 * 52.0);
+        ScrollArea::vertical().id_salt("queue").max_height(most).min_scrolled_height(most).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = TIGHT;
             for (n, q) in l.iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
                 ui.painter().rect_filled(r, BOX, BG2());
-                let live = !self.busy.contains(&format!("queue@{}", q.id));
+                let live = !self.busy.contains(&format!("queue@{}", q.id)) && !self.busy.contains(&format!("queue@{}/{}", q.id, place));
                 let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("queue", n)).max_rect(r).layout(Layout::right_to_left(Align::Center)));
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -522,13 +557,9 @@ impl PhoneApp {
         });
         if let Some((n, what)) = act {
             let q = &l[n];
-            if what == "edit" {
-                // (at once: the words are here)
-                let d = self.drafts.entry(place.to_string()).or_default();
-                *d = [q.text.trim(), d.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
-                self.focus = true;
-            }
-            self.act(&format!("queue@{}", q.id), "queue", json!({"sid": sid, "id": q.id, "do": if what == "now" { "now" } else { "take" }}));
+            // (one that is to be changed: its words come into this box when the PC has taken it back, on_done)
+            let key = if what == "edit" { format!("queue@{}/{}", q.id, place) } else { format!("queue@{}", q.id) };
+            self.act(&key, "queue", json!({"sid": sid, "id": q.id, "do": if what == "now" { "now" } else { "take" }}));
         }
     }
     /// the words leave the box. Err: they stay in it, something has to be chosen first
@@ -549,10 +580,17 @@ impl PhoneApp {
     pub(super) fn send_words(&mut self, place: &str, key: &str, text: String) -> Result<(), String> {
         let (kind, id) = place.split_once(':').unwrap_or(("new", place));
         if kind == "board" {
+            // (if it does not go, its words are for the box again, like those of a message)
+            self.file_ids(key, place, &text);
             self.act(key, "board_add", json!({"pid": id, "title": text}));
             return Ok(());
         }
         if self.mode == Mode::Web && kind == "new" {
+            if self.files.of(place).next().is_some() {
+                self.toast(NO_FILES, false);
+                return Err(text);
+            }
+            self.file_ids(key, place, &text);
             self.act(key, "research_ask", json!({"q": text}));
             return Ok(());
         }
@@ -562,7 +600,7 @@ impl PhoneApp {
             self.toast("Choose the project it belongs to", true);
             return Err(text);
         }
-        let atts: Vec<Att> = self.files.of(place).map(|c| Att { id: String::new(), name: c.name.clone(), kind: files::kind_of(&c.name).into(), bytes: c.bytes.unwrap_or(0), pic: false, size: (0, 0), secs: None }).collect();
+        let atts: Vec<Att> = self.files.of(place).map(|c| Att { id: String::new(), name: c.name.clone(), kind: files::kind_of(&c.name).into(), bytes: c.bytes.unwrap_or(0), pic: false, size: (0, 0), secs: None, when: 0 }).collect();
         let files = self.file_ids(key, place, &text);
         let mut a = json!({"text": text});
         // (a Vabrik from before files is sent nothing it does not know)
@@ -576,6 +614,7 @@ impl PhoneApp {
                     t.say(&text, atts);
                 }
                 self.to_end = true;
+                self.took = None;
                 self.act(key, "send", a);
             }
             "pid" if self.mode == Mode::Plan => {
@@ -611,6 +650,11 @@ impl PhoneApp {
 
     // ---------------------------------------------------------------- what slides up
     pub(super) fn sheet_layer(&mut self, ctx: &egui::Context) {
+        // words that the PC did not take: their sheet again, once no other one is open
+        if self.sheet.is_none() && let Some((sh, words)) = self.refused.pop() {
+            self.open_sheet(sh);
+            self.field = words;
+        }
         let Some(sh) = self.sheet.clone() else { return };
         let t = ctx.animate_bool_with_time_and_easing(egui::Id::NULL.with("sheet"), !self.sheet_off, 0.18, egui::emath::easing::cubic_out);
         if self.sheet_off && t <= 0.001 {
@@ -680,10 +724,13 @@ impl PhoneApp {
             Sheet::Rename(sid) => {
                 if self.ask_line(ui, "Rename this chat", "Its new name", "Save", false) {
                     let t = std::mem::take(&mut self.field);
+                    let mut was = Value::Null;
                     if let Some(x) = self.tx.as_mut().filter(|x| x.sid == *sid) {
-                        x.title = t.clone();
+                        was = json!(std::mem::replace(&mut x.title, t.clone()));
                     }
-                    self.act(&format!("rename@{}", sid), "chat_rename", json!({"sid": sid, "title": t}));
+                    let key = format!("rename@{}", sid);
+                    self.typed.insert(key.clone(), (sh.clone(), t.clone(), was));
+                    self.act(&key, "chat_rename", json!({"sid": sid, "title": t}));
                     self.lists();
                 }
             }
@@ -691,6 +738,8 @@ impl PhoneApp {
                 // (what it is made with stands before the button, so that nobody presses it without having seen the choice)
                 if self.ask_line_with(ui, "New project", "What is it called?", "Create", false, Self::project_choice) {
                     let t = std::mem::take(&mut self.field);
+                    self.typed.insert("project".into(), (sh.clone(), t.clone(), Value::Null));
+                    self.new_from = Some(self.screen.clone());
                     let mut v = json!({"name": t});
                     if let Some(p) = self.leads() {
                         (v["model"], v["thinking"]) = (json!({"provider": p.model.provider, "id": p.model.id}), json!(p.thinking));
@@ -708,7 +757,9 @@ impl PhoneApp {
             Sheet::Note(pid, id, title) => {
                 if self.ask_line(ui, title, "Your note", "Save the note", true) {
                     let t = std::mem::take(&mut self.field);
-                    self.act(&format!("note@{}", pid), "board_note", json!({"pid": pid, "id": id, "text": t}));
+                    let key = format!("note@{}|{}", pid, id);
+                    self.typed.insert(key.clone(), (sh.clone(), t.clone(), Value::Null));
+                    self.act(&key, "board_note", json!({"pid": pid, "id": id, "text": t}));
                 }
             }
             Sheet::Ask(say, op, a, key, yes) => {
@@ -716,7 +767,8 @@ impl PhoneApp {
                 rich::Text::new(say, sans(17.0), TEXT()).show(ui, say);
                 ui.add_space(STEP);
                 buttons(ui, |ui| {
-                    if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() && self.now() - self.sheet_at > settings::TWICE {
+                    // (nor once more while the sheet goes: a double tap is one yes)
+                    if primary(ui, true, if yes.is_empty() { "Yes, do it" } else { yes }).clicked() && self.now() - self.sheet_at > settings::TWICE && !self.sheet_off {
                         // (the message that waited for this goes now: out of its box, with its files)
                         if op == "chat_new" && let (Some((_, place)), Some(text)) = (key.split_once('@'), a["text"].as_str()) {
                             self.file_ids(key, place, text);
@@ -743,7 +795,8 @@ impl PhoneApp {
                     ui.add_space(GAP);
                 }
                 self.tries_list(ui);
-                if cards.is_empty() && escs.is_empty() && self.tries().is_empty() {
+                self.hidden_line(ui);
+                if !self.for_owner() {
                     self.sheet_off = true;
                 }
             }
@@ -873,7 +926,7 @@ impl PhoneApp {
         heading(ui, "Subagents");
         ui.add(egui::Label::new(egui::RichText::new("Subagents: this chat's model can give them parts of its work. They report back to it.").font(sans(15.0)).color(MUTED())).wrap());
         ui.add_space(TIGHT);
-        let now = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid).and_then(|x| x["subagents"].as_str().map(String::from));
+        let now = self.row_of(sid).and_then(|x| x["subagents"].as_str().map(String::from));
         let Some(c) = self.catalog.clone() else { return self.loading(ui, "catalog") };
         let mut put = None;
         if one_of(ui, now.is_none(), true, "None", "") {
@@ -894,10 +947,16 @@ impl PhoneApp {
     /// how much what is typed on this page may do without asking: its own, else what holds for every chat
     fn free_now(&self) -> &'static (&'static str, &'static str, &'static str) {
         let own = self.pick().map(|p| p.free).filter(|f| !f.is_empty());
-        let f = own.unwrap_or_else(|| self.catalog.as_ref().map(crate::talk::free_word).unwrap_or_default());
+        // (a new chat in a project begins with what its owner chose for that project)
+        let theirs = || {
+            let p = self.place()?;
+            let w = s(&self.project(p.strip_prefix("pid:")?)?, "begins").to_string();
+            (!w.is_empty() && (w == "auto+" || !self.free_plain())).then_some(w)
+        };
+        let f = own.or_else(theirs).unwrap_or_else(|| self.catalog.as_ref().map(crate::talk::free_word).unwrap_or_default());
         FREE.iter().chain([&ITSELF]).find(|x| x.0 == f).unwrap_or(&FREE[0])
     }
-    fn free_plain(&self) -> bool {
+    pub(super) fn free_plain(&self) -> bool {
         if let Screen::Session(_) = self.screen { self.tx.as_ref().is_some_and(|t| t.nocode) } else { self.catalog.as_ref().is_some_and(|c| c["nocode"] == json!(true)) }
     }
     fn free_sheet(&mut self, ui: &mut Ui) {
@@ -919,6 +978,10 @@ impl PhoneApp {
             if one_of(ui, *f == now, off.is_none(), if armed { "Tap again for Auto+" } else { name }, off.unwrap_or(say)) {
                 if twice && !armed {
                     self.set_sure = Some(("auto+".into(), at));
+                    continue;
+                }
+                // (a double tap is one tap: it only asks)
+                if twice && self.set_sure.as_ref().is_some_and(|(_, t)| at - t < settings::TWICE) {
                     continue;
                 }
                 self.set_sure = None;
@@ -964,8 +1027,12 @@ impl PhoneApp {
         ui.add_space(GAP);
         let mut line = |ic: Ic, t: &str, m: Mode| {
             if big_row(ui, ic, t).clicked() {
-                self.mode = m;
                 self.sheet_off = true;
+                // (said now, and not when the question is written)
+                if m == Mode::Web && self.files.of(&place).next().is_some() {
+                    return self.toast(NO_FILES, false);
+                }
+                self.set_mode(m);
                 self.focus = true;
             }
         };
@@ -1003,7 +1070,7 @@ impl PhoneApp {
         let name = home::capital(title);
         rich::Text::new(&name, strong(17.0), TEXT()).show(ui, &name);
         ui.add_space(GAP);
-        let row_of = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid).cloned().unwrap_or(json!({}));
+        let row_of = self.row_of(sid).unwrap_or(json!({}));
         let pid = row_of["project"].as_str().map(String::from).or_else(|| self.tx.as_ref().filter(|t| t.sid == sid).and_then(|t| t.project.clone()));
         // what its project has, one press away (on the project's own page it stands there already)
         if let Some(pid) = pid.filter(|_| !matches!(self.screen, Screen::Project(_))) {
@@ -1069,6 +1136,7 @@ impl PhoneApp {
     }
     /// a picture large, with those that belong to it: a finger to the side goes from one to the next
     pub(super) fn photo_open(&mut self, of: String, id: String, row: Vec<String>) {
+        self.pics.lost(&of, &id);
         self.open_sheet(Sheet::Photo(of, id));
         self.near.with = row;
     }

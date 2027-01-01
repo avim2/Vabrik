@@ -18,6 +18,8 @@ pub enum When {
 }
 /// the shortest time between two starts, in minutes
 pub const CLOSEST: u32 = 15;
+/// 366 days, in minutes
+const LONGEST: u32 = 527_040;
 const ALL: u8 = 0b111_1111;
 const WORK: u8 = 0b001_1111;
 const REST: u8 = 0b110_0000;
@@ -167,7 +169,7 @@ impl When {
             return Some(When::Month { day: d.clamp(1, 31) as u8, at: at()? });
         }
         if let Some(m) = n("every") {
-            return Some(When::Every { mins: m.clamp(CLOSEST as u64, 527_040) as u32, at: at() });
+            return Some(When::Every { mins: m.clamp(CLOSEST as u64, LONGEST as u64) as u32, at: at() });
         }
         v["after"].as_str().map(|t| When::After(t.into()))
     }
@@ -218,7 +220,7 @@ fn clock(w: &str, half: Option<&str>) -> Option<(u8, u8)> {
 }
 fn named(l: &[&str], w: &str) -> Option<usize> {
     let w = w.trim_end_matches('.');
-    l.iter().position(|d| { let d = d.to_lowercase(); d == w || w.len() >= 3 && w.len() <= 4 && d.starts_with(w) })
+    l.iter().position(|d| { let d = d.to_lowercase(); d == w || w.len() >= 3 && w.len() <= 5 && d.starts_with(w) })
 }
 /// "1st", "15th"
 fn ordinal(w: &str) -> Option<u8> {
@@ -241,7 +243,7 @@ pub fn read(text: &str, now: u64) -> Result<When, String> {
         }
     }
     let (mut every, mut inn, mut at, mut days, mut step, mut span, mut date_at, mut mday, mut month) = (false, false, None::<(u8, u8)>, 0u8, None::<u32>, None::<u32>, None::<i64>, None::<u8>, false);
-    let mut part = None::<(u8, u8)>;
+    let (mut part, mut halved) = (None::<(u8, u8)>, false);
     let (today, year) = (day_of(now), local_time(now).year as i64);
     let mut i = 0;
     while i < w.len() {
@@ -330,6 +332,9 @@ pub fn read(text: &str, now: u64) -> Result<When, String> {
                     if n == 0 || n > 10_000 {
                         return lost(x);
                     }
+                    if !inn && n * u > LONGEST {
+                        return Err("The longest is every 366 days.".into());
+                    }
                     if inn { span = Some(n * u) } else { step = Some(n * u) }
                     i += 1;
                     continue;
@@ -343,6 +348,7 @@ pub fn read(text: &str, now: u64) -> Result<When, String> {
                 match clock(x, half) {
                     Some(t) if at.is_none() => {
                         at = Some(t);
+                        halved = half.is_some() || x.ends_with('m') || x.ends_with("m.");
                         i += usize::from(half.is_some());
                     }
                     Some(_) => return Err("One time for each task, please. Make a second one for the other.".into()),
@@ -351,8 +357,14 @@ pub fn read(text: &str, now: u64) -> Result<When, String> {
             }
         }
     }
-    // "at 8 in the evening"
+    // "at 8 in the evening"; the night goes on after twelve ("nightly at 3")
     let time = match (at, part) {
+        (Some(t), Some(_)) if halved => Some(t),
+        (Some((h, m)), Some((p, _))) if p >= 20 && (h < 6 || h == 12) => {
+            // (tonight at 1 is tomorrow by the calendar)
+            date_at = date_at.map(|d| if p == 20 { d + 1 } else { d });
+            Some((h % 12, m))
+        }
         (Some((h, m)), Some((p, _))) if h < 12 && p >= 14 => Some((h + 12, m)),
         (a, p) => a.or(p),
     };
@@ -455,6 +467,12 @@ mod tests {
             ("hourly", "Every hour"),
             ("every 30 minutes", "Every 30 minutes"),
             ("every two days at 9", "Every 2 days at 9:00"),
+            ("nightly at 3", "Every day at 3:00"),
+            ("every night at 3am", "Every day at 3:00"),
+            ("every night at 12", "Every day at 0:00"),
+            ("every night at 11", "Every day at 23:00"),
+            ("tonight at 1", "Once, tomorrow at 1:00"),
+            ("thurs at 9", "Once, Thursday at 9:00"),
             ("every day", "Every day at 9:00"),
             ("every 2 weeks", "Every 2 weeks"),
             ("on the 1st of every month at 8", "On day 1 of every month at 8:00"),
@@ -528,5 +546,9 @@ mod tests {
         assert_eq!(split("every day at 14:30: look at: this"), Some(("every day at 14:30", "look at: this")));
         assert_eq!(split("every day at 9\nlook"), Some(("every day at 9", "look")));
         assert_eq!((split("every day at 14:30"), split(": x"), split("tomorrow at 9:")), (None, None, None));
+    }
+    #[test]
+    fn too_long_is_said() {
+        assert!(read("every 400 days", now()).unwrap_err().contains("366 days") && read("every 366 days", now()).is_ok());
     }
 }

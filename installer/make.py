@@ -38,14 +38,13 @@ TAKE = [
     ("desk:installer/licences-amd", "rocm-10.0/licences", ()), ("desk:installer/LICENCES.txt", "LICENCES.txt", ()),
     # the libraries built into the program and the phone app (installer/libraries.py makes the page)
     ("desk:installer/licences-libraries.txt", "desk/licences-libraries.txt", ()),
-    # the small voice (Kokoro 82M, Apache 2.0) with four of its voices, the word lists of misaki (Apache 2.0) and Microsoft's ONNX Runtime (MIT)
-    *[("voice/models/" + f, "voice/models/" + f, ()) for f in ("model.onnx", "config.json", "us_gold.json", "us_silver.json", "voices/am_michael.bin", "voices/am_fenrir.bin", "voices/am_puck.bin", "voices/bm_george.bin")],
+    # the voice itself (Kokoro 82M) is fetched when it is wanted (updates\\voices.py); Microsoft's ONNX Runtime behind it (MIT) comes along
     *[(ORT + f, ORT + f, ()) for f in ("lib/onnxruntime.dll", "LICENSE", "ThirdPartyNotices.txt")],
     ("desk:installer/licences", "voice/licences", ()),
-    # the small model, so that there is an answer before anything was downloaded: LFM3 1.7B by LiquidAI (its licence lets it be passed on with its text), and llama.cpp
-    # for the processor alone (MIT). The engine's folder is the one its card names (make_test.py looks)
-    *[("models/lfm3-1.7b/" + f, "models/lfm3-1.7b/" + f, ()) for f in ("LFM3-1.7B-QAD-Q4_0.gguf", "LICENSE")],
-    ("desk:installer/small/lfm3-1.7b.json", "app/cards/lfm3-1.7b.json", ()), (CPU, CPU, ()), ("desk:installer/small/LICENSE-llama.cpp", CPU + "/LICENSE-llama.cpp", ()),
+    # llama.cpp for the processor alone (MIT), for the small model, which is fetched when it is wanted (updates\\parts.py; the owner, 31 Dec 2026: the setup file was 1.6 GB, and a GB of it was this one).
+    # The engine's folder is the one its card names (make_test.py looks)
+    (CPU, CPU, ()), ("desk:installer/small/LICENSE-llama.cpp", CPU + "/LICENSE-llama.cpp", ()),
+    ("desk:updates/parts.py", "desk/updates/parts.py", ()), ("desk:updates/small", "desk/updates/small", ()),
     ("runtime/python", "runtime/python", ("Doc", "include", "libs", "tcl", "Lib/site-packages", "Lib/test", "Lib/idlelib", "Lib/tkinter", "Lib/ensurepip", "Scripts", "NEWS.txt")),
     ("runtime/node/node.exe", "runtime/node/node.exe", ()), ("runtime/node/LICENSE", "runtime/node/LICENSE", ()), ("runtime/node/node_modules/npm", "runtime/node/node_modules/npm", ("docs", "man")),
     ("runtime/node/npm.cmd", "runtime/node/npm.cmd", ()), ("runtime/node/npx.cmd", "runtime/node/npx.cmd", ()),
@@ -86,7 +85,7 @@ def once(git):
     with open(os.path.join(git, "same.json"), "w", encoding="utf-8", newline="\n") as f: json.dump(same, f)
     return same
 def source(src):
-    """where a listed file lies. OD_PACK: a folder laid out like this one, for what is no longer here: whoever packs may have deleted the small model from their own list"""
+    """where a listed file lies. OD_PACK: a folder laid out like this one, for what is no longer here: whoever packs may have deleted it"""
     if src.startswith("desk:"): return os.path.join(DESK, src[5:])
     s = os.path.join(LLM, src); more = os.environ.get("OD_PACK")
     return os.path.join(more, src) if more and not os.path.exists(s) else s
@@ -157,9 +156,9 @@ def phone():
     to = os.path.join(STAGE, "phone", "vabrik-phone.apk"); put(APK, to)
     with open(to[:-3] + "json", "w", encoding="utf-8", newline="\n") as f: json.dump({"version": v, "bytes": os.path.getsize(to), "sha256": hashlib.sha256(open(to, "rb").read()).hexdigest()}, f)
 
-# not in the small update. The run-times stay as they are with the whole setup file too, and so do the small model and a newer Pi
-HEAVY = ("models/", "runtime/python/", "runtime/node/", "runtime/git/", "voice/models/", "voice/runtime/", "rocm-10.0/bin/", "pi/node_modules/", "llama.cpp-cpu-")
-HEAVY_TOO = ("pi/package.json", "pi/package-lock.json", "app/cards/lfm3-1.7b.json", "lab/lcb/set-v1.jsonl")
+# not in the small update. The run-times stay as they are with the whole setup file too, and so do the processor's engine and a newer Pi
+HEAVY = ("runtime/python/", "runtime/node/", "runtime/git/", "voice/runtime/", "rocm-10.0/bin/", "pi/node_modules/", "llama.cpp-cpu-")
+HEAVY_TOO = ("pi/package.json", "pi/package-lock.json", "lab/lcb/set-v1.jsonl")
 # The oldest Pi this program is tried with (the function checks run on an install that has it). The PC the files are made on brings its own Pi up to date
 # by itself, so its version is no measure: with it, an update would turn away everybody whose Pi is one version behind. Raised only when the program needs a newer one
 OLDEST_PI = [1, 11, 0]
@@ -168,8 +167,8 @@ def update_of(stage):
     has = sorted(os.path.relpath(os.path.join(r, f), stage).replace("\\", "/") for r, _, fs in os.walk(stage) for f in fs)
     small = [f for f in has if not f.startswith(HEAVY) and f not in HEAVY_TOO]
     pi = json.load(open(os.path.join(stage, "pi", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), encoding="utf-8"))["version"]
-    # voices and test problems by their size; of AMD's libraries any will do, as with the whole setup file; the small model is asked for by nothing (who took it away goes on without it)
-    files = {f: 0 if f.startswith("rocm-") else os.path.getsize(os.path.join(stage, f)) for f in has if f.startswith(("voice/models/", "voice/runtime/", "rocm-10.0/bin/", "lab/lcb/set-"))}
+    # test problems and what the voice runs on by their size; of AMD's libraries any will do, as with the whole setup file; the voice and the small model are asked for by nothing (they are the person's choice)
+    files = {f: 0 if f.startswith("rocm-") else os.path.getsize(os.path.join(stage, f)) for f in has if f.startswith(("voice/runtime/", "rocm-10.0/bin/", "lab/lcb/set-"))}
     return small, {"pi": min(OLDEST_PI, [int(x) for x in re.split("[-+]", pi)[0].split(".")]), "dirs": ["pi/node_modules", "runtime/python", "runtime/node", "runtime/git"], "files": files}
 
 def pack(name, what, size, mark):

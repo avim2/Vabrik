@@ -93,17 +93,10 @@ pub fn is_on(cfg: &Config) -> bool {
 static KEPT: Mutex<()> = Mutex::new(());
 /// the saved sign-ins: by program {name, pass, exe, at}. Locked for this account of Windows
 fn keys(cfg: &Config) -> Map<String, Value> {
-    std::fs::read(dir(cfg).join("keys.dat")).ok().and_then(|b| crate::google::unlock(&b)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    crate::google::keys_in(&dir(cfg).join("keys.dat")).unwrap_or_default()
 }
 fn keys_put(cfg: &Config, m: &Map<String, Value>) -> Result<(), String> {
-    let f = dir(cfg).join("keys.dat");
-    if m.is_empty() {
-        return if f.exists() { std::fs::remove_file(&f).map_err(|e| e.to_string()) } else { Ok(()) };
-    }
-    let b = crate::google::lock_up(json!(m).to_string().as_bytes()).ok_or("The sign-in could not be locked up, so it was not kept.")?;
-    std::fs::create_dir_all(dir(cfg)).map_err(|e| e.to_string())?;
-    let t = f.with_extension("new");
-    std::fs::write(&t, b).and_then(|_| std::fs::rename(&t, &f)).map_err(|e| e.to_string())
+    crate::google::keys_to(&dir(cfg).join("keys.dat"), m, "The sign-in could not be locked up, so it was not kept.")
 }
 /// a program by its place. One that puts every new version into a folder of its own stays the same program
 pub fn place_key(path: &str) -> String {
@@ -181,7 +174,7 @@ impl Shared {
             return Err("Type the password.".into());
         }
         let _g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        let mut m = keys(&self.cfg);
+        let mut m = crate::google::keys_in(&dir(&self.cfg).join("keys.dat"))?;
         m.insert(place_key(path), json!({"exe": exe, "title": title, "name": name.trim(), "pass": pass, "at": now_ms()}));
         keys_put(&self.cfg, &m)?;
         self.emit(json!({"t": "screen"}));
@@ -189,7 +182,7 @@ impl Shared {
     }
     pub fn screen_key_drop(&self, key: &str) -> Result<(), String> {
         let _g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        let mut m = keys(&self.cfg);
+        let mut m = crate::google::keys_in(&dir(&self.cfg).join("keys.dat"))?;
         m.remove(key);
         keys_put(&self.cfg, &m)?;
         self.emit(json!({"t": "screen"}));
@@ -204,28 +197,28 @@ impl Shared {
         use crate::phoneset::{act, card, line, note};
         let on = is_on(&self.cfg);
         let mut items = vec![note("Models can work in the programs on this PC, as a person does with mouse and keyboard.")];
-        let mut l = vec![line("Use this PC", if on { "on" } else { "off" }, if on { "Ask for it in a chat." } else { "Switch it on at the PC: More, Use this PC." })];
+        let mut l = vec![line("Programs on this PC", if on { "on" } else { "off" }, if on { "Ask for it in a chat." } else { "Switch it on at the PC: Settings, Permissions." })];
         let web = crate::web::is_on(&self.cfg);
-        l.push(line("Use websites", if web { "on" } else { "off" }, if web { "In a browser window of its own on the PC." } else { "Switch it on at the PC: More, Use this PC." }));
+        l.push(line("Websites", if web { "on" } else { "off" }, if web { "In a browser window of its own on the PC." } else { "Switch it on at the PC: Settings, Permissions." }));
         if let Some(b) = self.screen.busy() {
             l.push(line("At work now", "", if b.program.is_empty() { "On this PC".into() } else { format!("In {}", b.program) }));
             l.push(act("stop", "Stop it"));
         }
         if on {
-            l.push(act("off", "Switch \"Use this PC\" off"));
+            l.push(act("off", "Switch \"Programs on this PC\" off"));
         }
         if web {
-            l.push(act("weboff", "Switch \"Use websites\" off"));
+            l.push(act("weboff", "Switch \"Websites\" off"));
         }
         items.push(card(l));
-        json!({"title": "Use this PC", "items": items})
+        json!({"title": "Websites and programs", "items": items})
     }
     pub(crate) fn set_screen_do(&self, key: &str) -> Result<Value, String> {
         match key {
             "stop" => drop(self.screen_stop()),
             "off" => self.screen_set(false)?,
             "weboff" => self.web_set(false)?,
-            _ => return Err("This is done at the PC: More, Use this PC.".into()),
+            _ => return Err("This is done at the PC: Settings, Permissions.".into()),
         }
         Ok(json!({}))
     }
@@ -239,11 +232,11 @@ impl Shared {
             return false;
         }
         let Some((kind, cwd, far)) = self.lock().lives.get(&lid).map(|l| (l.kind.clone(), l.cwd.clone(), l.remote.is_some())) else { return false };
-        !far && matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && !self.stays(std::path::Path::new(&cwd), kind.project())
+        !far && matches!(kind, LiveKind::Plain | LiveKind::Orch { .. }) && !self.keeps_in(lid, std::path::Path::new(&cwd), kind.project())
     }
     pub(crate) fn screen_call(self: &Arc<Self>, lid: u64, p: &Value) -> Value {
         if !self.screen_here(lid) {
-            return json!({"text": "The programs on this PC cannot be used from this chat. The person switches it on under More, Use this PC.", "isError": true});
+            return json!({"text": "The programs on this PC cannot be used from this chat. The person switches it on under Settings, Permissions.", "isError": true});
         }
         #[cfg(windows)]
         let r = self.screen_work(lid, p);

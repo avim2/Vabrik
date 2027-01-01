@@ -4,7 +4,7 @@ STATE = os.environ["UPD_STATE"]; P = os.path.join(STATE, "fake.json"); NOW = int
 GB = 10 ** 9
 def find(i, name, st, **k): return dict({"id": i, "name": name, "maker": i.split("/")[0], "status": st, "how": "card", "size": 16 * GB, "params": 35 * GB, "url": "https://huggingface.co/" + i, "why": "", "trusted": True}, **k)
 def eng(i, label, build, name): return {"id": i, "label": label, "build": build, "name": name, "here": True, "picked": False, "try": None}
-FIX = {"checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "diskGb": 931, "monthGb": 44.2, "scores": {}, "ledger": [], "ignored": [],
+FIX = {"small": {"have": False, "can": True, "why": ""}, "checked": {}, "errors": {}, "waits": {}, "freeGb": 112, "diskGb": 931, "monthGb": 44.2, "scores": {}, "ledger": [], "ignored": [],
        "engine": {"current": "b100", "status": "available", "latest": {"tag": "b200", "here": True}, "why": ""},
        "clis": {"claude": {"name": "Claude Code", "current": "2.1.353", "latest": "2.1.353", "status": "current", "why": ""}, "pi": {"name": "Pi", "current": "1.10.0", "latest": "1.11.0", "status": "waiting", "why": "In use now; it is replaced when nothing uses it."},
                 "codex": {"name": "Codex", "current": "", "latest": "0.180.0", "status": "absent", "why": "Not on this PC. It is put here only when you press Install."},
@@ -31,7 +31,7 @@ def rd():
     try: return again(lambda: json.load(open(P, encoding="utf-8")))
     except (OSError, ValueError): return FIX
 def wr(v):
-    for p in [P] + ([os.path.join(STATE, "state.json")] if "setup" in v or "library" in v or "gamekit" in v else []):         # (the app reads a setup's state from the real tool's own file)
+    for p in [P] + ([os.path.join(STATE, "state.json")] if "setup" in v or "library" in v or "gamekit" in v or "voices" in v else []):         # (the app reads a setup's state from the real tool's own file)
         with open(p + ".t", "w", encoding="utf-8") as f: f.write(json.dumps(v))
         again(lambda: os.replace(p + ".t", p))
 def say(ev, **k): print(json.dumps(dict(k, ev=ev)), flush=True)
@@ -143,6 +143,15 @@ elif a[0] == "library-show":
     wr(v); say("done", did=True)
 elif a[0] == "setup-stop": v["setup"]["run"].update(stopped=True, why=""); wr(v); say("done", did=False)
 elif a[0] == "setup-end": v["setup"]["run"].update(done=True, ended=True, stopped=False); wr(v); say("done", did=False)
+elif a[0] == "small-get" and os.path.exists(os.path.join(os.environ["OD_LLM"], "slow")): forever("Downloading the small model: 0.4 of 1.0 GB")
+elif a[0] == "small-get":
+    # the first try has no internet, the next one works
+    s = v.setdefault("small", {}); s["gets"] = s.get("gets", 0) + 1; R = os.environ["OD_LLM"]; v.setdefault("voices", {"list": []}); wr(v)
+    s["why"] = "this PC is offline" if s["gets"] == 1 else ""; s["have"] = s["gets"] > 1; wr(v)
+    if s["gets"] == 1: say("error", text="this PC is offline"); sys.exit(1)
+    for q in (("app", "cards", "lfm3-1.7b.json"), ("models", "lfm3-1.7b", "m.gguf")): os.makedirs(os.path.join(R, *q[:-1]), exist_ok=True); open(os.path.join(R, *q), "w").write("{}")
+    say("done", did=True)
+elif a[0] == "voices-get": v["voices"] = {"list": [{"id": i, "have": True} for i in json.loads(x)]}; wr(v); say("done", did=True)
 elif a[0].startswith("gamekit"):
     # the first download runs until it is stopped, the next one works; Microsoft's part is missing until <kit>.tools is there
     import shutil

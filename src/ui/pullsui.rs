@@ -121,12 +121,15 @@ impl App {
             PrOp::Words { pid } => {
                 self.pj.busy.remove(&pid);
                 match r {
+                    // (it took some seconds, and the person is somewhere else by now: the box there is for somebody else)
+                    Ok(_) if self.cur_proj().as_deref() != Some(&*pid) => {
+                        self.pj.note.insert(pid, ("The reviews were read, but you had left this page. Press \"Quote the reviews\" again.".into(), false));
+                    }
                     // into the message box of the project: the owner reads it and sends it, or not
                     Ok(v) => {
-                        self.msg = str_of(&v, "text").to_string();
+                        self.words_add(str_of(&v, "text"));
                         self.pj.tab = Tab::Home;
                         self.select(&pid);
-                        self.focus_msg = true;
                     }
                     Err(e) => {
                         self.pj.note.insert(pid, (e, true));
@@ -234,7 +237,7 @@ impl App {
         let (now, draft) = (crate::pullfix::level(p), p["pullConf"]["draft"] != json!(false));
         let at = str_of(place, "name").to_string();
         let gh = place["gh"] == json!(true);
-        ui.label(RichText::new("When work is finished").font(sans(12.5)).color(MUTED()));
+        ui.label(RichText::new(format!("Pull requests on {}, when work is finished", at)).font(din(14.5)).color(TEXT()));
         let mut pick = None;
         ui.horizontal(|ui| {
             seg(ui, |ui| {
@@ -293,11 +296,29 @@ impl App {
             muted(ui, "Vabrik pushes the branch and opens GitHub's page for you to finish. With GitHub's own command line (gh) installed and signed in, it opens, repairs and merges pull requests itself.", 12.0);
         }
     }
+    /// among the project's settings: how far finished work goes by itself as a pull request (without a host: projset.rs)
+    pub(super) fn pulls_way(&mut self, ui: &mut egui::Ui, p: &Value, place: &Value) {
+        let pid = str_of(p, "id").to_string();
+        let busy = self.pj.busy.contains(&pid);
+        let mut set: Option<(String, bool)> = None;
+        if place["locked"] != json!(true) {
+            let r = card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.pull_level(ui, p, place, &mut set);
+            });
+            probe("pulls:way", &r.response);
+        }
+        if let Some((l, d)) = set {
+            let p2 = pid.clone();
+            self.pj.busy.insert(pid.clone());
+            self.op(Op::Proj(POp::Board { pid, what: "pulls" }), move |be| be.pulls_level_set(&p2, &l, d));
+        }
+    }
     /// the card on the Git page
     pub(super) fn pulls_card(&mut self, ui: &mut egui::Ui, p: &Value, place: &Value) {
         let pid = str_of(p, "id").to_string();
         let busy = self.pj.busy.contains(&pid);
-        let mut set: Option<(String, bool)> = None;
+        let mut way = false;
         let (mut page, mut words, mut fix, mut merge) = (None, None, None, None);
         let r = card()
             .show(ui, |ui| {
@@ -309,25 +330,20 @@ impl App {
                     }
                 });
                 if place["host"].is_null() {
-                    muted(ui, "This folder has no origin on a repository host. Add one with git, and finished work can go out as pull requests from here.", 12.5);
-                    let mut on = crate::pullfix::here(p);
-                    ui.horizontal(|ui| {
-                        let b = switch(ui, !busy, on, "Apply and commit finished work automatically");
-                        probe("pulls:here", &b);
-                        if b.clicked() {
-                            on = !on;
-                            set = Some((if on { "all" } else { "press" }.into(), true));
-                        }
-                        ui.label(RichText::new("Apply and commit finished work automatically").font(sans(13.0)).color(TEXT()));
-                    });
-                    muted(ui, "On: work goes into this folder and is committed once the architect signed it off and the tests pass. Off: it waits for you.", 12.0);
+                    muted(ui, "This folder has no origin on a repository host. Add one with git, and finished work can go out as pull requests from here.", 13.0);
                     return;
                 }
                 if place["locked"] == json!(true) {
                     muted(ui, "This project is locked to this PC: nothing of it is pushed.", 12.5);
                     return;
                 }
-                self.pull_level(ui, p, place, &mut set);
+                let now = crate::pullfix::level(p);
+                ui.horizontal_wrapped(|ui| {
+                    muted(ui, format!("When work is finished: {}.", crate::pullfix::STEPS.iter().find(|x| x.0 == now).map_or("", |x| x.1).to_lowercase()), 13.0);
+                    let b = tlink(ui, "Change");
+                    probe("pulls:settings", &b);
+                    way = b.clicked();
+                });
                 let list: Vec<&Value> = p["pulls"].as_array().into_iter().flatten().rev().take(20).collect();
                 for x in list {
                     ui.add_space(TIGHT);
@@ -412,10 +428,8 @@ impl App {
             })
             .response;
         probe("pulls", &r);
-        if let Some((l, d)) = set {
-            let p2 = pid.clone();
-            self.pj.busy.insert(pid.clone());
-            self.op(Op::Proj(POp::Board { pid: pid.clone(), what: "pulls" }), move |be| be.pulls_level_set(&p2, &l, d));
+        if way {
+            self.open_tab(&pid, super::projui::Tab::Settings);
         }
         if let Some(id) = page {
             let p2 = pid.clone();

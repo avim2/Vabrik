@@ -108,6 +108,10 @@ pub mod ic {
     pub const MENU: char = '\u{E700}';
     pub const FILTER: char = '\u{E71C}';
     pub const BACK: char = '\u{E7A7}';
+    pub const PERSON: char = '\u{E77B}';
+    pub const CHIP: char = '\u{E950}';
+    pub const PHONE: char = '\u{E8EA}';
+    pub const LINK: char = '\u{E71B}';
 }
 
 const OWN_ICONS: &[u8] = include_bytes!("../../assets/icons/vabrik-icons.ttf");
@@ -326,7 +330,29 @@ pub fn restyle(ctx: &egui::Context, light: bool) {
 // ---------------------------------------------------------------- small widgets
 /// a section's name on a page
 pub fn heading(ui: &mut Ui, t: &str) {
-    ui.label(RichText::new(t).font(display(15.0)).color(TEXT()));
+    let r = ui.label(RichText::new(t).font(display(15.0)).color(TEXT()));
+    found(ui, t, r.rect);
+}
+/// "Find a setting" went to this one: it comes into sight, with a ground of its own for a moment
+pub fn look_for(ctx: &egui::Context, name: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("set-found"), (name.to_string(), None::<f64>)));
+}
+/// a line with this name stands here: is it the one that was looked for?
+pub fn found(ui: &Ui, name: &str, at: egui::Rect) {
+    let id = egui::Id::new("set-found");
+    let Some((n, since)) = ui.data(|d| d.get_temp::<(String, Option<f64>)>(id)).filter(|x| x.0 == name) else { return };
+    let now = ui.input(|i| i.time);
+    let t = now - since.unwrap_or(now);
+    if t < 0.3 {
+        ui.scroll_to_rect(at.expand2(egui::vec2(0.0, 80.0)), None);
+    }
+    if since.is_none() {
+        ui.data_mut(|d| d.insert_temp(id, (n, Some(now))));
+    } else if t > 2.5 {
+        ui.data_mut(|d| d.remove_temp::<(String, Option<f64>)>(id));
+    }
+    ui.painter().rect_filled(at.expand2(egui::vec2(GAP, TIGHT)), SMALL, alpha(ACCENT(), 0.16 * (1.0 - t / 2.5).clamp(0.0, 1.0) as f32));
+    ui.ctx().request_repaint();
 }
 /// a quiet label above a list or a value
 pub fn eyebrow(ui: &mut Ui, t: &str) -> Response {
@@ -460,6 +486,10 @@ pub fn switch(ui: &mut Ui, enabled: bool, on: bool, name: &str) -> Response {
     let off = if resp.hovered() && enabled { MENU_HOVER() } else { BG3() };
     let track = off.lerp_to_gamma(OK(), t);
     p.rect_filled(rect, 10.0, if enabled { track } else { alpha(track, 0.45) });
+    // (switched off it has the colour of a line that was opened: an edge keeps it in sight there)
+    if t < 1.0 {
+        p.rect_stroke(rect, 10.0, Stroke::new(1.0, alpha(MUTED(), 0.35 * (1.0 - t))), egui::StrokeKind::Inside);
+    }
     if resp.has_focus() {
         p.rect_stroke(rect.expand(2.0), 12.0, Stroke::new(1.0, ACCENT()), egui::StrokeKind::Outside);
     }
@@ -473,7 +503,24 @@ pub fn switch(ui: &mut Ui, enabled: bool, on: bool, name: &str) -> Response {
 ///
 /// In a row that wraps it goes to the next line as a whole when the rest of the line is too short (egui would squeeze it into that rest, letter under
 /// letter); only one that is wider than a whole line lies over several. How wide it is is known once it was drawn: the first time it is drawn twice.
+///
+/// At the right end of a line (settingsui.rs, `Lines::line`), where things are laid from right to left, its options still read from left to right.
 pub fn seg<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if ui.layout().prefer_right_to_left() {
+        let key = ui.next_auto_id().with("seg-end");
+        let known = ui.data(|d| d.get_temp::<egui::Vec2>(key));
+        let size = known.unwrap_or(egui::vec2(ui.available_width(), 26.0));
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let r = ui.scope(|ui| seg(ui, add));
+            (r.inner, r.response.rect.size())
+        });
+        let (x, is) = r.inner;
+        if known.is_none_or(|k| (k - is).length() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(key, is));
+            ui.ctx().request_discard("a choice was measured");
+        }
+        return x;
+    }
     let wraps = ui.layout().is_horizontal() && ui.layout().main_wrap();
     let key = ui.next_auto_id().with("seg");
     let known = if wraps { ui.data(|d| d.get_temp::<f32>(key)) } else { None };
@@ -580,7 +627,8 @@ pub fn setting<R>(ui: &mut Ui, title: &str, note: &str, more: &str, add: impl Fn
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             ui.spacing_mut().interact_size.y = 20.0;
-            ui.label(RichText::new(title).font(din(15.0)).color(TEXT()));
+            let r = ui.label(RichText::new(title).font(din(15.0)).color(TEXT()));
+            found(ui, title, r.rect);
             if !more.is_empty() {
                 about(ui, &more);
             }
@@ -806,6 +854,7 @@ pub fn dot(ui: &mut Ui, status: &str) -> Response {
         "waiting" => "Waits for you",
         "new" => "Finished, and you have not read it yet",
         "error" => "Failed",
+        "paused" => "Paused",
         _ => return resp,
     };
     resp.on_hover_text(tip)
@@ -818,6 +867,11 @@ pub fn dot_at(p: &egui::Painter, c: egui::Pos2, status: &str) {
         "waiting" => p.circle_filled(c, 4.0, WAIT()),
         "error" => p.circle_filled(c, 3.5, BAD()),
         "new" => p.circle_filled(c, 3.5, OK()),
+        // (two bars, and nothing lit: nobody is at work and nobody waits)
+        "paused" => {
+            p.rect_filled(egui::Rect::from_center_size(c - egui::vec2(2.0, 0.0), egui::vec2(2.0, 8.0)), 0.0, MUTED());
+            p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(2.0, 0.0), egui::vec2(2.0, 8.0)), 0.0, MUTED())
+        }
         _ => return,
     };
 }

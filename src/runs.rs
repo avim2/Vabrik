@@ -370,6 +370,9 @@ impl Shared {
         if !matches!(str_of(s, "kind"), "delegate" | "fan_out" | "ask") {
             return Err(format!("a {} sub-agent is not restarted on its own", str_of(s, "kind")));
         }
+        if s["sending"] == json!(true) && s["cloudRun"].as_str().is_none_or(str::is_empty) {
+            return Err("it was on its way to the cloud and may have begun there: look on claude.ai before you hand it out again".into());
+        }
         // (of two makers only the role's own model goes on by itself: twomakers.rs)
         if s["lost"].is_object() {
             return Err("another model's work on the same piece was taken".into());
@@ -393,20 +396,23 @@ impl Shared {
             let branch = str_of(&s["worktree"], "branch").to_string();
             if wt.is_dir() {
                 let g = |a: &[&str]| crate::chain::git(&self.cfg, a, &wt);
-                let dirty = g(&["status", "--porcelain"]).map(|o| !o.is_empty()).unwrap_or(false);
-                if dirty {
-                    let _ = g(&["add", "-A"]);
-                    let diff = g(&["diff", "--cached", "--binary", "HEAD"]).unwrap_or_default();
+                // (its copy goes only when what is not on its branch is kept: saved.rs)
+                if !g(&["status", "--porcelain"]).is_ok_and(|o| o.is_empty()) {
                     let pf = self.cfg.state_dir.join("resume").join(pid).join(format!("{}.patch", sub));
-                    let _ = std::fs::create_dir_all(pf.parent().unwrap());
-                    let _ = std::fs::write(&pf, &diff);
-                    patch = json!(pf.to_string_lossy());
+                    let kept = crate::saved::take(&self.cfg, &wt, str_of(&s["worktree"], "base"), false).and_then(|_| crate::saved::patch(&self.cfg, &["--cached", "HEAD"], &wt, &pf));
+                    match kept {
+                        Ok(true) => patch = json!(pf.to_string_lossy()),
+                        Ok(false) => { let _ = std::fs::remove_file(&pf); }
+                        Err(e) => return Err(format!("what it had written could not be put aside ({}), so its copy stays as it is: {}", one_line(&e, 200), wt.display())),
+                    }
                 }
                 let _ = crate::chain::git(&self.cfg, &["worktree", "remove", "--force", &wt.to_string_lossy()], &folder);
             }
             let _ = crate::chain::git(&self.cfg, &["worktree", "prune"], &folder);
             let tip = crate::chain::git(&self.cfg, &["rev-parse", "--verify", &format!("{}^{{commit}}", branch)], &folder).map(|o| String::from_utf8_lossy(&o).trim().to_string()).ok();
-            base = tip.or_else(|| s["worktree"]["base"].as_str().map(String::from));
+            let first = s["worktree"]["base"].as_str().map(String::from);
+            // (what it had written to its branch before is still to be looked at as one change with the rest: it goes on from there, and its change is counted from where it began)
+            (from, base) = if tip.is_some() && first.is_some() && tip != first { (tip, first) } else { (None, tip.or(first)) };
             // stopped in the middle by a pause: all it wrote stands in that commit, and is still to be looked at as one change
             if let Some(f) = s["rested"].as_str().filter(|f| *f != "folder") {
                 (from, base) = (Some(f.to_string()), s["worktree"]["base"].as_str().map(String::from));
@@ -471,8 +477,13 @@ impl Shared {
             let fin = me.run_sub(spec.clone());
             me.sub_update(&pid2, &sub2, |x| x["resumedAs"] = fin["id"].clone());
             let _ = me.holdout_after_work("orchestrator", &pid2, &fin);
-            me.take_in(&spec, &fin);
-            me.team_again_over(&spec, job, str_of(&fin, "id"));
+            let mut said = me.take_in(&spec, &fin);
+            // (a review counts here as it does where its answer is waited for)
+            if let Some(v) = crate::notes::verdict_of(str_of(&fin, "report")).filter(|_| fin["status"] == json!("done") && (fin["kind"] == json!("ask") || fin["permission"] == json!("read"))) {
+                me.board_verdict(&pid2, &fin, v);
+            }
+            said.push_str(&me.link_reviews_v(&pid2, &fin).0.iter().map(|l| format!("{}\n", l)).collect::<String>());
+            me.team_again_over(&spec, job, str_of(&fin, "id"), &said);
             me.emit_projects();
         });
         self.runs_note(json!({"ev": "restart", "pid": pid, "sub": sub, "why": why, "patch": patch}));
@@ -503,11 +514,13 @@ impl Shared {
                 }
             }
         }
+        // (finished work starts no model: it goes on also where the switch is off)
+        let pids: Vec<String> = self.lock().projects.recs.keys().cloned().collect();
+        for p in pids {
+            self.mq_kick(&p);
+            self.pulls_next(&p);
+        }
         if on {
-            let pids: Vec<String> = self.lock().projects.recs.keys().cloned().collect();
-            for p in pids {
-                self.mq_kick(&p);
-            }
             self.judge_again();
         }
         self.copies_at_start();
@@ -521,5 +534,79 @@ impl Shared {
             self.emit(json!({"t": "morning", "summary": s}));
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// It had one part on its branch and was at the next when the app closed: it goes on after the first, both are counted as its change, and what
+    /// was not on the branch is kept
+    #[test]
+    fn started_again_nothing_of_it_is_lost() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("again");
+        let be = team(cfg, &repo);
+        let at = worker(&be, &repo, "sub-1", &[("first.txt", "1\n")]);
+        let tip = String::from_utf8_lossy(&crate::chain::git(&be.cfg, &["rev-parse", "od/sub-1"], &repo).unwrap()).trim().to_string();
+        std::fs::write(at.join("second.txt"), "2\n").unwrap();
+        be.with_proj(pid(), |r| { r["roster"] = json!([{"name": "coder", "model": {"provider": "local", "id": "gone"}, "permission": "run", "maxCopies": 1, "thinking": "off"}]); Ok(()) }).unwrap();
+        be.sub_update(pid(), "sub-1", |s| (s["status"], s["resumable"]) = (json!("interrupted"), json!(true)));
+        let s = be.find_sub("sub-1").unwrap().1;
+        be.runs_restart_sub(pid(), &s, "test").unwrap();
+        let old = be.find_sub("sub-1").unwrap().1;
+        assert_eq!(old["resume"]["base"], s["worktree"]["base"]);
+        assert!(std::fs::read_to_string(str_of(&old["resume"], "patch")).unwrap().contains("second.txt"));
+        // (its model is gone, so the new one fails; its copy began at what was done all the same)
+        assert!(until(|| be.find_sub("sub-1").unwrap().1["resumedAs"].is_string()));
+        let new = be.find_sub(str_of(&be.find_sub("sub-1").unwrap().1, "resumedAs")).unwrap().1;
+        if new["worktree"].is_object() {
+            assert_eq!(new["worktree"]["base"], s["worktree"]["base"]);
+            assert!(crate::chain::git(&be.cfg, &["merge-base", "--is-ancestor", &tip, str_of(&new["worktree"], "branch")], &repo).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// what could not be put aside stays where it is
+    #[test]
+    #[cfg(windows)]
+    fn a_copy_with_a_file_that_cannot_be_read_stays() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("stays");
+        let be = team(cfg, &repo);
+        let at = worker(&be, &repo, "sub-1", &[("first.txt", "1\n")]);
+        std::fs::write(at.join("held.txt"), "2\n").unwrap();
+        let hold = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(at.join("held.txt")).unwrap();
+        be.with_proj(pid(), |r| { r["roster"] = json!([{"name": "coder", "model": {"provider": "local", "id": "gone"}, "permission": "run"}]); Ok(()) }).unwrap();
+        be.sub_update(pid(), "sub-1", |s| (s["status"], s["resumable"]) = (json!("interrupted"), json!(true)));
+        let e = be.runs_restart_sub(pid(), &be.find_sub("sub-1").unwrap().1, "test").unwrap_err();
+        assert!(e.contains("held.txt") && at.join("held.txt").is_file(), "{}", e);
+        drop(hold);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// it was on its way to the cloud: it is not sent a second time
+    #[test]
+    fn what_may_have_begun_there_is_not_sent_again() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("sending");
+        let be = team(cfg, &repo);
+        let s = json!({"id": "sub-1", "kind": "delegate", "role": "coder", "inCloud": true, "sending": true, "status": "interrupted"});
+        assert!(be.runs_restart_sub(pid(), &s, "test").unwrap_err().contains("claude.ai"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// a chat that is deleted takes its workers with it, whoever waits for them
+    #[test]
+    fn a_deleted_chat_leaves_no_worker_behind() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("deleted");
+        let be = team(cfg, &repo);
+        worker(&be, &repo, "sub-1", &[]);
+        be.with_proj(pid(), |r| { (r["sessions"], r["subs"][0]["status"]) = (json!(["chat-1", "chat-2"]), json!("queued")); Ok(()) }).unwrap();
+        let stop = |c: &str| json!({"id": format!("e-{}", c), "kind": crate::halts::STOPPED, "sid": c, "text": "Work stopped early", "answer": null});
+        be.with_proj(pid(), |r| { r["escalations"] = json!([stop("chat-1"), stop("chat-2")]); Ok(()) }).unwrap();
+        be.session_delete("chat-1", true).unwrap();
+        // (what stood there about it could be answered by nobody)
+        assert!(rec(&be)["escalations"][0]["answer"].is_object() && rec(&be)["escalations"][1]["answer"].is_null());
+        assert!(be.lock().projects.cancel.contains("sub-1") && rec(&be)["sessions"] == json!(["chat-2"]));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

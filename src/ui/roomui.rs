@@ -62,6 +62,9 @@ impl App {
             self.room.view = None;
             self.room.due = true;
             self.room.cap_why.clear();
+            // (what was typed was meant for the chat before)
+            self.room.cap.clear();
+            self.room.words.clear();
         }
         if self.room.due && !self.room.asked {
             (self.room.due, self.room.asked) = (false, true);
@@ -341,6 +344,23 @@ pub(super) fn full_colour(share: f32) -> Color32 {
         WARN()
     } else {
         ACCENT()
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_was_typed_beside_one_chat_is_not_there_beside_the_next() {
+        let mut t = super::super::boxtest::start();
+        t.chats(&["c1", "c2"]);
+        t.app.select("c1");
+        t.app.room_toggle(Some(true));
+        t.draw(vec![]);
+        (t.app.room.cap, t.app.room.words) = ("300k".into(), "the plan".into());
+        t.draw(vec![]);
+        assert_eq!(t.app.room.cap, "300k");
+        t.app.select("c2");
+        t.draw(vec![]);
+        assert!(t.app.room.cap.is_empty() && t.app.room.words.is_empty());
     }
 }
 /// what a chat says when older messages were summed up (event "room")

@@ -170,6 +170,13 @@ fn by_the_clock(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
     let _ = be.question_answer(&c, open.as_deref().unwrap_or(""), &json!({"picks": [0], "words": ""}));
     wait_until(30000, || still(be, &c));
     t.check("timed: a task is never the answer to an open question", q && ran && open.is_some() && str_of(&last(&yes), "why").contains("waits for you"), one(&yes).to_string());
+    // its message stands behind a turn that was stopped, and nothing goes on there by itself
+    be.lock().index["chats"][&c]["queue"] = json!([{"id": "q-stuck", "text": format!("(Vabrik: timed task {}, \"x\": now)\n\nx", yes), "at": now_ms()}]);
+    be.timed_change_for_test(&yes, |x| x["running"] = json!({"at": now_ms(), "sid": c, "sent": true}));
+    be.timed_look(false, now_ms());
+    let waits = one(&yes)["running"].is_object();
+    be.timed_look(false, now_ms() + 30_000);
+    t.check("timed: a task whose message never gets its turn is over, and says why", waits && one(&yes)["running"].is_null() && str_of(&last(&yes), "why").contains("never began") && !be.lock().index["chats"][&c]["queue"].to_string().contains("q-stuck"), one(&yes).to_string());
     // @ brings another chat along for the owner; a model's task gets nothing that way
     let o = be.chat_new(None, None, Some(&claude()), None, None).unwrap_or_default();
     let _ = turn(be, &o, "@say the word is pomelo");
@@ -210,7 +217,7 @@ fn by_the_clock(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path) {
     let dir = ab.join("timed-proj");
     let _ = std::fs::create_dir_all(&dir);
     let p = be.project_create("Timed", &dir.to_string_lossy(), &claude(), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]}))).map(|r| str_of(&r, "id").to_string()).unwrap_or_else(|e| e);
-    let _ = be.with_proj(&p, |r| Ok(r["roles"] = json!([{"name": "coder", "model": {"provider": "claude", "id": "claude-sonnet-5-5"}, "permission": "run"}])));
+    let _ = be.with_proj(&p, |r| Ok(r["roster"] = json!([{"name": "coder", "model": {"provider": "claude", "id": "claude-sonnet-5-5"}, "permission": "run"}])));
     let who = |role: &str| json!({"pid": p, "role": role, "sid": null});
     let none = be.timed_add("owner", who("painter"), &w, "@say x", "", true, None);
     let x = be.timed_add("owner", who("coder"), &w, "@say handed over", "Tests", true, None).unwrap_or_default();
@@ -1166,12 +1173,14 @@ fn chat_pulls(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path) {
     let stays = on_host(&["rev-parse", &br]) == tip && read("app.txt") == "broken";
     let v = be.chat_place(&c).unwrap_or_default()["pull"].clone();
     let ask = be.chat_pull_undo(&c, false).unwrap_or_default();
-    let still_there = read("app.txt") == "broken";
-    let undone = be.chat_pull_undo(&c, true);
+    // (from a phone it was done at the first tap)
+    let phone = be.set_place_do(&c, "pr:undo", &Value::Null).unwrap_or_default();
+    let still_there = read("app.txt") == "broken" && phone["ask"] == ask["ask"] && phone["again"]["key"] == json!("pr:undo!");
+    let undone = be.set_place_do(&c, "pr:undo!", &Value::Null);
     t.check(
         "... one whose tests fail stays in the folder with the reason, and can be taken back after a question",
         str_of(&p, "fixNote").contains("tests fail") && stays && v["undo"] == json!(true) && ask["ask"].is_string() && still_there && undone.is_ok() && read("app.txt") == "two" && g(&["status", "--porcelain"], &a).is_empty(),
-        format!("{} {} {:?} {}", p, ask, undone, read("app.txt")),
+        format!("{} {} {} {:?} {}", p, ask, phone, undone, read("app.txt")),
     );
     // ---- the same lines changed there; repaired by itself
     let _ = be.chat_test_cmd(&c, "git --version");

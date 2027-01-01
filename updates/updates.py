@@ -17,7 +17,7 @@ What it will not do: install an engine from anywhere but ggml-org's GitHub relea
 package; run a file whose checksum does not match; use a model from a publisher outside the owner's list, or any build with its
 safety training removed, unless the owner added that one themself (own.py); run code written by a model on trial outside the container (jail.py); delete a file it did not
 download; change a card without having tested the new version on it."""
-import copy, hashlib, json, math, os, re, shutil, socket, ssl, subprocess, sys, tarfile, tempfile, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
+import copy, errno, hashlib, http.client, json, math, os, re, shutil, socket, ssl, subprocess, sys, tarfile, tempfile, threading, time, traceback, urllib.error, urllib.parse, urllib.request, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import hw
 import sysdep
@@ -94,13 +94,18 @@ def st():
 def save():
     wr(os.path.join(STATE, "state.json"), st()); say("state")
 def settings():
-    d = dict(DEFAULTS); f = rd(os.path.join(STATE, "settings.json"), {})
+    p = os.path.join(STATE, "settings.json"); d = dict(DEFAULTS); f = rd(p, None)
+    if not isinstance(f, dict):
+        f = {}
+        if os.path.exists(p):    # damaged: the last good copy counts (store.rs), and without one nothing is fetched by itself until the owner's choices can be read again
+            f = rd(p + ".bak", None)
+            if not isinstance(f, dict): f = {k: False for k in DEFAULTS if k.startswith("auto")}; log("settings.json cannot be read, so nothing is fetched by itself")
     d.update({k: v for k, v in f.items() if k in d and type(v) in (type(d[k]), int, float)}); return d
 def note(what, text, **k):
     n = max([h.get("n", 0) for h in st()["history"]] or [0]) + 1
     st()["history"].append(dict({"n": n, "at": int(time.time() * 1000), "what": what, "text": text}, **k)); st()["history"] = st()["history"][-200:]; save(); log(text); return n
 def set_up():
-    """was a setup finished on this PC? One with models of its own counts too, however they came (the Research page's small model is not one, nor the one that came with the setup file)"""
+    """was a setup finished on this PC? One with models of its own counts too, however they came (the Research page's small model is not one, nor the small one for any PC)"""
     r = (st().get("setup") or {}).get("run") or {}; return bool(r.get("done") and not r.get("ended")) or any(c.get("roles") != ["research"] and not c.get("packed") for c in cards())
 def line():
     f = os.environ.get("UPD_LINE"); return json.loads(f) if TEST and f else hw.line()
@@ -113,8 +118,11 @@ def paid():
 class Wait(Exception): "not now: the reason is shown, and it is tried again later"
 class Offline(Wait): "the same, and it is not the site's fault"
 class NoTrust(Wait): "the certificate of the site was not accepted"
+class Later(Wait): "the same: a setup comes to a step that needs the graphics card while somebody sits at this PC"
 class Busy(Wait): "the same: the graphics card is taken, and a setup goes on as soon as it is free"
 class Fail(Exception): "did not work: the reason is shown"
+FULL = "the drive is full. Free some space, then it goes on"
+def full(e): return isinstance(e, OSError) and (e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112))
 
 
 # ---------------------------------------------------------------- web
@@ -126,6 +134,7 @@ def certs():
     """the certificates Windows trusts for web sites (a test names files of its own)"""
     f = os.environ.get("UPD_CERTS")
     if TEST and f: return [open(p, "rb").read() for p in f.split("|") + (os.environ.get("UPD_CERTS_LATER", "").split("|") if A.asked else []) if p]
+    if not NT: return []          # (Linux keeps them as files, and `trust` reads those by itself)
     return [d for s in ("CA", "ROOT") for d, e, t in ssl.enum_certificates(s) if e == "x509_asn" and (t is True or ssl.Purpose.SERVER_AUTH.oid in t)]
 def trust():
     """how a site's certificate is checked: against what Windows trusts, without what has expired. Python takes the expired ones as well, and one of those
@@ -202,6 +211,9 @@ def js(url):
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             if gone(True): raise Offline(OFF)
             if i == 2: raise Wait("no answer from %s" % urllib.parse.urlsplit(url).hostname)
+        # (cut off in the middle, or the page of a hotel or a company in between)
+        except (ValueError, http.client.HTTPException):
+            if i == 2: raise Wait("%s gave an answer that cannot be read. A network where you have to sign in first does that" % urllib.parse.urlsplit(url).hostname)
         time.sleep(1 if TEST else 4)
 
 def free_gb(p=None):
@@ -235,10 +247,13 @@ def fetch(url, dest, sha, size, what, asked=False):
     done = set(have.get("done", [])) if isinstance(have, dict) and have.get("sha") == sha and os.path.exists(part) else set()
     keep = settings()["keepFreeGb"]; r = (st().get("setup") or {}).get("run") or {}
     if asked or (r and not r.get("done")): keep = min(keep, 15)              # the owner asked for exactly these files
-    need = (size - (os.path.getsize(part) if os.path.exists(part) else 0)) / GB
-    if free_gb(os.path.dirname(dest)) - need < keep: raise Wait("%s needs %.1f GB and would leave less than the %d GB you keep free" % (what, size / GB, keep))
+    if size < GB: keep = min(keep, 3)                                        # (a small one fills no drive)
+    # (Linux: the file has its whole length from the start, and takes only the room of what is in it)
+    s = os.stat(part) if os.path.exists(part) else None; have = min(size, getattr(s, "st_blocks", s.st_size / 512) * 512) if s else 0; free = free_gb(os.path.dirname(dest))
+    if free - (size - have) / GB < keep: raise Wait(short_of(what, size - have, free, keep, dest))
     with open(part, "r+b" if os.path.exists(part) else "w+b") as f: f.truncate(size)
     todo = [i for i in range(n) if i not in done]; L = threading.Lock(); fails = [0]; t0 = time.time(); got = [0]; stop = []; no = []
+    host = urllib.parse.urlsplit(url).hostname
     def work():
         while not stop:
             with L:
@@ -256,11 +271,17 @@ def fetch(url, dest, sha, size, what, asked=False):
                         f.write(c); m += len(c)
                         with L: got[0] += len(c)
                     if m != b - a + 1: raise OSError("short")
+                    f.flush(); os.fsync(f.fileno())          # (noted as done only once it is on the disk: after a power cut the piece would be empty)
                 with L:
                     done.add(i); st()["ledger"].append({"at": int(time.time() * 1000), "bytes": b - a + 1, "what": what}); wr(sf, {"sha": sha, "done": sorted(done)}); fails[0] = max(0, fails[0] - 1)
             except NoTrust as e:
                 with L: no.append(e); fails[0] = 99
-            except Exception:
+            except Exception as e:
+                # (gone, or behind a sign-in: asking again changes nothing. A site that gave some of it and then says 403 only wants a pause)
+                c = e.code if isinstance(e, urllib.error.HTTPError) else 0; why = "%s is no longer at %s" % (what, host) if c in (404, 410) else "%s is only for people who sign in at %s" % (what, host) if c in (401, 403) and not got[0] else ""
+                if why or full(e):
+                    with L: no.append(Fail(why) if why else Wait(FULL)); fails[0] = 99
+                    return
                 with L: fails[0] += 1; todo.append(i)
                 time.sleep(0.2 if TEST else 5)
     ts = [threading.Thread(target=work, daemon=True) for _ in range(8 if size > 200 << 20 else 2)]
@@ -281,6 +302,10 @@ def fetch(url, dest, sha, size, what, asked=False):
         for f in (part, sf): os.remove(f)
         raise Fail("the checksum of %s is wrong: the file was thrown away" % what)
     os.replace(part, dest); os.remove(sf)
+def short_of(what, size, free, keep, at):
+    """too little room, in words that say what to do"""
+    d = os.path.splitdrive(os.path.abspath(at))[0]; n = "%.1f GB" % (size / GB) if size >= GB / 10 else "%d MB" % max(1, round(size / 1e6))
+    return "%s needs %s and %d GB have to stay free, but only %.0f GB are free. Free some space on %s" % (what, n, keep, free, "drive " + d if d else "that drive")
 def compact():
     """one ledger line per file and day"""
     m = {}
@@ -295,6 +320,12 @@ def pc(fresh=False):
     """the scan of this PC, kept until it is asked for again"""
     if fresh or not st().get("pc"): st()["pc"] = dict(hw.scan(LLM), at=int(time.time() * 1000)); save()
     return st()["pc"]
+def look_again():
+    """once a day this PC is looked at by itself, so a new graphics card or more memory is seen. A scan that finds no card where there was one is not
+    believed (a driver that is being renewed shows none): for that there is "Look again" on the Setup page"""
+    p = st().get("pc")
+    if not p or time.time() * 1000 - p.get("at", 0) < DAY * 1000: return
+    n = hw.scan(LLM); st()["pc"] = dict(n if hw.card(n) or not hw.card(p) else p, at=int(time.time() * 1000)); save()
 def kind():
     """the engine in use here: the owner's choice if it runs on this PC, else the best one"""
     k, p = settings()["engineKind"], pc(); return k if k in [e["kind"] for e in p["engines"]] else p["kind"] or "cpu"
@@ -323,7 +354,9 @@ def cards():
     for f in sorted(os.listdir(CARDS)) if os.path.isdir(CARDS) else []:
         if f.endswith(".json"):
             c = rd(os.path.join(CARDS, f), None)
-            if isinstance(c, dict) and isinstance(c.get("server"), dict) and c["server"].get("model") and c.get("kind") != "picture-server": c["_file"] = os.path.join(CARDS, f); out.append(c)
+            # (one that somebody wrote by hand and that lacks its name, or has a number there, is left out: it must not take the whole page with it)
+            word = lambda x: isinstance(x, str) and bool(x)
+            if isinstance(c, dict) and isinstance(c.get("server"), dict) and word(c.get("id")) and word(c["server"].get("model")) and isinstance(c["server"].get("build") or "", str) and c.get("kind") != "picture-server": c["_file"] = os.path.join(CARDS, f); out.append(c)
     return out
 def rel(p): return p if os.path.isabs(p) is False else (os.path.relpath(p, LLM) if os.path.normcase(p).startswith(os.path.normcase(LLM + os.sep)) else p)
 def absp(p): return p if os.path.isabs(p) else os.path.join(LLM, p)
@@ -387,6 +420,11 @@ def check_kind(k):
 
 def cli_current(k):
     p = rd(os.path.join(LLM, CLIS[k]["home"], "node_modules", *CLIS[k]["pkg"].split("/"), "package.json"), {}); return p.get("version") or ""
+def claude_exe(home):
+    """Claude's program under `home`: in the package for this system, else where the main one has it (as in util.rs, claude_exe). That one is called
+    claude.exe on every system"""
+    pk = sysdep.path(home, "node_modules/@anthropic-ai"); w = sysdep.path(sysdep.CLAUDE)
+    return next((f for f in (sysdep.path(pk, "claude-code/node_modules/@anthropic-ai", w), os.path.join(pk, w)) if os.path.exists(f)), sysdep.path(pk, "claude-code/bin/claude.exe"))
 def codex_cmd(home):
     """how to start the Codex under `home`; None when it is not there"""
     if TEST: f = os.path.join(home, "node_modules", "@openai", "codex", "fake.mjs"); return [sysdep.node(NODE), f] if os.path.exists(f) else None
@@ -420,8 +458,7 @@ def check_cli():
 def new_cli_models(agy):
     """newer versions of the Claude, Codex and Gemini models Vabrik offers, read from the CLIs themselves"""
     known = rd(os.path.join(STATE, "known.json"), []); seen = {(m["provider"], m["id"]) for m in st()["newModels"]}; ids = set(); efforts = {}
-    pk = sysdep.path(LLM, "runtime/claude/node_modules/@anthropic-ai"); w = sysdep.path(sysdep.CLAUDE)      # (as in util.rs claude_exe)
-    exe = next((f for f in (sysdep.path(pk, "claude-code/node_modules/@anthropic-ai", w), os.path.join(pk, w)) if os.path.exists(f)), os.path.join(pk, "claude-code", "bin", sysdep.exe("claude"))); cv = cli_current("claude"); c = st().setdefault("cliIds", {})
+    exe = claude_exe(os.path.join(LLM, CLIS["claude"]["home"])); cv = cli_current("claude"); c = st().setdefault("cliIds", {})
     if os.path.exists(exe) and c.get("claude") != cv:
         got = set()
         with open(exe, "rb") as f:
@@ -642,7 +679,7 @@ def smoke_codex(home):
 def smoke_cli(k, home, want):
     pk = os.path.join(home, "node_modules", *CLIS[k]["pkg"].split("/")); node = sysdep.node(NODE)
     if k == "claude":
-        exe = os.path.join(pk, "bin", sysdep.exe("claude"))
+        exe = claude_exe(home)
         if not os.path.exists(exe): raise Fail("the package came without its program")
         if NT and not TEST:
             sig = sysdep.signer(exe, ps)
@@ -667,6 +704,13 @@ def smoke_cli(k, home, want):
             if not good: raise Fail("Pi %s did not start with Vabrik's extensions" % want)
     if want not in r.stdout + r.stderr: raise Fail("it reported another version than %s" % want)
 
+def npm_why(text):
+    """what npm says went wrong: its code and its first reason. (Its last line only names a file with the whole story.) A connection that broke, or a full drive, is not the version's fault"""
+    l = [m.group(1).strip() for m in re.finditer(r"^npm (?:error|ERR!)[ \t]+(.+)$", text, re.M)]; code = next((x[5:] for x in l if x.startswith("code ")), "")
+    if code == "ENOSPC": return Wait(FULL)
+    if re.fullmatch(r"E(NOTFOUND|AI_AGAIN|CONN\w+|TIMEDOUT|NETUNREACH|HOSTUNREACH|IDLETIMEOUT|429|5\d\d)|ERR_SOCKET_\w+", code): return Wait("npm's site did not answer (%s)" % code)
+    said = next((x for x in l if not re.match(r"(code|errno|syscall|path|dest|A complete log)\b", x)), "") or next((x.strip() for x in reversed(text.splitlines()) if x.strip()), "no message")
+    return Fail("npm could not install it: " + (said + (" (%s)" % code if code and code not in said else ""))[:200])
 BUSY = threading.Lock()         # held while folders change places: a stop waits for it
 def mend():
     """a swap that was cut off (power loss): put the previous version back, so the CLI is never missing"""
@@ -699,15 +743,19 @@ def install_cli(k):
         npm = sysdep.npm(NODE); node = sysdep.node(NODE)
         env = dict(os.environ, PATH=os.path.dirname(node) + os.pathsep + os.environ["PATH"], DISABLE_AUTOUPDATER="1")
         p = sh([node, npm, "install", "%s@%s" % (c["pkg"], want), "--save-exact", "--no-audit", "--no-fund", "--registry", NPM], 900, cwd=side, env=env)
-        if p.returncode: raise Fail("npm could not install it: " + (p.stderr.strip().splitlines() or ["no message"])[-1][:200])
+        if p.returncode: raise npm_why(p.stderr)
         smoke_cli(k, side, want)
         if busy(): raise Wait(c["name"] + " is in use")
         BUSY.acquire(); swap(home, side)
         try: smoke_cli(k, home, want)
-        except Fail:
-            back = os.path.join(home, "previous", "node_modules"); shutil.rmtree(os.path.join(home, "node_modules"), ignore_errors=True)
-            if os.path.exists(back): os.rename(back, os.path.join(home, "node_modules"))
-            raise
+        except Exception as x:          # (also a check that did not come to its end: a virus scanner holds the new program, say)
+            back, now = os.path.join(home, "previous", "node_modules"), os.path.join(home, "node_modules")
+            for n in range(20):
+                shutil.rmtree(now, ignore_errors=True)
+                if not os.path.exists(back) or not os.path.exists(now): break
+                time.sleep(0.5)
+            if os.path.exists(back): os.rename(back, now)
+            raise x if isinstance(x, (Fail, Wait)) else Fail("it could not be checked (%s)" % ("it did not answer in time" if isinstance(x, subprocess.TimeoutExpired) else repr(x)[:120]))
         if k == "pi":
             pj = rd(os.path.join(home, "package.json"), {}); pj.setdefault("dependencies", {})[c["pkg"]] = "^" + want; wr(os.path.join(home, "package.json"), pj)
         r.update(current=want, status="current", why=""); note("cli", "%s updated from %s to %s." % (c["name"], cur or "none", want), kind="cli", key=k, was=cur, now=want)
@@ -751,6 +799,14 @@ def unpack(z, to):
     sub = os.listdir(tmp); src = os.path.join(tmp, sub[0]) if len(sub) == 1 and os.path.isdir(os.path.join(tmp, sub[0])) else tmp; os.makedirs(to, exist_ok=True)
     for n in os.listdir(src): os.rename(os.path.join(src, n), os.path.join(to, n))
     shutil.rmtree(tmp, ignore_errors=True)
+def put_there(new, d):
+    """a folder that is whole now takes its place. What is left there of one that lost its program (a virus scanner took it) goes; and a scanner that still looks at the new files gets a moment"""
+    for i in range(20):
+        shutil.rmtree(d, ignore_errors=True)
+        try: os.rename(new, d); return
+        except OSError:
+            if i == 19: raise
+            time.sleep(0.02 if TEST else 0.5)
 def ask_engine(build, what):
     """run it for one line of information; no model, no port"""
     return sh([os.path.join(LLM, build, SERVER), what], 90, env=dict(os.environ, PATH=os.pathsep.join(hw.path_dirs(LLM, build) + [os.environ["PATH"]])))
@@ -784,15 +840,15 @@ def pin(build):
         o = devices(build, **{PIN[k]: str(n)})
         if len(o) == 1 and (o[0]["name"], o[0]["mib"]) == (w["name"], w["mib"]): return {PIN[k]: str(n)}
     return None
-def get_engine(k=None):
+def get_engine(k=None, asked=False):
     e = eng(k); l = e.get("latest") or {}; d = engine_dir(l)
     if not os.path.exists(os.path.join(d, SERVER)):
         if by_hand(l): raise Fail(by_hand(l))
         tmp = d + ".new"; shutil.rmtree(tmp, ignore_errors=True); zs = []
         for x in [l] + l.get("extra", []):
-            z = os.path.join(LLM, "dl", "engine", l["tag"] + "-" + os.path.basename(urllib.parse.urlsplit(x["url"]).path)); fetch(x["url"], z, x["sha"], x["size"], "llama.cpp " + l["tag"]); zs.append(z)
+            z = os.path.join(LLM, "dl", "engine", l["tag"] + "-" + os.path.basename(urllib.parse.urlsplit(x["url"]).path)); fetch(x["url"], z, x["sha"], x["size"], "llama.cpp " + l["tag"], asked); zs.append(z)
         for z in zs: unpack(z, tmp)
-        os.rename(tmp, d)
+        put_there(tmp, d)
         for z in zs: os.remove(z)
         e.setdefault("ours", []).append(engine_name(l))
     if not TEST:
@@ -805,6 +861,7 @@ def get_model(i):
     if BAD.search(i) and not f.get("own"): raise Fail("this build is not fetched by itself. Add it with its link: Add a model")
     if f["size"] > settings()["maxFileGb"] * GB: raise Fail("it is bigger than your limit of %d GB per model" % settings()["maxFileGb"])
     if month_gb() + f["size"] / GB > settings()["monthlyGb"] and not f.get("asked"): raise Wait("your monthly download limit (%d GB) is used up" % settings()["monthlyGb"])
+    if not f.get("parts"): raise Fail("its file is no longer on this PC (%s)" % (f.get("model") or f.get("file") or "no name"))
     d = os.path.join(MODELS, slug(f["maker"] + "-" + f["name"])[:60]); f["dir"] = rel(d); f["status"] = "downloading"; f.setdefault("started", int(time.time() * 1000)); save(); ps_ = sorted(f["parts"], key=lambda p: p["path"])
     for p in ps_: fetch(HF + "/%s/resolve/main/%s" % (i, urllib.parse.quote(p["path"])), os.path.join(d, os.path.basename(p["path"])), p["sha"], p["size"], os.path.basename(p["path"]))
     m = rel(os.path.join(d, os.path.basename(ps_[0]["path"]))); f.update(status="downloaded", model=m, why="Waiting for its test.", mine=True); st().setdefault("origin", {})[m] = {"repo": i, "name": os.path.basename(ps_[0]["path"])}; get_eyes(i); note("model", "%s downloaded (%.1f GB)." % (f["name"], f["size"] / GB))
@@ -1071,13 +1128,19 @@ def jail_holds():
         bad_ = [w for w, ok, _d in jail.selftest(sys.executable) if not ok]
     except OSError as e: bad_ = [str(e)]
     if bad_: raise Fail("the container for the model's code does not hold on this PC (%s), so nothing it writes is run" % "; ".join(bad_))
+def card_name(i):
+    """the name of its card: of two models that are called the same (two makers of one model) the second gets a number"""
+    f = st()["finds"][i]; base = slug("try-" + f["name"])[:38].strip("-"); at = lambda c: os.path.join(CARDS, c + ".json"); n = 1; cid = base
+    of = lambda c: {j for j, x in st()["finds"].items() if x.get("card") == c and (os.path.exists(at(c)) or x.get("status") in ("downloaded", "testing", "measured", "tested", "paused"))}
+    while of(cid) - {i} or os.path.exists(at(cid)) and not of(cid) and ((rd(at(cid), {}) or {}).get("server") or {}).get("model") != f.get("model"): n += 1; cid = "%s-%d" % (base[:35].rstrip("-"), n)
+    return cid
 def trial_model(i, full=True):
     """measure a model on this PC and write its card; `full` also runs the 40-problem test suite (hours)"""
     f = st()["finds"][i]; quiet(); q, _ = lab()
     if full: jail_holds()
     h = f.get("how"); c = hw.card(pc()); need = f.get("size", 0) + 3e9 if h == "ram" else max(0, f.get("size", 0) - (c["gb"] if c else 0) * 0.8 * hw.GIB) + 5e9 if h == "split" else 0; free = hw.memory()[1]
     if need > free: raise Wait("other programs use most of the memory: %s needs about %.0f GB free, and %.0f GB is" % (f["name"], need / GB, free / GB))
-    cid = f.setdefault("card", slug("try-" + f["name"])[:38].strip("-")); f["status"] = "testing"; f["why"] = ""; done = f.setdefault("phases", []); save()
+    cid = f.setdefault("card", card_name(i)); f["status"] = "testing"; f["why"] = ""; done = f.setdefault("phases", []); save()
     cal = os.path.join(LLM, "lab", "calibrate"); rep = os.path.join(cal, cid, "report.json"); eng = f.setdefault("engine", (engines_here() or [""])[0])
     if not eng: raise Fail("there is no engine on this PC yet")
     args = [sys.executable, os.path.join(cal, "calibrate.py"), absp(f["model"]), "--id", cid, "--label", f["name"][:60], "--build", eng, "--no-guess"] + {"split": ["--offload"], "ram": ["--cpu"]}.get(f.get("how"), [])
@@ -1187,6 +1250,7 @@ def drop(i):
             q = os.path.join(full, os.path.basename(p["path"])) + x
             if os.path.exists(q): os.remove(q)
     if f.get("spare"): import films; films.whole_goes(sys.modules[__name__], f)
+    pictures.parts_go(sys.modules[__name__], i)
     e = f.get("eyes") or {}; q = absp(e["file"]) if e.get("ours") and e.get("file") else ""
     if q and os.path.exists(q) and os.path.dirname(os.path.abspath(q)).lower() == full.lower() and not eyes.used(sys.modules[__name__], q): os.remove(q)       # (another model may look through it)
     if e: [e.pop(x, None) for x in ("file", "ours", "off", "cpu", "why")]
@@ -1200,6 +1264,7 @@ def rollback(n):
     if h["kind"] == "card":
         for w in h["cards"].values():
             if w.get("build") and not engine_ok(w["build"]): raise Fail("%s is no longer on this PC" % hw.words(w["build"]))
+            if w.get("model") and not os.path.isfile(absp(w["model"])): raise Fail("the file it had before (%s) is no longer on this PC" % os.path.basename(w["model"]))
         for c in cards():
             w = h["cards"].get(c["id"])
             if w: set_card(c, **{k: v for k, v in w.items() if k != "now"})
@@ -1209,7 +1274,9 @@ def rollback(n):
         if h["what"] == "engine": e = eng(hw.kind_of(next(iter(h["cards"].values()))["now"])); e["status"] = "held"; e["why"] = "You went back to the version before it."; e["current"] = max(("b%d" % hw.tag_of(x["build"]) for x in h["cards"].values()), key=ver)
     else:
         home = os.path.join(LLM, CLIS[h["key"]]["home"]); cur, old = os.path.join(home, "node_modules"), os.path.join(home, "previous", "node_modules")
-        if not os.path.exists(old): raise Fail("the previous version is no longer here")
+        # (each update keeps the one version before it: an older line of the list is about others)
+        kept = rd(os.path.join(old, *CLIS[h["key"]]["pkg"].split("/"), "package.json"), {}).get("version")
+        if cli_current(h["key"]) != h.get("now") or kept != h.get("was"): raise Fail("the previous version is no longer here" if not kept else "%s was changed again after that: now it is %s" % (CLIS[h["key"]]["name"], cli_current(h["key"]) or "not here"))
         if in_use(cur, h["key"] == "pi"): raise Wait("it is in use right now")
         BUSY.acquire(); t = os.path.join(home, "previous", "swap"); os.rename(cur, t); os.rename(old, cur); os.rename(t, old); BUSY.release(); st()["clis"][h["key"]].update(current=cli_current(h["key"]), status="failed", why="You went back to the version before it.")
     h["undone"] = True; note(h["what"], "Undone: " + h["text"])
@@ -1223,8 +1290,9 @@ def step(allow):
     r = (st().get("setup") or {}).get("run") or {}; mine = bool(r and not r.get("done"))
     if not mine and not set_up(): return False
     if mine:         # a setup the owner started comes first; one they stopped waits for them, and until then nothing else is fetched or tested
-        if not r.get("stopped") and "trial" in allow and "download" in allow and (st().get("hold") or {}).get("setup", 0) <= time.time() * 1000:
-            import setup; setup.run(sys.modules[__name__]); return True
+        # (what needs no graphics card goes on beside whoever sits at this PC, as far as the first step that does: `run` in setup.py)
+        if not r.get("stopped") and "download" in allow and ("trial" in allow or r.get("step") in ("engine", "download", "library", "voices")) and (st().get("hold") or {}).get("setup", 0) <= time.time() * 1000:
+            import setup; setup.run(sys.modules[__name__], "trial" in allow); return True
         allow = [x for x in allow if x == "check" and set_up()]
     if paid() or gone(): allow = [x for x in allow if x == "trial"]          # a test needs no connection
     if "check" in allow and s["check"] and due(): check(due()); return True
@@ -1272,7 +1340,8 @@ def failed(key, why):
     elif key.startswith("find:"): st()["finds"][key[5:]].update(status="failed", why=why)
     note("failed", "%s: %s" % ({"engine": "Engine", "claude": "Claude Code", "pi": "Pi"}.get(key, "Engine (%s)" % hw.KINDS[key[7:]]["short"] if key.startswith("engine:") else key.split(":", 1)[-1].split("/")[-1]), why))
 def view():
-    v = copy.deepcopy(st()); [v.pop(k, None) for k in ("files", "tries", "picks", "tunes")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb(MODELS)); v["diskGb"] = round(disk_gb(MODELS)); import away; away.mark(sys.modules[__name__], (v.get("own") or {}).get("look") or {}); v["local"] = away.rows(sys.modules[__name__]); import maker; v["sets"] = maker.rows(sys.modules[__name__]); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
+    import parts
+    v = copy.deepcopy(st()); v["small"] = parts.show(sys.modules[__name__]); [v.pop(k, None) for k in ("files", "tries", "picks", "tunes")]; v["engines"] = engines_view(); [e.update(name=hw.KINDS[k]["short"]) for k, e in v["moreEngines"].items()]; v["settings"] = settings(); v["setUp"] = set_up(); v["metered"] = line()["metered"]; v["scores"] = scores(); v["freeGb"] = round(free_gb(MODELS)); v["diskGb"] = round(disk_gb(MODELS)); import away; away.mark(sys.modules[__name__], (v.get("own") or {}).get("look") or {}); v["local"] = away.rows(sys.modules[__name__]); import maker; v["sets"] = maker.rows(sys.modules[__name__]); v["monthGb"] = round(month_gb(), 1); v["history"] = v["history"][-40:]; v["finds"] = sorted(v["finds"].values(), key=lambda f: -f.get("score", 0)); return v
 def act(cmd, a):
     x = a[0] if a else ""
     def kind():
@@ -1289,7 +1358,7 @@ def act(cmd, a):
         if k == "find" and st()["finds"][x].get("makes"):          # one that makes pictures has one way only, from where it stopped
             import setup; return setup.act(sys.modules[__name__], "setup", [json.dumps({"engine": globals()["kind"](), "models": [x]})])
         ek = x[7:]; key = {"engine": x, "cli": x, "mine": "mine:" + x, "eyes": x, "find": "find:" + x}[k]
-        fn = {("download", "engine"): lambda: get_engine(ek), ("trial", "engine"): lambda: trial_engine(ek), ("install", "engine"): lambda: install_engine(ek), ("install", "cli"): lambda: install_cli(x), ("download", "mine"): lambda: get_mine(x), ("download", "eyes"): lambda: eyes.get(sys.modules[__name__], x[5:], True), ("trial", "eyes"): lambda: eyes.trial(sys.modules[__name__], x[5:]), ("trial", "mine"): lambda: trial_mine(x),
+        fn = {("download", "engine"): lambda: get_engine(ek, True), ("trial", "engine"): lambda: trial_engine(ek), ("install", "engine"): lambda: install_engine(ek), ("install", "cli"): lambda: install_cli(x), ("download", "mine"): lambda: get_mine(x), ("download", "eyes"): lambda: eyes.get(sys.modules[__name__], x[5:], True), ("trial", "eyes"): lambda: eyes.trial(sys.modules[__name__], x[5:]), ("trial", "mine"): lambda: trial_mine(x),
               ("install", "mine"): lambda: install_mine(x), ("download", "find"): lambda: get_model(x), ("trial", "find"): lambda: trial_model(x)}.get((cmd, k))
         if not fn: raise Fail("that does not apply here")
         if cmd == "download" and k == "find": st()["finds"][x].update(asked=True)
@@ -1314,6 +1383,8 @@ def act(cmd, a):
         import library; library.act(sys.modules[__name__], cmd, a)
     elif cmd in ("voices", "voices-get", "voices-stop", "voices-drop"):
         import voices; voices.act(sys.modules[__name__], cmd, a)
+    elif cmd in ("small-get", "small-stop"):
+        import parts; parts.act(sys.modules[__name__], cmd, a)
     elif cmd in ("gamekit", "gamekit-get", "gamekit-stop", "gamekit-drop"):
         import gamekit; gamekit.act(sys.modules[__name__], cmd, a)
     elif cmd == "ignore": st()["ignored"].append(x); (st()["finds"].get(x) or {}).update(status="ignored", why="You skipped this one."); save()
@@ -1341,8 +1412,10 @@ def main():
         # the programs we start get an empty stdin: one that shared this pipe would hang at its start while we read from it
         fd = os.dup(0); nul = os.open(os.devnull, os.O_RDONLY); os.dup2(nul, 0); os.close(nul); threading.Thread(target=watch_parent, args=(fd,), daemon=True).start()
     if a and a[0] != "check": mend()
-    try: did = act(a[0] if a else "", a[1:]); save(); say("done", did=bool(did)); return 0
+    try: look_again(); did = act(a[0] if a else "", a[1:]); save(); say("done", did=bool(did)); return 0
     except Wait as e: save(); say("wait", text=str(e)); say("done", did=True); return 0
     except Fail as e: save(); say("error", text=str(e)); return 1
-    except Exception as e: traceback.print_exc(); say("error", text="unexpected: " + repr(e)[:200]); return 2
+    except Exception as e:
+        if full(e): say("wait", text=FULL); say("done", did=True); return 0
+        traceback.print_exc(); say("error", text="unexpected: " + repr(e)[:200]); return 2
 if __name__ == "__main__": sys.exit(main())

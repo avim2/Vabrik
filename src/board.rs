@@ -27,10 +27,10 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const STATUSES: [&str; 8] = ["planned", "queued", "running", "blocked", "review", "done", "failed", "refused"];
+pub const STATUSES: [&str; 9] = ["planned", "queued", "running", "blocked", "review", "done", "failed", "refused", "stopped"];
 pub const TASK_KINDS: [&str; 6] = ["code", "review", "reading", "design", "writing", "other"];
 /// statuses a model may set with board_update ("done" is the architect's sign_off; "refused" is Vabrik's)
-pub const MODEL_STATUSES: [&str; 6] = ["planned", "queued", "running", "blocked", "review", "failed"];
+pub const MODEL_STATUSES: [&str; 7] = ["planned", "queued", "running", "blocked", "review", "failed", "stopped"];
 pub const DEFAULT_PARTS: [&str; 4] = ["Files changed", "Tests run", "What I did NOT do", "Open questions"];
 /// the owner's code trial (20 Dec): what "done" means for every code role unless its contract says more
 pub const CODE_DONE: [&str; 4] = [
@@ -208,7 +208,7 @@ fn task_line(t: &Value) -> String {
 pub fn digest(rec: &Value, since: u64, for_disp: bool) -> String {
     let tasks = rec["board"].as_array().cloned().unwrap_or_default();
     let count = |s: &str| tasks.iter().filter(|t| t["status"] == json!(s)).count();
-    let open: Vec<&Value> = tasks.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused")).collect();
+    let open: Vec<&Value> = tasks.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused" | "stopped")).collect();
     let mut s = format!("{}\n", DIGEST_HEAD);
     if tasks.is_empty() {
         s.push_str("The board is empty. Put each piece of work on it (board_add, or any delegate / fan_out / ask: Vabrik adds the task and links the report).\n");
@@ -225,6 +225,9 @@ pub fn digest(rec: &Value, since: u64, for_disp: bool) -> String {
             count("failed"),
             count("refused")
         ));
+        if count("stopped") > 0 {
+            s.push_str(&format!("Stopped on purpose: {}.\n", count("stopped")));
+        }
     }
     if since > 0 {
         let mut ch: Vec<(u64, String)> = vec![];
@@ -332,7 +335,7 @@ pub(crate) fn set_status(t: &mut Value, st: &str, by: &str, why: &str) {
     if st == "running" && t["started"].is_null() {
         t["started"] = json!(now_ms());
     }
-    if matches!(st, "done" | "failed" | "refused") {
+    if matches!(st, "done" | "failed" | "refused" | "stopped") {
         t["ended"] = json!(now_ms());
     }
     push_hist(t, by, &format!("{} -> {}{}", old, st, if why.is_empty() { String::new() } else { format!(": {}", why) }));
@@ -453,7 +456,7 @@ impl Shared {
             return Err(format!("Status must be open, all, or one of {}.", STATUSES.join(", ")));
         }
         let tasks = rec["board"].as_array().cloned().unwrap_or_default();
-        let list: Vec<String> = tasks.iter().filter(|t| want.is_empty() || want == "all" || str_of(t, "status") == want || (want == "open" && !matches!(str_of(t, "status"), "done" | "failed" | "refused"))).map(task_line).collect();
+        let list: Vec<String> = tasks.iter().filter(|t| want.is_empty() || want == "all" || str_of(t, "status") == want || (want == "open" && !matches!(str_of(t, "status"), "done" | "failed" | "refused" | "stopped"))).map(task_line).collect();
         if list.is_empty() {
             return Ok(format!("No tasks{}.", if want.is_empty() { String::new() } else { format!(" with status {}", want) }));
         }
@@ -538,7 +541,10 @@ impl Shared {
 
     fn board_update(&self, ctx: &ToolCtx, p: &Value) -> Result<String, String> {
         let id = str_of(p, "id").trim().to_string();
-        let st = str_of(p, "status").trim().to_lowercase();
+        let st = match str_of(p, "status").trim().to_lowercase().as_str() {
+            "cancelled" | "canceled" | "dropped" | "cancel" | "stop" | "abandoned" | "obsolete" => "stopped".to_string(),
+            s => s.to_string(),
+        };
         if st == "done" {
             self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "warn", "text": format!("Vabrik refused to mark {} done for the {}: only the architect's sign_off makes a task done.", id, ctx.role)}));
             return Err(if ctx.role == "dispatcher" {
@@ -554,6 +560,9 @@ impl Shared {
         let cur = rec["board"].as_array().and_then(|a| a.iter().find(|t| t["id"] == json!(id))).cloned().ok_or_else(|| format!("There is no task \"{}\" on the board.", id))?;
         if matches!(str_of(&cur, "status"), "done") && !st.is_empty() {
             return Err(format!("{} is signed off (done); add a new task for more work.", id));
+        }
+        if st == "stopped" && rec["subs"].as_array().into_iter().flatten().any(|s| s["board"] == json!(id) && matches!(str_of(s, "status"), "queued" | "working" | "waiting")) {
+            return Err(format!("Somebody is at work on {}. {}(\"{}\", why) stops them and sets this, too.", id, crate::stopwork::TOOL, id));
         }
         let disp = ctx.role == "dispatcher";
         let edits = ["title", "kind", "brief", "done", "report"].iter().filter(|k| p[**k].is_string()).copied().collect::<Vec<_>>();
@@ -665,7 +674,7 @@ impl Shared {
             }
             Ok(id)
         })?;
-        self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("The {} proposed a change to the project brief ({}). Accept or reject it on the project's Memory tab.", ctx.role, id)}));
+        self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": format!("The {} proposed a change to the project brief ({}). Accept or reject it under \"Brief, rules and memory\", in the project's Settings.", ctx.role, id)}));
         Ok(format!("Proposed as {}. The brief does not change until the owner accepts it on the project page.", id))
     }
 
@@ -790,7 +799,15 @@ impl Shared {
             t["reportBy"] = Value::Null;
             t["summary"] = json!(summary_of(&joined));
             // the contract check (incomplete wins over complete; no contract = not checked)
-            let checks: Vec<&Value> = reps.iter().map(|x| &x["contract"]).filter(|c| c.is_object()).collect();
+            // (of each role the newest one counts: what was missing in the first try is in the second)
+            let mut by: Vec<Value> = vec![];
+            let mut checks: Vec<&Value> = reps.iter().rev().filter(|x| x["contract"].is_object()).filter(|x| {
+                let who = if x["sub"] == json!(sid) { fin["role"].clone() } else { all_subs.iter().find(|s| s["id"] == x["sub"]).map(|s| s["role"].clone()).unwrap_or(x["sub"].clone()) };
+                let new = !by.contains(&who);
+                by.push(who);
+                new
+            }).map(|x| &x["contract"]).collect();
+            checks.reverse();
             if !checks.is_empty() {
                 let inc: Vec<String> = checks.iter().filter(|c| c["status"] == json!("incomplete")).flat_map(|c| c["missing"].as_array().cloned().unwrap_or_default()).map(|v| js_string(&v)).collect();
                 t["reportStatus"] = json!(if inc.is_empty() { "complete" } else { "incomplete" });
@@ -824,7 +841,7 @@ impl Shared {
             // (a try that broke off before the task was handed out again says nothing about how it stands now)
             let of = |l: &String| if *l == sid { Some(fin) } else { all_subs.iter().find(|s| s["id"] == json!(l)) };
             let last = linked.iter().filter_map(of).filter_map(|s| s["created"].as_u64()).max().unwrap_or(0);
-            let over = |s: &Value| s["lost"].is_object() || matches!(str_of(s, "status"), "failed" | "interrupted") && s["ended"].as_u64().is_some_and(|e| e <= last);
+            let over = |s: &Value| s["lost"].is_object() || matches!(str_of(s, "status"), "failed" | "stopped" | "interrupted") && s["ended"].as_u64().is_some_and(|e| e <= last);
             for l in &linked {
                 let s = if *l == sid { Some(fin.clone()) } else { all_subs.iter().find(|s| s["id"] == json!(l)).cloned() };
                 if let Some(s) = s {
@@ -845,6 +862,8 @@ impl Shared {
             } else {
                 let next = if states.iter().any(|s| s == "refused") {
                     "refused"
+                } else if st == "stopped" && states.iter().all(|s| matches!(s.as_str(), "stopped" | "done")) {
+                    "stopped"
                 } else if t["reportStatus"] == json!("incomplete") {
                     "blocked"
                 } else if states.iter().all(|s| s == "done") {
@@ -1026,10 +1045,14 @@ impl Shared {
 
     /// a task from the owner: planned, for the architect to hand out (it reads it in its next digest)
     pub fn board_owner_add(self: &Arc<Self>, pid: &str, title: &str, about: &str) -> Result<String, String> {
-        let title = one_line(title, 160);
+        let whole = title.trim();
+        let title = one_line(whole, 160);
         if title.is_empty() {
             return Err("Write what is to be done first.".into());
         }
+        // (the phone has one box: what does not fit into a title stands under it, whole)
+        let cut = whole.lines().count() > 1 || one_line(whole, usize::MAX) != title;
+        let about = if cut { format!("{}\n\n{}", whole, about.trim()) } else { about.into() };
         let about: String = about.trim().chars().take(MAX_BRIEF).collect();
         let kind = kind_guess(&format!("{}\n{}", title, about), &Value::Null, "");
         let id = self.with_proj(pid, |r| {
@@ -1086,6 +1109,35 @@ mod tests {
         assert!(b.contains("REQUIRED REPORT PARTS: Files changed | Tests run") && b.contains("tests pass") && b.contains("builds"));
     }
 
+    /// a phone has one box for a task
+    #[test]
+    fn a_long_task_of_the_owner_keeps_every_word() {
+        let base = std::env::temp_dir().join(format!("od-board-{}", rand_hex(6)));
+        let b = base.clone();
+        let cfg = Config::load(&move |k| match k {
+            "QD_TEST" => Some("1".into()),
+            "QD_CLAUDE_AUTOCHECK" => Some("0".into()),
+            "QD_STATE" | "QD_SESSIONS" | "QD_CARDS" | "QD_WORKSPACE" | "QD_QWEN_FLAG" | "QD_AGENT_DIR" | "QD_CLAUDE_CONFIG" => Some(b.join(k).to_string_lossy().into()),
+            _ => None,
+        });
+        let (be, _) = Shared::new(cfg);
+        let pid = format!("p{}", rand_hex(6));
+        be.lock().projects.recs.insert(pid.clone(), json!({"id": pid, "name": "Shop", "folder": base.to_string_lossy(), "roster": [], "subs": []}));
+        let add = |title: &str, about: &str| {
+            let id = be.board_owner_add(&pid, title, about).unwrap();
+            let c = be.lock();
+            let t = c.projects.recs[&pid]["board"].as_array().unwrap().iter().find(|t| t["id"] == json!(id)).unwrap().clone();
+            (str_of(&t, "title").to_string(), str_of(&t, "brief").to_string())
+        };
+        let long = format!("Build the door. {} And paint it blue", "It opens to the left. ".repeat(12));
+        let (title, brief) = add(&long, "");
+        assert!(title.chars().count() <= 161 && brief == long.trim(), "{} / {}", title, brief);
+        assert_eq!(add("Build the door\nand paint it blue", "").1, "Build the door\nand paint it blue");
+        // what fits stands there once
+        assert_eq!(add(" Build the door ", "Blue."), ("Build the door".into(), "Blue.".into()));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn a_task_brings_what_stands_on_the_board_about_it() {
         let brief = "Write src/engine.mjs. It works out =A1+B1 and names a circle. Every formula has a test.";
@@ -1125,5 +1177,23 @@ mod tests {
         assert!(!digest(&rec, 0, true).contains("Changed since"));
         // models may set every status except done (sign_off) and refused (Vabrik)
         assert!(MODEL_STATUSES.iter().all(|s| STATUSES.contains(s)) && !MODEL_STATUSES.contains(&"done") && !MODEL_STATUSES.contains(&"refused"));
+    }
+    /// of each role the newest report counts, and a try that was stopped before says nothing about how it stands now
+    #[test]
+    fn what_a_later_try_put_right_is_right() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("tries");
+        let be = team(cfg, &repo);
+        let s = |id: &str, at: u64, st: &str, c: &str| json!({"id": id, "role": "coder", "status": st, "created": at, "started": at, "ended": at + 1, "report": "x", "contract": {"status": c, "missing": if c == "incomplete" { json!(["Tests run"]) } else { json!([]) }}});
+        let l = [s("sub-1", 10, "stopped", "incomplete"), s("sub-2", 20, "done", "complete")];
+        be.with_proj(pid(), |r| {
+            r["subs"] = json!(l);
+            r["board"] = json!([{"id": "t-1", "title": "x", "status": "running", "history": [], "subs": ["sub-1", "sub-2"]}]);
+            Ok(())
+        }).unwrap();
+        l.iter().for_each(|x| be.board_sub_end(pid(), "t-1", x));
+        let t = &rec(&be)["board"][0];
+        assert_eq!((&t["reportStatus"], &t["status"]), (&json!("complete"), &json!("review")), "{}", t);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

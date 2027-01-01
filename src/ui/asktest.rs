@@ -12,7 +12,8 @@ impl App {
         l.unwrap_or_default()
     }
     pub(super) fn ut_ask(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
-        const END: u32 = ASK_STAGE + 26;
+        // (behind the last step: a step that fails must not come round again)
+        const END: u32 = ASK_STAGE + 32;
         let frames = self.ut.as_ref().unwrap().frames;
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{

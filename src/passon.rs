@@ -216,7 +216,7 @@ impl Shared {
         }
         self.waiting_said(id, None);
         self.push_sessions();
-        self.chat_go(id);
+        self.chat_start(id);
     }
     /// that question is through with
     pub(crate) fn pass_done(&self, c: &mut crate::core::Core, id: &str) {

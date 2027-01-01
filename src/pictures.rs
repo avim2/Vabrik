@@ -303,6 +303,8 @@ mod tests {
         c["pictures"] = json!({"steps": 4, "cfg": 1.0, "distilled": 3.5, "shapes": {"square": [512, 512], "wide": [768, 448], "tall": [448, 768]}});
         assert_eq!(crate::cards::card_error(&c, "pic-mix", false), "");
         c["pictures"]["shapes"] = json!({"square": [768, 768], "wide": [1024, 576], "tall": [576, 1024]});
+        // (on a PC with two graphics cards: which one)
+        c["server"]["env"] = json!({"GGML_VK_VISIBLE_DEVICES": "1"});
         assert_eq!(crate::cards::card_error(&c, "pic-mix", false), "");
     }
     fn clips() -> Value {

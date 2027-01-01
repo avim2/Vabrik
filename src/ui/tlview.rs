@@ -62,6 +62,8 @@ pub struct TlLog {
     pub max_n: u64,
     pub loaded: bool,
     pub loading: bool,
+    /// it could not be read
+    pub unread: bool,
     /// live lines that came while the file was being read
     pub pending: Vec<Value>,
     pub born: u64,
@@ -442,7 +444,7 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
     let t = (at as f64 - m.origin as f64) / 1000.0;
     let role = str_of(e, "r").to_string();
     let ml = model_label(labels, str_of(e, "m"), str_of(e, "ml"));
-    let who = if ml.is_empty() || ["model server", "merge queue", "owner"].contains(&role.as_str()) { role.clone() } else { format!("{}, {}", role, ml) };
+    let who = if ml.is_empty() || ["model server", "merge queue", "owner"].contains(&role.as_str()) { crate::timeline::called(&role).to_string() } else { format!("{}, {}", role, ml) };
     let mut det = Detail { glyph: None, bar: None, title: String::new(), when: tl::clock(t), who, code: None, diff: vec![], lines: vec![], out: None, links: vec![], border: LINE() };
     let sub = e["sub"].as_str().filter(|s| s.starts_with("sub-")).map(String::from);
     let task = e["task"].as_str().filter(|s| !s.is_empty()).map(String::from);
@@ -553,6 +555,11 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
     det.border = alpha(mark_color(k), 0.6);
     let tool = str_of(d, "tool").to_string();
     let waited = d["waitedMs"].as_u64();
+    // (a plan was used up and another account went on: accounts.rs)
+    if d["account"].is_string() {
+        (det.title, det.code) = ("Another account goes on".into(), Some(str_of(e, "x").to_string()));
+        return det;
+    }
     match k {
         Mk::Tool => {
             det.title = format!("Tool call, {}", str_of(d, "name"));
@@ -604,7 +611,7 @@ fn detail_of(e: &Value, sel: Sel, m: &Model, labels: &HashMap<String, String>, n
             if d["hits"].as_u64().unwrap_or(0) > 0 {
                 det.lines.push((format!("The secrets scan found something ({}): see Records, Sent to the cloud.", d["hits"]), ERR_TEXT()));
             }
-            det.links.push((format!("Egress entry #{}", d["egress"]), "egress", TlActKey::Tab(Tab::Egress)));
+            det.links.push((format!("What was sent, #{}", d["egress"]), "egress", TlActKey::Tab(Tab::Egress)));
         }
         Mk::Pass | Mk::Fail => {
             det.title = str_of(e, "x").to_string();
@@ -753,6 +760,8 @@ impl App {
     pub(super) fn tl_on_loaded(&mut self, pid: &str, r: Result<Value, String>) {
         let log = self.pj.tl.logs.entry(pid.to_string()).or_default();
         log.loading = false;
+        // (why is said in a line at the top of the page)
+        log.unread = r.is_err();
         match r {
             Ok(v) => {
                 let mut evs: Vec<Value> = v["events"].as_array().cloned().unwrap_or_default();
@@ -866,7 +875,8 @@ impl App {
             let p = ui.painter().with_clip_rect(rect);
             // nothing has run here yet: one line, not a rail of marks and an empty track
             if log.model.as_ref().is_some_and(|m| m.runs.is_empty() && m.lanes.is_empty()) {
-                p.text(rect.left_top() + Vec2::new(0.0, WIDE), Align2::LEFT_TOP, "Nothing has run here yet. Once the team works, this shows who did what, and when.", sans(13.0), MUTED());
+                let say = if log.unread { "The timeline could not be read, so nothing is shown here." } else { "Nothing has run here yet. Once the team works, this shows who did what, and when." };
+                p.text(rect.left_top() + Vec2::new(0.0, WIDE), Align2::LEFT_TOP, say, sans(13.0), MUTED());
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 return;
             }
@@ -960,7 +970,8 @@ impl App {
                     p.add(Shape::line(vec![Pos2::new(bx.left() + 3.0, bx.center().y), Pos2::new(bx.left() + 6.0, bx.bottom() - 3.5), Pos2::new(bx.right() - 3.0, bx.top() + 3.5)], Stroke::new(1.5, INK())));
                 }
                 p.rect_filled(Rect::from_min_size(Pos2::new(rail.left() + 36.0, y - 6.0), Vec2::new(3.0, 12.0)), SMALL, c);
-                let name = if *rows > 1 { format!("{} ×{}", role, rows) } else { role.clone() };
+                let shown = crate::timeline::called(role);
+                let name = if *rows > 1 { format!("{} ×{}", shown, rows) } else { shown.to_string() };
                 p.text(Pos2::new(rail.left() + 46.0, y), Align2::LEFT_CENTER, name, sans(12.0), if on { TEXT() } else { MUTED() });
                 p.text(Pos2::new(rail.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), mono(10.5), MUTED());
                 y += 24.0;
@@ -1401,7 +1412,7 @@ impl App {
                 if l.sys && l.row > 0 {
                     // further rows of the merge queue (items waiting at once): the label is on the first row
                 } else if l.sys {
-                    lp.text(Pos2::new(fr.left() + 16.0, cy - if compact { 0.0 } else { 7.0 }), Align2::LEFT_CENTER, l.role.to_uppercase(), sans(10.0), MUTED());
+                    lp.text(Pos2::new(fr.left() + 16.0, cy - if compact { 0.0 } else { 7.0 }), Align2::LEFT_CENTER, crate::timeline::called(&l.role).to_uppercase(), sans(10.0), MUTED());
                     if !compact {
                         let sub = match l.role.as_str() { "model server" => "one local model at a time", "owner" => "what you pushed yourself", _ => "finished branches, one at a time" };
                         lp.text(Pos2::new(fr.left() + 16.0, cy + 8.0), Align2::LEFT_CENTER, sub, sans(10.5), alpha(MUTED(), 0.8));
@@ -1621,7 +1632,7 @@ impl App {
                     let mk = &m.marks[mi];
                     let c = Pos2::new(ax.x(mk.t), hp.y);
                     let _ = c;
-                    let tip = format!("{}, {}, {}", tl::clock(mk.t), str_of(&log.events[mk.ev], "r"), str_of(&log.events[mk.ev], "x"));
+                    let tip = format!("{}, {}, {}", tl::clock(mk.t), crate::timeline::called(str_of(&log.events[mk.ev], "r")), str_of(&log.events[mk.ev], "x"));
                     let g = p.layout_no_wrap(tip, sans(11.0), TEXT());
                     let r = Rect::from_min_size(Pos2::new(hp.x + 12.0, hp.y + 14.0), g.size() + Vec2::new(12.0, 6.0));
                     let r = r.translate(Vec2::new((fr.right() - 6.0 - r.right()).min(0.0), 0.0));
@@ -1878,11 +1889,11 @@ impl App {
                 TlAct::Chat(s) => self.select(&s),
                 TlAct::Board(t) => {
                     self.pj.tab = Tab::Board;
-                    self.pj.board_sel = Some(t);
+                    self.board_open(pid, t);
                 }
                 TlAct::Tab(t) => {
                     self.pj.tab = t;
-                    if t == Tab::Policies {
+                    if t == Tab::Rules {
                         self.load_policies(pid);
                     }
                 }

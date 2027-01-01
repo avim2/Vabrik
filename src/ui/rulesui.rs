@@ -1,6 +1,6 @@
-// The project page's Rules, Merge queue and Policies tabs, the hidden-checks section of a board task, and the owner's
+// The project page's Merge queue tab, the lines of the policies (settingsui.rs, permitui.rs), the hidden-checks section of a board task, and the owner's
 // Reassign dialog for a declined task (rules.rs, holdout.rs, mqueue.rs, policies.rs).
-use super::projui::{badge, POp, Tab};
+use super::projui::POp;
 use super::theme::*;
 use super::uitest::probe;
 use super::{App, Op};
@@ -37,238 +37,38 @@ fn state_color(st: &str) -> Color32 {
         _ => MUTED(),
     }
 }
-fn when(ms: u64) -> String {
-    if ms == 0 { "built in".into() } else { ago(ms) }
-}
 
 impl App {
-    fn pop(&mut self, pid: &str, what: &'static str, f: impl FnOnce(&crate::core::Backend) -> Result<Value, String> + Send + 'static) {
+    pub(super) fn pop(&mut self, pid: &str, what: &'static str, f: impl FnOnce(&crate::core::Backend) -> Result<Value, String> + Send + 'static) {
         self.pj.busy.insert(pid.to_string());
         self.op(Op::Proj(POp::Board { pid: pid.to_string(), what }), f);
-    }
-
-    // ---------------------------------------------------------------- Rules
-    /// what else decides what a model may do, and where that is set: on both pages of "Permissions"
-    fn permits_else(&mut self, ui: &mut egui::Ui, pid: &str) {
-        muted(ui, "Every role works in its own copy of the project. Manual, Edits, Auto and Auto+ are chosen in each chat.", 12.0);
-        let b = button(ui, true, "What each role may do").on_hover_text("Read, write or run commands: set for each role under Team");
-        probe("permits:roles", &b);
-        if b.clicked() {
-            self.open_tab(pid, Tab::Team);
-        }
-        ui.add_space(GAP);
-    }
-    pub(super) fn rules_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        self.permits_else(ui, &pid);
-        let busy = self.pj.busy.contains(&pid);
-        intro(ui, "What may happen without asking you.", "A card a rule covers is allowed without asking you, and logged below. Rules come from \"Always allow for this project\" on a card, from the defaults, or from the architect's proposals you accept. Never automatic, whatever the rules: git (push and every other git command), anything outside the project folder or the role's worktree, network tools, deletes outside the worktree, and anything a guard blocks.");
-        ui.add_space(TIGHT);
-        let props: Vec<Value> = p["ruleProposals"].as_array().map(|a| a.iter().filter(|x| x["status"] == json!("open")).cloned().collect()).unwrap_or_default();
-        for x in &props {
-            let id = str_of(x, "id").to_string();
-            let r = card_frame(ui, WAIT(), |ui| {
-                ui.horizontal(|ui| {
-                    chip(ui, "proposed rule", Some(WAIT()));
-                    ui.label(RichText::new(format!("by the {}", str_of(x, "by"))).font(sans(12.0)).color(MUTED()));
-                    ui.label(RichText::new(ago(x["at"].as_u64().unwrap_or(0))).font(sans(11.5)).color(MUTED()));
-                });
-                ui.add(egui::Label::new(RichText::new(str_of(x, "label")).font(bold(13.0)).color(TEXT())).wrap());
-                ui.add(egui::Label::new(RichText::new(format!("Why: {}", str_of(x, "reason"))).font(sans(12.0)).color(MUTED())).wrap());
-                ui.horizontal(|ui| {
-                    let a = primary(ui, !busy, "Accept");
-                    probe(&format!("ruleprop:accept:{}", id), &a);
-                    if a.clicked() {
-                        let (p2, i2) = (pid.clone(), id.clone());
-                        self.pop(&pid, "rule-accept", move |be| be.rule_proposal_decide(&p2, &i2, true));
-                    }
-                    let d = danger(ui, !busy, "Reject");
-                    probe(&format!("ruleprop:reject:{}", id), &d);
-                    if d.clicked() {
-                        let (p2, i2) = (pid.clone(), id.clone());
-                        self.pop(&pid, "rule-reject", move |be| be.rule_proposal_decide(&p2, &i2, false));
-                    }
-                });
-            });
-            probe(&format!("ruleprop:{}", id), &r);
-            ui.add_space(TIGHT);
-        }
-        let rules = p["rules"].as_array().cloned().unwrap_or_default();
-        if rules.is_empty() {
-            muted(ui, "No rules: every card asks you.", 12.0);
-        }
-        let roles: Vec<String> = std::iter::once("*".to_string()).chain(["architect", "dispatcher"].iter().map(|s| s.to_string())).chain(p["roster"].as_array().map(|a| a.iter().map(|r| str_of(r, "name").to_string()).collect::<Vec<_>>()).unwrap_or_default()).collect();
-        let list = ui
-            .scope(|ui| {
-                for r in &rules {
-                    let id = str_of(r, "id").to_string();
-                    card_frame(ui, if r["default"] == json!(true) { LINE() } else { OK() }, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&id).font(mono(11.5)).color(MUTED()));
-                            chip(ui, str_of(r, "kind"), Some(ACCENT()));
-                            let mut role = str_of(r, "role").to_string();
-                            let before = role.clone();
-                            combo(("rulerole", &id)).width(110.0).selected_text(if role == "*" { "any role".to_string() } else { role.clone() }).show_ui(ui, |ui| {
-                                for x in &roles {
-                                    ui.selectable_value(&mut role, x.clone(), if x == "*" { "any role" } else { x.as_str() });
-                                }
-                            });
-                            if role != before {
-                                let (p2, i2, r2) = (pid.clone(), id.clone(), role.clone());
-                                self.pop(&pid, "rule-role", move |be| be.project_rule_role(&p2, &i2, &r2));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let b = icon_button(ui, !busy, ic::DELETE, false, "Remove this rule");
-                                probe(&format!("rule:remove:{}", id), &b);
-                                if b.clicked() {
-                                    let (p2, i2) = (pid.clone(), id.clone());
-                                    self.pop(&pid, "rule-remove", move |be| be.project_rule_remove(&p2, &i2));
-                                }
-                            });
-                        });
-                        ui.add(egui::Label::new(RichText::new(str_of(r, "label")).font(sans(13.0)).color(TEXT())).wrap());
-                        let extra = r["command"].as_str().map(|c| format!(", command: {}", c)).or_else(|| r["path"].as_str().map(|p| format!(", file: {}", p))).unwrap_or_default();
-                        muted(ui, format!("added by {}, {}{}", str_of(r, "by"), when(r["at"].as_u64().unwrap_or(0)), extra), 11.0);
-                    });
-                    ui.add_space(HAIR);
-                }
-            })
-            .response;
-        probe("rules:list", &list);
-        ui.horizontal(|ui| {
-            let b = button(ui, !busy, "Restore the default rules");
-            if b.clicked() {
-                let p2 = pid.clone();
-                self.pop(&pid, "rule-restore", move |be| be.project_rules_restore(&p2));
-            }
-        });
-        ui.add_space(GAP);
-        heading(ui, "Automatic yeses");
-        let log: Vec<&Value> = p["ruleLog"].as_array().into_iter().flatten().rev().take(60).collect();
-        if log.is_empty() {
-            muted(ui, "None yet. Each one is listed here with its rule, role, model, action and time.", 12.0);
-        }
-        let lr = ui
-            .scope(|ui| {
-                long_list(ui, "rulelog", log.len(), |ui, i| {
-                    let e = log[i];
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = GAP;
-                        ui.label(RichText::new(ago(e["at"].as_u64().unwrap_or(0))).font(sans(11.5)).color(MUTED()));
-                        ui.label(RichText::new(str_of(e, "rule")).font(mono(11.5)).color(OK()));
-                        ui.label(RichText::new(str_of(e, "role")).font(bold(12.0)).color(TEXT()));
-                        badge(ui, str_of(&e["model"], "provider"));
-                        ui.label(RichText::new(str_of(e, "modelLabel")).font(sans(11.5)).color(MUTED()));
-                        ui.label(RichText::new(str_of(e, "tool")).font(mono(11.5)).color(ACCENT()));
-                        ui.add(egui::Label::new(RichText::new(str_of(e, "what")).font(mono(11.5)).color(TEXT())).truncate());
-                    });
-                });
-            })
-            .response;
-        probe("rules:log", &lr);
     }
 
     // ---------------------------------------------------------------- Merge queue
     pub(super) fn queue_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
         let busy = self.pj.busy.contains(&pid);
-        intro(ui, "Finished branches are merged and tested here one at a time; only a green one can be applied.", "Finished branches wait here and are processed one at a time: merged onto the folder's current state in a temporary copy, tested there (the project's test command and any hidden checks), and only a green item can be applied. A conflict or a failure goes back to its task (to the architect after two bounces).");
+        intro(ui, "Finished work is merged and tested here, one piece at a time. Only what has passed can go into your folder.", "Each piece is put together with what your folder holds now, in a copy, and tested there. What does not fit or fails goes back to whoever made it, and to the architect after the second time. How it goes in is set on the project's Settings page.");
         ui.add_space(TIGHT);
-        let mode = crate::mqueue::way(p).word();
-        let hr = ui
-            .horizontal(|ui| {
-                ui.label(RichText::new("When an item is green").font(sans(12.5)).color(MUTED()));
-                seg(ui, |ui| for (m, label) in [("chat", "As the chat's mode says"), ("auto", "Apply it automatically"), ("click", "I click Apply")] {
-                    let on = mode == m;
-                    let b = seg_btn(ui, on, label, None);
-                    probe(&format!("queue:mode:{}", m), &b);
-                    if b.clicked() && !on && !busy {
-                        let p2 = pid.clone();
-                        self.pop(&pid, "queue-mode", move |be| be.project_queue_mode(&p2, m));
-                    }
-                });
-            })
-            .response;
-        probe("queue:modes", &hr);
-        if mode == "chat" {
-            muted(ui, crate::mqueue::AS_CHAT, 12.5);
-        }
-        // (judged.rs: only where the team has a role that judges)
-        if let Some(j) = crate::judged::judge_of(p, &Value::Null).map(|j| str_of(j, "name").to_string()) {
-            let on = crate::judged::on(p);
-            ui.horizontal(|ui| {
-                let b = toggle(ui, on, "Judge every piece of code").on_hover_text(format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", j));
-                probe("queue:judging", &b);
-                if b.clicked() && !busy {
-                    let p2 = pid.clone();
-                    self.pop(&pid, "judging", move |be| be.project_judging(&p2, !on));
-                }
-            });
-        } else {
-            muted(ui, "Nobody judges the code here. For that, add a role on the Team tab with \"judge\" or \"reviewer\" in its name.", 12.0);
-        }
-        // (second.rs)
-        let on = crate::second::on(p);
-        ui.horizontal(|ui| {
-            let b = toggle(ui, on, "Another maker's model reads the plan first").on_hover_text(crate::second::SAY);
-            probe("queue:second", &b);
-            if b.clicked() && !busy {
-                let p2 = pid.clone();
-                self.pop(&pid, "second", move |be| be.project_second(&p2, !on));
-            }
-        });
-        if on && crate::second::alone(p) {
-            muted(ui, "This project uses one maker only, so nobody is asked. A second one is switched on under Team.", 12.0);
-        }
-        // (twomakers.rs)
-        let on = crate::twomakers::on(p);
-        ui.horizontal(|ui| {
-            let b = toggle(ui, on, "Two makers build the piece that matters most").on_hover_text(crate::twomakers::SAY);
-            probe("queue:two", &b);
-            if b.clicked() && !busy {
-                let p2 = pid.clone();
-                self.pop(&pid, "two", move |be| be.project_two(&p2, !on));
-            }
-        });
-        if on && crate::second::alone(p) {
-            muted(ui, "This project uses one maker only, so every piece is built once.", 12.0);
-        }
-        // (played.rs)
-        let on = crate::played::on(p);
-        ui.horizontal(|ui| {
-            let b = toggle(ui, on, "Try it out before it is done").on_hover_text(crate::played::SAY);
-            probe("queue:tryout", &b);
-            if b.clicked() && !busy {
-                let p2 = pid.clone();
-                self.pop(&pid, "tryout", move |be| be.project_tryout(&p2, !on));
-            }
-        });
-        // (stepup.rs)
-        let on = crate::stepup::on(p);
-        ui.horizontal(|ui| {
-            let b = toggle(ui, on, "A stronger model takes over what keeps failing").on_hover_text(crate::stepup::SAY);
-            probe("queue:stepup", &b);
-            if b.clicked() && !busy {
-                let p2 = pid.clone();
-                self.pop(&pid, "stepup", move |be| be.project_stepup(&p2, !on));
-            }
-        });
+        // how it goes in, and what is checked before: set on the project's Settings page
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Hidden checks run with").font(sans(12.5)).color(MUTED()));
-            let cur = p["holdoutCmd"].as_str().unwrap_or(crate::holdout::DEFAULT_CMD).to_string();
-            let d = self.pj.hcmd.entry(pid.clone()).or_insert(cur.clone());
-            ui.add(fit_field_in(ui, d, "python -m pytest -q tests/hidden", "", mono(12.5)));
-            let changed = *d != cur;
-            if changed && primary(ui, !busy, "Save").clicked() {
-                let (p2, c2) = (pid.clone(), d.clone());
-                self.pop(&pid, "holdout-cmd", move |be| be.project_holdout_cmd_set(&p2, &c2));
+            use crate::mqueue::Way;
+            muted(ui, match crate::mqueue::way(p) {
+                _ if crate::mqueue::commits(p) => "What is signed off goes into your folder by itself, with a commit.",
+                Way::Itself => "What has passed goes into your folder by itself.",
+                Way::AsChat => "From Auto on, finished work goes in by itself. In Manual and Edits you press Apply.",
+                Way::Click => "What has passed goes into your folder when you press Apply.",
+            }, 13.0);
+            let b = tlink(ui, "Change");
+            probe("queue:settings", &b);
+            if b.clicked() {
+                self.open_tab(&pid, super::projui::Tab::Settings);
             }
-            about(ui, "{checks_file} in it stands for the file with the checks");
         });
-        ui.add_space(TIGHT);
+        ui.add_space(GAP);
         let items = p["queue"]["items"].as_array().cloned().unwrap_or_default();
         if items.is_empty() {
-            muted(ui, "Nothing queued yet. A writer's finished branch joins the queue on its own.", 12.0);
+            muted(ui, "Nothing yet. What a role has finished comes here by itself.", 13.0);
         }
         let lr = ui
             .scope(|ui| {
@@ -339,6 +139,10 @@ impl App {
     // ---------------------------------------------------------------- Policies
     pub(super) fn load_policies(&mut self, pid: &str) {
         self.pj.policies.insert(pid.to_string(), None);
+        self.policies_look(pid);
+    }
+    /// ... again: what is there stays in sight until then
+    pub(super) fn policies_look(&mut self, pid: &str) {
         let p2 = pid.to_string();
         self.op(Op::Proj(POp::Policies { pid: pid.to_string() }), move |be| Ok(be.policies_view(if p2.is_empty() { None } else { Some(&p2) })));
     }
@@ -524,53 +328,6 @@ impl App {
             ui.add_space(GAP);
         }
     }
-    pub(super) fn policies_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        self.permits_else(ui, &pid);
-        if !self.pj.policies.contains_key(&pid) {
-            self.load_policies(&pid);
-        }
-        if !self.pj.policies.contains_key("") {
-            self.load_policies("");
-        }
-        intro(ui, "What this project may do by itself. Changes apply from the model's next turn.", "Each policy starts from today's behaviour (the app defaults below) and you can change it here. Every change is logged; the new value holds from the next turn, no restart. Push stays your button everywhere and is never a policy; the never-automatic approval list does not change.");
-        match self.pj.policies.get(&pid).cloned() {
-            None | Some(None) => {
-                muted(ui, "Loading...", 12.0);
-            }
-            Some(Some(Err(e))) => notice(ui, "error", None, &e, &[]),
-            Some(Some(Ok(v))) => {
-                if v["locked"] == json!(true) {
-                    let r = ui.scope(|ui| notice(ui, "info", Some("Locked: private folder."), &format!("This folder is under a private folder, so it is forced local-only: no cloud roles, no web access, no connections of Pi's own ({}).", str_of(&v, "lockReason")), &[])).response;
-                    probe("policies:locked", &r);
-                    ui.add_space(GAP);
-                }
-                let r = ui.scope(|ui| self.policy_rows(ui, &pid, &v, &[])).response;
-                probe("policies:list", &r);
-                ui.add_space(TIGHT);
-                heading(ui, "Changes");
-                let log = v["log"].as_array().cloned().unwrap_or_default();
-                if log.is_empty() {
-                    muted(ui, "No changes yet.", 12.0);
-                }
-                for e in log.iter().rev().take(30) {
-                    muted(ui, format!("{}, {}, {}: {} -> {}", ago(e["at"].as_u64().unwrap_or(0)), str_of(e, "by"), str_of(e, "key"), e["from"], e["to"]), 11.5);
-                }
-            }
-        }
-        ui.add_space(GAP);
-        section(ui, "Defaults for every project", "What every project starts from (a project's own setting above wins; locked projects stay locked).");
-        match self.pj.policies.get("").cloned() {
-            Some(Some(Ok(v))) => {
-                let r = ui.scope(|ui| self.policy_rows(ui, "", &v, &[])).response;
-                probe("policies:app", &r);
-            }
-            Some(Some(Err(e))) => notice(ui, "error", None, &e, &[]),
-            _ => {
-                muted(ui, "Loading...", 12.0);
-            }
-        }
-    }
 
     // ---------------------------------------------------------------- a board task: hidden checks, refusal, Reassign
     pub(super) fn board_extras(&mut self, ui: &mut egui::Ui, pid: &str, t: &Value) {
@@ -638,7 +395,7 @@ impl App {
                 })
                 .response;
             probe("reassign:refusal", &n);
-            muted(ui, "Only you can do this. The refusal stays on the task and in the decisions log as \"reassigned by owner\"; the architect and dispatcher still cannot re-send it themselves.", 11.5);
+            muted(ui, "Only you can do this. That it was declined stays on the task and in the log, as \"reassigned by owner\". The architect and the dispatcher still cannot hand it on themselves.", 11.5);
             ui.add_space(TIGHT);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Give it to").font(sans(12.5)).color(TEXT()));

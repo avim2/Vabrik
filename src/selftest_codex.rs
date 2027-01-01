@@ -114,7 +114,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, forced_root: &Path, ho
     let r1 = be.project_create("Private", &fp.to_string_lossy(), &codex("gpt-6.3-astra"), Some(&cloud_ok));
     let other = json!({"mode": "cloud-ok", "providers": ["claude"]});
     let r2 = be.project_create("Claude only", &repo.to_string_lossy(), &codex("gpt-6.3-astra"), Some(&other));
-    t.check("boundary: Codex is refused under the private folders and in a project that allows only Claude", r1.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false) && r2.is_err(), format!("{:?} {:?}", r1.err(), r2.err()));
+    t.check("boundary: Codex is refused under the private folders and in a project that allows only Claude", r1.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false) && r2.is_err(), format!("{:?} {:?}", r1.err(), r2.err()));
 
     // ---- a chat: events, flags, tools, cards
     let s = be.project_session_new(&pid);

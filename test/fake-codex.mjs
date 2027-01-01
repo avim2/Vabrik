@@ -5,6 +5,7 @@
 //   fake-signed-in     a ChatGPT sign-in      fake-api-key       an API key instead
 //   fake-shell-on      its shell stays on whatever the settings say
 //   fake-no-shell-flag a version that no longer lists the shell switch
+//   fake-lost          it no longer has any conversation
 //   fake-loose         it takes "on-request" instead of the approval setting it was given
 // and from lines of the prompt that start with "@":
 //   @say <text>  @think <text>  @verdict APPROVE|REJECT  @sleep <ms>  @hold <path>
@@ -104,7 +105,8 @@ async function findPages(q, start) {
 }
 let begun = null, model = "";
 async function turn(prompt) {
-  const text = [], lines = prompt.split(/\r?\n/); let verdict = null;
+  // (what was said in a conversation that is gone orders nothing any more)
+  const text = [], lines = (/^\(Vabrik: your program no longer has/m.test(prompt) ? prompt.slice(prompt.lastIndexOf("\n---\n")) : prompt).split(/\r?\n/); let verdict = null;
   // (what was steered in: Vabrik's own hint is no order)
   const takeIn = () => { const l = more.splice(0); for (const t of l) lines.push(...t.split(/\r?\n/)); return l.length > 0; };
   for (let at = 0; at < lines.length || takeIn(); at++) {
@@ -159,7 +161,7 @@ async function turn(prompt) {
   // (the finished thing that it is asked to try out: played.rs)
   if (/^You are the first person to use what a team just made/m.test(prompt)) {
     if (prompt.includes("SLOWTRY")) await new Promise((r) => setTimeout(r, 9000));
-    text.push(prompt.includes("TRIPPY") ? "I opened it.\n\n1. **TRIP:** Pressed Start twice, and two games ran at once.\n\n2. TRIP: The score is cut off at the width of a phone."
+    text.push(prompt.includes("TRIPPY") ? "I opened it.\n\n1. **TRIP:** Pressed Start twice, and two games ran at once.\n\n2. TRIP: The score is cut off at the width of a phone." + (prompt.includes("WANT:") ? "\n\n**WANT:** A cat that comes by and wants a fish.\nWANT: A letter in a bottle after ten frogs." : "")
       : prompt.includes("VAGUE") ? "I could not open it: there is no browser here." : prompt.includes("TURNDOWN") ? "DECLINED: the fake model will not do this (test)." : "NOTHING IN THE WAY. I played two rounds.");
   }
   if (!text.length) text.push("Fake Codex reply.");
@@ -214,6 +216,7 @@ readline.createInterface({ input: process.stdin }).on("line", (ln) => {
   note(".rpc", { from: "desk", m });
   if (!m.method) { pend.get(m.id)?.(m.result); pend.delete(m.id); return; }
   if (m.id === undefined) return;
+  if (m.method === "thread/resume" && mark("lost")) return out({ id: m.id, error: { code: -32600, message: "no rollout found for thread id " + m.params?.threadId } });
   const r = answer(m.method, m.params || {});
   out(r ? { id: m.id, result: r } : { id: m.id, error: { code: -32601, message: "unknown method " + m.method } });
   if (m.method === "turn/start" && !busy) { busy = true; (m.params.outputSchema ? (q) => findPages(q, begun) : turn)(m.params.input.map((i) => i.text || "").join("\n")).catch((e) => { console.error("fake codex: " + e); process.exit(1); }).finally(() => { busy = false; }); }

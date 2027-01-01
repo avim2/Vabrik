@@ -30,6 +30,7 @@ const MENU: &str = r#"<!doctype html><title>Actions</title><p>12 button "Cancel"
 <p><a href="/bought">Buy now with 1-Click today</a></p><p><button onclick="document.title='pressed the icon'" style="width:30px;height:20px"></button></p><p><a href="/two">Order history</a></p><p><button onclick="if(confirm('Remove this item?'))document.title='removed'">Tidy</button></p>
 <div role=switch aria-checked=false aria-label="Subscribe" tabindex=0 style="width:40px;height:20px;background:#ccc" onclick="this.setAttribute('aria-checked','true');document.title='subscribed'"></div>"#;
 const HOP: &str = "<title>Hop</title><p>One moment</p><script>setTimeout(()=>{location.href='http://127.0.0.1:OTHER/cont'},1500)</script>";
+const NAMELESS: &str = "<title>Order form</title><form action='/filled'><label>Name <input name=a></label><label>Street <input name=b></label><button style='width:20px;height:20px'></button></form><form action='/found' role=search><input name=q aria-label='Search'><button style='width:20px;height:20px'></button></form>";
 const LATE: &str = "<title>Late</title><button id=x onclick=\"fetch('/bought-late')\">Delete it</button><script>setTimeout(()=>{x.textContent='Buy it'},2500)</script>";
 
 pub(crate) struct Site {
@@ -53,6 +54,9 @@ impl Site {
                     let t = String::from_utf8_lossy(&b[..n]).into_owned();
                     let path = t.split_whitespace().nth(1).unwrap_or("").to_string();
                     log.lock().unwrap().push(path.clone());
+                    if t.starts_with("POST") {
+                        log.lock().unwrap().push(format!("POST {}", path));
+                    }
                     let o = other.unwrap_or(0);
                     let (head, body) = match path.as_str() {
                         "/" => (String::new(), SHOP.replace("OTHER", &format!("http://localhost:{}/frame", o))),
@@ -64,6 +68,9 @@ impl Site {
                         "/menu" => (String::new(), MENU.into()),
                         "/hop" => (String::new(), HOP.replace("OTHER", &o.to_string())),
                         "/late" => (String::new(), LATE.into()),
+                        "/login" => (String::new(), NAMELESS.into()),
+                        "/hover" => (String::new(), "<title>Hover</title><button onmouseover=\"this.textContent='Buy it'\" onclick=\"fetch('/bought-hover')\">Details</button>".into()),
+                        "/order" => (String::new(), if t.starts_with("POST") { "<title>Ordered</title>Thank you".into() } else { "<title>Order</title><form method=post action='/order'><button>Next step</button></form>".to_string() }),
                         "/hang" => (String::new(), "<title>Hang</title><button onclick=\"setTimeout(()=>{for(;;){}},50)\">Hang</button>".into()),
                         "/pay" => (String::new(), format!("<title>Pay</title><p>Pay here</p><iframe src=\"http://localhost:{}/box\" width=300 height=80></iframe>", o)),
                         "/box" => (String::new(), "<input oninput=\"fetch('/typed')\">".into()),
@@ -196,6 +203,16 @@ pub fn web_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         "allow"
     });
     t.check("browser: a button that became another one while its card waited is not pressed", kinds(&k13) == "last" && late.contains("something else by now") && !shop.had("/bought-late"), format!("{:?} | {}", k13, late));
+    // Enter in a form whose button has no name is asked about, in a search it is not; F5 opens the address anew and sends nothing again
+    let (k15, _) = cards(&be, &mut ev, &n, &format!("open {}login\npress \"Street\"\nkeys enter", home), &blocked);
+    let (k16, _) = cards(&be, &mut ev, &n, "press \"Search\"\nkeys enter", &blocked);
+    let (k17, again) = cards(&be, &mut ev, &n, &format!("open {}order\npress \"Next step\"\nkeys f5", home), &yes);
+    let posts = shop.asked.lock().unwrap().iter().filter(|p| *p == "POST /order").count();
+    t.check("browser: Enter behind a button without a name is asked about, but in a search it is not; F5 does not send a form a second time", kinds(&k15) == "last" && !shop.had("/filled") && k16.is_empty() && shop.asked.lock().unwrap().iter().any(|p| p.starts_with("/found")) && posts == 1,
+        format!("{:?} | {:?} | {:?} {} {}", k15, k16, k17, posts, again));
+    // (without a card in between: what it is called is looked at again once the mouse is over it)
+    let (k18, hover) = cards(&be, &mut ev, &n, &format!("open {}hover\npress \"Details\"", home), &yes);
+    t.check("browser: a button that turns into another one under the mouse is not pressed", k18.is_empty() && hover.contains("something else by now") && !shop.had("/bought-hover"), format!("{:?} | {}", k18, hover));
     let far = turn(&be, &a, &call(&format!("open {}pay\nkeys tab\nkeys 4 2", home)));
     let digits = turn(&be, &a, &call(&format!("{}\npress \"Pin\"\nkeys 1 2 3", open)));
     t.check(

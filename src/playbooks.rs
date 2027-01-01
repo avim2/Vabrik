@@ -59,6 +59,9 @@ pub(crate) fn model_ref(v: &Value, what: &str) -> Result<Value, String> {
         return Err(format!("{}: a model is {{\"provider\", \"id\"}}", what));
     }
     let p = str_of(v, "provider").trim().to_lowercase();
+    if p == "node" {
+        return Err(format!("{}: its model is on another PC, and a playbook does not take that with it", what));
+    }
     if !MODEL_PROVIDERS.contains(&p.as_str()) {
         return Err(format!("{}: provider must be local, claude, gemini or codex", what));
     }
@@ -146,8 +149,15 @@ pub fn normalize(v: &Value) -> Result<(Value, Vec<String>), String> {
             }
         };
         let perm = if PERMS.contains(&str_of(r, "permission")) { str_of(r, "permission") } else { "read" };
-        roster.push(crate::keeps::with(r, json!({"name": rn, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": perm,
-            "thinking": one_line(str_of(r, "thinking"), 20), "job": one_line(str_of(r, "job"), 300)})));
+        let mut to = crate::keeps::with(r, json!({"name": rn, "model": m, "maxCopies": r["maxCopies"].as_u64().unwrap_or(1).clamp(1, 16), "permission": perm,
+            "thinking": one_line(str_of(r, "thinking"), 20), "job": one_line(str_of(r, "job"), 300)}));
+        if let Some(h) = crate::subagents::of_role(r) {
+            match model_ref(h, &format!("the subagents of \"{}\"", rn)) {
+                Ok(m) => to["helpers"] = m,
+                Err(e) => notes.push(format!("{} (left out)", e)),
+            }
+        }
+        roster.push(to);
     }
     let mut contracts = Map::new();
     if let Some(o) = v["contracts"].as_object() {
@@ -234,7 +244,7 @@ pub fn normalize(v: &Value) -> Result<(Value, Vec<String>), String> {
     let withheld: Vec<Value> = v["withheld"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| one_line(s, 80)).take(40).map(Value::from).collect()).unwrap_or_default();
     let mut pb = json!({
         "format": FORMAT, "version": VERSION, "name": name, "description": one_line(str_of(v, "description"), 600),
-        "architect": architect, "dispatcher": dispatcher, "boundary": {"mode": bmode, "providers": provs},
+        "architect": architect, "dispatcher": dispatcher, "boundary": if v["boundary"]["reach"] == json!("my-pcs") { json!({"mode": bmode, "providers": provs, "reach": "my-pcs"}) } else { json!({"mode": bmode, "providers": provs}) },
         "roster": roster, "contracts": contracts, "rules": rules, "policies": policies, "tests": tests, "holdoutCmd": holdout,
         "queueMode": queue, "notesRefs": refs, "flow": flow, "notes": str_of(v, "notes").trim().chars().take(2000).collect::<String>(),
     });
@@ -339,7 +349,13 @@ pub fn from_project(rec: &Value, name: &str, description: &str, notes: &std::col
         arch["thinking"] = rec["thinking"].clone();
     }
     let roster: Vec<Value> = rec["roster"].as_array().cloned().unwrap_or_default().iter()
-        .map(|r| crate::keeps::with(r, json!({"name": r["name"], "model": {"provider": r["model"]["provider"], "id": r["model"]["id"]}, "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]})))
+        .map(|r| {
+            let mut to = crate::keeps::with(r, json!({"name": r["name"], "model": {"provider": r["model"]["provider"], "id": r["model"]["id"]}, "maxCopies": r["maxCopies"], "permission": r["permission"], "thinking": r["thinking"], "job": r["job"]}));
+            if let Some(h) = crate::subagents::of_role(r) {
+                to["helpers"] = json!({"provider": h["provider"], "id": h["id"]});
+            }
+            to
+        })
         .collect();
     let mut contracts = Map::new();
     if let Some(o) = rec["contracts"].as_object() {
@@ -451,7 +467,7 @@ impl Shared {
             let parsed = if size > MAX_FILE {
                 Err(format!("the file is larger than {} KB", MAX_FILE / 1024))
             } else {
-                std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| format!("not valid JSON: {}", e))).and_then(|v| normalize(&v))
+                std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).map_err(|e| format!("not valid JSON: {}", e))).and_then(|v| normalize(&v))
             };
             match parsed {
                 Ok((pb, notes)) => {
@@ -626,7 +642,7 @@ impl Shared {
         // data boundary
         let boundary = if forced {
             if pb["boundary"]["mode"] == json!("cloud-ok") {
-                rep.skipped.push(format!("data boundary: the playbook allows cloud; this folder is under a local-only root, so the project stays local-only ({})", lock));
+                rep.skipped.push("where its text may go: the playbook lets companies' models in, and this folder stays on this PC, so the project does too".into());
             }
             json!({"mode": "local-only", "providers": []})
         } else if pb["boundary"]["mode"] == json!("cloud-ok") {
@@ -634,6 +650,10 @@ impl Shared {
         } else {
             json!({"mode": "local-only", "providers": []})
         };
+        let mut boundary = boundary;
+        if !forced && pb["boundary"]["reach"] == json!("my-pcs") {
+            boundary["reach"] = json!("my-pcs");
+        }
         rep.applied.push(format!("data boundary: {}", if boundary["mode"] == json!("cloud-ok") { format!("cloud OK for {}", boundary["providers"].as_array().map(|a| a.iter().map(js_string).collect::<Vec<_>>().join(", ")).unwrap_or_default()) } else { "local-only".into() }));
         // architect (always one: a refused cloud architect becomes local) and dispatcher
         let arch = self.pb_model(&boundary, &folder, &pb["architect"], "architect", &mut rep, true).ok_or("The playbook's architect cannot be used here and there is no local model card to use instead.")?;
@@ -650,19 +670,24 @@ impl Shared {
             if r["model"]["thinking"].is_string() && r["thinking"].as_str().map(str::is_empty).unwrap_or(true) {
                 role["thinking"] = r["model"]["thinking"].clone();
             }
+            // (without its subagents a role is still that role)
+            if let Some(e) = crate::subagents::of_role(&role).and_then(|h| self.helper_card(&next, &role["model"], h).err()) {
+                rep.skipped.push(format!("the subagents of {} left out: {}", what, e));
+                role["helpers"] = Value::Null;
+            }
             match self.validate_role(&next, &role) {
                 Ok(v) => roster.push(v),
                 Err(e) => rep.skipped.push(format!("{} left out: {}", what, e)),
             }
         }
-        rep.applied.push(format!("roster: {}", if roster.is_empty() { "no roles".into() } else { roster.iter().map(|r| str_of(r, "name").to_string()).collect::<Vec<_>>().join(", ") }));
+        rep.applied.push(format!("roles: {}", if roster.is_empty() { "no roles".into() } else { roster.iter().map(|r| str_of(r, "name").to_string()).collect::<Vec<_>>().join(", ") }));
         let names: Vec<String> = roster.iter().map(|r| str_of(r, "name").to_lowercase()).collect();
         // contracts (roles in the roster only)
         let mut contracts = Map::new();
         if let Some(o) = pb["contracts"].as_object() {
             for (k, c) in o {
                 if !names.contains(&k.to_lowercase()) {
-                    rep.skipped.push(format!("contract for \"{}\" left out: no such role in the roster", k));
+                    rep.skipped.push(format!("report of \"{}\" left out: no such role in the team", k));
                     continue;
                 }
                 let role = roster.iter().find(|r| str_of(r, "name").eq_ignore_ascii_case(k)).cloned().unwrap_or(json!({}));
@@ -678,7 +703,7 @@ impl Shared {
         // merge queue: owner click stays on a locked folder
         let mut qmode = pb["queueMode"].as_str().map(String::from);
         if forced && qmode.as_deref() == Some("auto") {
-            rep.skipped.push(format!("merge queue auto-apply left out: the queue stays on owner click ({})", lock));
+            rep.skipped.push(format!("applying by itself left out: finished work waits until you press Apply ({})", lock));
             qmode = None;
         }
         let tests = pb["tests"].clone();
@@ -702,7 +727,7 @@ impl Shared {
             let was = std::mem::replace(&mut r["roster"], Value::Array(roster2.clone()));
             crate::autoteam::hand(r, &was);
             if r["auto"].is_object() {
-                r["auto"]["last"] = Value::Null;
+                (r["auto"]["last"], r["auto"]["judgeOff"]) = (Value::Null, Value::Null);
             }
             r["contracts"] = Value::Object(contracts.clone());
             if let Some(t) = tests.as_object() {
@@ -743,7 +768,7 @@ impl Shared {
             rep.applied.push(format!("hidden-checks command: {}", h));
         }
         if let Some(q) = &qmode {
-            rep.applied.push(format!("merge queue: {}", if q == "auto" { "auto-apply when green" } else { "owner click" }));
+            rep.applied.push(format!("finished work goes into the folder: {}", if q == "auto" { "by itself" } else { "when you press Apply" }));
         }
         // approval rules beyond the defaults: checked as the owner's Always would be; none on a locked folder
         let test = self.lock().projects.recs.get(pid).and_then(crate::testrun::test_conf).map(|(c, _)| c);
@@ -756,7 +781,7 @@ impl Shared {
                 continue;
             }
             if role != "*" && role != "architect" && role != "dispatcher" && !names.contains(&role.to_lowercase()) {
-                rep.skipped.push(format!("rule for \"{}\" left out: no such role in the roster", role));
+                rep.skipped.push(format!("rule for \"{}\" left out: no such role in the team", role));
                 continue;
             }
             let (path, cmd) = match kind.as_str() {
@@ -812,7 +837,7 @@ impl Shared {
             let k = js_string(&k);
             let (n, v) = crate::notes::note_of(&notes, &k);
             if n.trim().is_empty() && !v {
-                rep.skipped.push(format!("owner's note on {}: the playbook relies on it, but this PC has no note for that model (write one on the Team tab)", k));
+                rep.skipped.push(format!("owner's note on {}: the playbook relies on it, but this PC has no note for that model (write one on the Team page)", k));
             } else {
                 rep.applied.push(format!("owner's note on {} in use", k));
             }
@@ -901,5 +926,15 @@ mod tests {
         assert!(loosens(&json!(false), &json!(true)) && !loosens(&json!(true), &json!(false)) && loosens(&json!({"read": false}), &json!({"read": true})) && !loosens(&json!({"read": true}), &json!({"read": true})));
         assert_eq!(slug("Mixed cloud (Claude architect, Gemini designer)"), "mixed-cloud-claude-architect-gemini-designer");
         assert!(rel_path_ok("docs\\a.md") && !rel_path_ok("..\\a") && !rel_path_ok("\\a") && !rel_path_ok("D:\\a"));
+    }
+    /// a role keeps its subagents and its PCs; one on another PC is said, for it cannot come along
+    #[test]
+    fn a_playbook_takes_the_helpers_with_it() {
+        let role = |p: &str| json!({"name": "coder", "model": {"provider": p, "id": "x"}, "permission": "run", "maxCopies": 2, "helpers": {"provider": "claude", "id": "claude-sonnet-5-6"}});
+        let rec = |r: Value| json!({"id": "p1", "name": "Shop", "folder": "D:\\shop", "architect": {"provider": "claude", "id": "claude-opus-5-6"}, "boundary": {"mode": "cloud-ok", "providers": ["claude"], "reach": "my-pcs"}, "roster": [r]});
+        let (pb, notes) = normalize(&from_project(&rec(role("claude")), "Shop", "", &Default::default())).unwrap();
+        assert!(notes.is_empty() && pb["roster"][0]["helpers"] == json!({"provider": "claude", "id": "claude-sonnet-5-6"}) && pb["boundary"]["reach"] == json!("my-pcs"), "{} {:?}", pb, notes);
+        let (pb, notes) = normalize(&from_project(&rec(role("node")), "Shop", "", &Default::default())).unwrap();
+        assert!(pb["roster"] == json!([]) && notes[0].contains("on another PC"), "{:?}", notes);
     }
 }

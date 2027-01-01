@@ -29,7 +29,10 @@ fn lines(v: &Value) -> Vec<Value> {
     let mut out = vec![];
     for i in v["items"].as_array().into_iter().flatten() {
         out.push(i.clone());
-        out.extend(lines(i));
+        // (what the search finds are no lines of the page)
+        if i["k"] != json!("find") {
+            out.extend(lines(i));
+        }
     }
     out
 }
@@ -46,7 +49,8 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
     let root = page("", "").unwrap_or_default();
     let mut bad = vec![];
     let mut seen = 0;
-    let mut todo: Vec<(String, String)> = vec![("".into(), "".into()), ("p:".into(), pid.into())];
+    let mut todo: Vec<(String, String)> = ["p:", "p:roles", "p:policies"].map(|p| (p.to_string(), pid.to_string())).to_vec();
+    todo.push(("".into(), "".into()));
     let mut done: Vec<(String, String)> = vec![];
     while let Some(at) = todo.pop() {
         if done.contains(&at) {
@@ -58,7 +62,7 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
                 seen += 1;
                 let l = lines(&v);
                 // each line is of a kind the device knows, says something, and names no place on this PC
-                let known = ["head", "note", "switch", "pick", "words", "do", "line", "go", "card"];
+                let known = ["head", "note", "switch", "pick", "words", "do", "line", "go", "card", "find", "gap", "own"];
                 for i in &l {
                     let k = str_of(i, "k");
                     let full = match k {
@@ -66,6 +70,9 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
                         "pick" => i["options"].as_array().is_some_and(|o| o.iter().any(|o| o["v"] == i["value"])),
                         "go" => !str_of(i, "page").is_empty() || !str_of(i, "plan").is_empty(),
                         "card" => i["items"].is_array(),
+                        // (what the search finds leads to pages that are there; the colours are a page of the app's own)
+                        "find" => i["items"].as_array().is_some_and(|l| !l.is_empty() && l.iter().map(|x| str_of(x, "page")).filter(|p| *p != "look").all(|p| page(p, "").is_ok())),
+                        "gap" => true,
                         _ => !str_of(i, "t").is_empty(),
                     };
                     if !known.contains(&k) || !full {
@@ -86,10 +93,10 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
 
     // ---------------------------------------------------------------- the app's switches
     let guard = a.guard_enabled();
-    let (g1, e1) = (put("", "", "guard", json!(!guard)), put("", "", "free", json!("auto")));
+    let (g1, e1) = (put("chats", "", "guard", json!(!guard)), put("permissions", "", "free", json!("auto")));
     let (gn, en) = (a.guard_enabled(), a.approval_mode());
-    let _ = put("", "", "guard", json!(guard));
-    let e2 = put("", "", "free", json!("manual"));
+    let _ = put("chats", "", "guard", json!(guard));
+    let e2 = put("permissions", "", "free", json!("manual"));
     let e3 = put("", "", "free", json!("everything"));
     t.check(
         "phone settings: a switch changes the PC at once, and the page comes back as it is then",
@@ -204,9 +211,9 @@ pub(super) fn settings_along(t: &mut T, a: &Backend, s: &PhoneSession, q: &Phone
     );
 
     // ---------------------------------------------------------------- how much the architect hands over
-    let set = [put("p:policies", pid, "handOver:much", json!("fair")), put("p:policies", pid, "handOver:own", json!("Tests go to the tester"))];
+    let set = [put("p:roles", pid, "handOver:much", json!("fair")), put("p:roles", pid, "handOver:own", json!("Tests go to the tester"))];
     let had = a.policy_effective(pid)["handOver"].clone();
-    let back = put("p:policies", pid, "default:handOver", json!(""));
+    let back = put("p:roles", pid, "default:handOver", json!(""));
     t.check(
         "phone settings: how much the architect hands over is chosen, with a rule in the owner's words, and set back",
         set.iter().all(|r| r.is_ok()) && had == json!({"much": "fair", "own": "Tests go to the tester"}) && back.is_ok() && a.policy_effective(pid)["handOver"]["much"] == json!("most"),

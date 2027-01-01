@@ -1,4 +1,4 @@
-// UI test: "Move to another PC" on the Setup page. Saves a settings file, then loads one made as if on another PC: the
+// UI test: "Move to another PC" in Settings. Saves a settings file, then loads one made as if on another PC: the
 // other light, a team whose name is taken here, a rule, a model that is not here.
 use super::*;
 pub(super) const MOVE_STAGE: u32 = 700;
@@ -35,11 +35,11 @@ impl App {
                 }
                 let r = self.be.template_save(TEAM, &[json!({"name": "coder", "model": {"provider": "local", "id": "fake-endpoint"}, "maxCopies": 1, "permission": "read", "thinking": "", "job": "the one that is here"})]);
                 self.ut_check("UI: (setup) a team template to move", r.is_ok(), format!("{:?}", r));
-                self.setup_open();
+                self.set_open("updates");
                 Some(stage + 1)
             }
             1 => {
-                wait!(self.ut_click("move:save", PointerButton::Primary), "UI: Setup page ends with Move to another PC");
+                wait!(self.ut_click("move:save", PointerButton::Primary), "UI: Updates and help ends with Move to another PC");
                 Some(stage + 1)
             }
             2 => {

@@ -72,11 +72,10 @@ struct Known {
 static KNOWN: RwLock<Vec<Known>> = RwLock::new(Vec::new());
 /// the makers whose sign-in is another account's since the last list: that list says nothing about this one
 static OTHER: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
-static ASKING: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// a word that lasts as long as the program, each only once
-fn keep(s: &str) -> &'static str {
+pub(crate) fn keep(s: &str) -> &'static str {
     static WORDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut w = WORDS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = w.iter().find(|x| **x == s) {
@@ -86,21 +85,32 @@ fn keep(s: &str) -> &'static str {
     w.push(x);
     x
 }
+/// a maker, or one more account of Claude's, which has a list of its own ("claude:<id>", accounts.rs)
 fn maker(name: &str) -> Option<&'static str> {
-    crate::plans::MAKERS.into_iter().find(|m| *m == name)
+    crate::plans::MAKERS.into_iter().find(|m| *m == name).or_else(|| crate::accounts::of_key(name).map(|_| keep(name)))
+}
+/// whose model it is, whichever account's list named it
+fn whose(k: &Known, provider: &str) -> bool {
+    k.maker == provider || provider == "claude" && crate::accounts::of_key(k.maker).is_some()
 }
 /// the ones on the maker's list that Vabrik did not come with and the person did not add on the Updates page
 pub fn more(provider: &str) -> Vec<(&'static str, &'static str)> {
     let had = crate::updates::chosen(provider);
-    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|k| k.maker == provider && !k.gone && !had.iter().any(|h| h.0 == k.id)).map(|k| (k.id, k.label)).collect()
+    let mut out: Vec<(&'static str, &'static str)> = vec![];
+    for k in KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|k| whose(k, provider) && !k.gone && !had.iter().any(|h| h.0 == k.id)) {
+        if !out.iter().any(|o| o.0 == k.id) {
+            out.push((k.id, k.label));
+        }
+    }
+    out
 }
 /// the name of one that its maker took off the list
 pub fn once(provider: &str, id: &str) -> Option<&'static str> {
-    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.maker == provider && k.id == id).map(|k| k.label)
+    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| whose(k, provider) && k.id == id).map(|k| k.label)
 }
 /// the efforts the maker's program names for it; None: it was never on a list
 pub fn levels(provider: &str, id: &str) -> Option<Vec<&'static str>> {
-    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.maker == provider && k.id == id).map(|k| k.levels.clone())
+    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| whose(k, provider) && k.id == id).map(|k| k.levels.clone())
 }
 /// does the maker's own program name it for the account that is signed in? None: there is no list of this account yet
 pub fn listed(provider: &str, id: &str) -> Option<bool> {
@@ -111,12 +121,20 @@ pub fn listed(provider: &str, id: &str) -> Option<bool> {
     let l: Vec<&Known> = k.iter().filter(|k| k.maker == provider).collect();
     (!l.is_empty()).then(|| l.iter().any(|k| k.id == id && !k.gone))
 }
+/// does any of the person's accounts have it? None: one of them has no list yet, and no other names it
+fn listed_any(provider: &str, id: &str) -> Option<bool> {
+    let mut l = vec![keep(provider)];
+    l.extend(KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|k| whose(k, provider)).map(|k| k.maker));
+    l.dedup();
+    let l: Vec<Option<bool>> = l.into_iter().map(|m| listed(m, id)).collect();
+    if l.contains(&Some(true)) { Some(true) } else if l.contains(&None) { None } else { Some(false) }
+}
 /// an account as a mark that says nothing about it: only that it is the same one or another. "": the maker's program names none
 pub fn mark_of(parts: &[&str]) -> String {
     if parts.iter().all(|p| p.trim().is_empty()) { String::new() } else { crate::egress::sha256_hex(format!("vabrik account\n{}", parts.join("\n")).as_bytes()).chars().take(16).collect() }
 }
 fn seen(provider: &str, id: &str) -> u64 {
-    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.maker == provider && k.id == id).map(|k| k.seen).unwrap_or(0)
+    KNOWN.read().unwrap_or_else(|e| e.into_inner()).iter().find(|k| whose(k, provider) && k.id == id).map(|k| k.seen).unwrap_or(0)
 }
 
 /// "claude-opus-5-6" and "gpt-6.3-astra": 5.6 and 6.3. A date at the end is not a version
@@ -226,9 +244,10 @@ fn ask(cfg: &Config, who: &str) -> Result<(Vec<Model>, String), String> {
     let home = cfg.state_dir.join("plans");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let mut mark = String::new();
-    let l = match who {
+    let acc = crate::accounts::of_key(who);
+    let l = match acc.map_or(who, |_| "claude") {
         "claude" => {
-            let mut c = crate::claude::cli_command(cfg);
+            let mut c = crate::claude::cli_command(cfg, acc.unwrap_or(""));
             c.env("DISABLE_TELEMETRY", "1").env("DISABLE_ERROR_REPORTING", "1").env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1");
             c.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--restricted", "--strict-mcp-config", "--setting-sources", "user"]).current_dir(&home);
             let hello = json!({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}});
@@ -281,7 +300,9 @@ pub fn load(cfg: &Config) {
 }
 fn learn(v: &Value) {
     let mut out = vec![];
-    for who in crate::plans::MAKERS {
+    let more = v.as_object().into_iter().flat_map(|o| o.keys()).filter(|k| k.contains(':')).filter_map(|k| maker(k));
+    let all: Vec<&'static str> = crate::plans::MAKERS.into_iter().chain(more).collect();
+    for who in all.iter().copied() {
         for m in v[who]["list"].as_array().into_iter().flatten() {
             let (id, label) = (str_of(m, "id"), str_of(m, "label"));
             if fine(id) && !label.is_empty() {
@@ -292,7 +313,7 @@ fn learn(v: &Value) {
         }
     }
     *KNOWN.write().unwrap_or_else(|e| e.into_inner()) = out;
-    *OTHER.write().unwrap_or_else(|e| e.into_inner()) = crate::plans::MAKERS.into_iter().filter(|w| v[*w]["other"] == json!(true)).collect();
+    *OTHER.write().unwrap_or_else(|e| e.into_inner()) = all.into_iter().filter(|w| v[*w]["other"] == json!(true)).collect();
 }
 /// the list of one maker as it is now, on top of what was known: what is new has its day, what is no longer there stays known by name
 fn merged(old: &Value, l: &[Model], now: u64) -> Value {
@@ -321,12 +342,13 @@ fn merged(old: &Value, l: &[Model], now: u64) -> Value {
 impl Shared {
     /// the lists of the makers the person is signed in with, asked again when they are old. Nothing waits for it but its own thread
     pub fn models_look(self: &Arc<Self>, ms: u64) {
-        for (i, who) in crate::plans::MAKERS.into_iter().enumerate() {
+        for who in self.plan_keys() {
+            let who = who.as_str();
             let due = || read_json(&file(&self.cfg)).and_then(|v| v[who]["asked"].as_u64()).is_none_or(|t| now_ms().saturating_sub(t) >= ms);
             if !due() || !self.plan_signed(who) {
                 continue;
             }
-            let _one = ASKING[i].lock().unwrap_or_else(|e| e.into_inner());
+            let _one = crate::accounts::turn(&format!("models of {}", who)).lock().unwrap_or_else(|e| e.into_inner());
             // (somebody else looked while this one waited)
             if !due() {
                 continue;
@@ -370,6 +392,7 @@ impl Shared {
     pub(crate) fn maker_signed(self: &Arc<Self>, who: &str) -> Value {
         let st = match who {
             "claude" => self.claude_check(),
+            w if crate::accounts::of_key(w).is_some() => self.account_again(crate::accounts::of_key(w).unwrap_or("")),
             "codex" => self.codex_check(),
             "devin" => return self.devin_check(),
             _ => self.gemini_check(),
@@ -404,6 +427,11 @@ impl Shared {
             let me = self.clone();
             std::thread::spawn(move || me.models_look(OLD_MS));
         }
+    }
+    pub(crate) fn models_drop(&self, who: &str) {
+        self.models_change(|v| {
+            v.as_object_mut().map(|o| o.remove(who));
+        });
     }
     fn models_change(&self, f: impl FnOnce(&mut Value)) {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -451,7 +479,7 @@ impl Shared {
                 let k = crate::notes::mkey(r);
                 let p = str_of(r, "provider").to_string();
                 // (one that Vabrik came with and that this account's own list does not name stands behind the arrow only)
-                let mine = if own { listed(&p, &names[n].0) } else { None };
+                let mine = if own { listed_any(&p, &names[n].0) } else { None };
                 let first = if own { mine != Some(false) && crate::updates::chosen(&p).iter().any(|c| c.0 == names[n].0) } else { p == "devin" || at.len() <= MANY };
                 if mine == Some(false) && !on(&k, "add") {
                     r["listed"] = json!(false);

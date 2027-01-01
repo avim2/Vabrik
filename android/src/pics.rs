@@ -19,6 +19,8 @@ pub enum Pic {
 pub struct Pics {
     /// "<what>|<which>|<size>" -> the picture, and when it was last looked at
     all: HashMap<String, (Pic, f64)>,
+    /// of a file that a model made: when the one was written that is in `all`
+    of: HashMap<String, u64>,
 }
 pub const SMALL: u32 = 320;
 pub const LARGE: u32 = 1600;
@@ -30,6 +32,24 @@ const AT_ONCE: usize = 3;
 impl Pics {
     pub fn clear(&mut self) {
         self.all.clear();
+        self.of.clear();
+    }
+    /// a file was made again under its name: the pictures of the one before go. (Its older cards still say the older time)
+    fn newer(&mut self, of: &str, f: &Att) {
+        let k = format!("{}|{}|", of, f.id);
+        let was = self.of.insert(k.clone(), f.when).unwrap_or(f.when);
+        if was > f.when {
+            self.of.insert(k, was);
+        } else if was < f.when {
+            self.all.retain(|x, _| !x.starts_with(&k));
+        }
+    }
+    /// one that the link cut off is asked for once more: is there one?
+    pub fn lost(&mut self, of: &str, file: &str) -> bool {
+        let k = format!("{}|{}|", of, file);
+        let n = self.all.len();
+        self.all.retain(|x, (p, _)| !(matches!(p, Pic::Lost) && x.starts_with(&k)));
+        self.all.len() < n
     }
     /// the link is back: what it cut off is asked for again
     pub fn again(&mut self) {
@@ -106,7 +126,7 @@ impl PhoneApp {
     /// Of a film it is one picture with a play sign: a touch fetches the film, says how far it is, and plays it when it is here
     pub(super) fn made_pic(&mut self, ui: &mut egui::Ui, sid: &str, f: &Att) {
         let Some(secs) = f.secs else { return self.wide_pic(ui, format!("made:{}", sid), f) };
-        let k = saves::key(sid, true, &f.id);
+        let k = saves::key(sid, true, f);
         let going = match self.saves.state(&k) {
             Some(saves::Save::Going { got, of, .. }) => Some(format!("{} %", got * 100 / of.max(1))),
             Some(saves::Save::Last) => Some("100 %".into()),
@@ -134,6 +154,10 @@ impl PhoneApp {
     }
     pub(super) fn wide_pic(&mut self, ui: &mut egui::Ui, of: String, f: &Att) {
         let (_, resp) = self.wide_look(ui, of.clone(), f, format!("Picture {}", f.name));
+        // (one that did not come while the link was slow: a touch asks for it again)
+        if resp.clicked() && self.pics.lost(&of, &f.id) {
+            return;
+        }
         if resp.clicked() {
             match self.pic(&of, &f.id, LARGE) {
                 Some(Pic::None(e)) => {
@@ -145,6 +169,9 @@ impl PhoneApp {
         }
     }
     fn wide_look(&mut self, ui: &mut egui::Ui, of: String, f: &Att, said: String) -> (egui::Rect, egui::Response) {
+        if f.when > 0 {
+            self.pics.newer(&of, f);
+        }
         let (tex, why) = match self.pic(&of, &f.id, LARGE) {
             Some(Pic::Here(t)) => (Some((t.id(), t.resolution_vec2())), None),
             Some(Pic::None(e)) => (None, Some(e.clone())),

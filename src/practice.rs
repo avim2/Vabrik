@@ -147,7 +147,7 @@ pub fn answer(msgs: &[Value], tools: &[String], roles: &[String]) -> Said {
             5 => give("Build index.html from this: today's plants first, then the others with the days that are left, in large letters.", 2, 0, &format!("Now {} builds it.", role(0))),
             6 => give("Look at the new index.html: is the order right, and can it be read from far away?", 3, 2, &format!("And {} looks at it.", role(2))),
             7 => calls("", "publish_page", json!({"title": "Water today", "content": MADE, "about": "the new page, to look at"})),
-            _ => says("The page is ready.\n\n- What it should show was read from your notes.\n- It is built, and it was looked at by another role.\n- The change waits in the merge queue until you take it.\n\nThe page itself is under *Pages*."),
+            _ => says("The page is ready.\n\n- What it should show was read from your notes.\n- It is built, and it was looked at by another role.\n- The change waits under *Changes* until you take it.\n\nThe page itself is under *Pages*."),
         };
     }
     // ---- a plain chat
@@ -323,7 +323,7 @@ impl Shared {
             git(&["init", "-q", "-b", "main"])?;
         }
         git(&["add", "-A"])?;
-        git(&["-c", "user.name=Vabrik", "-c", "user.email=practice@localhost", "commit", "-q", "--allow-empty", "-m", "The practice project as it was at first"])?;
+        git(&["-c", "user.name=Vabrik", "-c", "user.email=practice@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "The practice project as it was at first"])?;
         Ok(d)
     }
     /// the project and everything that was made in it, with its chats and plans, and `chats`: those the tutorial began elsewhere. Only the
@@ -420,7 +420,7 @@ mod tests {
         let given: Vec<String> = p.iter().filter_map(|s| s.call.as_ref()).filter(|c| c.0 == "delegate").map(|c| str_of(&c.1, "role").to_string()).collect();
         assert_eq!(given, ["dreamer", "coder", "critic"]);
         assert_eq!(p.iter().filter(|s| s.call.as_ref().is_some_and(|c| c.0 == "board_add")).count(), 3);
-        assert!(p.last().unwrap().text.contains("merge queue"));
+        assert!(p.last().unwrap().text.contains("*Changes*"));
     }
     #[test]
     fn every_task_it_gives_is_one_it_can_play() {

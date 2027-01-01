@@ -4,7 +4,7 @@
 use super::setupui::{list, pick, sentence};
 use super::theme::*;
 use super::uitest::probe;
-use super::{App, Op};
+use super::{App, Confirm, Op, Sure};
 use crate::service::{self, dollars, Api};
 use crate::util::str_of;
 use eframe::egui::{self, Align, Layout, RichText, TextEdit};
@@ -16,6 +16,8 @@ const FEW: usize = 8;
 #[derive(Default)]
 pub struct ServiceUi {
     pub open: bool,
+    /// counts what the form was about: an answer that belongs to an earlier one is not used. (A key goes to the address it was given for)
+    no: u64,
     /// one that is changed; empty: a new one
     pub id: String,
     /// from the list ("deepseek"), or "own" for another address
@@ -33,6 +35,8 @@ pub struct ServiceUi {
     pub limit: String,
     /// the key was accepted: what is ticked can be added
     pub ok: bool,
+    /// the address that is being asked
+    asked: String,
     pub busy: Option<&'static str>,
     pub msg: Option<String>,
     /// what is there: every service with what it cost this month
@@ -85,7 +89,7 @@ impl App {
         let s = &mut self.pj.svc;
         let had = s.view.as_ref().and_then(|l| l.iter().find(|x| !id.is_empty() && x["id"] == json!(id))).cloned();
         let view = s.view.take();
-        *s = ServiceUi { open: true, view, known_list: service::known(&self.be.cfg), limit: format!("{}", service::LIMIT), api: Api::Chat.word().into(), ..Default::default() };
+        *s = ServiceUi { open: true, no: s.no + 1, view, known_list: service::known(&self.be.cfg), limit: format!("{}", service::LIMIT), api: Api::Chat.word().into(), ..Default::default() };
         if let Some(h) = had {
             (s.id, s.ok) = (id.into(), true);
             s.known = Some(str_of(&h, "known")).filter(|k| !k.is_empty()).unwrap_or("own").into();
@@ -106,6 +110,7 @@ impl App {
         (s.known, s.name, s.base) = (id.into(), str_of(&k, "name").into(), str_of(&k, "base").into());
         s.api = Some(str_of(&k, "api")).filter(|a| !a.is_empty()).unwrap_or(Api::Chat.word()).into();
         (s.key, s.on, s.msg, s.find, s.ok) = (String::new(), vec![], None, String::new(), false);
+        (s.no, s.busy) = (s.no + 1, None);
         s.models = service::from_data(&cfg, id);
     }
     fn svc_asked(&self) -> Value {
@@ -114,15 +119,20 @@ impl App {
     }
     fn svc_connect(&mut self) {
         let (v, key) = (self.svc_asked(), self.pj.svc.key.clone());
-        (self.pj.svc.busy, self.pj.svc.msg) = (Some("Asking for its models"), None);
-        self.op(Op::SvcLook, move |be| be.service_look(&v, &key));
+        (self.pj.svc.busy, self.pj.svc.msg, self.pj.svc.asked) = (Some("Asking for its models"), None, v["base"].as_str().unwrap_or("").into());
+        self.op(Op::SvcLook { no: self.pj.svc.no }, move |be| be.service_look(&v, &key));
     }
-    pub(super) fn svc_looked(&mut self, r: Result<Value, String>) {
+    pub(super) fn svc_looked(&mut self, no: u64, r: Result<Value, String>) {
         let s = &mut self.pj.svc;
+        if no != s.no {
+            return;
+        }
         s.busy = None;
         match r {
+            // (it is about the address that stood there when it was asked)
+            Ok(_) if s.base.trim() != s.asked => (s.ok, s.msg) = (false, Some("You changed the address meanwhile. Press \"Connect\" again.".into())),
             // (it is this page where another one is put in)
-            Err(e) => s.msg = Some(e.replace(" You can put in another one on the Setup page.", "")),
+            Err(e) => s.msg = Some(e.replace(" You can put in another one under Settings, Accounts.", "")),
             Ok(v) => {
                 (s.base, s.api, s.ok) = (str_of(&v, "base").into(), str_of(&v, "api").into(), true);
                 if s.name.trim().is_empty() {
@@ -170,10 +180,11 @@ impl App {
         (v["limit"], v["models"]) = (json!(limit), json!(models));
         let key = self.pj.svc.key.clone();
         (self.pj.svc.busy, self.pj.svc.msg) = (Some("Trying each model with one small question"), None);
-        self.op(Op::SvcKept, move |be| {
+        self.op(Op::SvcKept { no: self.pj.svc.no }, move |be| {
             let id = be.service_keep(&v, &key)?;
-            // (a new one is tried at once: whether it answers, and whether it can use tools, shows only then)
-            for m in list(&v["models"]).iter().filter(|m| m["tried"].is_null()).take(6) {
+            // (a new one is tried at once: whether it answers, and whether it can use tools, shows only then. One that failed, perhaps because
+            // there was no money on the account, is tried again)
+            for m in list(&v["models"]).iter().filter(|m| untried(m)).take(6) {
                 let r = be.service_try(&id, str_of(m, "id"));
                 be.service_note(&id, str_of(m, "id"), &match r {
                     Ok(t) if t["tools"] == json!(true) => "tools".to_string(),
@@ -184,7 +195,18 @@ impl App {
             Ok(json!(id))
         });
     }
-    pub(super) fn svc_kept(&mut self, r: Result<Value, String>) {
+    pub(super) fn svc_kept(&mut self, no: u64, r: Result<Value, String>) {
+        // (the trial can take minutes: who has gone on meanwhile stays where they are)
+        if no != self.pj.svc.no || !self.pj.svc.open || !self.pj.upd.open || self.desk.inbox {
+            if let Err(e) = r {
+                self.toast = Some((e, self.now() + 8.0));
+            }
+            if no == self.pj.svc.no {
+                self.pj.svc.busy = None;
+            }
+            self.svc_load();
+            return self.cat_load();
+        }
         self.pj.svc.busy = None;
         match r {
             Err(e) => self.pj.svc.msg = Some(e),
@@ -192,7 +214,7 @@ impl App {
                 let id = v.as_str().unwrap_or("").to_string();
                 self.pj.svc.open = false;
                 self.pj.svc.key.clear();
-                self.pj.setup.open = true;
+                self.set_open("accounts");
                 self.svc_load();
                 self.cat_load();
                 uitest_scroll(&format!("svc:{}", id));
@@ -200,12 +222,12 @@ impl App {
         }
     }
 
-    /// on the Setup page
+    /// Settings, Accounts
     pub(super) fn svc_section(&mut self, ui: &mut egui::Ui) {
         if self.pj.svc.view.is_none() {
             self.svc_load();
         }
-        section(ui, "Use a paid service", "Optional: with a key of your own for OpenRouter or any other one. You pay them for what you use, and nothing more is sent once your limit for the month is reached.");
+        section(ui, "Paid by use", "Optional: with a key of your own for OpenRouter or any other one. You pay them for what you use, and nothing more is sent once your limit for the month is reached.");
         ui.add_space(TIGHT);
         // (DeepSeek stands with the accounts above)
         let l: Vec<Value> = self.pj.svc.view.iter().flatten().filter(|s| s["known"] != json!(DEEPSEEK)).cloned().collect();
@@ -464,11 +486,18 @@ impl App {
             self.svc_keep();
         }
         if gone {
-            let id = self.pj.svc.id.clone();
-            self.pj.svc.busy = Some("Removing it");
-            self.op(Op::SvcKept, move |be| be.service_remove(&id).map(|_| Value::Null));
+            let s = &self.pj.svc;
+            self.confirm = Some(Confirm::Sure { text: format!("Remove {}?\n\nIts key is deleted from this PC. The chats you had with it stay.", if s.name.trim().is_empty() { "this service" } else { s.name.trim() }), yes: "Remove".into(), what: Sure::Service(s.id.clone()) });
         }
     }
+    pub(super) fn svc_remove(&mut self, id: String) {
+        self.pj.svc.busy = Some("Removing it");
+        self.op(Op::SvcKept { no: self.pj.svc.no }, move |be| be.service_remove(&id).map(|_| Value::Null));
+    }
+}
+/// has this model not answered yet?
+fn untried(m: &Value) -> bool {
+    !matches!(m["tried"].as_str(), Some("tools" | "talks"))
 }
 fn uitest_scroll(key: &str) {
     super::uitest::scroll_to(key, Align::Center);
@@ -485,5 +514,34 @@ mod tests {
         assert_eq!((costs(&json!({"input": 0.0, "output": 0.0})).as_str(), costs(&Value::Null).as_str()), ("free", ""));
         assert_eq!(about(&json!({"context": 1_000_000, "pictures": true})), "1 million tokens of memory, sees pictures");
         assert_eq!(about(&json!({"context": 131_072, "tried": "tools"})), "131,000 tokens of memory, answered, and can use tools");
+    }
+    /// the key of one service must never go to the address of another
+    #[test]
+    fn a_late_answer_is_not_put_into_another_services_form() {
+        let mut t = super::super::boxtest::start();
+        let a = &mut t.app;
+        a.svc_open("");
+        a.svc_choose("own");
+        let answer = || Ok(json!({"base": "https://a.example/v1", "api": "chat", "name": "A", "models": [{"id": "m"}]}));
+        let first = a.pj.svc.no;
+        (a.pj.svc.base, a.pj.svc.asked) = ("https://a.example".into(), "https://a.example".into());
+        // another one was chosen meanwhile
+        a.svc_choose("own");
+        (a.pj.svc.base, a.pj.svc.key) = ("https://b.example".into(), "made-up".into());
+        a.svc_looked(first, answer());
+        assert!(!a.pj.svc.ok && a.pj.svc.base == "https://b.example" && a.pj.svc.models.is_empty());
+        // or the address was changed in the same form
+        let now = a.pj.svc.no;
+        a.pj.svc.asked = "https://a.example".into();
+        a.svc_looked(now, answer());
+        assert!(!a.pj.svc.ok && a.pj.svc.base == "https://b.example" && a.pj.svc.msg.is_some());
+        a.pj.svc.asked = "https://b.example".into();
+        a.svc_looked(now, Ok(json!({"base": "https://b.example/v1", "api": "chat", "name": "B", "models": [{"id": "m"}]})));
+        assert!(a.pj.svc.ok && a.pj.svc.base == "https://b.example/v1");
+    }
+    #[test]
+    fn a_model_that_failed_its_first_question_is_asked_again() {
+        assert!(untried(&json!({})) && untried(&json!({"tried": "There is no money left on your account"})));
+        assert!(!untried(&json!({"tried": "tools"})) && !untried(&json!({"tried": "talks"})));
     }
 }

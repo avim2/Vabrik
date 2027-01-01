@@ -234,7 +234,7 @@ impl App {
 
     /// what the other local models may look up while they work (lookup.rs): the app-wide switches, as under Policies
     fn research_models(&mut self, ui: &mut egui::Ui) {
-        section(ui, "For your other models", "A local model that works in a chat or a project can look things up too. These are the defaults: a project can have its own under Policies. A private folder never gets the web, whatever is set here.");
+        section(ui, "For your other models", "A local model that works in a chat or a project can look things up too. These are the defaults: a project can have its own under Permissions. A private folder never gets the web, whatever is set here.");
         ui.add_space(TIGHT);
         match self.pj.policies.get("").cloned() {
             Some(Some(Ok(v))) => {
@@ -467,7 +467,7 @@ impl App {
     }
 
     fn library_section(&mut self, ui: &mut egui::Ui, v: &Value) {
-        section(ui, "Offline library", "Whole websites, each packed into one file with its own search by Kiwix, a non-profit. They work without internet, and nobody sees what you look up in them. They are as old as their date: look for a new edition now and then. Your coding models can not read them yet.");
+        section(ui, "Offline library", "Whole websites, each packed into one file with its own search by Kiwix, a non-profit. They work without internet, and nobody sees what you look up in them. They are as old as their date: look for a new edition now and then. Local models look things up in them too.");
         ui.add_space(TIGHT);
         let lib = v["library"].clone();
         let job = self.pj.upd.job.clone();

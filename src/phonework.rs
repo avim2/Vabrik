@@ -14,6 +14,7 @@ use crate::phonefiles::{Who, ids_of, names_of};
 use crate::projects::{one_line, provider_name};
 use crate::util::*;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -197,7 +198,7 @@ impl Shared {
         let mut auto: Vec<Value> = self.policies_view(Some(pid))["list"].as_array().into_iter().flatten().map(|p| json!({"title": p["title"], "say": p["effect"]})).collect();
         let way = crate::mqueue::way(&rec);
         let by_itself = way == crate::mqueue::Way::Itself;
-        auto.insert(0, json!({"title": "Finished work", "say": if by_itself { if crate::judged::on(&rec) && crate::judged::judge_of(&rec, &Value::Null).is_some() { "Is put into the folder by itself when the judge approves it and its tests pass." } else { "Is put into the folder by itself when its tests pass." } } else if way == crate::mqueue::Way::AsChat { crate::mqueue::AS_CHAT } else { "Waits for you to apply it." }}));
+        auto.insert(0, json!({"title": "Finished work", "say": if crate::mqueue::commits(&rec) { crate::mqueue::COMMITS } else if by_itself { if crate::judged::on(&rec) && crate::judged::judge_of(&rec, &Value::Null).is_some() { "Is put into the folder by itself when the judge approves it and its tests pass." } else { "Is put into the folder by itself when its tests pass." } } else if way == crate::mqueue::Way::AsChat { crate::mqueue::AS_CHAT } else { "Waits for you to apply it." }}));
         auto.insert(1, json!({"title": "Pull requests", "say": if rec["pullConf"]["auto"] == json!(true) { "Tested and signed-off work goes out as a pull request by itself." } else { "Only when you press the button." }}));
         let arch = crate::notes::arch_of(&rec);
         Ok(json!({"architect": head(arch, &rec["thinking"]), "dispatcher": if rec["dispatcher"].is_object() { head(&rec["dispatcher"], &rec["dispatcher"]["thinking"]) } else { Value::Null }, "roles": roles, "auto": auto}))
@@ -244,6 +245,12 @@ impl Shared {
                 return self.project_update(pid, &patch);
             }
             let mut l = rec["roster"].as_array().cloned().unwrap_or_default();
+            // (it is no role of the roster: it has a place of its own beside the architect)
+            if role.eq_ignore_ascii_case("dispatcher") && rec["dispatcher"].is_object() && !l.iter().any(|x| str_of(x, "name").eq_ignore_ascii_case(role)) {
+                let mut d = if m.is_object() { m.clone() } else { rec["dispatcher"].clone() };
+                d["thinking"] = t.map(|t| json!(t)).unwrap_or(rec["dispatcher"]["thinking"].clone());
+                return self.project_update(pid, &json!({"dispatcher": d}));
+            }
             let x = l.iter_mut().find(|x| str_of(x, "name").eq_ignore_ascii_case(role)).ok_or_else(|| format!("There is no role \"{}\" in this team.", one_line(role, 40)))?;
             if m.is_object() {
                 x["model"] = m.clone();
@@ -294,9 +301,11 @@ impl Shared {
                     Some(false) => "failed",
                     None => "not run",
                 };
-                let pull = host && it.is_some_and(|i| matches!(str_of(i, "state"), "ready" | "applied") && !in_pull(str_of(i, "id"))) && self.apply_lock(pid, s).is_none();
+                // (a repair goes onto its own pull request by itself, and nowhere else)
+                let mends = it.is_some_and(|i| i["pull"].is_string());
+                let pull = host && !mends && it.is_some_and(|i| matches!(str_of(i, "state"), "ready" | "applied") && !in_pull(str_of(i, "id"))) && self.apply_lock(pid, s).is_none();
                 json!({"id": s["id"], "title": self.phone_piece_name(&rec, s, it), "role": s["role"], "model": s["modelLabel"], "state": state, "files": stat.lines().count(), "plus": sum(0), "minus": sum(1),
-                    "test": test, "canApply": state == "ready" && why.is_empty(), "canPull": pull, "why": why, "at": s["ended"]})
+                    "test": test, "canApply": state == "ready" && why.is_empty() && !mends, "canPull": pull, "why": why, "at": s["ended"]})
             })
             .collect();
         let pulls: Vec<Value> = rec["pulls"].as_array().into_iter().flatten().rev().take(20).map(|p| json!({"id": p["id"], "title": p["title"], "state": p["state"], "number": p["number"], "url": p["url"].as_str().or(p["page"].as_str()), "checks": p["checks"], "at": p["at"]})).collect();
@@ -393,7 +402,7 @@ impl Shared {
             }
             "pull_request" => {
                 let (_, _, q) = piece()?;
-                let q = q.ok_or("This work did not go through the merge queue, so it cannot become a pull request.")?;
+                let q = q.ok_or("This work was not tested under Changes, so it cannot become a pull request.")?;
                 let r = self.pull_open(pid, &q, None, yes, false)?;
                 if r["ask"].is_string() {
                     return Ok(json!({"ask": r["ask"], "button": "Push anyway"}));
@@ -525,14 +534,15 @@ impl Shared {
         }
         let words = crate::search::query_words(q);
         let mut out = vec![];
+        // (looked up once: there may be thousands)
+        let all: HashMap<String, (String, String)> = self.list_sessions().iter().filter_map(|r| Some((str_of(r, "id").to_string(), (r["file"].as_str()?.to_string(), str_of(r, "cwd").to_string())))).collect();
         for r in rows {
             let sid = str_of(&r, "id");
-            let Some(f) = self.row_of(sid).and_then(|x| x["file"].as_str().map(String::from)) else { continue };
-            if self.phone_sid_locked(sid) {
+            let Some((f, cwd)) = all.get(sid) else { continue };
+            if !crate::termdesk::here() && (r["project"].as_str().is_some_and(|p| self.phone_open(p).is_err()) || self.forced_local(Path::new(cwd))) {
                 continue;
             }
-            let mut hits = vec![];
-            crate::search::search_file(sid, "", &f, &words, &mut hits);
+            let hits = crate::search::search_newest(sid, f, &words);
             // what was said counts more than what a tool gave back; a chat's name counts too
             let said = |h: &&Value| matches!(str_of(h, "kind"), "you" | "answer");
             let snippet = match hits.iter().rev().find(said) {

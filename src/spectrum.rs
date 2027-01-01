@@ -573,8 +573,8 @@ pub fn hills(p: &[f32], over: f64, pad: usize) -> Vec<(f64, f64)> {
 /// read the sound of a file and measure it. None: the file has no sound. `stop` is asked on the way
 pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Heard>, String> {
     let Some(mut what) = media::sound_kind(p)? else { return Ok(None) };
-    if what.secs <= 0.0 {
-        // (a file that does not say how long it is: counted)
+    if what.secs <= look.from {
+        // (a file that does not say how long it is, or says less than what is asked for: counted)
         let mut n = 0usize;
         media::sound_in(p, 0.0, &mut |x| {
             n += x.len();
@@ -646,6 +646,15 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
             v
         })
         .collect();
+    // a recording may lie a little beside the middle all the time. That is no sound, and would hide where it is quiet, so what tells how loud it is goes
+    // without it: (the last sample, what is left)
+    let mut rest: Vec<(Option<f32>, f64)> = vec![(None, 0.0); ch];
+    let keep = 1.0 - 2.0 * PI * 2.0 / sr;
+    let level = |r: &mut (Option<f32>, f64), v: f32| {
+        r.1 = (v - r.0.unwrap_or(v)) as f64 + keep * r.1;
+        r.0 = Some(v);
+        r.1 as f32
+    };
     let mut lows = [Biquad::new(false, 150.0, 0.707, sr); 2];
     let mut highs = [Biquad::new(true, 2500.0f64.min(sr * 0.3), 0.707, sr); 2];
     let (mut seen, mut sq, mut lsq, mut hsq, mut k) = (0usize, 0f64, 0f64, 0f64, 0usize);
@@ -702,8 +711,8 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
     // before the stretch, and at the start of a file its first moment backwards)
     let mut lead = (look.from.min(0.3) * sr).round() as usize;
     let mut fresh = lead == 0;
-    let settle = |f: &[f32], cut: &mut [Vec<Biquad>], lows: &mut [Biquad], highs: &mut [Biquad]| {
-        let one = f.iter().enumerate().map(|(c, v)| cut[c].iter_mut().fold(*v, |v, b| b.step(v))).sum::<f32>() / ch as f32;
+    let settle = |f: &[f32], rest: &mut [(Option<f32>, f64)], cut: &mut [Vec<Biquad>], lows: &mut [Biquad], highs: &mut [Biquad]| {
+        let one = f.iter().enumerate().map(|(c, v)| cut[c].iter_mut().fold(*v, |v, b| b.step(v))).enumerate().map(|(c, v)| level(&mut rest[c], v)).sum::<f32>() / ch as f32;
         lows.iter_mut().fold(one, |v, b| b.step(v));
         highs.iter_mut().fold(one, |v, b| b.step(v));
     };
@@ -713,18 +722,18 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
             return false;
         }
         if std::mem::take(&mut fresh) {
-            x.chunks_exact(ch).take((sr * 0.3) as usize).rev().for_each(|f| settle(f, &mut cut, &mut lows, &mut highs));
+            x.chunks_exact(ch).take((sr * 0.3) as usize).rev().for_each(|f| settle(f, &mut rest, &mut cut, &mut lows, &mut highs));
         }
         for f in x.chunks_exact(ch) {
             if lead > 0 {
                 lead -= 1;
-                settle(f, &mut cut, &mut lows, &mut highs);
+                settle(f, &mut rest, &mut cut, &mut lows, &mut highs);
                 continue;
             }
             if seen >= end {
                 break;
             }
-            let (mut lane, mut n, mut m, mut two) = ([0f32; 2], [0f32; 2], 0f64, [0f64; 2]);
+            let (mut lane, mut flat, mut n, mut m, mut two) = ([0f32; 2], [0f32; 2], [0f32; 2], 0f64, [0f64; 2]);
             for (c, v) in f.iter().enumerate() {
                 let a = v.abs();
                 // (three samples in a row at the ceiling: a recording that was too loud, not a single high point)
@@ -737,13 +746,15 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
                     }
                 }
                 let v = cut[c].iter_mut().fold(*v, |v, b| b.step(v));
+                lane[c % 2] += v;
+                let v = level(&mut rest[c], v);
                 h.peak[c] = h.peak[c].max(v.abs());
                 h.power[c] += (v as f64) * (v as f64);
                 m += (v as f64) * (v as f64);
                 if c < 2 {
                     two[c] = v as f64;
                 }
-                lane[c % 2] += v;
+                flat[c % 2] += v;
                 n[c % 2] += 1.0;
             }
             if ch > 1 {
@@ -755,7 +766,7 @@ pub fn hear(p: &Path, look: &Look, stop: &dyn Fn() -> bool) -> Result<Option<Hea
             for (l, f) in fed.iter_mut().enumerate() {
                 f.push(lane[l] / n[l]);
             }
-            let one = if lanes == 2 { (lane[0] / n[0] + lane[1] / n[1]) * 0.5 } else { lane[0] };
+            let one = if lanes == 2 { (flat[0] / n[0] + flat[1] / n[1]) * 0.5 } else { flat[0] };
             sq += m / ch as f64;
             let l = lows.iter_mut().fold(one, |v, b| b.step(v)) as f64;
             let t = highs.iter_mut().fold(one, |v, b| b.step(v)) as f64;
@@ -1014,6 +1025,10 @@ impl Heard {
 
 /// the beat in a line of beginnings, `dt` seconds apart: beats a minute, and how regular they are. None: not clear
 fn beat(o: &[f64], dt: f64) -> Option<(f64, f64)> {
+    // (a tone that only goes on has beginnings of a tenth of a dB, by the way it is measured, and those are very regular)
+    if o.iter().copied().fold(0.0, f64::max) < 1.5 {
+        return None;
+    }
     let mean = o.iter().sum::<f64>() / o.len().max(1) as f64;
     // (a beginning may be a hundredth early or late)
     let x: Vec<f64> = (0..o.len()).map(|i| (o[i] - mean) + 0.5 * (o[i.saturating_sub(1)] + o[(i + 1).min(o.len() - 1)] - 2.0 * mean)).collect();
@@ -1458,6 +1473,19 @@ mod tests {
         assert!(s.len() == 3, "{:?}", s);
         let q = h.quiet(0.2);
         assert!(q.len() == 1 && (q[0].0 - 4.0).abs() < 0.03 && (q[0].1 - 6.0).abs() < 0.03, "{:?}", q);
+    }
+    /// a tone and a chord that only go on have no beat; and a recording that lies beside the middle is as quiet as any other
+    #[test]
+    fn what_only_goes_on_and_what_lies_beside_the_middle() {
+        for x in [of(12.0, |t| 0.3 * sine(440.0, t)), of(12.0, |t| 0.1 * (sine(261.63, t) + sine(329.63, t) + sine(392.0, t)))] {
+            let b = hear_of("tone", &[&x], whole()).beats();
+            assert!(b.is_empty(), "{:?}", b);
+        }
+        let x: Vec<f32> = knocks(8.0, &[1.0, 3.0, 5.0], 0.5).iter().map(|v| v + 0.02).collect();
+        let h = hear_of("beside", &[&x], whole());
+        assert!(h.quiet(0.5).len() == 4 && h.events().len() == 3, "{:?} {:?}", h.quiet(0.5), h.events());
+        let part = hear_of("beside", &[&x], Look { from: 3.5, to: Some(4.5), ..whole() });
+        assert!(part.level(3.5, 4.5) < SILENT, "{}", part.level(3.5, 4.5));
     }
     #[test]
     fn a_beat_and_no_beat() {

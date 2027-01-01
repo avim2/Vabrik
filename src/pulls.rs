@@ -18,7 +18,7 @@ use crate::util::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 pub const MAX_AUTO: usize = 5;
@@ -109,6 +109,11 @@ pub fn branch_name(id: &str, title: &str) -> String {
 pub fn added(patch: &str) -> String {
     patch.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++ ")).map(|l| &l[1..]).collect::<Vec<_>>().join("\n")
 }
+/// the text of a file that git takes for no text: two bytes a letter (Windows' own programs write so), or text that the project calls none
+fn hidden_text(b: &[u8]) -> Option<String> {
+    let wide = b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]);
+    (wide || !b.contains(&0)).then(|| String::from_utf8_lossy(&b.iter().copied().filter(|x| *x != 0).collect::<Vec<u8>>()).into_owned())
+}
 /// files that hold keys by their name alone
 pub fn key_file(path: &str) -> bool {
     let n = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
@@ -134,7 +139,7 @@ pub fn checks_of(v: &Value) -> Value {
     for c in v.as_array().into_iter().flatten() {
         match first(c, "conclusion", "state").to_ascii_uppercase().as_str() {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => pass += 1,
-            "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+            "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
                 fail += 1;
                 names.push(one_line(&first(c, "name", "context"), 80));
             }
@@ -169,9 +174,14 @@ pub fn waits_here(rec: &Value, it: &Value) -> bool {
 pub(crate) fn is_open(p: &Value) -> bool {
     matches!(str_of(p, "state"), "open" | "pushed")
 }
+/// The host could not be reached, or it said no: only the first one is worth another try later (its words are what that is known by: SILENT)
 pub(crate) fn no_answer(e: String) -> String {
-    format!("The repository's host did not answer: {}", e)
+    let t = e.to_lowercase();
+    let net = ["could not resolve", "couldn't resolve", "could not connect", "couldn't connect", "failed to connect", "connection refused", "connection reset", "connection was reset", "connection closed", "timed out", "timeout", "unreachable", "no route to host",
+        "early eof", "hung up unexpectedly", "recv failure", "send failure", "returned error: 5", "were not enough"];
+    if net.iter().any(|w| t.contains(w)) { format!("The repository's host {}: {}", SILENT, e) } else { format!("The repository's host said no: {}", one_line(&e, 300)) }
 }
+pub(crate) const SILENT: &str = "did not answer";
 pub(crate) fn tail_of(s: &str, n: usize) -> String {
     let c = s.chars().count();
     s.chars().skip(c.saturating_sub(n)).collect()
@@ -227,10 +237,10 @@ impl Shared {
     pub(crate) fn gh(&self, args: &[&str]) -> Result<String, String> {
         let (exe, pre) = self.cfg.gh.split_first().ok_or("GitHub's command line (gh) is not installed.")?;
         let mut cmd = Command::new(exe);
-        cmd.args(pre).args(args).current_dir(&self.cfg.state_dir).stdin(Stdio::null());
+        cmd.args(pre).args(args).current_dir(&self.cfg.state_dir);
         apply_clean_env(&mut cmd, &self.cfg);
         cmd.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
-        let out = hidden(&mut cmd).output().map_err(|e| e.to_string())?;
+        let out = crate::testrun::answer_in(hidden(&mut cmd), 5 * 60_000)?;
         if !out.status.success() {
             return Err(one_line(String::from_utf8_lossy(&out.stderr).trim(), 400));
         }
@@ -254,15 +264,28 @@ impl Shared {
     }
 
     pub(crate) fn pull_base(&self, dir: &Path) -> Result<String, String> {
-        let known = git(&self.cfg, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], dir).ok();
-        if let Some(b) = known.and_then(|o| String::from_utf8_lossy(&o).trim().strip_prefix("origin/").map(String::from)).filter(|s| !s.is_empty()) {
-            return Ok(b);
-        }
-        let o = self.git_net(dir, &["ls-remote", "--symref", "origin", "HEAD"]).map_err(no_answer)?;
+        // (what is known here is from the day it was cloned, and the branch may have got another name since)
+        let o = match self.git_net(dir, &["ls-remote", "--symref", "origin", "HEAD"]) {
+            Ok(o) => o,
+            Err(e) => {
+                let known = git(&self.cfg, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], dir).ok();
+                return known.and_then(|o| String::from_utf8_lossy(&o).trim().strip_prefix("origin/").map(String::from)).filter(|s| !s.is_empty()).ok_or_else(|| no_answer(e));
+            }
+        };
         String::from_utf8_lossy(&o)
             .lines()
             .find_map(|l| l.strip_prefix("ref: refs/heads/").and_then(|x| x.split_whitespace().next()).map(String::from))
             .ok_or("The repository's host has no default branch yet: push a first commit.".into())
+    }
+
+    /// the changed files whose new lines no diff shows, with their text (None: more than can be read here); pictures and programs are left out
+    fn unseen(&self, dir: &Path, from: &str, to: &str) -> Result<Vec<(String, Option<String>)>, String> {
+        let o = git(&self.cfg, &["diff", "--numstat", "-z", "--no-renames", "--diff-filter=d", "--no-ext-diff", "--no-textconv", from, to], dir)?;
+        let l: Vec<String> = String::from_utf8_lossy(&o).split('\0').filter_map(|l| l.strip_prefix("-\t-\t").map(String::from)).collect();
+        Ok(l.into_iter().filter_map(|f| match git(&self.cfg, &["show", &format!("{}:{}", to, f)], dir) {
+            Ok(b) => hidden_text(&b).map(|t| (f, Some(t))),
+            Err(_) => Some((f, None)),
+        }).collect())
     }
 
     /// one finished piece of work becomes a pull request, or another commit on an open one (`into`). `force`: the owner read
@@ -283,7 +306,7 @@ impl Shared {
             return Err("Automatic pull requests are off for this project.".into());
         }
         if !matches!(str_of(&it, "state"), "ready" | "applied") {
-            return Err(format!("{} is {}: only work that passed the merge queue goes into a pull request.", qid, str_of(&it, "state")));
+            return Err(format!("{} is {}: only work that has passed its tests goes into a pull request.", qid, str_of(&it, "state")));
         }
         if rec["pulls"].as_array().into_iter().flatten().any(|p| p["items"].as_array().is_some_and(|a| a.contains(&json!(qid)))) {
             return Err("This work is already in a pull request.".into());
@@ -301,8 +324,11 @@ impl Shared {
         if from.is_empty() || work.is_empty() {
             return Err("This work has no branch of its own any more.".into());
         }
-        let patch = git(&self.cfg, &["diff", "--binary", "--full-index", &from, &work], &folder).map_err(|e| format!("Its branch is gone: {}", e))?;
-        if patch.is_empty() {
+        let pf = self.cfg.state_dir.join("worktrees").join(pid).join(format!("pr-{}-{}.patch", qid, rand_hex(2)));
+        let some = crate::saved::patch(&self.cfg, &[&from, &work], &folder, &pf).map_err(|e| format!("Its branch is gone: {}", e));
+        let patch = std::fs::read(&pf).unwrap_or_default();
+        let _ = std::fs::remove_file(&pf);
+        if !some? || patch.is_empty() {
             return Err("This work changes nothing.".into());
         }
         let names = git(&self.cfg, &["diff", "--name-only", "-z", &from, &work], &folder)?;
@@ -331,7 +357,22 @@ impl Shared {
             found.push(format!("it holds what looks like a secret ({}: {})", h.label, m));
             hits.push(json!({"label": h.label, "masked": m, "where": "the new lines"}));
         }
-        for f in files.iter().filter(|f| key_file(f)).take(4) {
+        // (what git writes down as no text at all can be one all the same: PowerShell writes two bytes a letter)
+        for (f, t) in self.unseen(&folder, &from, &work)? {
+            let Some(t) = t else {
+                found.push(format!("{} is too large to be looked through", f));
+                continue;
+            };
+            for h in crate::egress::scan_text(&t, crate::egress::ENTROPY_DEFAULT).iter().take(3) {
+                let m = crate::egress::mask(&h.text);
+                found.push(format!("{} holds what looks like a secret ({}: {})", f, h.label, m));
+                hits.push(json!({"label": h.label, "masked": m, "where": f}));
+            }
+        }
+        // (one that is taken out of the project leaks nothing)
+        let kept = git(&self.cfg, &["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", &from, &work], &folder)?;
+        let kept: Vec<String> = String::from_utf8_lossy(&kept).split('\0').filter(|x| !x.is_empty()).map(String::from).collect();
+        for f in kept.iter().filter(|f| key_file(f)).take(4) {
             found.push(format!("{} is a kind of file that holds keys", f));
         }
         let host_runs: Vec<&str> = files.iter().filter(|f| runs_on_host(f)).map(|s| s.as_str()).take(4).collect();
@@ -432,10 +473,13 @@ impl Shared {
         let r = git(&self.cfg, &["-c", "core.autocrlf=false", "apply", "--3way", "--index", "--whitespace=nowarn", &pf.to_string_lossy()], &w.path);
         let _ = std::fs::remove_file(&pf);
         r.map_err(|e| format!("This work does not fit on what {} has now: it builds on changes that are not there yet, or somebody changed the same lines. ({})", host, one_line(&e, 200)))?;
+        if w.fix.is_null() && git(&self.cfg, &["diff", "--cached", "--name-only"], &w.path)?.is_empty() {
+            return Err(format!("Nothing was pushed: {} has this change already.", host));
+        }
         let commit = match self.fix_commit(&w.fix, &w.path, &w.hooks)? {
             Some(c) => c,
             None => {
-                git(&self.cfg, &["-c", &w.hooks, "commit", "-q", "--no-verify", "-m", &w.title, "-m", &w.body], &w.path).map_err(|e| format!("git commit failed: {}", e))?;
+                git(&self.cfg, &["-c", &w.hooks, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", &w.title, "-m", &w.body], &w.path).map_err(|e| format!("git commit failed: {}", e))?;
                 String::from_utf8_lossy(&git(&self.cfg, &["rev-parse", "HEAD"], &w.path)?).trim().to_string()
             }
         };
@@ -451,6 +495,21 @@ impl Shared {
             }
             None if w.auto => return Err("Automatic pull requests need the project's test command.".into()),
             None => {}
+        }
+        // (looked at again just before: a branch whose pull request was merged meanwhile takes the push, and the work would be nowhere)
+        if let Some(p) = &w.old {
+            let mut q = p.clone();
+            if self.gh_ready(&w.remote) { self.pull_look(&w.remote, &mut q)? } else { self.pull_guess(&w.path, &mut q)? }
+            if !is_open(&q) {
+                let _ = self.with_proj(str_of(w.rec, "id"), |r| {
+                    if let Some(x) = r["pulls"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == q["id"])) {
+                        (x["state"], x["closedAt"]) = (q["state"].clone(), q["closedAt"].clone());
+                    }
+                    Ok(())
+                });
+                let name = q["number"].as_u64().map_or(format!("\"{}\"", str_of(&q, "title")), |n| format!("#{}", n));
+                return Err(format!("Nothing was pushed: {} is {} already. Open a new pull request for this work.", name, str_of(&q, "state")));
+            }
         }
         let mut branch = w.old.as_ref().map(|p| str_of(p, "branch").to_string()).unwrap_or_else(|| branch_name(&w.qid, &w.title));
         if w.old.is_none() {
@@ -497,6 +556,7 @@ impl Shared {
             return;
         }
         let (me, pid) = (self.clone(), pid.to_string());
+        let mut seen = false;
         std::thread::spawn(move || loop {
             let Ok((rec, _)) = me.pull_rec(&pid) else { return };
             if me.quitting.load(std::sync::atomic::Ordering::SeqCst) || rec["pullConf"]["auto"] != json!(true) {
@@ -505,8 +565,14 @@ impl Shared {
             let Some(q) = next_auto(&rec) else { return };
             let n = rec["pulls"].as_array().into_iter().flatten().filter(|p| str_of(p, "by").contains("auto") && is_open(p)).count();
             let full = n >= MAX_AUTO;
+            // (merged there long ago, perhaps: without gh nobody has looked)
+            if full && !std::mem::replace(&mut seen, true) {
+                let _ = me.pulls_seen(&pid);
+                me.emit_projects();
+                continue;
+            }
             let r = if full {
-                Err(format!("{} automatic pull requests are open already: no more until one of them is merged or closed.", n))
+                Err(format!("{} automatic pull requests are open already: no more until one of them is merged or closed. If one is, press \"Refresh their status\" on the Git page.", n))
             } else {
                 me.pull_open(&pid, &q, None, false, true)
             };
@@ -522,7 +588,7 @@ impl Shared {
                 Err(e) if e == BUSY_TEXT => std::thread::sleep(std::time::Duration::from_millis(400)),
                 // said once, on the item; the owner's button is still there
                 Err(e) => {
-                    let later = full || e.contains("did not answer");
+                    let later = full || e.contains(SILENT);
                     let new = me.with_proj(&pid, |r| {
                         let i = r["queue"]["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == json!(q))).ok_or("gone")?;
                         let new = i["pullNote"] != json!(e);
@@ -546,18 +612,38 @@ impl Shared {
 
     /// how the open ones stand: through gh, or what git alone can tell (merged into the base, or the branch is gone)
     pub fn pull_refresh(self: &Arc<Self>, pid: &str) -> Result<Value, String> {
+        let r = self.pulls_seen(pid);
+        self.emit_projects();
+        // room again for one that had to wait
+        self.pulls_auto(pid);
+        self.pulls_go_on(pid, now_ms());
+        r?;
+        self.project_get(pid)
+    }
+    /// looks at each open one. Err: none of them could be read
+    fn pulls_seen(self: &Arc<Self>, pid: &str) -> Result<(), String> {
         let (rec, dir) = self.pull_rec(pid)?;
         let open: Vec<Value> = rec["pulls"].as_array().into_iter().flatten().filter(|p| is_open(p)).cloned().collect();
-        let mut news = vec![];
+        let (mut news, mut read, mut err) = (vec![], 0, None);
         for p in open {
             let r = Remote { host: str_of(&p, "host").into(), slug: str_of(&p, "slug").into(), kind: if p["kind"] == json!("github") { "github" } else { "other" } };
             let mut q = p.clone();
-            if self.gh_ready(&r) {
-                self.pull_look(&r, &mut q)?;
-            } else {
-                self.pull_guess(&dir, &mut q)?;
+            // (one that cannot be read says so itself, and the others are looked at all the same)
+            match if self.gh_ready(&r) { self.pull_look(&r, &mut q) } else { self.pull_guess(&dir, &mut q) } {
+                Ok(()) => {
+                    read += 1;
+                    if q["note"] == q["blind"] {
+                        q["note"] = Value::Null;
+                    }
+                    (q["looked"], q["blind"]) = (json!(now_ms()), Value::Null);
+                }
+                Err(e) => {
+                    q = p.clone();
+                    let t = json!(format!("It could not be looked at: {}", one_line(&e, 300)));
+                    (q["note"], q["blind"]) = (t.clone(), t);
+                    err = Some(e);
+                }
             }
-            q["looked"] = json!(now_ms());
             let name = q["number"].as_u64().map(|n| format!("#{}", n)).unwrap_or(str_of(&q, "title").to_string());
             if q["state"] != p["state"] && !is_open(&q) {
                 news.push(format!("{} is {}", name, str_of(&q, "state")));
@@ -573,7 +659,7 @@ impl Shared {
             self.with_proj(pid, |rec| {
                 if let Some(x) = rec["pulls"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == q["id"])) {
                     // (one that got another commit meanwhile keeps it)
-                    for k in ["state", "number", "url", "draft", "checks", "review", "comments", "mergeable", "looked", "note", "closedAt", "head", "asked", "spoke"] {
+                    for k in ["state", "number", "url", "draft", "checks", "review", "comments", "mergeable", "looked", "note", "closedAt", "head", "asked", "spoke", "blind"] {
                         x[k] = q[k].clone();
                     }
                 }
@@ -583,11 +669,10 @@ impl Shared {
         for t in news {
             self.emit(json!({"t": "pull_news", "pid": pid, "text": t}));
         }
-        self.emit_projects();
-        // room again for one that had to wait
-        self.pulls_auto(pid);
-        self.pulls_go_on(pid, now_ms());
-        self.project_get(pid)
+        match err {
+            Some(e) if read == 0 => Err(e),
+            _ => Ok(()),
+        }
     }
     pub(crate) fn pull_look(&self, r: &Remote, p: &mut Value) -> Result<(), String> {
         let repo = format!("{}/{}", r.host, r.slug);
@@ -715,12 +800,11 @@ impl Shared {
     }
     /// Pull, and what was merged there is in the folder from now on. `on`: that branch of the host, also where the folder's own follows none
     pub(crate) fn pull_home(self: &Arc<Self>, pid: &str, dir: &Path, on: Option<&str>) -> Result<(), String> {
-        match on {
-            Some(b) => self.git_net(dir, &["pull", "-q", "--ff-only", "origin", b]).map(|_| ())?,
-            None => self.git_pull(dir)?,
-        }
+        self.git_pull_on(dir, on)?;
+        // (only what went into the branch that came in just now: the rest is not here)
+        let of = on.map(String::from).or_else(|| git(&self.cfg, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], dir).ok().and_then(|o| String::from_utf8_lossy(&o).trim().split_once('/').map(|x| x.1.to_string())));
         let _ = self.with_proj(pid, |r| {
-            for p in r["pulls"].as_array_mut().into_iter().flatten().filter(|p| p["state"] == json!("merged")) {
+            for p in r["pulls"].as_array_mut().into_iter().flatten().filter(|p| p["state"] == json!("merged") && p["base"].as_str() == of.as_deref()) {
                 p["pulled"] = json!(true);
             }
             Ok(())
@@ -731,7 +815,11 @@ impl Shared {
         Ok(())
     }
     pub(crate) fn git_pull(&self, dir: &Path) -> Result<(), String> {
-        self.git_net(dir, &["pull", "-q", "--ff-only"]).map(|_| ()).map_err(|e| {
+        self.git_pull_on(dir, None)
+    }
+    fn git_pull_on(&self, dir: &Path, on: Option<&str>) -> Result<(), String> {
+        let pull = || self.git_net(dir, &[&["pull", "-q", "--ff-only"][..], &on.map(|b| vec!["origin", b]).unwrap_or_default()].concat()).map(|_| ());
+        pull().or_else(|e| if e.contains("would be overwritten") && self.same_there(dir) { Ok(()) } else { Err(e) }).map_err(|e| {
             if e.contains("would be overwritten") {
                 "Files you have not committed would be overwritten: commit them first.".to_string()
             } else if e.contains("fast-forward") {
@@ -742,9 +830,57 @@ impl Shared {
         })
     }
 
+    /// What was fetched just now is kept out by files that lie here uncommitted. Where each of them is the very same as there (the work was
+    /// applied here and merged there), the host's version takes its place, and nothing is lost. True: it is in the folder now
+    fn same_there(&self, dir: &Path) -> bool {
+        let names = |a: &[&str]| git(&self.cfg, a, dir).map(|o| String::from_utf8_lossy(&o).split('\0').filter(|x| !x.is_empty()).map(String::from).collect::<HashSet<String>>());
+        if git(&self.cfg, &["merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"], dir).is_err() {
+            return false;
+        }
+        let (Ok(new), Ok(mine), Ok(loose)) = (names(&["diff", "--name-only", "-z", "--no-renames", "HEAD", "FETCH_HEAD"]), names(&["diff", "--name-only", "-z", "--no-renames", "HEAD"]), names(&["ls-files", "-z", "-o"])) else { return false };
+        let mut had: Vec<(PathBuf, String, Option<Vec<u8>>)> = vec![];
+        for f in new.iter().filter(|f| mine.contains(*f) || loose.contains(*f)) {
+            let (at, there) = (dir.join(crate::os::native(f)), git(&self.cfg, &["show", &format!("FETCH_HEAD:{}", f)], dir).ok());
+            let here = std::fs::read(&at).ok();
+            // (a link, a folder: nothing that is put right here)
+            let plain = std::fs::symlink_metadata(&at).map_or(there.is_none(), |m| m.is_file());
+            if !plain || here.is_some() != there.is_some() || here.as_ref().zip(there.as_ref()).is_some_and(|(a, b)| !crate::chain::same_text(a, b)) {
+                return false;
+            }
+            had.push((at, f.clone(), here));
+        }
+        if had.is_empty() {
+            return false;
+        }
+        for (at, f, _) in &had {
+            if loose.contains(f) {
+                let _ = std::fs::remove_file(at);
+            } else {
+                let _ = git(&self.cfg, &["checkout", "-q", "HEAD", "--", f], dir);
+            }
+        }
+        let ok = git(&self.cfg, &["merge", "-q", "--ff-only", "FETCH_HEAD"], dir).is_ok();
+        if !ok {
+            for (at, _, b) in &had {
+                let _ = match b {
+                    Some(b) => std::fs::write(at, b),
+                    None => std::fs::remove_file(at),
+                };
+            }
+        }
+        ok
+    }
+
     /// now and then, only while a pull request is open and gh can read it
     pub(crate) fn pulls_tick(self: &Arc<Self>) {
-        if self.cfg.gh.is_empty() || self.cfg.test_mode {
+        if self.cfg.test_mode {
+            return;
+        }
+        self.pulls_alone();
+        // (work that could not go out: no network then, or Vabrik was closed)
+        let all: Vec<String> = self.lock().projects.recs.keys().cloned().collect();
+        all.iter().for_each(|p| self.pulls_next(p));
+        if self.cfg.gh.is_empty() {
             return;
         }
         let open = |r: &Value| r["pulls"].as_array().is_some_and(|a| a.iter().any(|p| p["kind"] == json!("github") && is_open(p)));
@@ -799,5 +935,195 @@ mod tests {
         assert_eq!(next_auto(&rec).as_deref(), Some("q-5"));
         rec["pulls"] = json!([{"items": ["q-5"], "state": "closed"}]);
         assert_eq!(next_auto(&rec), None);
+    }
+    use crate::saved::tests::*;
+    /// the repository of `place` with a host beside it: a bare one on the disk, under a name as GitHub has them
+    fn hosted(tag: &str) -> (crate::core::Backend, PathBuf, PathBuf, PathBuf) {
+        let (cfg, d, repo) = place(tag);
+        let host = d.join("host.git");
+        git(&cfg, &["clone", "-q", "--bare", &repo.to_string_lossy(), &host.to_string_lossy()], &d).unwrap();
+        let there = d.join("host").to_string_lossy().replace('\\', "/");
+        for a in [&["config", &format!("url.{}.insteadOf", there), "https://github.com/acme/shop"][..], &["remote", "add", "origin", "https://github.com/acme/shop.git"], &["fetch", "-q", "origin"], &["branch", "-q", "--set-upstream-to=origin/main", "main"], &["remote", "set-head", "origin", "main"]] {
+            git(&cfg, a, &repo).unwrap();
+        }
+        (team(cfg, &repo), d, repo, host)
+    }
+    /// somebody else's commit on the host
+    fn elsewhere(be: &crate::core::Backend, d: &Path, host: &Path, files: &[(&str, &str)]) {
+        let w = d.join(format!("else-{}", rand_hex(3)));
+        git(&be.cfg, &["clone", "-q", &host.to_string_lossy(), &w.to_string_lossy()], d).unwrap();
+        for (f, t) in files {
+            std::fs::write(w.join(f), t).unwrap();
+        }
+        for a in [&["add", "-A"][..], &["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "theirs"], &["push", "-q", "origin", "HEAD"]] {
+            git(&be.cfg, a, &w).unwrap();
+        }
+    }
+    fn finished(be: &crate::core::Backend, repo: &Path, id: &str, files: &[(&str, &str)]) {
+        worker(be, repo, id, files);
+        be.with_proj(pid(), |r| {
+            if !r["queue"]["items"].is_array() {
+                r["queue"] = json!({"items": []});
+            }
+            r["queue"]["items"].as_array_mut().unwrap().push(json!({"id": id.replace("sub", "q"), "sub": id, "state": "ready", "tests": {"pass": true}, "pull": null, "task": null}));
+            Ok(())
+        }).unwrap();
+    }
+    const KEY: &str = concat!("ghp_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5");
+
+    /// PowerShell writes two bytes a letter, and git calls that no text: a key in it is seen all the same. A key file that is taken out leaks nothing
+    #[test]
+    fn a_key_that_no_diff_shows_is_seen() {
+        let (be, d, repo, host) = hosted("wide");
+        finished(&be, &repo, "sub-1", &[]);
+        let at = PathBuf::from(str_of(&be.find_sub("sub-1").unwrap().1["worktree"], "path"));
+        let mut b = vec![0xffu8, 0xfe];
+        b.extend(format!("token = \"{}\"\r\n", KEY).encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(at.join("run.ps1"), b).unwrap();
+        crate::saved::save(&be.cfg, &at, "HEAD", "more", false).unwrap();
+        let v = be.pull_open(pid(), "q-1", None, false, false).unwrap();
+        assert!(str_of(&v, "ask").contains("run.ps1 holds what looks like a secret") && !str_of(&v, "ask").contains(KEY), "{}", v);
+        assert!(String::from_utf8_lossy(&git(&be.cfg, &["branch"], &host).unwrap()).lines().count() == 1, "nothing left this PC");
+        // the other one takes a key file out
+        std::fs::write(repo.join("old.pem"), "x\n").unwrap();
+        for a in [&["add", "-A"][..], &["commit", "-q", "-m", "a key"], &["push", "-q", "origin", "main"]] {
+            git(&be.cfg, a, &repo).unwrap();
+        }
+        finished(&be, &repo, "sub-2", &[("b.txt", "b\n")]);
+        let at = PathBuf::from(str_of(&be.find_sub("sub-2").unwrap().1["worktree"], "path"));
+        std::fs::remove_file(at.join("old.pem")).unwrap();
+        crate::saved::save(&be.cfg, &at, "HEAD", "more", false).unwrap();
+        let v = be.pull_open(pid(), "q-2", None, false, false);
+        assert!(!format!("{:?}", v).contains("holds keys"), "{:?}", v);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// a pull request that was merged meanwhile takes no further work: that would be nowhere
+    #[test]
+    fn work_does_not_go_onto_a_merged_one() {
+        let (be, d, repo, host) = hosted("merged");
+        finished(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        be.pull_open(pid(), "q-1", None, true, false).unwrap();
+        let p = rec(&be)["pulls"][0].clone();
+        let (id, branch) = (str_of(&p, "id").to_string(), str_of(&p, "branch").to_string());
+        assert!(is_open(&p) && !branch.is_empty(), "{}", p);
+        git(&be.cfg, &["update-ref", "refs/heads/main", &format!("refs/heads/{}", branch)], &host).unwrap();
+        let tip = git(&be.cfg, &["rev-parse", &branch], &host).unwrap();
+        finished(&be, &repo, "sub-2", &[("c.txt", "c\n")]);
+        let e = be.pull_open(pid(), "q-2", Some(&id), true, false).unwrap_err();
+        assert!(e.contains("merged already") && git(&be.cfg, &["rev-parse", &branch], &host).unwrap() == tip && rec(&be)["pulls"][0]["state"] == json!("merged"), "{}", e);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// the default branch got another name there
+    #[test]
+    fn the_host_says_what_its_main_branch_is() {
+        let (be, d, repo, host) = hosted("renamed");
+        assert_eq!(be.pull_base(&repo).as_deref(), Ok("main"));
+        git(&be.cfg, &["branch", "-m", "main", "trunk"], &host).unwrap();
+        assert_eq!(be.pull_base(&repo).as_deref(), Ok("trunk"));
+        // (no way to it: then what is known from before)
+        std::fs::rename(&host, d.join("away.git")).unwrap();
+        assert_eq!(be.pull_base(&repo).as_deref(), Ok("main"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// what was applied here and merged there is no reason to refuse a Pull; what is different here is
+    #[test]
+    fn a_pull_brings_what_lies_here_already() {
+        let (be, d, repo, host) = hosted("same");
+        std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        elsewhere(&be, &d, &host, &[("new.txt", "n\n"), ("a.txt", "two\n")]);
+        be.git_pull(&repo).unwrap();
+        assert!(git(&be.cfg, &["status", "--porcelain"], &repo).unwrap().is_empty() && std::fs::read_to_string(repo.join("a.txt")).unwrap().trim() == "two");
+        std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+        elsewhere(&be, &d, &host, &[("a.txt", "theirs\n")]);
+        assert!(be.git_pull(&repo).unwrap_err().contains("commit them first") && std::fs::read_to_string(repo.join("a.txt")).unwrap() == "mine\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// only what was merged into the branch that came in is in the folder now
+    #[test]
+    fn a_pull_does_not_bring_what_went_into_another_branch() {
+        let (be, d, repo, _) = hosted("bases");
+        let p = |id: &str, base: &str| json!({"id": id, "state": "merged", "base": base, "pulled": false, "items": []});
+        be.with_proj(pid(), |r| { r["pulls"] = json!([p("a", "main"), p("b", "develop")]); Ok(()) }).unwrap();
+        be.pull_home(pid(), &repo, None).unwrap();
+        assert_eq!((&rec(&be)["pulls"][0]["pulled"], &rec(&be)["pulls"][1]["pulled"]), (&json!(true), &json!(false)));
+        be.pull_home(pid(), &repo, Some("main")).unwrap();
+        assert_eq!(rec(&be)["pulls"][1]["pulled"], json!(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_host_that_says_no_has_answered() {
+        for t in ["fatal: unable to access 'x': Could not resolve host: github.com", "ssh: connect to host x port 22: Connection timed out", "10 minutes were not enough, so it was ended."] {
+            assert!(no_answer(t.into()).contains(SILENT), "{}", t);
+        }
+        for t in ["remote: Permission to acme/shop.git denied to me.", "fatal: Authentication failed for 'x'", "remote: Repository not found."] {
+            assert!(!no_answer(t.into()).contains(SILENT), "{}", t);
+        }
+        assert_eq!(checks_of(&json!([{"conclusion": "STALE", "name": "build"}]))["fail"], json!(1));
+    }
+    fn sent(be: &crate::core::Backend, repo: &Path, id: &str, n: u64) -> Value {
+        let at = String::from_utf8_lossy(&git(&be.cfg, &["rev-parse", "HEAD"], repo).unwrap()).trim().to_string();
+        json!({"id": id, "n": n, "title": id, "state": "open", "number": n, "kind": "other", "host": "github.com", "slug": "acme/shop", "base": "main", "branch": format!("vabrik/{}", id), "commits": [at], "head": at, "items": [], "by": "vabrik (auto)"})
+    }
+    /// one that cannot be read says so itself, and the others are looked at all the same
+    #[test]
+    fn one_that_cannot_be_read_does_not_hide_the_others() {
+        let (be, d, repo, _) = hosted("blind");
+        let mut lost = sent(&be, &repo, "p-1", 1);
+        lost["base"] = json!("nowhere");
+        be.with_proj(pid(), |r| { r["pulls"] = json!([lost, sent(&be, &repo, "p-2", 2)]); Ok(()) }).unwrap();
+        be.pull_refresh(pid()).unwrap();
+        let p = rec(&be)["pulls"].clone();
+        assert!(p[0]["state"] == json!("open") && str_of(&p[0], "note").contains("could not be looked at") && p[1]["state"] == json!("merged"), "{}", p);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    fn itself(be: &crate::core::Backend) {
+        be.with_proj(pid(), |r| {
+            r["boundary"] = json!({"mode": "cloud-ok", "providers": []});
+            (r["pullConf"], r["tests"]) = (json!({"auto": true, "level": "open"}), json!({"cmd": "echo fine", "timeoutS": 60, "by": "owner"}));
+            r["board"] = json!([{"id": "t-1", "title": "B", "status": "done", "signoff": {"at": 1}, "history": [], "subs": []}]);
+            r["queue"]["items"][0]["task"] = json!("t-1");
+            Ok(())
+        }).unwrap();
+    }
+    /// Five were merged there, and nobody has looked since: that is no reason to wait
+    #[test]
+    fn merged_ones_are_not_in_the_way_of_the_next() {
+        let (be, d, repo, _) = hosted("full");
+        finished(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        itself(&be);
+        be.with_proj(pid(), |r| { r["pulls"] = json!((1..=MAX_AUTO as u64).map(|n| sent(&be, &repo, &format!("p-{}", n), n)).collect::<Vec<_>>()); Ok(()) }).unwrap();
+        be.pulls_auto(pid());
+        assert!(until(|| rec(&be)["pulls"].as_array().unwrap().len() > MAX_AUTO), "{}", rec(&be)["queue"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// Closed before it went out: it goes out when Vabrik is open again, and the merge queue goes on, also with "start again" off
+    #[test]
+    fn finished_work_goes_on_after_a_start() {
+        let (be, d, repo, _) = hosted("start");
+        finished(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        itself(&be);
+        worker(&be, &repo, "sub-2", &[("c.txt", "c\n")]);
+        be.with_proj(pid(), |r| { r["queue"]["items"].as_array_mut().unwrap().push(json!({"id": "q-2", "sub": "sub-2", "branch": "od/sub-2", "state": "queued", "applied_state": null, "task": null, "pull": null})); Ok(()) }).unwrap();
+        be.runs_set("resumeOnOpen", &json!(false)).unwrap();
+        be.runs_resume_on_open();
+        assert!(until(|| rec(&be)["pulls"][0]["state"].is_string() && rec(&be)["queue"]["items"][1]["state"] == json!("ready")), "{} {}", rec(&be)["pulls"], rec(&be)["queue"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// a repair that cannot begin is a try like any other, and ends after some
+    #[test]
+    fn a_repair_that_cannot_begin_is_given_up() {
+        let (be, d, repo, _) = hosted("tries");
+        finished(&be, &repo, "sub-1", &[]);
+        itself(&be);
+        let mut p = sent(&be, &repo, "p-1", 1);
+        (p["kind"], p["checks"], p["items"]) = (json!("github"), json!({"fail": 1, "pass": 0, "running": 0}), json!(["q-1"]));
+        be.with_proj(pid(), |r| { (r["pulls"], r["pullConf"]["level"]) = (json!([p]), json!("fix")); Ok(()) }).unwrap();
+        be.pulls_go_on(pid(), now_ms());
+        let one = rec(&be)["pulls"][0].clone();
+        assert!(one["fix"]["n"] == json!(1) && one["fix"]["head"] == one["head"] && one["fixNote"].is_string(), "{}", one);
+        be.pulls_go_on(pid(), now_ms());
+        assert_eq!(rec(&be)["pulls"][0]["fix"]["n"], json!(1), "the same fault on the same commit is not tried again");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

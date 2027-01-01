@@ -45,17 +45,19 @@ struct TlInner {
 fn last_n(file: &Path) -> u64 {
     let Ok(mut f) = std::fs::File::open(file) else { return 0 };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(16384);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return 0;
+    // (a line can be longer than what is read first: further back then, until a whole one is there)
+    let mut back = 16384;
+    loop {
+        let mut buf = vec![];
+        if f.seek(SeekFrom::Start(len.saturating_sub(back))).is_err() || f.read_to_end(&mut buf).is_err() {
+            return 0;
+        }
+        let n = String::from_utf8_lossy(&buf).lines().rev().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).find_map(|v| v["n"].as_u64());
+        if n.is_some() || back >= len {
+            return n.unwrap_or(0);
+        }
+        back *= 8;
     }
-    let mut s = String::new();
-    let mut buf = vec![];
-    if f.read_to_end(&mut buf).is_err() {
-        return 0;
-    }
-    s.push_str(&String::from_utf8_lossy(&buf));
-    s.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).find_map(|v| v["n"].as_u64()).unwrap_or(0)
 }
 
 /// strings in a value cut to `max` characters (details stay small; the full text is in the session or on the board)
@@ -253,7 +255,8 @@ impl Shared {
             return Err("unknown project".into());
         }
         let t0 = std::time::Instant::now();
-        let text = std::fs::read_to_string(tl_file(&self.cfg, pid)).unwrap_or_default();
+        // (one letter that a crash cut in two must not take the whole timeline with it)
+        let text = std::fs::read(tl_file(&self.cfg, pid)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let evs: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).filter(Value::is_object).collect();
         Ok(json!({"pid": pid, "events": evs, "born": self.tl.born, "ms": t0.elapsed().as_secs_f64() * 1000.0}))
     }
@@ -626,6 +629,10 @@ pub struct BuildOpts {
     pub born_ms: u64,
 }
 
+/// how a lane is called on the screen
+pub fn called(role: &str) -> &str {
+    if role == "merge queue" { "finished work" } else { role }
+}
 fn role_rank(r: &str) -> u8 {
     match r {
         "architect" | "orchestrator" => 0,
@@ -1199,5 +1206,15 @@ mod tests {
         assert!(b.iter().any(|x| x.1 == Some(Mk::Deny)));
         assert_eq!(clock(96.0), "01:36.0");
         assert_eq!(clock(7507.0), "2:05:07");
+    }
+    /// the last line is longer than what is read first, and a crash left half a letter at the end
+    #[test]
+    fn a_long_last_line_does_not_begin_the_numbers_again() {
+        let f = std::env::temp_dir().join(format!("vb-tl-{}.jsonl", rand_hex(4)));
+        let mut b = format!("{}\n{}\n", json!({"n": 41}), json!({"n": 42, "x": "y".repeat(60_000)})).into_bytes();
+        b.extend([b'{', 0xc3]);
+        std::fs::write(&f, b).unwrap();
+        assert_eq!(last_n(&f), 42);
+        let _ = std::fs::remove_file(&f);
     }
 }

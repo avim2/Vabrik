@@ -16,19 +16,19 @@
 // Larger than the picture model paints: the same server then runs SeedVR2 over the picture (UPSCALE, a script of fixed text; the
 // picture goes in as bytes and comes back as bytes). Its two files lie under models\picture-parts\seedvr2.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { SCRIPT, bare, framesOf, inputsOf, planFilm, sizeOf } from "./films.mjs";
+import { makeLog } from "./shared.mjs";
+import { SCRIPT, bare, fit, framesOf, inputsOf, planFilm, sizeOf } from "./films.mjs";
 import { jobOf, lengthOf, recipe } from "./recipes.mjs";
 
 export const SHAPES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MOST = 4, STEP = 16;
 const NUM = { one: 1, a: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
 const shapeOf = (w) => ({ wide: "wide", wider: "wide", landscape: "wide", tall: "tall", taller: "tall", portrait: "tall", square: "square" })[w.toLowerCase()];
-const side = (n, max, step = STEP) => Math.round(Math.min(max, Math.max(256, n)) / step) * step;
 
 // "4k", "higher resolution", "hi-res": as a whole message about the picture before, or set off at the end of a new one
 const BIG = "(?:4k|uhd|(?:a )?(?:higher|high|hi)[- ]?res(?:olution)?)";
@@ -73,7 +73,7 @@ export function plan(text, last, conf = {}) {
   const large = () => { t = t.replace(BIG_END, () => { big = true; return ""; }).replace(BIG_START, (_, a) => { big = true; return a; }); };
   large();
   t = t.replace(/[ ,;(]*\bseed[ :=]*(\d{1,9})\b\)?/i, (_, s) => { seed = +s; return ""; });
-  t = t.replace(/[ ,;(]*\b(\d{3,4}) ?[x\u00d7] ?(\d{3,4})\b(?: ?(?:px|pixels?))?\)?/i, (_, w, h) => { size = [side(+w, max, conf.recipe ? 32 : STEP), side(+h, max, conf.recipe ? 32 : STEP)]; return ""; });
+  t = t.replace(/[ ,;(]*\b(\d{3,4}) ?[x\u00d7] ?(\d{3,4})\b(?: ?(?:px|pixels?))?\)?/i, (_, w, h) => { size = fit(+w, +h, max, conf.recipe ? 32 : STEP); return ""; });
   t = t.replace(/^(?:make |draw |paint |create |generate |show )?(?:me )?(two|three|four|five|six|[2-9]) (?:different )?(?:pictures?|images?|photos?|versions?|drawings?|variants?|tries) (?:of |with |showing )?/i, (_, k) => { n = Math.min(MOST, NUM[k.toLowerCase()] || +k); return ""; });
   t = t.replace(/^(?:please )?(?:make|draw|paint|create|generate|show)(?: me)? (?:an? |the )?(?:(wide|tall|square|landscape|portrait) )?(?:picture|image)(?: of| showing| with)? /i, (_, s) => { if (s) size ||= shapes[shapeOf(s)]; return ""; });
   t = t.replace(/[,;.] *(?:in )?(wide|landscape|tall|portrait|square)(?: format| picture| image)?[.! ]*$/i, (_, s) => { size ||= shapes[shapeOf(s)]; return ""; });
@@ -99,6 +99,17 @@ export function plainPng(b) {
     at = till;
   }
   return Buffer.concat(l);
+}
+/// what went wrong, in words that say what to do; anything unknown stays as the engine put it. `e`: an error of this program or the engine's own words
+export function plain(e) {
+  const t = String(e?.message || e), code = e?.code || "";
+  if (/^(ECONNREFUSED|ECONNRESET|EPIPE)$/.test(code) || /socket hang up/.test(t)) return "the engine that makes them has stopped. Send your words again, and it starts anew";
+  if (/OutOf(Device|Host|Pool)Memory|out of memory|not enough memory|failed to allocate/i.test(t)) return "the graphics card has not enough free memory for this. Ask for a smaller size, or close other programs that use the card";
+  if (code === "ENOSPC") return "the drive is full. Make some room on it and send your words again";
+  if (/^(ENOENT|ENOTDIR|EISDIR)$/.test(code)) return "a file or folder of this chat is not there any more. It may have been moved or deleted";
+  if (/^(EACCES|EPERM|EROFS|EBUSY)$/.test(code)) return "this chat's folder cannot be written to. It may be read-only, or the file is open in another program";
+  if (/seedvr2/i.test(t)) return "the two files that make a picture larger are not on this PC. They belong in models/picture-parts/seedvr2";
+  return t;
 }
 const took = (ms) => (ms < 1500 ? "1 second" : ms < 90000 ? Math.round(ms / 1000) + " seconds" : Math.round(ms / 6000) / 10 + " minutes");
 
@@ -145,6 +156,7 @@ function main() {
 
   // -------------------------------------------------------------- output (Pi RPC framing: one JSON object per line)
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+  const log = makeLog(out);
   const reply = (id, command, data, error) => out(error ? { type: "response", id, command, success: false, error: String(error) } : { type: "response", id, command, success: true, data: data ?? {} });
 
   // -------------------------------------------------------------- the session file (Pi's format)
@@ -164,7 +176,7 @@ function main() {
   }
   function keep(m) {
     messages.push(m);
-    try { appendFileSync(file, JSON.stringify({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m }) + "\n"); } catch {}
+    log(file, { type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
   }
   const assistant = (content, stopReason, more) => ({ role: "assistant", content, stopReason, provider: "local", model: conf.model, usage: { input: 0, output: 0, totalTokens: 0 }, timestamp: Date.now(), ...more });
   function say(text, stopReason = "stop", more) {
@@ -242,7 +254,7 @@ function main() {
         const b = await enlarge(readFileSync(from), factor, tell);
         if (!b) break;
         const f = place(prompt, " " + size); writeFileSync(f.full, plainPng(b), { flag: "wx" }); made.push(f.rel);
-      } catch (e) { bad = String(e?.message || e); break; }
+      } catch (e) { bad = plain(e); break; }
     }
     const r = { role: "toolResult", toolCallId: id, toolName: "paint", content: [{ type: "text", text: made.length ? made.join("\n") : aborted ? "Stopped." : bad || "No picture." }], isError: !made.length, timestamp: Date.now() };
     keep(r); out({ type: "tool_execution_end", toolCallId: id, toolName: "paint", result: { content: r.content }, isError: r.isError });
@@ -311,7 +323,7 @@ function main() {
         const b = await shoot(p, seed0 + i, first, tell);
         if (!b) break;
         const f = place(p.prompt, "", "videos", ".webm"); writeFileSync(f.full, bare(b), { flag: "wx" }); done.push({ file: f.rel, seed: seed0 + i });
-      } catch (e) { bad = String(e?.message || e); break; }
+      } catch (e) { bad = plain(e); break; }
     }
     const r = { role: "toolResult", toolCallId: id, toolName: "film", content: [{ type: "text", text: done.length ? done.map((d) => d.file + ", seed " + d.seed).join("\n") : aborted ? "Stopped." : bad || "No clip." }], isError: !done.length, timestamp: Date.now() };
     keep(r); out({ type: "tool_execution_end", toolCallId: id, toolName: "film", result: { content: r.content }, isError: r.isError });
@@ -354,7 +366,7 @@ function main() {
         const b = await paint(p, seed0 + i, tell);
         if (!b) break;
         const f = place(p.prompt); writeFileSync(f.full, plainPng(b), { flag: "wx" }); done.push({ file: f.rel, seed: seed0 + i });
-      } catch (e) { bad = String(e?.message || e); break; }
+      } catch (e) { bad = plain(e); break; }
     }
     const ms = Date.now() - t0;
     const r = { role: "toolResult", toolCallId: id, toolName: "paint", content: [{ type: "text", text: done.length ? done.map((d) => d.file + ", seed " + d.seed).join("\n") : aborted ? "Stopped." : bad || "No picture." }], isError: !done.length, timestamp: Date.now() };

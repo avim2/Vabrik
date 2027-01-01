@@ -170,6 +170,15 @@ pub fn query_words(q: &str) -> Vec<Vec<char>> {
 
 /// scan one session file; true when the hit cap was reached
 pub fn search_file(sid: &str, title: &str, file: &str, words: &[Vec<char>], hits: &mut Vec<Value>) -> bool {
+    scan(sid, title, file, words, hits, false)
+}
+/// ... for the newest places in it: past the cap the oldest one makes room
+pub fn search_newest(sid: &str, file: &str, words: &[Vec<char>]) -> Vec<Value> {
+    let mut hits = vec![];
+    scan(sid, "", file, words, &mut hits, true);
+    hits
+}
+fn scan(sid: &str, title: &str, file: &str, words: &[Vec<char>], hits: &mut Vec<Value>, newest: bool) -> bool {
     let Ok(f) = std::fs::File::open(file) else { return false };
     let mut rd = BufReader::new(f);
     let (mut ordinal, mut msg_ord) = (0u64, 0u64);
@@ -205,7 +214,10 @@ pub fn search_file(sid: &str, title: &str, file: &str, words: &[Vec<char>], hits
         for b in search_blocks(m) {
             let Some(mt) = match_block(&b.text, words) else { continue };
             if hits.len() >= MAX_HITS {
-                return true;
+                if !newest {
+                    return true;
+                }
+                hits.remove(0);
             }
             let (snippet, marks) = make_snippet(&b.text, &mt, words);
             hits.push(json!({"sid": sid, "title": title, "kind": b.kind, "ordinal": ord, "msgOrd": mo, "sub": b.sub,
@@ -355,6 +367,9 @@ mod tests {
             s.push('\n');
         }
         std::fs::write(&f, s).unwrap();
+        // (a phone shows the newest place)
+        let new = search_newest("s", &f.to_string_lossy(), &query_words("word"));
+        assert!(new.len() == MAX_HITS && new.last().unwrap()["snippet"].as_str().unwrap().contains("249"));
         let mut hits = vec![];
         let trunc = search_file("s", "t", &f.to_string_lossy(), &query_words("word"), &mut hits);
         assert!(trunc);

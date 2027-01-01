@@ -104,7 +104,12 @@ fn over(x: &mut Value, how: &str, why: &str, now: u64) {
     if x["fails"].as_u64().unwrap_or(0) >= FAILS && on(x) {
         (x["on"], x["why"]) = (json!(false), json!(format!("Paused: it failed {} times in a row. {}", FAILS, why)));
     }
-    if when_of(x).is_none_or(|w| !w.again()) {
+    // (started by hand before its time, a single one still has that time ahead)
+    let ahead = match when_of(x) {
+        Some(When::After(_)) => x["last"].is_null(),
+        _ => x["next"].as_u64().is_some_and(|t| t > now),
+    };
+    if when_of(x).is_none_or(|w| !w.again() && !ahead) {
         x["on"] = json!(false);
     }
 }
@@ -116,6 +121,12 @@ fn message(x: &Value, now: u64) -> String {
     let role = x["to"]["role"].as_str().map(|r| format!(" It is for the role {}: hand it over, and check what comes back.", r)).unwrap_or_default();
     let w = when_of(x).map(|w| w.say(now)).unwrap_or_default();
     format!("{}{}, \"{}\": {}. Planned by {}; nobody may be at the PC now.{})\n\n{}", MARK, str_of(x, "id"), str_of(x, "name"), w, by, role, str_of(x, "task"))
+}
+/// a message that stands in a chat's queue this long while nothing runs there will not go out by itself
+const STUCK: u64 = 20_000;
+/// does this row of a plan say something about that model? ("Extra usage" is what may be bought on top, and "This week, Opus" is about Opus)
+fn counts(row: &str, model: &str) -> bool {
+    !row.starts_with("Extra") && row.split_once(", ").is_none_or(|(_, m)| model.is_empty() || model.to_lowercase().contains(&m.to_lowercase()))
 }
 /// a message without what stands in front of a timed task
 pub fn said(text: &str) -> &str {
@@ -213,7 +224,7 @@ impl Shared {
     fn timed_fits(&self, to: &Value, w: &When) -> Result<(), String> {
         if let Some(p) = to["pid"].as_str() {
             let rec = self.lock().projects.recs.get(p).cloned().ok_or("That project is not there any more.")?;
-            if let Some(r) = to["role"].as_str().filter(|r| !rec["roles"].as_array().is_some_and(|l| l.iter().any(|x| str_of(x, "name").eq_ignore_ascii_case(r)))) {
+            if let Some(r) = to["role"].as_str().filter(|r| !rec["roster"].as_array().is_some_and(|l| l.iter().any(|x| str_of(x, "name").eq_ignore_ascii_case(r)))) {
                 return Err(format!("The team has no role \"{}\".", r));
             }
             if let When::After(t) = w {
@@ -265,6 +276,10 @@ impl Shared {
                         return Err(format!("{} Give it a new time.", e));
                     }
                     (x["next"], x["fails"]) = (json!(w.next(now, x["last"].as_u64().filter(|_| w.again()))), json!(0));
+                    // (one that waits for a task of the board starts as long as it never did)
+                    if matches!(w, When::After(_)) {
+                        x["last"] = Value::Null;
+                    }
                 }
                 (x["on"], x["why"]) = (json!(o), Value::Null);
             }
@@ -364,11 +379,12 @@ impl Shared {
         let mut said = false;
         for x in &all {
             let id = str_of(x, "id");
+            let mut over_now = false;
             if x["running"].is_object() {
                 let end = if first { Some(("failed", "Vabrik was closed while it worked.".to_string())) } else { self.timed_state(x, now) };
                 if let Some((how, why)) = end {
                     change(&self.cfg, |v| row(v, id).filter(|r| r["running"] == x["running"]).map(|r| over(r, how, &why, now)));
-                    said = true;
+                    (said, over_now) = (true, true);
                 }
             }
             let Some(w) = when_of(x).filter(|_| on(x)) else { continue };
@@ -388,7 +404,7 @@ impl Shared {
                 Some("Everything timed was paused.")
             } else if late && x["missed"] != json!(true) {
                 Some("The PC was off, or Vabrik was closed.")
-            } else if x["running"].is_object() && !said {
+            } else if x["running"].is_object() && !over_now {
                 Some("The run before it was still at work.")
             } else {
                 None
@@ -444,7 +460,7 @@ impl Shared {
         }
         let Some(chat) = self.chat_row(sid) else { return Some(("failed", "Its chat was deleted.".into())) };
         let mark = format!("{}{},", MARK, str_of(x, "id"));
-        let (busy, asks, err) = {
+        let (busy, asks, err, stuck) = {
             let c = self.lock();
             let l = c.by_sid.get(sid).and_then(|l| c.lives.get(l));
             let i = &c.index["chats"][sid];
@@ -452,11 +468,24 @@ impl Shared {
             if i["waiting"]["failed"] == json!(true) {
                 return Some(("failed", str_of(&i["waiting"], "why").into()));
             }
-            (crate::queue::at_work(&c, sid) || crate::abreast::owes(&c, sid) || i["waiting"].is_object() || queued, l.is_some_and(|l| !l.pending.is_empty()), l.and_then(|l| l.error.clone()))
+            let moves = crate::queue::at_work(&c, sid) || crate::abreast::owes(&c, sid) || i["waiting"].is_object();
+            (moves || queued, l.is_some_and(|l| !l.pending.is_empty()), l.and_then(|l| l.error.clone()), queued && !moves)
         };
         if busy {
             // (and a paused project's time does not count: timed_rested moves its beginning)
             if self.timed_project(&json!({"chat": sid})).is_some_and(|p| self.project_paused(&p)) {
+                return None;
+            }
+            // (it waits behind a turn that was stopped or failed, and nothing goes on there by itself: it would wait for ever)
+            if stuck {
+                match r["stuck"].as_u64() {
+                    Some(t) if now.saturating_sub(t) >= STUCK => {
+                        self.timed_unqueue(sid, &mark);
+                        return Some(("failed", "The turn before it in that chat was stopped or failed, so it never began.".into()));
+                    }
+                    Some(_) => {}
+                    None => _ = change(&self.cfg, |v| row(v, str_of(x, "id")).map(|r| r["running"]["stuck"] = json!(now))),
+                }
                 return None;
             }
             // (while a card waits for the owner it costs nothing)
@@ -469,10 +498,19 @@ impl Shared {
         let last = crate::chats::file_msgs(Path::new(str_of(&chat, "file"))).into_iter().rev().find(|m| m["role"] == json!("assistant") && m["timestamp"].as_u64().is_none_or(|t| t + 1000 >= at));
         match (err, last.as_ref().map(|m| str_of(m, "stopReason"))) {
             (Some(e), _) => Some(("failed", one_line(&e, 200))),
+            // ("Right away" cut it off: it goes on when the project does. pause.rs)
+            (_, Some("aborted")) if self.timed_project(&json!({"chat": sid})).is_some_and(|p| self.project_paused(&p)) => None,
             (_, Some("aborted")) => Some(("stopped", "It was stopped.".into())),
             (_, Some("error")) => Some(("failed", last.map(|m| one_line(str_of(&m, "errorMessage"), 200)).filter(|t| !t.is_empty()).unwrap_or("The model gave no answer.".into()))),
             (_, Some(_)) => Some(("done", String::new())),
             _ => Some(("failed", "The model gave no answer.".into())),
+        }
+    }
+    /// its message is taken out of the chat's queue again
+    fn timed_unqueue(self: &Arc<Self>, sid: &str, mark: &str) {
+        let l: Vec<String> = self.lock().index["chats"][sid]["queue"].as_array().into_iter().flatten().filter(|q| str_of(q, "text").contains(mark)).map(|q| str_of(q, "id").to_string()).collect();
+        for q in l {
+            let _ = self.queue_take(sid, &q);
         }
     }
     /// is more of the plan used than the owner wants for this? (the model that would answer)
@@ -487,9 +525,12 @@ impl Shared {
         }
         // (a test looks at what it wrote itself)
         let v = if self.cfg.test_mode { self.plans_view() } else { self.plans_look(600_000) };
+        // (of the account that would answer: accounts.rs)
+        let rec = to["pid"].as_str().and_then(|p| self.lock().projects.recs.get(p).cloned()).unwrap_or_default();
+        let v = crate::accounts::plans_as(v, &sid.map_or_else(|| self.account_of(&rec), |s| self.account_of_chat(s)));
         let rows = v["list"].as_array()?.iter().find(|m| str_of(m, "maker") == maker)?["rows"].as_array()?.clone();
         let name = crate::projects::provider_name(&maker);
-        rows.iter().find_map(|r| {
+        rows.iter().filter(|r| counts(str_of(r, "t"), str_of(&model, "id"))).find_map(|r| {
             let (t, used) = (str_of(r, "t"), r["used"].as_f64().unwrap_or(0.0));
             if t.starts_with(crate::plans::WEEK) {
                 return week.filter(|w| used >= *w as f64).map(|w| format!("{}: {:.0}% of this week's limit is used, and it starts only below {}%.", name, used, w));
@@ -522,6 +563,10 @@ impl Shared {
             }
         }
         if let Some(why) = Some(x["week"].as_u64()).filter(|_| clock).and_then(|w| self.timed_full(sid.as_deref(), to, w)) {
+            // (it was to run once, and will not: a grey line on the Schedules page is not enough)
+            if when_of(x).is_some_and(|w| !w.again()) {
+                self.emit(json!({"t": "notice", "sid": sid, "level": "warn", "text": format!("The planned task \"{}\" was not started. {} Give it a new time on the Schedules page.", str_of(x, "name"), why)}));
+            }
             return end("left out", why);
         }
         // (a message there would be the answer to what the model asked)
@@ -599,7 +644,8 @@ impl Shared {
         }
         items.push(words("new", "Plan a task", "Write the time, a colon, and what to do. Such as: every weekday at 9: look through the new bugs. It gets a new chat each time. For an open chat or project, type /schedule in its box.", "", 2000, 3));
         items.push(sw("all", "Schedules are on", "Off: nothing here starts by itself.", v["paused"] != json!(true)));
-        json!({"title": "Schedules", "items": items})
+        // (one that is at work ends by itself: the device asks again)
+        json!({"title": "Schedules", "items": items, "live": v["list"].as_array().is_some_and(|l| l.iter().any(|x| x["running"].is_object() && self.timed_shown(x)))})
     }
     pub(crate) fn set_timed_do(self: &Arc<Self>, key: &str, v: &Value) -> Result<Value, String> {
         if key == "new" {
@@ -685,7 +731,7 @@ impl Shared {
         let role = match (role, &pid) {
             (Some(r), Some(p)) => {
                 let c = self.lock();
-                let l = c.projects.recs.get(p).and_then(|x| x["roles"].as_array().cloned()).unwrap_or_default();
+                let l = c.projects.recs.get(p).and_then(|x| x["roster"].as_array().cloned()).unwrap_or_default();
                 Some(l.iter().map(|x| str_of(x, "name").to_string()).find(|n| n.eq_ignore_ascii_case(r)).ok_or(format!("The team has no role \"{}\".", r))?)
             }
             _ => None,
@@ -735,6 +781,43 @@ impl Shared {
 mod tests {
     use super::*;
 
+    /// one that is still at work is never started a second time, also when another one is due in the same look (rule 31)
+    #[test]
+    fn never_two_runs_of_one_task() {
+        let (base, be) = crate::core::of_test(&[]);
+        let w = crate::when::read("every hour", now_ms()).unwrap();
+        let mk = |n: &str| {
+            let c = crate::core::chat_of_test(&be, &base.join("work"), &["Hello"]);
+            (str_of(&be.timed_add("owner", json!({"chat": c}), &w, "Look", n, true, None).unwrap(), "id").to_string(), be.cfg.sessions_dir.join(format!("{}.jsonl", c)))
+        };
+        let ((first, gone), (slow, _)) = (mk("first"), mk("slow"));
+        // (the first one's chat is deleted: it is due, and starts no model here)
+        std::fs::remove_file(gone).unwrap();
+        be.timed_change_for_test(&slow, |x| x["running"] = json!({"at": now_ms()}));
+        let one = |id: &str| load(&be.cfg)["list"].as_array().unwrap().iter().find(|x| str_of(x, "id") == id).cloned().unwrap();
+        let was = one(&slow)["running"].clone();
+        be.timed_look(false, now_ms() + 3_700_000);
+        assert!(!one(&first)["last"].is_null());
+        let x = one(&slow);
+        assert!(x["running"] == was && x["runs"].as_array().unwrap().last().is_some_and(|r| str_of(r, "how") == "left out" && str_of(r, "why").contains("still at work")), "{}", x);
+        let _ = std::fs::remove_dir_all(base);
+    }
+    /// "Right away" cut its turn off: it was not stopped, it goes on when the project does
+    #[test]
+    fn a_run_in_a_paused_project_is_not_over() {
+        let (base, be) = crate::core::of_test(&[]);
+        let c = crate::core::chat_of_test(&be, &base.join("work"), &["Hello"]);
+        let f = be.cfg.sessions_dir.join(format!("{}.jsonl", c));
+        let cut = json!({"type": "message", "message": {"role": "assistant", "content": [], "stopReason": "aborted", "timestamp": now_ms()}});
+        std::fs::write(&f, format!("{}\n{}\n", std::fs::read_to_string(&f).unwrap().trim_end(), cut)).unwrap();
+        let p = "p0a0a0a0a0a0";
+        be.lock().projects.recs.insert(p.into(), json!({"id": p, "name": "Pond", "folder": base.to_string_lossy(), "sessions": [c], "subs": [], "paused": {"at": 1, "now": true}}));
+        let x = json!({"id": "s1", "to": {"chat": c}, "running": {"at": 1, "sid": c, "sent": true}});
+        assert_eq!(be.timed_state(&x, now_ms()), None);
+        be.lock().projects.recs.get_mut(p).unwrap()["paused"] = Value::Null;
+        assert_eq!(be.timed_state(&x, now_ms()).map(|e| e.0), Some("stopped"));
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn its_message_names_itself() {
         let x = json!({"id": "s3", "name": "Bugs", "task": "Look.\n\nThen say.", "when": {"days": 31, "at": [9, 0]}, "to": {"pid": "p", "role": "coder"}, "by": "Fable"});
@@ -775,5 +858,38 @@ mod tests {
         assert_eq!(kept("mcp__vabrik__schedule", &json!({"when": "x"}), r), Some(("s7".into(), "Every weekday at 9:00, next tomorrow at 9:00".into(), "Bugs of the day".into())));
         assert_eq!((kept("schedule", &json!({"do": "list"}), r), kept("schedule", &json!({}), "The owner did not"), kept("note_user", &json!({}), r)), (None, None, None));
         assert_eq!((name_for("", "\n Look \"here\"\nand there"), name_for("Bugs", "x")), ("Look 'here'".to_string(), "Bugs".to_string()));
+    }
+    /// the roles of a team stand in its roster
+    #[test]
+    fn a_role_of_the_team_can_be_given_a_time() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("timed");
+        let be = team(cfg, &repo);
+        be.with_proj(pid(), |r| { r["roster"] = json!([{"name": "Coder", "model": {"provider": "local", "id": "x"}}]); Ok(()) }).unwrap();
+        let day = When::from_json(&json!({"every": 60})).unwrap();
+        assert_eq!(be.timed_fits(&json!({"pid": pid(), "role": "coder"}), &day), Ok(()));
+        assert!(be.timed_fits(&json!({"pid": pid(), "role": "painter"}), &day).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn only_what_counts_for_the_model_holds_it_back() {
+        assert!(counts("This week", "claude-opus-5-6") && counts("This week, Opus", "claude-opus-5-6") && counts("Session", ""));
+        assert!(!counts("This week, Opus", "claude-sonnet-5-6") && !counts("Extra usage", "claude-opus-5-6"));
+    }
+    /// started by hand before its time, a single one still has that time ahead
+    #[test]
+    fn run_now_does_not_use_up_the_one_time() {
+        let mut x = json!({"on": true, "when": {"once": 50}, "next": 50});
+        over(&mut x, "done", "", 9);
+        assert!(on(&x));
+        x["next"] = Value::Null;
+        over(&mut x, "done", "", 60);
+        assert!(!on(&x));
+        let mut x = json!({"on": true, "when": {"after": "t-3"}, "last": null});
+        over(&mut x, "done", "", 9);
+        assert!(on(&x));
+        x["last"] = json!(10);
+        over(&mut x, "done", "", 11);
+        assert!(!on(&x));
     }
 }

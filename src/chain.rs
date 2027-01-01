@@ -226,23 +226,29 @@ fn why_not(e: &str) -> String {
     (if real.is_empty() { l } else { real }).join("\n").chars().take(300).collect()
 }
 pub fn git(cfg: &Config, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
+    let out = git_whole(cfg, args, cwd)?;
+    if out.len() > 32 * 1024 * 1024 {
+        return Err("stdout maxBuffer length exceeded".into());
+    }
+    Ok(out)
+}
+/// ... however much it says: one file of the project, which is in memory anyway
+fn git_whole(cfg: &Config, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(&cfg.git);
     cmd.arg("-c").arg("core.quotepath=off").args(args).current_dir(cwd).stdin(Stdio::null());
     apply_clean_env(&mut cmd, cfg);
     // (a mere look at the folder takes no lock: a model or a person may be committing there in this moment, and theirs would fail)
-    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    // (and what it says is read here: in English, whatever the PC speaks)
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").env("LANGUAGE", "en");
     hidden(&mut cmd);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr).into_owned();
         // (on a PC where Git was never given a name it commits nothing: then Vabrik's stands there, as it does on the work it puts together)
         if nameless(&e) && !args.iter().any(|a| a.starts_with("user.email=")) {
-            return git(cfg, &[&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost"][..], args].concat(), cwd);
+            return git_whole(cfg, &[&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost"][..], args].concat(), cwd);
         }
         return Err(why_not(&e));
-    }
-    if out.stdout.len() > 32 * 1024 * 1024 {
-        return Err("stdout maxBuffer length exceeded".into());
     }
     Ok(out.stdout)
 }
@@ -357,7 +363,7 @@ pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> 
                 conflicts.push(format!("{} (missing in the folder)", c.rel));
                 continue;
             };
-            let baseline = git(cfg, &["show", &format!("{}:{}", root, c.rel)], &work)?;
+            let baseline = git_whole(cfg, &["show", &format!("{}:{}", root, c.rel)], &work)?;
             if !same_text(cur, &baseline) {
                 conflicts.push(format!("{} (changed)", c.rel));
                 continue;
@@ -379,6 +385,11 @@ pub fn chain_apply_record(cfg: &Config, r: &mut Value) -> Result<Value, String> 
         let mut tmp = c.dest.as_os_str().to_owned();
         tmp.push(".qd-tmp");
         std::fs::write(&tmp, data.as_ref().unwrap()).map_err(|e| e.to_string())?;
+        // (a script stays one that can be started)
+        #[cfg(unix)]
+        if let Ok(m) = std::fs::metadata(&c.src) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
         std::fs::rename(&tmp, &c.dest).map_err(|e| e.to_string())?;
     }
     let applied = json!({"at": now_ms(), "files": plan.iter().map(|(c, _)| c).chain(&there).map(|c| json!({"path": c.rel, "status": c.status})).collect::<Vec<_>>()});

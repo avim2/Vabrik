@@ -83,7 +83,7 @@ pub fn write_down(cfg: &Config, p: &Path, lang: Option<&str>, gpu: bool, mut s: 
     const SR: usize = stt::SR as usize;
     let m = crate::voice::models_dir(&cfg.llm_root);
     if !m.join(stt::WHISPER_FILE).is_file() {
-        return Err("Speech recognition is not on this PC yet, so what is said in it is not known. The Voice window can download it".into());
+        return Err("Speech recognition is not on this PC yet, so what is said in it is not known. Settings, Voice, can download it".into());
     }
     let Some(k) = media::sound_kind(p)? else {
         return Ok(Said { whole: true, ..s });

@@ -27,13 +27,20 @@ pub enum Tab {
     Board,
     Memory,
     Rules,
+    /// what is only read now and then: it leads to four pages (projset.rs)
+    Records,
+    Settings,
     Queue,
-    Policies,
     Timeline,
 }
 
 #[derive(Default)]
 pub struct NewProj {
+    /// which form this is: an answer may come when another one is open, or none
+    pub no: u64,
+    /// the architect that `leads` looked at last, and the company it let in for it (was "Cloud models too" on before?)
+    pub lead: String,
+    pub let_in: Option<(String, bool)>,
     pub clone: bool,
     pub name: String,
     pub folder: String,
@@ -51,6 +58,25 @@ pub struct NewProj {
     /// the architect sets up its team itself, and how much that may cost (autoui.rs)
     pub auto: bool,
     pub aim: crate::autoteam::Aim,
+}
+impl NewProj {
+    /// a company's model at the helm: that company is let in with it, in sight, for without that there could be no such project. Another
+    /// architect takes it back
+    fn leads(&mut self) {
+        if self.lead == self.orch {
+            return;
+        }
+        self.lead = self.orch.clone();
+        if let Some((p, was)) = self.let_in.take() {
+            self.providers.remove(&p);
+            self.cloud = was || !self.providers.is_empty();
+        }
+        let p = self.orch.split('/').next().unwrap_or("").to_string();
+        if crate::projects::CLOUD_PROVIDERS.contains(&p.as_str()) && !(self.cloud && self.providers.contains(&p)) {
+            self.providers.insert(p.clone());
+            self.let_in = Some((p, std::mem::replace(&mut self.cloud, true)));
+        }
+    }
 }
 
 /// what was chosen when a question about its maker came up (byword.rs): it is done after the yes
@@ -88,7 +114,10 @@ pub struct ProjUi {
     pub note_at: HashMap<String, (String, f64)>,
     pub pause: super::pauseui::PauseUi,
     pub git: HashMap<String, Option<Result<Value, String>>>,
-    pub commit_msg: String,
+    /// the project whose folder is being looked for
+    pub moving: Option<String>,
+    /// what is being written for a commit, by project
+    pub commit_msg: HashMap<String, String>,
     pub pull_ask: Option<super::pullsui::Ask>,
     /// a question that stands open on the Git page: (project, "all" for the setting, or the pull request that is to be merged)
     pub pull_sure: Option<(String, String)>,
@@ -99,9 +128,12 @@ pub struct ProjUi {
     pub f_role: String,
     pub f_kind: String,
     pub dlg: Option<NewProj>,
+    dlg_no: u64,
     pub subs: HashMap<String, Option<Result<Value, String>>>,
     /// the whole record of a chat's own subagent, as it was read last (it is in no project: subagents.rs)
     sub_recs: HashMap<String, Value>,
+    /// sub-agents whose conversation is being read: its session, how often it was asked for, and what happens in it meanwhile
+    pub(super) sub_held: HashMap<String, (String, u32, Vec<Value>)>,
     sub_recs_at: f64,
     pub diffs: HashMap<String, Option<Result<Value, String>>>,
     pub busy: HashSet<String>,
@@ -115,19 +147,31 @@ pub struct ProjUi {
     pub claude_checking: bool,
     /// the board card whose detail is open, and the owner's note being typed for it
     pub board_sel: Option<String>,
-    pub board_note: String,
+    /// the project that this task is of (each has a "t-1")
+    pub board_of: String,
+    /// (project, task) -> the note, and the one that is on its way
+    pub board_note: HashMap<(String, String), String>,
+    pub note_sent: Option<((String, String), String)>,
     /// the project brief being edited, per project
-    pub brief_draft: HashMap<String, String>,
+    /// what somebody writes there, and the brief it began with
+    pub brief_draft: HashMap<String, (String, String)>,
     /// role contracts being edited: (project, role) -> (done, parts separated by |)
     pub contract_drafts: HashMap<(String, String), (String, String)>,
     /// the one of them that is being saved: the others stay
     pub contract_sent: Option<((String, String), (String, String))>,
     /// the test command and its time limit being edited, per project
     pub tests_draft: HashMap<String, (String, String)>,
+    pub tests_sent: Option<(String, (String, String))>,
     /// the hidden-checks command being edited, per project
     pub hcmd: HashMap<String, String>,
-    /// the Policies tab per project ("" = the app-wide defaults)
+    /// what models may do, per project ("" = for every project)
     pub policies: HashMap<String, Option<Result<Value, String>>>,
+    /// what the Permissions page of the open project remembers
+    pub permit: super::permitui::Permit,
+    /// ... its Team page
+    pub team: super::teamui::Team,
+    /// ... and its Settings page
+    pub projset: super::projset::ProjSet,
     /// the owner's Reassign dialog on a declined task
     pub reassign: Option<super::rulesui::Reassign>,
     /// egress, scoreboard and long runs (extui.rs)
@@ -154,23 +198,26 @@ pub struct ProjUi {
     /// the Research page (researchui.rs)
     pub res: super::researchui::ResUi,
     /// the facts on the Memory page (knownui.rs)
-    pub known: super::knownui::KnownUi,
+    pub known: HashMap<String, super::knownui::KnownUi>,
     /// its rules there (ruledui.rs)
-    pub ruled: super::ruledui::RuledUi,
+    pub ruled: HashMap<String, super::ruledui::RuledUi>,
     /// "Move to another PC" on that page (moveui.rs)
     pub mv: super::moveui::MoveUi,
 }
 
 pub enum POp {
-    Created,
+    /// `no`: the form it was asked in
+    Created { no: u64 },
     /// a project out of one wish: {pid, sid}
-    Wished,
+    Wished { no: u64 },
     /// something of a project was saved. `roles`: the roles, when it was them
     Saved { pid: String, roles: Option<Vec<Value>> },
+    /// a saved team took the place of the project's own
+    TeamTaken { pid: String },
     Git { pid: String, n: u64 },
     /// where a dot of the timeline belongs (spot.rs)
     Spot,
-    GitAct { pid: String },
+    GitAct { pid: String, commit: bool },
     /// the cloud (cloudui.rs): on, off, run, say:<run>
     Cloud { pid: String, what: String },
     SubOpen { sub: String },
@@ -210,11 +257,21 @@ pub enum POp {
     Move(super::moveui::MOp),
 }
 
+/// is what is known of a sub-agent's conversation from before it had one? (Its page was opened while it still waited for its turn)
+fn ask_anew(had: Option<&Option<Result<Value, String>>>, sid: &Value) -> bool {
+    match had {
+        None => true,
+        Some(Some(Ok(v))) => v["id"] != *sid,
+        // (it is being asked, or it cannot be read)
+        Some(_) => false,
+    }
+}
+
 pub fn is_sub_id(s: &str) -> bool {
     s.starts_with("sub-") && s.len() <= 20
 }
 
-fn mkey(m: &Value) -> String {
+pub(super) fn mkey(m: &Value) -> String {
     format!("{}/{}", str_of(m, "provider"), str_of(m, "id"))
 }
 
@@ -252,6 +309,10 @@ pub struct Waiting {
     pub board: Option<String>,
 }
 
+/// the room for what stands around a model's name: its maker's sign and the word before the choice
+const MARKS: f32 = 160.0;
+const TRUST_VERIFY: &str = "Its work is unverified and its diffs stay locked until another model reviews them";
+const TRUST_NORMAL: &str = "Its work is trusted as usual";
 impl App {
     /// the sub-agents of a project (all architect chats) that wait for the owner, one entry per pending approval
     pub(super) fn waiting_for(&self, pid: &str) -> Vec<Waiting> {
@@ -343,7 +404,8 @@ impl App {
                 });
                 self.pj.projects = list;
                 if let Some(n) = next {
-                    self.select(&n);
+                    // (another page may be open in front of it: that one stays)
+                    self.select_proj(&n);
                 }
                 // the open project's git header follows what its roles change (at most every 3 s)
                 if let Some(pid) = self.cur_proj() {
@@ -354,10 +416,10 @@ impl App {
                 // a sub-agent page follows its record: the diff once it is done
                 if let Some(sub) = self.cur_sub() {
                     if let Some((_, s)) = self.find_sub(&sub) {
-                        if s["status"] == json!("done") && !s["worktree"].is_null() && s["worktree"]["discarded"] != json!(true) && !self.pj.diffs.contains_key(&sub) {
+                        if !crate::projects::at_work(&s) && !s["worktree"].is_null() && s["worktree"]["discarded"] != json!(true) && !self.pj.diffs.contains_key(&sub) {
                             self.load_sub_diff(&sub);
                         }
-                        if s["sid"].is_string() && !self.convs.contains_key(str_of(&s, "sid")) && !self.pj.subs.contains_key(&sub) {
+                        if s["sid"].is_string() && !self.convs.contains_key(str_of(&s, "sid")) && ask_anew(self.pj.subs.get(&sub), &s["sid"]) {
                             self.load_sub(&sub);
                         }
                     }
@@ -400,8 +462,15 @@ impl App {
                 self.notes.skills.due |= self.notes.open;
                 true
             }
+            // (changed on a phone, in Settings or by a playbook: a page that went on showing the old ones would write them back)
+            "policies" => {
+                let pid = str_of(ev, "pid");
+                let l: Vec<String> = self.pj.policies.keys().filter(|k| pid.is_empty() || *k == pid).cloned().collect();
+                l.iter().for_each(|k| self.policies_look(k));
+                true
+            }
             "screen" => {
-                self.screen.due |= self.screen.open;
+                self.screen.due |= self.screen.open || self.set_at() == Some(("permissions", ""));
                 true
             }
             "connect" => {
@@ -472,7 +541,8 @@ impl App {
             POp::Upd(x) => self.on_updates_op(x, r),
             POp::Res(x) => self.on_research_op(x, r),
             POp::Move(x) => self.on_move_op(x, r),
-            POp::Created => {
+            POp::Created { no } | POp::Wished { no } if self.pj.dlg.as_ref().is_none_or(|d| d.no != no) => self.new_proj_late(r),
+            POp::Created { .. } => {
                 let Some(d) = self.pj.dlg.as_mut() else { return };
                 d.busy = false;
                 match r {
@@ -488,7 +558,7 @@ impl App {
                     Err(e) => d.msg = Some(e),
                 }
             }
-            POp::Wished => match r {
+            POp::Wished { .. } => match r {
                 Ok(v) => {
                     self.pj.dlg = None;
                     self.select(str_of(&v, "sid"));
@@ -501,26 +571,38 @@ impl App {
             },
             POp::Saved { pid, roles } => {
                 self.pj.busy.remove(&pid);
+                if let Some(l) = &roles {
+                    self.team_kept(&pid, l, &r);
+                }
+                if let Some((_, was)) = self.pj.tests_sent.take_if(|s| s.0 == pid)
+                    && r.is_ok()
+                    && self.pj.tests_draft.get(&pid) == Some(&was)
+                {
+                    self.pj.tests_draft.remove(&pid);
+                }
                 match r {
                     Ok(v) if v["ask"].is_string() => self.let_ask(&v),
                     Ok(v) => {
-                        // (only roles that were saved are done with: what is being written on them stays when anything else is saved, and
-                        // when more was written meanwhile)
-                        if roles.is_some_and(|r| self.pj.drafts.get(&pid).is_none_or(|d| *d == r)) {
-                            self.pj.dirty.remove(&pid);
-                            self.pj.drafts.remove(&pid);
-                        }
                         if let Some(p) = self.pj.projects.iter_mut().find(|p| p["id"] == json!(pid)) {
                             if v["id"] == json!(pid) && v["updated"].as_u64() >= p["updated"].as_u64() {
                                 *p = Arc::new(v);
                             }
                         }
-                        self.pj.note.insert(pid, ("Saved.".into(), false));
+                        // (the Team page says so itself, with the way back)
+                        if roles.is_none() {
+                            self.pj.note.insert(pid, ("Saved.".into(), false));
+                        }
                     }
-                    Err(e) => {
-                        self.pj.note.insert(pid, (e, true));
-                    }
+                    Err(e) => self.say_no(pid, e),
                 }
+            }
+            // (what was typed into the old team goes only now: a saved one that does not fit here changes nothing)
+            POp::TeamTaken { pid } => {
+                if r.is_ok() {
+                    self.pj.drafts.remove(&pid);
+                    self.pj.dirty.remove(&pid);
+                }
+                self.on_proj_op(POp::Saved { pid, roles: None }, r);
             }
             // (that it is paused, or goes on, is in sight by itself)
             POp::Tried { eid, good } => self.checkin_done(&eid, good, r),
@@ -529,6 +611,7 @@ impl App {
                 match r {
                     Ok(v) if v["ask"].is_string() => self.confirm = Some(super::Confirm::DeleteProject { pid, text: str_of(&v, "ask").into(), mark: str_of(&v, "mark").into() }),
                     Ok(v) => {
+                        self.chat_gone(&pid);
                         let t = format!("\"{}\" is deleted. Its folder is still there.", str_of(&v, "name"));
                         (self.toast_good, self.toast) = (t.clone(), Some((t, self.now() + 8.0)));
                     }
@@ -537,7 +620,7 @@ impl App {
             }
             POp::Paused { pid } => {
                 if let Err(e) = r {
-                    self.pj.note.insert(pid, (e, true));
+                    self.say_no(pid, e);
                 }
             }
             POp::Note { pid } => {
@@ -563,13 +646,15 @@ impl App {
                 }
             }
             POp::Cloud { pid, what } => self.on_cloud(&pid, &what, r),
-            POp::GitAct { pid } => {
+            POp::GitAct { pid, commit } => {
                 self.pj.busy.remove(&pid);
                 match r {
                     // (Push has a question: the Git page shows it)
                     Ok(v) if v["ask"].is_string() => _ = self.pj.note.remove(&pid),
                     Ok(_) => {
-                        self.pj.commit_msg.clear();
+                        if commit {
+                            self.pj.commit_msg.remove(&pid);
+                        }
                         self.pj.note.insert(pid.clone(), ("Done.".into(), false));
                     }
                     Err(e) => {
@@ -596,6 +681,13 @@ impl App {
                         }
                         c.working = v["streaming"] == json!(true);
                         c.loaded = true;
+                        // (events say by their number whether they are in it already)
+                        c.seq = v["seq"].as_u64().unwrap_or(0);
+                        for ev in self.pj.sub_held.get(&sub).into_iter().flat_map(|h| &h.2) {
+                            if ev["t"] != json!("approval") || !c.has_approval(str_of(ev, "reqId")) {
+                                c.apply(ev);
+                            }
+                        }
                         self.convs.insert(sid.to_string(), c);
                         if let Some((_, v)) = self.pj.spot.take_if(|x| x.0 == sub) {
                             self.locate_hit(&v, vec![]);
@@ -604,6 +696,13 @@ impl App {
                 }
                 if r.is_err() {
                     self.pj.spot = None;
+                }
+                // (asked for once more meanwhile: that answer needs them too)
+                if let Some(h) = self.pj.sub_held.get_mut(&sub) {
+                    h.1 -= 1;
+                    if h.1 == 0 {
+                        self.pj.sub_held.remove(&sub);
+                    }
                 }
                 self.pj.subs.insert(sub, Some(r));
             }
@@ -636,7 +735,7 @@ impl App {
                 self.pj.claude_checking = false;
                 match r {
                     Ok(v) if v["state"] == json!("signed-in") => {
-                        self.signing = None;
+                        self.signing.retain(|x| v["asked"] != json!(x.0));
                         if self.pj.res.open {
                             self.research_load();
                         }
@@ -716,6 +815,9 @@ impl App {
     }
     fn load_sub(&mut self, sub: &str) {
         self.pj.subs.insert(sub.into(), None);
+        let sid = self.find_sub(sub).map(|(_, s)| str_of(&s, "sid").to_string()).unwrap_or_default();
+        let h = self.pj.sub_held.entry(sub.into()).or_default();
+        (h.0, h.1) = (sid, h.1 + 1);
         let s2 = sub.to_string();
         self.op(Op::Proj(POp::SubOpen { sub: sub.into() }), move |be| be.sub_open(&s2));
     }
@@ -725,18 +827,46 @@ impl App {
         self.op(Op::Proj(POp::SubDiff { sub: sub.into() }), move |be| be.sub_diff(&s2));
     }
 
+    /// why something was not done: on the project's page, or above whatever else is open now (Undo and Pause are in the chat too)
+    fn say_no(&mut self, pid: String, e: String) {
+        if self.cur.as_deref() != Some(pid.as_str()) {
+            self.toast = Some((e.clone(), self.now() + 8.0));
+        }
+        self.pj.note.insert(pid, (e, true));
+    }
+    /// the yes to a question about something that would be lost
+    pub(super) fn sure_do(&mut self, what: super::Sure) {
+        match what {
+            super::Sure::Discard(sub) => {
+                self.pj.busy.insert(sub.clone());
+                let s2 = sub.clone();
+                self.op(Op::Proj(POp::SubAct { sub }), move |be| be.sub_discard(&s2));
+            }
+            super::Sure::Team { pid, name } => {
+                let p2 = pid.clone();
+                self.op(Op::Proj(POp::TeamTaken { pid }), move |be| be.template_apply(&p2, &name));
+            }
+            super::Sure::Cloud { pid, task, model } => self.cloud_without(&pid, task, model),
+            super::Sure::Service(id) => self.svc_remove(id),
+            super::Sure::Relay => self.nodes_act(|be| Ok(be.relay_forget())),
+            super::Sure::Pc(id) => self.nodes_act(move |be| be.node_remove(&id)),
+            super::Sure::Phone(id) => self.nodes_act(move |be| be.phone_remove(&id)),
+            #[cfg(feature = "voice")]
+            super::Sure::Voice(id) => self.voice_forget(&id),
+        }
+    }
     /// select a project or a sub-agent (returns false for anything else)
     pub(super) fn select_proj(&mut self, id: &str) -> bool {
         if project_id_ok(id) {
-            self.cur = Some(id.into());
+            self.go_to(Some(id.into()));
             self.load_git(id);
             return true;
         }
         if is_sub_id(id) {
-            self.cur = Some(id.into());
+            self.go_to(Some(id.into()));
             self.load_sub(id);
             if let Some((_, s)) = self.find_sub(id) {
-                if s["status"] == json!("done") && !s["worktree"].is_null() {
+                if !crate::projects::at_work(&s) && !s["worktree"].is_null() && s["worktree"]["discarded"] != json!(true) {
                     self.load_sub_diff(id);
                 }
             }
@@ -997,7 +1127,7 @@ impl App {
                 child.label(RichText::new(verdict_word(&v)).font(sans(10.0)).color(if v == "APPROVE" { OK() } else { BAD() })).on_hover_text("This review's verdict");
             }
             if s["rejected"] == json!(true) {
-                child.label(RichText::new("rejected").font(sans(10.0)).color(BAD())).on_hover_text("A review ended with VERDICT: REJECT: Apply stays locked and the architect has it as an escalation");
+                child.label(RichText::new("rejected").font(sans(10.0)).color(BAD())).on_hover_text("A judge rejected this work: Apply stays locked, and the architect was asked about it");
             } else if s["unverified"] == json!(true) {
                 child.label(RichText::new("unverified").font(sans(10.0)).color(BAD())).on_hover_text("This model is marked always verify: its work needs a review by a different model");
             } else if s["override"] == json!(true) {
@@ -1013,7 +1143,19 @@ impl App {
         let orch = self.model["cardId"].as_str().map(|c| format!("local/{}", c)).filter(|k| self.pj.catalogue.iter().any(|m| mkey(m) == *k)).unwrap_or(first_local);
         // (the tutorial shows what everybody else sees)
         let simple = !clone && self.nocode && !self.tour_on();
-        self.pj.dlg = Some(NewProj { clone, folder: self.folder.trim().to_string(), orch, simple, ..Default::default() });
+        self.pj.dlg_no += 1;
+        self.pj.dlg = Some(NewProj { no: self.pj.dlg_no, clone, folder: self.folder.trim().to_string(), orch, simple, ..Default::default() });
+    }
+    /// a new project whose form was closed before it was there: nobody is led away from what is open now, but it is said
+    pub(super) fn new_proj_late(&mut self, r: Result<Value, String>) {
+        match r {
+            Ok(v) => {
+                // (it stands in the list by itself: the "projects" event)
+                let name = v["name"].as_str().map(|n| format!("The project \"{}\"", n)).unwrap_or("Your new project".into());
+                self.toast = Some((format!("{} is there now. You find it in the list at the left.", name), self.now() + 8.0));
+            }
+            Err(e) => self.alert = Some(format!("The new project was not made. {}", e)),
+        }
     }
     /// a new project for somebody who does not write code: what do they want to make? The rest is Vabrik's to choose (nocode.rs)
     fn wish_dialog(&mut self, ctx: &egui::Context, mut d: NewProj) {
@@ -1076,7 +1218,7 @@ impl App {
         if go && !d.busy && !d.wish.trim().is_empty() {
             (d.busy, d.msg) = (true, None);
             let (w, aim, more) = (d.wish.clone(), d.aim, d.providers.iter().filter(|p| others.contains(p)).cloned().collect::<Vec<_>>());
-            self.op(Op::Proj(POp::Wished), move |be| be.project_wish(&w, None, Some(aim), &more));
+            self.op(Op::Proj(POp::Wished { no: d.no }), move |be| be.project_wish(&w, None, Some(aim), &more));
         }
         if !close {
             self.pj.dlg = Some(d);
@@ -1126,10 +1268,11 @@ impl App {
             }
             let from_pb = !d.clone && !d.playbook.is_empty();
             if from_pb {
-                muted(ui, "Architect, data boundary, team, contracts, rules and policies come from the playbook. A folder under a local-only root stays local-only whatever the playbook says.", 12.0);
+                muted(ui, "The playbook sets the architect, the team with its rules, and where the text may go. A folder that stays on this PC does so whatever the playbook says.", 12.0);
             } else {
-                muted(ui, "Architect (the model at the helm; add a dispatcher later on the Team tab)", 12.0);
+                muted(ui, "Architect (the model at the helm; you can add a dispatcher later, on the Team page)", 12.0);
                 model_combo(ui, "np:orch", &mut d.orch, &cat, true);
+                d.leads();
                 ui.add_space(TIGHT);
                 muted(ui, "Where its text may go", 12.0);
                 ui.horizontal(|ui| {
@@ -1149,6 +1292,10 @@ impl App {
                         }
                     }
                 });
+                if let Some((p, _)) = d.let_in.as_ref().filter(|x| d.cloud && d.providers.contains(&x.0)) {
+                    let r = muted(ui, format!("{} is ticked because the architect is its model. It sees the project's files.", crate::projects::provider_name(p)), 12.0);
+                    probe("np:letin", &r);
+                }
             }
             if !from_pb && !d.clone && d.orch.split('/').next() != Some(crate::service::PROVIDER) {
                 ui.horizontal_wrapped(|ui| {
@@ -1160,7 +1307,7 @@ impl App {
                     }
                 });
             }
-            muted(ui, "Folders under a local-only root (state\\boundary.json) stay local-only. Claude, Gemini, Codex and Devin run through their own CLIs' sign-ins.", 11.5);
+            muted(ui, "In a folder that stays on this PC (listed in state\\boundary.json), or holds one that does, only models on this PC can work. Claude, Gemini, Codex and Devin use your own sign-ins.", 11.5);
             if let Some(m) = &d.msg {
                 notice(ui, "error", None, m, &[]);
             }
@@ -1190,15 +1337,15 @@ impl App {
             let boundary = if d.cloud { json!({"mode": "cloud-ok", "providers": d.providers.iter().collect::<Vec<_>>()}) } else { json!({"mode": "local-only"}) };
             let (name, folder, url) = (d.name.trim().to_string(), d.folder.trim().to_string(), d.url.trim().to_string());
             if d.clone {
-                self.op(Op::Proj(POp::Created), move |be| be.project_clone(&url, &folder, Some(&name), &orch));
+                self.op(Op::Proj(POp::Created { no: d.no }), move |be| be.project_clone(&url, &folder, Some(&name), &orch, Some(&boundary)));
             } else if !d.playbook.is_empty() {
                 let pb = d.playbook.clone();
                 let (pb2, f2, n2) = (pb.clone(), folder.clone(), name.clone());
-                self.op(Op::Proj(POp::Pb(super::pbui::PbOp::Created { playbook: pb, folder, name })), move |be| be.project_from_playbook(&pb2, &f2, &n2));
+                self.op(Op::Proj(POp::Pb(super::pbui::PbOp::Created { playbook: pb, folder, name, no: Some(d.no) })), move |be| be.project_from_playbook(&pb2, &f2, &n2));
             } else {
                 // (one that is paid by use would pay for each role as well: the person picks those)
                 let auto = (d.auto && orch["provider"] != json!(crate::service::PROVIDER)).then_some(d.aim);
-                self.op(Op::Proj(POp::Created), move |be| {
+                self.op(Op::Proj(POp::Created { no: d.no }), move |be| {
                     let v = be.project_create(&name, &folder, &orch, Some(&boundary))?;
                     match auto {
                         Some(a) => be.project_auto(str_of(&v, "id"), Some(true), Some(a.word())),
@@ -1213,7 +1360,7 @@ impl App {
     }
 
     /// "Delete" was pressed: the program says what goes and what stays, and that is the question
-    fn project_gone_ask(&mut self, pid: &str) {
+    pub(super) fn project_gone_ask(&mut self, pid: &str) {
         let p = pid.to_string();
         self.pj.busy.insert(p.clone());
         self.op(Op::Proj(POp::Gone { pid: p.clone() }), move |be| be.project_gone_ask(&p));
@@ -1257,10 +1404,12 @@ impl App {
         });
     }
     /// the roles as they are written on the page, with what changed in the project meanwhile
-    fn roles_now(&self, pid: &str, draft: &[Value]) -> Vec<Value> {
+    pub(super) fn roles_now(&self, pid: &str, draft: &[Value]) -> Vec<Value> {
+        // (one without a name waits on the page until it has one)
+        let named: Vec<Value> = draft.iter().filter(|r| !str_of(r, "name").trim().is_empty()).cloned().collect();
         match (self.pj.bases.get(pid), self.proj_rc(pid)) {
-            (Some(b), Some(p)) if *b != p["roster"] => crate::autoteam::merge(draft, b, &p["roster"]),
-            _ => draft.to_vec(),
+            (Some(b), Some(p)) if *b != p["roster"] => crate::autoteam::merge(&named, b, &p["roster"]),
+            _ => named,
         }
     }
     /// the question that came back in place of what was chosen
@@ -1273,6 +1422,7 @@ impl App {
     pub(super) fn project_gone(&mut self, pid: &str, mark: String) {
         let of = |id: &str| id == pid || self.find_sub(id).is_some_and(|x| x.0 == pid) || self.sessions.iter().any(|r| r["id"] == json!(id) && r["project"] == json!(pid));
         if self.cur.as_deref().is_some_and(of) {
+            self.go_gone();
             self.start_page();
         }
         let p = pid.to_string();
@@ -1435,13 +1585,10 @@ impl App {
             Tab::Score => self.score_tab(ui, &p),
             Tab::Board => self.board_tab(ui, &p),
             Tab::Memory => self.memory_tab(ui, &p),
-            Tab::Rules => self.rules_tab(ui, &p),
+            Tab::Rules => self.permissions_tab(ui, &p),
             Tab::Queue => self.queue_tab(ui, &p),
-            Tab::Policies => {
-                self.policies_tab(ui, &p);
-                ui.add_space(GAP);
-                self.runs_section(ui);
-            }
+            Tab::Records => self.records_tab(ui, &p),
+            Tab::Settings => self.projset_tab(ui, &p),
             // drawn by main_area below the header, across the whole width (tlview.rs)
             Tab::Timeline => return,
         }
@@ -1450,7 +1597,7 @@ impl App {
 
     /// the dispatcher's escalations (each: kind, text, the architect's answer), the runs and the sign-offs
     fn escalations_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
-        intro(ui, "Where the dispatcher had to come back to the architect.", "Vabrik makes the dispatcher come back to the architect at fixed moments: a plan change, a review that rejects work, a third failed try at one step, a refusal, and before anything counts as done. Only the architect can sign off.");
+        intro(ui, "Where the dispatcher had to come back to the architect.", "Vabrik makes the dispatcher come back to the architect at fixed moments: a plan change, a review that rejects work, a third failed try at one step, a task that was declined, and before anything counts as done. Only the architect can sign off.");
         ui.add_space(TIGHT);
         let list = p["escalations"].as_array().cloned().unwrap_or_default();
         if list.is_empty() {
@@ -1467,7 +1614,7 @@ impl App {
             let r = card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    chip(ui, if tried { "can be tried" } else { str_of(e, "kind") }, Some(col));
+                    chip(ui, if tried { "can be tried" } else { esc_word(str_of(e, "kind")) }, Some(col));
                     ui.label(RichText::new(str_of(e, "id")).font(mono(11.5)).color(MUTED()));
                     ui.label(RichText::new(format!("from {}{}", if e["from"] == json!("dispatcher") { "the dispatcher" } else if e["run"].is_null() { "Vabrik" } else { "the dispatcher (forced by Vabrik)" }, e["step"].as_u64().map(|s| format!(", step {}", s)).unwrap_or_default())).font(sans(11.5)).color(MUTED()));
                     if let Some(rn) = e["run"].as_str() {
@@ -1538,306 +1685,8 @@ impl App {
         });
     }
 
-    /// the architect (at the helm) and the optional dispatcher
-    fn helm_section(&mut self, ui: &mut egui::Ui, p: &Value, cat: &[Value]) {
-        let pid = str_of(p, "id").to_string();
-        let cat = cat.to_vec();
-        // architect (at the helm) and the optional dispatcher
-        let arch = if p["architect"].is_object() { p["architect"].clone() } else { p["orchestrator"].clone() };
-        setting(ui, "Architect", "You talk to it. It plans, hands out the work and signs it off.", "The architect writes the plan, owns the task list, answers escalations and is the only one who can sign off. It never gets commit or push: those are your buttons.", |ui| ui.horizontal(|ui| {
-            let mut k = mkey(&arch);
-            let before = k.clone();
-            model_combo(ui, "orch", &mut k, &cat, true);
-            let lv = levels_for(&cat, &k);
-            let mut th = str_of(p, "thinking").to_string();
-            let th0 = th.clone();
-            if k != before {
-                th = fit(&cat, &k, &th);
-            }
-            think_combo(ui, "orch-th", &lv, &mut th);
-            if k != before || th != th0 {
-                let (pv, id) = k.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-                let patch = json!({"architect": {"provider": pv, "id": id}, "thinking": th});
-                self.let_do(&pid, LetAgain::Patch(patch), None);
-            }
-        }));
-        setting(ui, "Dispatcher", "Optional: a second model that hands out the jobs, so the architect only plans and decides.", "The architect writes the plan once and gives it to the dispatcher. The dispatcher hands each job to a role and reads the reports. It comes back to the architect when the plan has to change, a review rejects the work, a job fails three times, a role refuses, or everything is done. Worth it for long plans with many jobs, or when the architect is an expensive model: the dispatcher can be a cheaper one. Without a dispatcher, the architect hands out every job itself.", |ui| ui.horizontal(|ui| {
-            let has = p["dispatcher"].is_object();
-            let mut k = if has { mkey(&p["dispatcher"]) } else { String::new() };
-            let before = k.clone();
-            let mut none = !has;
-            let b = tick(ui, true, &mut none, "none");
-            probe("disp:none", &b);
-            if self.scroll_probe.as_deref() == Some("disp:none") {
-                self.scroll_probe = None;
-                b.scroll_to_me(Some(Align::Center));
-            }
-            if none {
-                k.clear();
-            } else if k.is_empty() {
-                k = mkey(&arch);
-            }
-            ui.add_enabled_ui(!none, |ui| model_combo(ui, "disp", &mut k, &cat, true));
-            let lv = levels_for(&cat, &k);
-            let mut th = fit(&cat, &k, str_of(&p["dispatcher"], "thinking"));
-            let th0 = str_of(&p["dispatcher"], "thinking").to_string();
-            if !none {
-                think_combo(ui, "disp-th", &lv, &mut th);
-            }
-            if k != before || (!none && th != th0) {
-                let disp = if k.is_empty() {
-                    Value::Null
-                } else {
-                    let (pv, id) = k.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-                    json!({"provider": pv, "id": id, "thinking": th})
-                };
-                let patch = json!({"dispatcher": disp});
-                self.let_do(&pid, LetAgain::Patch(patch), None);
-            }
-        }));
-    }
-
-    fn team_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let cat = self.pj.catalogue.clone();
-        let away = p["away"].is_string();
-
-        self.helm_section(ui, p, &cat);
-        self.auto_section(ui, p);
-        // roster
-        ui.horizontal(|ui| {
-            heading(ui, "Roles");
-            about(ui, "The sub-agents the architect can hand work to. Each role has a name you choose, a model, how many may run at once, what it may do, and one line about its job.");
-        });
-        ui.add_space(HAIR);
-        let mut roster = self.pj.drafts.get(&pid).cloned().unwrap_or_else(|| p["roster"].as_array().cloned().unwrap_or_default());
-        let mut changed = false;
-        let mut remove = None;
-        if roster.is_empty() {
-            muted(ui, if crate::autoteam::on(p) { "No roles yet: the architect picks them when you tell it what to make. You can also add your own." } else { "No roles yet: the architect works alone. Add one to give it a coder, a reviewer or a tester." }, 13.0);
-            ui.add_space(TIGHT);
-        }
-        for (i, r) in roster.iter_mut().enumerate() {
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let mut k = if r["model"].is_object() { mkey(&r["model"]) } else { String::new() };
-                ui.horizontal_wrapped(|ui| {
-                    let mut name = str_of(r, "name").to_string();
-                    let te = ui.add(fit_field_in(ui, &mut name, "security reviewer", "name", bold(14.0)));
-                    probe(&format!("role:{}:name", i), &te);
-                    if te.changed() {
-                        // (until the owner chooses, its name says what a new one may do)
-                        if r["new"] == json!(true) {
-                            r["permission"] = json!(crate::projects::starts_as(&name));
-                        }
-                        r["name"] = json!(name);
-                        changed = true;
-                    }
-                    let k0 = k.clone();
-                    model_combo(ui, &format!("role:{}:model", i), &mut k, &cat, false);
-                    if let Some(m) = self.suggest_menu(ui, p, i, r) {
-                        k = mkey(&m);
-                    }
-                    if k != k0 {
-                        let (pv, id) = k.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-                        r["model"] = json!({"provider": pv, "id": id});
-                        changed = true;
-                    }
-                    let lv = levels_for(&cat, &k);
-                    let mut th = fit(&cat, &k, str_of(r, "thinking"));
-                    let th0 = str_of(r, "thinking").to_string();
-                    think_combo(ui, ("role-th", i), &lv, &mut th);
-                    if th != th0 {
-                        r["thinking"] = json!(th);
-                        changed = true;
-                    }
-                    seg(ui, |ui| {
-                        let cur = if r["permission"].is_string() { str_of(r, "permission").to_string() } else { "read".into() };
-                        for (pv, label, tip) in [
-                            ("read", "read", "Read files and answer. Best for judges and reviewers"),
-                            ("write", "write", "Read and change files, but not build or test them"),
-                            ("run", "run", "Read and change files, and run commands (build, test, start). The project's permission mode decides what asks you"),
-                        ] {
-                            let on = cur == pv;
-                            let b = seg_btn(ui, on, label, None).on_hover_text(tip);
-                            probe(&format!("role:{}:perm:{}", i, pv), &b);
-                            if b.clicked() && !on {
-                                r["permission"] = json!(pv);
-                                r["new"] = json!(false);
-                                changed = true;
-                            }
-                        }
-                    });
-                    let mut n = r["maxCopies"].as_u64().unwrap_or(1) as u32;
-                    if ui.add(egui::DragValue::new(&mut n).range(1..=16).suffix(" at once")).on_hover_text("How many of this role may run at the same time: drag, or click and type").changed() {
-                        r["maxCopies"] = json!(n);
-                        changed = true;
-                    }
-                    // (only where the project may use the cloud, and for a role that can work there)
-                    if away && crate::cloudwork::can(r) {
-                        let mut n = crate::cloudwork::places(r) as u32;
-                        let d = ui.add(egui::DragValue::new(&mut n).range(0..=crate::cloudwork::MOST as u32).suffix(" in the cloud"));
-                        probe(&format!("role:{}:cloud", i), &d);
-                        if d.on_hover_text("How many more of this role may work on Anthropic's computers at the same time. The architect decides which task goes there. 0: none").changed() {
-                            r["inCloud"] = json!(n);
-                            changed = true;
-                        }
-                    }
-                    let keeps = crate::keeps::remembers(r);
-                    let b = toggle(ui, keeps, "remembers").on_hover_text("On: keeps one chat for all its tasks. Off: starts a fresh chat for each task, best for reviewers and judges.");
-                    probe(&format!("role:{}:remembers", i), &b);
-                    if b.clicked() {
-                        r["remembers"] = json!(!keeps);
-                        changed = true;
-                    }
-                    if crate::judged::can_try(r) {
-                        let on = crate::judged::tries(r);
-                        let b = toggle(ui, on, "runs tests").on_hover_text("On: builds and tests what it judges, in a copy that is thrown away afterwards. Off: only reads it.");
-                        probe(&format!("role:{}:tries", i), &b);
-                        if b.clicked() {
-                            r["tries"] = json!(!on);
-                            changed = true;
-                        }
-                    }
-                    // (whom its workers may hand pieces of a task to: subagents.rs)
-                    let fits = |m: &Value| crate::subagents::fits(&r["model"], m).is_ok();
-                    let mut l: Vec<Value> = cat.iter().filter(|m| m["enabled"] == json!(true) && fits(m)).cloned().collect();
-                    let has = crate::subagents::of_role(r).map(mkey);
-                    if has.is_some() || !l.is_empty() {
-                        let b = toggle(ui, has.is_some(), "subagents").on_hover_text("On: each of them can hand pieces of its task to up to 4 subagents at the same time, which uses more of your plan. Off: each does all of its task itself.");
-                        probe(&format!("role:{}:helpers", i), &b);
-                        if b.clicked() {
-                            // (its own model first, else the first one that can)
-                            let own = mkey(&r["model"]);
-                            let to = l.iter().find(|m| mkey(m) == own).or(l.first()).filter(|_| has.is_none());
-                            r["helpers"] = to.map_or(Value::Null, |m| json!({"provider": m["provider"], "id": m["id"]}));
-                            changed = true;
-                        }
-                    }
-                    if let Some(was) = has {
-                        // (one that cannot work here any more still shows)
-                        if !l.iter().any(|m| mkey(m) == was) {
-                            l.extend(cat.iter().find(|m| mkey(m) == was).cloned());
-                        }
-                        let mut k = was.clone();
-                        model_combo(ui, &format!("role{}-help", i), &mut k, &l, false);
-                        if k != was {
-                            if let Some((p, id)) = k.split_once('/') {
-                                r["helpers"] = json!({"provider": p, "id": id});
-                                changed = true;
-                            }
-                        }
-                    }
-                    if icon_button(ui, true, ic::DELETE, false, "Remove this role").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                let mut job = str_of(r, "job").to_string();
-                let te = ui.add(TextEdit::singleline(&mut job).desired_width(f32::INFINITY).hint_text("one line: what this role does"));
-                probe(&format!("role:{}:job", i), &te);
-                let te = te.on_hover_text("Write $ and a skill's name to give the role that skill, such as $release-notes");
-                if te.changed() {
-                    r["job"] = json!(job);
-                    changed = true;
-                }
-                super::autoui::whose(ui, p, i, r);
-                // (how its model does, once enough of its work was looked at)
-                if let Some(t) = crate::track::so_far(&self.pj.ext.records, p, r) {
-                    let l = ui.add(egui::Label::new(RichText::new(format!("{}.", t)).font(sans(12.0)).color(MUTED())).wrap());
-                    probe(&format!("role:{}:track", i), &l);
-                    l.on_hover_text("From the project's tests and its judge: how many pieces were right without a second try. Nothing is changed by it.");
-                }
-            });
-            ui.add_space(TIGHT);
-        }
-        if crate::projects::only_readers(&json!(roster)) {
-            let r = ui.scope(|ui| notice(ui, "info", Some("Every role here can only read."), "So the architect has to do the work itself. Choose \"run\" for each role that should do some of it.", &[])).response;
-            probe("roles:readers", &r);
-            ui.add_space(TIGHT);
-        }
-        ui.horizontal(|ui| {
-            let b = button(ui, true, "Add a role");
-            probe("addrole", &b);
-            if b.clicked() {
-                // a new role starts on the first local model (cloud ones are picked on purpose)
-                let first = cat.iter().find(|m| m["enabled"] == json!(true) && m["provider"] == json!("local")).or_else(|| cat.iter().find(|m| m["enabled"] == json!(true))).cloned().unwrap_or(json!({}));
-                roster.push(json!({"name": "", "model": {"provider": str_of(&first, "provider"), "id": first["id"]}, "maxCopies": 1, "permission": crate::projects::starts_as(""), "new": true, "thinking": first["effortDefault"], "job": ""}));
-                changed = true;
-            }
-            if self.pj.dirty.contains(&pid) {
-                let b = primary(ui, !self.pj.busy.contains(&pid), "Save roles");
-                probe("saveroster", &b);
-                if b.clicked() {
-                    let r2 = self.roles_now(&pid, &roster);
-                    self.let_do(&pid, LetAgain::Roles { draft: roster.clone(), save: r2 }, None);
-                }
-                if button(ui, true, "Undo changes").clicked() {
-                    self.pj.drafts.remove(&pid);
-                    self.pj.dirty.remove(&pid);
-                    changed = false;
-                }
-            }
-        });
-        if let Some(i) = remove {
-            roster.remove(i);
-            changed = true;
-        }
-        if changed {
-            if !self.pj.drafts.contains_key(&pid) {
-                self.pj.bases.insert(pid.clone(), p["roster"].clone());
-            }
-            self.pj.drafts.insert(pid.clone(), roster.clone());
-            self.pj.dirty.insert(pid.clone());
-        }
-        // roles on the owner's other PCs: where each runs, and what to use when that PC is unavailable
-        self.node_roles(ui, p);
-        ui.add_space(GAP);
-        self.contracts_section(ui, p);
-        ui.add_space(WIDE);
-        // where this project's work may run (nodes.rs)
-        self.reach_row(ui, p);
-        self.swarm_row(ui, p);
-        self.tests_section(ui, p);
-        self.checkin_row(ui, p);
-        self.kit_row(ui, p);
-        self.testpack_row(ui, &pid, roster.len());
-        // templates
-        setting(ui, "Templates", "Keep these roles for another project.", "", |ui| ui.horizontal_wrapped(|ui| {
-            ui.add(fit_field(ui, &mut self.pj.tpl_name, "Two coders and a judge", "template name"));
-            let b = button(ui, !self.pj.tpl_name.trim().is_empty() && !roster.is_empty(), "Save as template");
-            probe("savetpl", &b);
-            if b.clicked() {
-                let (n, r2) = (self.pj.tpl_name.trim().to_string(), roster.clone());
-                self.op(Op::Proj(POp::Note { pid: pid.clone() }), move |be| be.template_save(&n, &r2));
-            }
-            let tpls = self.pj.templates.clone();
-            ui.add_enabled_ui(!tpls.is_empty(), |ui| {
-                ui.menu_button("Use a template", |ui| {
-                    for t in &tpls {
-                        let n = str_of(t, "name").to_string();
-                        if ui.button(format!("{} ({})", n, plural(t["roster"].as_array().map(|a| a.len()).unwrap_or(0), "role"))).clicked() {
-                            let p2 = pid.clone();
-                            self.pj.drafts.remove(&pid);
-                            self.pj.dirty.remove(&pid);
-                            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.template_apply(&p2, &n));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        }));
-        self.playbook_section(ui, p);
-        self.models_list(ui, p, &cat);
-        // live scheduler line
-        let q = self.pj.sched["queue"].as_array().map(|a| a.len()).unwrap_or(0);
-        let held: Vec<String> = self.pj.sched["leases"].as_array().map(|a| a.iter().map(|l| format!("{} x{}", str_of(l, "card"), l["n"])).collect()).unwrap_or_default();
-        let sw = self.pj.sched["swapping"].as_str().map(|s| format!(", loading {}", s)).unwrap_or_default();
-        ui.add_space(GAP);
-        muted(ui, format!("Scheduler: one local model at a time, in use: {}, waiting: {}{}", if held.is_empty() { "none".into() } else { held.join(", ") }, q, sw), 11.5);
-    }
-
     /// where a big round stops (swarm.rs)
-    fn swarm_row(&mut self, ui: &mut egui::Ui, p: &Value) {
+    pub(super) fn swarm_row(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
         setting(ui, "Big rounds stop at", "When you ask for many at once, nothing new starts past this much of the week's limit.", "The architect may run more copies of a role than the role is set to, only when you ask for it. You see a card first, except in Auto+. This limit holds in every mode.", |ui| {
             let was = crate::swarm::stop_of(p);
@@ -1856,88 +1705,6 @@ impl App {
             }
         });
     }
-    /// whether finished work is tested by itself, a command of the owner's own in place of the one that is found, and the last runs
-    fn tests_section(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let (on, found) = (crate::tested::on(p), crate::tested::found(p));
-        let saved_cmd = if found { String::new() } else { p["tests"]["cmd"].as_str().unwrap_or("").to_string() };
-        let saved_t = p["tests"]["timeoutS"].as_u64().filter(|_| !found).unwrap_or(crate::testrun::DEFAULT_TIMEOUT_S).to_string();
-        let (mut cmd, mut tmo) = self.pj.tests_draft.get(&pid).cloned().unwrap_or((saved_cmd.clone(), saved_t.clone()));
-        let mut save = false;
-        setting(ui, "Tests", "Vabrik tests finished work by itself.", "On: every finished piece is tested, and what fails goes back to whoever made it before anybody else looks at it. The command is found in the project's folder, or is yours if you name one: models cannot change it. An architect that sets up its team may name one too. Off: tests run only when a model asks for them.\n\nTests are code the models wrote, and they run without asking in every permission mode, as you on this PC.", |ui| {
-        let b = toggle(ui, on, "Test by itself");
-        probe("tests:self", &b);
-        if b.clicked() {
-            let p2 = pid.clone();
-            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_testing(&p2, !on));
-        }
-        let r = ui
-            .horizontal_wrapped(|ui| {
-                let te = ui.add(TextEdit::singleline(&mut cmd).font(mono(12.5)).desired_width((ui.available_width() - 250.0).max(160.0)).hint_text("Your own command, in place of what is found"));
-                probe("tests:cmd", &te);
-                ui.label(RichText::new("seconds at most").font(sans(11.5)).color(MUTED()));
-                let tt = ui.add(fit_field_in(ui, &mut tmo, "86400", "", mono(12.5)));
-                probe("tests:timeout", &tt);
-                let dirty = cmd.trim() != saved_cmd.trim() || tmo.trim() != saved_t;
-                if dirty {
-                    let b = primary(ui, !self.pj.busy.contains(&pid), "Save");
-                    probe("tests:save", &b);
-                    save = b.clicked();
-                }
-            })
-            .response;
-        probe("tests:section", &r);
-        if self.scroll_probe.as_deref() == Some("tests:section") {
-            self.scroll_probe = None;
-            r.scroll_to_me(Some(Align::Min));
-        }
-        if cmd != saved_cmd || tmo != saved_t {
-            self.pj.tests_draft.insert(pid.clone(), (cmd.clone(), tmo.clone()));
-        } else {
-            self.pj.tests_draft.remove(&pid);
-        }
-        if save {
-            self.pj.busy.insert(pid.clone());
-            let t: u64 = tmo.trim().parse().unwrap_or(0);
-            let (p2, c2) = (pid.clone(), cmd.clone());
-            self.pj.tests_draft.remove(&pid);
-            self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_tests_set(&p2, &c2, t));
-        }
-        if on {
-            let r = ui.label(RichText::new(crate::tested::state(p)).font(sans(12.0)).color(MUTED()));
-            probe("tests:state", &r);
-        } else if saved_cmd.is_empty() {
-            muted(ui, "None set: work can be signed off without a test run.", 12.0);
-        }
-        // the last runs on this project (any task)
-        let runs = p["testRuns"].as_array().cloned().unwrap_or_default();
-        for (i, run) in runs.iter().rev().take(3).enumerate() {
-            let pass = run["pass"] == json!(true);
-            let rr = ui
-                .horizontal_wrapped(|ui| {
-                    chip(ui, if pass { "passed" } else if run["timedOut"] == json!(true) { "timed out" } else { "failed" }, Some(if pass { OK() } else { BAD() }));
-                    ui.label(RichText::new(format!("{}, exit {}, by the {}{}, {}", run["task"].as_str().unwrap_or("no task"), run["exit"].as_i64().map(|c| c.to_string()).unwrap_or_else(|| "none".into()), str_of(run, "by"), run["sub"].as_str().map(|s| format!(" ({})", s)).unwrap_or_default(), ago(run["at"].as_u64().unwrap_or(0)))).font(sans(11.5)).color(MUTED()));
-                })
-                .response;
-            if i == 0 {
-                probe("tests:last", &rr);
-            }
-        }
-        let unseen = p["testWaivers"].as_array().map(|a| a.iter().filter(|w| w["seen"] != json!(true)).count()).unwrap_or(0);
-        if unseen > 0 {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{} sign-off(s) without passing tests: see the Board (each task says why).", unseen)).font(bold(12.0)).color(BAD()));
-                let b = button(ui, true, "Mark as seen");
-                probe("tests:seen", &b);
-                if b.clicked() {
-                    let p2 = pid.clone();
-                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_waivers_seen(&p2));
-                }
-            });
-        }
-        });
-    }
-
     /// one CLI's sign-in state, the button that checks it again, and how the owner signs in
     fn signin_row(&mut self, ui: &mut egui::Ui, cat: &[Value], prov: &'static str, how: &str, check: fn(&crate::core::Backend) -> Value) {
         let Some(c) = cat.iter().find(|m| m["provider"] == json!(prov)) else { return };
@@ -1959,7 +1726,11 @@ impl App {
                     probe(&format!("{}:check", prov), &b);
                     if b.clicked() {
                         self.pj.claude_checking = true;
-                        self.op(Op::Proj(POp::ClaudeCheck), move |be| Ok(check(be)));
+                        self.op(Op::Proj(POp::ClaudeCheck), move |be| {
+                            let mut v = check(be);
+                            v["asked"] = json!(prov);
+                            Ok(v)
+                        });
                     }
                 }
             })
@@ -1995,31 +1766,45 @@ impl App {
             let trust = if m["trust"] == json!("verify") { "verify" } else { "normal" };
             let r = card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TIGHT;
-                    let fade = if en { 1.0 } else { 0.45 };
-                    ui.scope(|ui| {
-                        ui.set_opacity(fade);
-                        badge(ui, str_of(m, "provider"));
-                        ui.label(RichText::new(str_of(m, "label")).font(sans(12.5)).color(TEXT()));
-                        if !en {
-                            ui.label(RichText::new("not available").font(sans(10.5)).color(MUTED()));
-                        } else if crate::projects::is_cloud_provider(str_of(m, "provider")) && m["signin"] != json!("signed-in") {
-                            ui.label(RichText::new(if m["signin"] == json!("missing") { "not installed" } else { "not signed in" }).font(sans(10.5)).color(MUTED()));
+                let mut trusts = |ui: &mut egui::Ui| {
+                    seg(ui, |ui| for (tv, label, tip) in [("verify", "always verify", TRUST_VERIFY), ("normal", "normal", TRUST_NORMAL)] {
+                        let on = trust == tv;
+                        let b = seg_btn(ui, on, label, (tv == "verify").then_some(WARN())).on_hover_text(tip);
+                        probe(&format!("trust:{}:{}", key, tv), &b);
+                        if b.clicked() && !on {
+                            save = Some((key.clone(), saved.clone(), tv.to_string()));
                         }
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        seg(ui, |ui| for (tv, label, tip) in [("verify", "always verify", "Its work is unverified and its diffs stay locked until another model reviews them"), ("normal", "normal", "Its work is trusted as usual")] {
-                            let on = trust == tv;
-                            let b = seg_btn(ui, on, label, (tv == "verify").then_some(WARN())).on_hover_text(tip);
-                            probe(&format!("trust:{}:{}", key, tv), &b);
-                            if b.clicked() && !on {
-                                save = Some((key.clone(), saved.clone(), tv.to_string()));
-                            }
-                        });
-                        ui.label(RichText::new("trust").font(din(12.5)).color(MUTED()));
+                    ui.label(RichText::new("trust").font(din(12.5)).color(MUTED()));
+                };
+                // (beside the name where both fit, else below it)
+                let state = if !en {
+                    "not available"
+                } else if crate::projects::is_cloud_provider(str_of(m, "provider")) && m["signin"] != json!("signed-in") {
+                    if m["signin"] == json!("missing") { "not installed" } else { "not signed in" }
+                } else {
+                    ""
+                };
+                let long = |t: &str, f: egui::FontId| ui.painter().layout_no_wrap(t.to_string(), f, TEXT()).size().x;
+                let need = long(str_of(m, "label"), sans(12.5)) + long(state, sans(10.5)) + super::permitui::seg_width(ui, &["always verify", "normal"]) + MARKS;
+                let beside = need <= ui.available_width();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = TIGHT;
+                    ui.scope(|ui| {
+                        ui.set_opacity(if en { 1.0 } else { 0.45 });
+                        badge(ui, str_of(m, "provider"));
+                        ui.label(RichText::new(str_of(m, "label")).font(sans(12.5)).color(TEXT()));
+                        if !state.is_empty() {
+                            ui.label(RichText::new(state).font(sans(10.5)).color(MUTED()));
+                        }
                     });
+                    if beside {
+                        ui.with_layout(Layout::right_to_left(Align::Center), &mut trusts);
+                    }
                 });
+                if !beside {
+                    ui.horizontal(trusts);
+                }
                 let mut text = self.pj.mnote.get(&key).cloned().unwrap_or_else(|| saved.clone());
                 let te = ui.add(TextEdit::multiline(&mut text).desired_rows(1).desired_width(f32::INFINITY).font(sans(12.5)).hint_text("Owner's notes: what every architect must keep in mind about this model"));
                 probe(&format!("note:{}", key), &te);
@@ -2064,12 +1849,12 @@ impl App {
     }
     /// the model list: everything Vabrik knows, each with the owner's notes box and trust
     /// setting; the notes are global, the block below shows what this project's orchestrator is told
-    fn models_list(&mut self, ui: &mut egui::Ui, p: &Value, cat: &[Value]) {
+    pub(super) fn models_list(&mut self, ui: &mut egui::Ui, p: &Value, cat: &[Value]) {
         ui.horizontal(|ui| {
         heading(ui, "Models and your notes on them");
         about(
             ui,
-            "Your notes on a model reach every architect and dispatcher that has it on the team (at the helm or in the roster), in its standing instructions and with every result the model returns. Sub-agents never see notes about themselves. Always verify: its work is marked unverified and its diffs stay locked until a different model has reviewed them, or you override.",
+            "Your notes on a model reach every architect and dispatcher that has it on the team (as the architect or for a role), in its standing instructions and with every result the model returns. Sub-agents never see notes about themselves. Always verify: its work is marked unverified and its diffs stay locked until a different model has reviewed them, or you override.",
         );
         });
         ui.add_space(TIGHT);
@@ -2096,7 +1881,7 @@ impl App {
                     probe("gemini:check", &b);
                     if b.clicked() {
                         self.pj.claude_checking = true;
-                        self.op(Op::Proj(POp::ClaudeCheck), move |be| Ok(be.maker_signed("gemini")));
+                        self.sign_check("gemini");
                     }
                 })
                 .response;
@@ -2156,6 +1941,10 @@ impl App {
         let mut roles: Vec<String> = files.iter().map(|f| str_of(f, "role").to_string()).collect();
         roles.sort();
         roles.dedup();
+        // (chosen in another project)
+        if !roles.contains(&self.pj.f_role) {
+            self.pj.f_role.clear();
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Role").font(sans(12.0)).color(MUTED()));
             combo("f-role").selected_text(if self.pj.f_role.is_empty() { "all" } else { &self.pj.f_role }).width(110.0).show_ui(ui, |ui| {
@@ -2239,9 +2028,30 @@ impl App {
 
     fn git_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
-        let g = self.pj.git.get(&pid).cloned().flatten().and_then(|r| r.ok()).unwrap_or(json!({}));
+        let g = match self.pj.git.get(&pid).cloned().flatten() {
+            None => {
+                muted(ui, "Looking at the folder...", 13.0);
+                return;
+            }
+            // (a folder that was renamed or moved is not one without a repository)
+            Some(_) if !std::path::Path::new(str_of(p, "folder")).is_dir() => {
+                let r = ui.add(egui::Label::new(RichText::new(format!("The project's folder is not there any more: {}. Put it back, or choose its new place under Settings.", str_of(p, "folder"))).font(sans(13.0)).color(BAD())).wrap());
+                probe("git:gone", &r);
+                return;
+            }
+            Some(Err(e)) => {
+                let r = ui.add(egui::Label::new(RichText::new(format!("The folder could not be looked at. {}", e)).font(sans(13.0)).color(BAD())).wrap());
+                probe("git:bad", &r);
+                ui.add_space(TIGHT);
+                if button(ui, true, "Try again").clicked() {
+                    self.load_git(&pid);
+                }
+                return;
+            }
+            Some(Ok(g)) => g,
+        };
         if g["isRepo"] != json!(true) {
-            muted(ui, "This folder is not a git repository. Clone a repository with the Clone button, or run git init in the folder yourself.", 12.5);
+            muted(ui, "This folder is not a git repository. \"Clone a repository\", in the menu beside Projects, makes a project from one, or run git init in the folder yourself.", 12.5);
             return;
         }
         let busy = self.pj.busy.contains(&pid);
@@ -2266,29 +2076,31 @@ impl App {
             }
             ui.add_space(TIGHT);
             ui.horizontal_wrapped(|ui| {
-                let te = ui.add(fit_field(ui, &mut self.pj.commit_msg, "The start page has one main button and a menu", "commit message"));
+                let msg = self.pj.commit_msg.entry(pid.clone()).or_default();
+                let te = ui.add(fit_field(ui, msg, "The start page has one main button and a menu", "commit message"));
                 probe("commitmsg", &te);
-                let can = !busy && g["changed"].as_u64().unwrap_or(0) > 0 && !self.pj.commit_msg.trim().is_empty();
+                let can = !busy && g["changed"].as_u64().unwrap_or(0) > 0 && !msg.trim().is_empty();
+                let m = msg.trim().to_string();
                 let b = primary(ui, can, "Commit");
                 probe("commit", &b);
                 if b.clicked() {
-                    let (p2, m) = (pid.clone(), self.pj.commit_msg.trim().to_string());
+                    let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::GitAct { pid: pid.clone() }), move |be| be.project_commit(&p2, &m));
+                    self.op(Op::Proj(POp::GitAct { pid: pid.clone(), commit: true }), move |be| be.project_commit(&p2, &m));
                 }
                 let b = button(ui, !busy, "Push");
                 probe("push", &b);
                 if b.clicked() {
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::GitAct { pid: pid.clone() }), move |be| be.project_push(&p2, false));
+                    self.op(Op::Proj(POp::GitAct { pid: pid.clone(), commit: false }), move |be| be.project_push(&p2, false));
                 }
                 let b = button(ui, !busy && g["upstream"].is_string(), "Pull");
                 probe("pull", &b);
                 if b.on_hover_text("Download new commits into this folder. Works only when nothing has to be merged").clicked() {
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::GitAct { pid: pid.clone() }), move |be| be.project_pull(&p2));
+                    self.op(Op::Proj(POp::GitAct { pid: pid.clone(), commit: false }), move |be| be.project_pull(&p2));
                 }
                 if button(ui, true, "Refresh").clicked() {
                     self.load_git(&pid);
@@ -2305,7 +2117,7 @@ impl App {
                 if b.clicked() {
                     let p2 = pid.clone();
                     self.pj.busy.insert(pid.clone());
-                    self.op(Op::Proj(POp::GitAct { pid: pid.clone() }), move |be| be.project_push(&p2, true));
+                    self.op(Op::Proj(POp::GitAct { pid: pid.clone(), commit: false }), move |be| be.project_push(&p2, true));
                 }
                 ui.add_space(GAP);
             }
@@ -2328,7 +2140,8 @@ impl App {
 
     fn sessions_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         heading(ui, "Architect chats");
-        let sids: Vec<String> = p["sessions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        // (the project goes on naming a chat that was deleted)
+        let sids: Vec<String> = p["sessions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter(|s| self.convs.contains_key(s) || self.sessions.iter().any(|r| str_of(r, "id") == s)).collect();
         if sids.is_empty() {
             muted(ui, "None yet: type a message below, or press New chat.", 12.0);
         }
@@ -2535,15 +2348,18 @@ impl App {
         }
         if s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) {
             use crate::mqueue::Way;
-            let when = match self.proj(&pid).map_or(Way::Click, |p| crate::mqueue::way(&p)) {
+            let p = self.proj(&pid);
+            let done = s["status"] == json!("done");
+            let when = if !done && crate::projects::at_work(&s) { "It is still at work." } else if !done { "It was not finished, so it cannot be applied. Whoever gets the task next goes on from here." } else { match p.as_ref().map_or(Way::Click, |p| crate::mqueue::way(p)) {
+                _ if !cloud && p.as_ref().is_some_and(|p| crate::mqueue::commits(p)) => "It goes into the folder by itself, with a commit, once the architect signed it off.",
                 Way::Itself if !cloud => "It goes into the folder by itself once its tests and the judge are through.",
-                Way::AsChat if !cloud => "In Auto+ and \"Works by itself\" it goes into the folder once its tests and the judge are through, otherwise when you press Apply.",
+                Way::AsChat if !cloud => "In Auto, Auto+ and \"Works by itself\" it goes into the folder once its tests and the judge are through, otherwise when you press Apply.",
                 _ => "Nothing reaches the folder until you press Apply.",
-            };
+            } };
             muted(ui, format!("On its own branch {} (made from {}). {when}", str_of(&s["worktree"], "branch"), str_of(&s["worktree"], "base").chars().take(8).collect::<String>()), 12.0);
             match self.pj.diffs.get(sub).cloned() {
                 None => {
-                    if s["status"] == json!("done") && ui.button("Show the diff").clicked() {
+                    if !crate::projects::at_work(&s) && ui.button("Show the diff").clicked() {
                         self.load_sub_diff(sub);
                     }
                 }
@@ -2552,6 +2368,9 @@ impl App {
                 }
                 Some(Some(Err(e))) => notice(ui, "error", None, &e, &[]),
                 Some(Some(Ok(v))) => {
+                    if v["truncated"] == json!(true) {
+                        notice(ui, "warn", None, "The diff is very long and is cut here. The branch has all of it.", &[]);
+                    }
                     diff_block(ui, &super::chainui::diff_lines(str_of(&v, "diff")), 360.0);
                 }
             }
@@ -2565,7 +2384,7 @@ impl App {
                             ui,
                             "error",
                             Some("Rejected by a review: Apply is locked."),
-                            &format!("{} on {} ended its review with VERDICT: REJECT. The architect has it as an escalation; override only if you disagree.", str_of(&s["rejected"], "role"), str_of(&s["rejected"], "modelLabel")),
+                            &format!("{} on {} rejected this work. The architect was asked about it; override only if you disagree.", str_of(&s["rejected"], "role"), str_of(&s["rejected"], "modelLabel")),
                             &[],
                         )
                     })
@@ -2608,34 +2427,39 @@ impl App {
                         let s2 = sub.to_string();
                         self.op(Op::Proj(POp::SubAct { sub: sub.into() }), move |be| be.sub_apply(&s2));
                     }
-                    let b = danger(ui, !busy, "Discard");
+                    let b = danger(ui, !busy && !crate::projects::at_work(&s), "Discard");
+                    probe("sub:discard", &b);
                     if b.clicked() {
-                        self.pj.busy.insert(sub.into());
-                        let s2 = sub.to_string();
-                        self.op(Op::Proj(POp::SubAct { sub: sub.into() }), move |be| be.sub_discard(&s2));
+                        let l: Vec<&str> = changed.iter().map(|c| str_of(c, "path")).collect();
+                        let what = if l.is_empty() { "What it wrote is".to_string() } else { format!("Its changes in {}{} are", l[..l.len().min(5)].join(", "), if l.len() > 5 { format!(" and {} more", l.len() - 5) } else { String::new() }) };
+                        self.confirm = Some(super::Confirm::Sure { text: format!("Discard this work?\n\n{} not in your folder{}", what, if cloud { ". The run's own branch keeps them." } else { ", and cannot be brought back." }), yes: "Discard".into(), what: super::Sure::Discard(sub.into()) });
                     }
                     // (nobody here has looked at it yet: a role of the team can)
                     if cloud {
                         let b = button(ui, true, "Have it reviewed").on_hover_text("Writes the question to the architect into the message box. You send it");
                         probe("sub:review", &b);
                         if b.clicked() {
-                            self.msg = format!("Look at {} with inspect. It is work from the cloud, for this task: {}\n\nAsk a role that only reads, on another model, for a \"review of {}\" with its diff. Then tell me in plain words what is good, what is wrong, and whether I should apply it.", sub, one_line_ui(str_of(&s, "task"), 300), sub);
+                            // (first the project: its box is another one)
+                            let t = format!("Look at {} with inspect. It is work from the cloud, for this task: {}\n\nAsk a role that only reads, on another model, for a \"review of {}\" with its diff. Then tell me in plain words what is good, what is wrong, and whether I should apply it.", sub, one_line_ui(str_of(&s, "task"), 300), sub);
                             self.pj.tab = Tab::Home;
                             self.select(&pid);
-                            self.focus_msg = true;
+                            self.words_add(&t);
                         }
                     }
                     if locked {
                         let b = danger(ui, !busy && s["status"] == json!("done"), "Override: apply without review");
                         probe("suboverride", &b);
                         if b.clicked() {
-                            self.confirm = Some(super::Confirm::OverrideApply { sub: sub.to_string(), model: str_of(&s, "modelLabel").to_string() });
+                            self.confirm = Some(super::Confirm::OverrideApply { sub: sub.to_string(), model: str_of(&s, "modelLabel").to_string(), no: str_of(&s["rejected"], "role").to_string() });
                         }
                     }
                 }
             });
             muted(ui, "Apply refuses when a file in the folder changed since the branch was made.", 11.5);
         } else if !changed.is_empty() {
+            if s["worktree"]["discarded"] == json!(true) {
+                muted(ui, "This work was discarded. None of it went into the folder.", 12.0);
+            }
             for c in &changed {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(str_of(c, "change")).font(sans(11.5)).color(WARN()));
@@ -2680,7 +2504,8 @@ impl App {
                 actions = rc.actions;
             }
             None => {
-                muted(ui, if sid.is_some() { "Loading..." } else { "Not started yet (waiting for a free copy or for the model)." }, 12.0);
+                let still = matches!(str_of(&s, "status"), "queued" | "working" | "waiting");
+                muted(ui, if sid.is_some() { "Loading..." } else if still { "Not started yet (waiting for a free copy or for the model)." } else { "It never began, so there is nothing to read." }, 12.0);
             }
         }
         if let Some(sid) = sid {
@@ -2696,31 +2521,32 @@ impl App {
     }
 }
 
+/// why the dispatcher came back (arch.rs KINDS), in words
+fn esc_word(kind: &str) -> &str {
+    match kind {
+        "plan-change" => "plan changed",
+        "third-failure" => "failed three times",
+        "refusal" => "declined",
+        "incomplete-report" => "report incomplete",
+        "holdout-failed" => "hidden checks",
+        crate::halts::STOPPED => "stopped early",
+        "other" => "question",
+        k => k,
+    }
+}
 fn one_line_ui(s: &str, max: usize) -> String {
     let t: String = s.chars().take(max).collect();
     if t.len() < s.len() { format!("{}...", t) } else { t }
 }
 
 /// `want` when the model has that level, else the model's default (nothing for a model not known now)
-fn fit(cat: &[Value], key: &str, want: &str) -> String {
+pub(super) fn fit(cat: &[Value], key: &str, want: &str) -> String {
     let lv = levels_for(cat, key);
     if lv.is_empty() || lv.iter().any(|l| l == want) {
         return want.into();
     }
     let d = cat.iter().find(|m| mkey(m) == key).map(|m| str_of(m, "effortDefault").to_string()).unwrap_or_default();
     if lv.contains(&d) { d } else { lv[lv.len() - 1].clone() }
-}
-/// a model's own thinking levels; nothing for a model that has only one
-fn think_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, lv: &[String], th: &mut String) {
-    if lv.len() < 2 {
-        return;
-    }
-    ui.label(RichText::new("thinking").font(sans(12.0)).color(MUTED()));
-    combo(id).selected_text(th.as_str()).width(80.0).show_ui(ui, |ui| {
-        for l in lv {
-            ui.selectable_value(th, l.clone(), l);
-        }
-    }).response.on_hover_text("How long this model may think before it answers");
 }
 pub(super) fn levels_for(cat: &[Value], key: &str) -> Vec<String> {
     cat.iter().find(|m| mkey(m) == key).and_then(|m| m["levels"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
@@ -2835,6 +2661,31 @@ fn stand(g: &[Value]) -> (&'static str, String) {
 }
 
 #[cfg(test)]
+mod form_tests {
+    use super::*;
+    #[test]
+    fn the_company_of_the_architect_is_let_in_with_it() {
+        let mut d = NewProj { orch: "local/m".into(), ..Default::default() };
+        d.leads();
+        assert!(!d.cloud && d.providers.is_empty());
+        d.orch = "claude/some-model".into();
+        d.leads();
+        assert!(d.cloud && d.providers.contains("claude") && d.let_in.is_some());
+        // another architect: nothing is left open that nobody chose
+        d.orch = "local/m".into();
+        d.leads();
+        assert!(!d.cloud && d.providers.is_empty());
+        // what the person ticked themselves stays theirs, and what they take off is not put back
+        (d.cloud, d.orch) = (true, "codex/some-model".into());
+        d.providers.insert("codex".into());
+        d.leads();
+        d.providers.remove("codex");
+        d.leads();
+        assert!(d.cloud && d.providers.is_empty() && d.let_in.is_none());
+    }
+}
+
+#[cfg(test)]
 mod group_tests {
     use super::*;
     fn s(id: &str, role: &str, st: &str, v: &str) -> Value {
@@ -2856,5 +2707,17 @@ mod group_tests {
         let mut d = vec![s("x", "coder", "done", ""), s("y", "coder", "done", ""), s("z", "coder", "done", "")];
         (d[1]["kind"], d[2]["via"]) = (json!("dispatch"), json!("y"));
         assert_eq!(groups(d.into_iter().map(|s| (s, 0.0)).collect()).len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// its page was opened while it still waited for its turn: the conversation is fetched once there is one, and once only
+    #[test]
+    fn a_conversation_that_began_later_is_fetched() {
+        let had = |v: Value| Some(Some(Ok(v)));
+        assert!(ask_anew(None, &json!("s1")) && ask_anew(had(json!({"id": null})).as_ref(), &json!("s1")));
+        assert!(!ask_anew(had(json!({"id": "s1"})).as_ref(), &json!("s1")) && !ask_anew(Some(&None), &json!("s1")) && !ask_anew(Some(&Some(Err("gone".into()))), &json!("s1")));
     }
 }

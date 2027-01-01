@@ -63,13 +63,32 @@ pub struct Doc {
     /// pages that were read as pictures
     pub looked: Vec<usize>,
     pub notes: Vec<String>,
+    /// its words could not be taken out: the program for that was missing or broke off. Next time it is tried again
+    #[serde(default)]
+    pub unsure: bool,
+    /// pages that could not be read as pictures now, with what stood there before. Next time they are tried again
+    #[serde(skip)]
+    pub failed: Vec<(usize, String)>,
+}
+impl Doc {
+    /// as it is kept: what went wrong this time is no word of the document
+    fn to_keep(&self) -> Doc {
+        let mut d = self.clone();
+        for (i, own) in d.failed.drain(..) {
+            d.pages[i].1 = own;
+            d.todo.push(i);
+        }
+        d.todo.sort_unstable();
+        d
+    }
 }
 
 /// the words of a document, page by page, for the other tools. What takes long is left out: a page or a file that is a picture has
-/// its words only if somebody opened it before, and so has a recording
-pub fn text_of(cfg: &Config, p: &Path, stop: &dyn Fn() -> bool) -> Result<Pages, String> {
+/// its words only if somebody opened it before, and so has a recording. With it, how many of its pages are pictures that nobody has read yet
+pub fn text_of(cfg: &Config, p: &Path, stop: &dyn Fn() -> bool) -> Result<(Pages, usize), String> {
     let d = prepared(cfg, p, true, stop)?;
-    Ok(d.pages)
+    let blank = d.todo.iter().filter(|i| d.pages.get(**i).is_some_and(|x| letters(&x.1) < NONE)).count();
+    Ok((d.pages, blank))
 }
 
 // ------------------------------------------------------------------------------------------------ taking the words out, and keeping them
@@ -80,11 +99,27 @@ pub fn kept(cfg: &Config, p: &Path, what: &str) -> Option<PathBuf> {
     if inside(p, &att) {
         return p.parent().filter(|d| !same_path(d, &att)).map(|d| d.join(format!("{}.json", what)));
     }
-    if crate::attach::stays(cfg, p) {
+    if crate::attach::stays(cfg, p) || copied(cfg, p).is_some_and(|o| o.is_none_or(|o| crate::attach::stays(cfg, &o))) {
         return None;
     }
     // (the 3: how the words are taken out. A better way gets the next number)
     Some(cfg.state_dir.join("texts").join(format!("{}-{}3.json", mark(p)?, what)))
+}
+/// a role works in a copy of the project (a worktree in Vabrik's own state folder), so the place of its files says nothing about where they
+/// are from. None: it lies in no such copy; else the file it is a copy of, if that can be told
+fn copied(cfg: &Config, p: &Path) -> Option<Option<PathBuf>> {
+    let all = cfg.state_dir.join("worktrees");
+    if !inside(p, &all) {
+        return None;
+    }
+    let top = p.ancestors().skip(1).take_while(|d| inside(d, &all)).find(|d| d.join(".git").is_file());
+    let of = |top: &Path| {
+        // ("gitdir: C:/work/shop/.git/worktrees/sub-1")
+        let t = std::fs::read_to_string(top.join(".git")).ok()?;
+        let git = Path::new(t.trim().strip_prefix("gitdir:")?.trim()).ancestors().find(|d| d.file_name().is_some_and(|n| n == ".git"))?.to_path_buf();
+        Some(git.parent()?.join(p.strip_prefix(top).ok()?))
+    };
+    Some(top.and_then(of))
 }
 /// a number for what is in a file; of a very large one its size, its time and pieces from all over it
 pub(super) fn mark(p: &Path) -> Option<String> {
@@ -156,8 +191,9 @@ fn prepared(cfg: &Config, p: &Path, quick: bool, stop: &dyn Fn() -> bool) -> Res
         return Ok(recording(&s, false));
     }
     let place = kept(cfg, p, "pages");
-    if let Some(d) = again(place.as_deref()) {
-        return Ok(d);
+    let was: Option<Doc> = again(place.as_deref());
+    if let Some(d) = was.as_ref().filter(|d| !d.unsure) {
+        return Ok(d.clone());
     }
     let d = match kind {
         "pdf" => pdf(cfg, p, stop)?,
@@ -173,6 +209,10 @@ fn prepared(cfg: &Config, p: &Path, quick: bool, stop: &dyn Fn() -> bool) -> Res
             None => return Err("this kind of file cannot be read here".into()),
         },
     };
+    // (still not: what was read of its pages as pictures counts)
+    if let Some(w) = was.filter(|_| d.unsure) {
+        return Ok(w);
+    }
     keep(place.as_deref(), &d);
     Ok(d)
 }
@@ -225,18 +265,18 @@ fn pdf(cfg: &Config, p: &Path, stop: &dyn Fn() -> bool) -> Result<Doc, String> {
     let last = PAGES.to_string();
     let args = ["-enc", "UTF-8", "-eol", "unix", "-layout", "-l", &last].map(std::ffi::OsStr::new);
     // (without it the pages are looked at as pictures)
-    let (out, end) = if from.is_file() {
+    let (out, end, sure) = if from.is_file() {
         let r = closed::program(cfg, from.parent().unwrap_or(&from), crate::os::PDF_WORDS).and_then(|exe| {
             let copy = closed::Copy::of(cfg, p)?;
             run_closed(&exe, &[&args[..], &[copy.0.as_os_str(), std::ffi::OsStr::new("-")]].concat(), Limits { secs: 90, memory_mb: 1_000, out_mb: MOST >> 20 }, stop)
         });
         match r {
             Ok(r) if r.end == End::Stopped => return Err("it was stopped".into()),
-            Ok(r) => (String::from_utf8_lossy(&r.out).into_owned(), r.end),
-            Err(_) => (String::new(), End::Done),
+            Ok(r) => (String::from_utf8_lossy(&r.out).into_owned(), r.end, r.end != End::Done || r.code == Some(0) || !r.out.is_empty()),
+            Err(_) => (String::new(), End::Done, false),
         }
     } else {
-        (String::new(), End::Done)
+        (String::new(), End::Done, false)
     };
     // a page ends with a form feed; the last one may have been broken off
     let mut l: Vec<String> = out.split('\u{c}').map(|t| layout::page(t.trim_matches('\n').trim_end())).collect();
@@ -258,7 +298,7 @@ fn pdf(cfg: &Config, p: &Path, stop: &dyn Fn() -> bool) -> Result<Doc, String> {
         notes.push("Small raised digits, such as the mark of a note, stand here like all others, beside or joined to the number before them.".into());
     }
     let todo = l.iter().enumerate().filter(|(_, t)| letters(t) < FEW).map(|x| x.0).collect();
-    Ok(Doc { kind: "PDF".into(), unit: "page".into(), pages: l.into_iter().enumerate().map(|(i, t)| (format!("page {}", i + 1), t)).collect(), total, todo, looked: vec![], notes })
+    Ok(Doc { kind: "PDF".into(), unit: "page".into(), pages: l.into_iter().enumerate().map(|(i, t)| (format!("page {}", i + 1), t)).collect(), total, todo, looked: vec![], notes, unsure: !sure, failed: vec![] })
 }
 
 /// are there words in what was read from the picture of a page that the page itself does not have
@@ -306,7 +346,10 @@ impl Eyes<'_> {
                 d.looked.push(i);
             }
             Ok(None) => {}
-            Err(e) => d.pages[i].1 = format!("{}(This page could not be drawn, so what else is on it is not known: {}.)", if d.pages[i].1.is_empty() { String::new() } else { format!("{}\n", d.pages[i].1) }, e),
+            Err(e) => {
+                d.failed.push((i, d.pages[i].1.clone()));
+                d.pages[i].1 = format!("{}(This page could not be drawn, so what else is on it is not known: {}.)", if d.pages[i].1.is_empty() { String::new() } else { format!("{}\n", d.pages[i].1) }, e);
+            }
         }
         true
     }
@@ -325,7 +368,8 @@ fn open(ask: &Value, h: &Here) -> Result<Answer, String> {
     let mut eyes = Eyes { cfg: h.cfg, p: &path, until: Instant::now() + LOOK, stop: h.stop, changed: false };
     let t = told(&name, &mut d, &given(ask, "part"), &given(ask, "find"), h.room, &mut |d, i| eyes.see(d, i));
     if eyes.changed {
-        keep(kept(h.cfg, &path, "pages").as_deref(), &d);
+        keep(kept(h.cfg, &path, "pages").as_deref(), &d.to_keep());
+        super::find::forget(&path);
     }
     let mut t = t?;
     if d.kind.starts_with("picture") && h.sees() {
@@ -351,6 +395,9 @@ fn told(name: &str, d: &mut Doc, part: &str, find: &str, room: usize, see: See) 
     o.push_str(".\n");
     for n in d.notes.iter().take(10) {
         o.push_str(&format!("{}\n", n));
+    }
+    if d.notes.len() > 10 {
+        o.push_str(&format!("... and {} more notes on this file.\n", d.notes.len() - 10));
     }
     if !find.is_empty() {
         return Ok(found(o, d, find, (from, to), room, see));
@@ -455,12 +502,14 @@ fn wanted(name: &str, d: &Doc, part: &str) -> Result<(usize, Option<usize>, usiz
         Some(whole(i))
     } else {
         // "3-5", "pages 3 to 5", "p. 7", "slide no. 2"
-        let q: String = p.to_lowercase().replace(" to ", "-").replace(['\u{2013}', '\u{2014}'], "-").chars().filter(|c| c.is_ascii_digit() || *c == '-').collect();
+        let q: String = p.to_lowercase().replace(" to ", "-").replace(['\u{2013}', '\u{2014}'], "-").chars().filter(|c| *c != ',').map(|c| if c.is_ascii_digit() || c == '-' { c } else { ' ' }).collect();
+        // (two numbers with a word between them that is not known here, "3 und 5", are not 35)
+        let q = q.split_whitespace().collect::<Vec<_>>().join(" ").replace(" -", "-").replace("- ", "-");
         let n: Vec<usize> = q.split('-').filter_map(|n| n.parse().ok()).collect();
         let words = p.chars().filter(|c| c.is_alphabetic()).count();
         let nth = |n: usize| at(&n.to_string()).or_else(|| (d.unit == "sheet" || d.unit.is_empty()).then(|| n.wrapping_sub(1)).filter(|i| *i < d.pages.len()));
         match n[..] {
-            _ if words > 14 => None,
+            _ if words > 14 || q.contains(' ') => None,
             [a] => nth(a).map(whole),
             [a, b] if a <= b => nth(a).map(|i| (i, Some(nth(b).unwrap_or(d.pages.len() - 1) + 1), line)),
             _ => None,
@@ -470,7 +519,7 @@ fn wanted(name: &str, d: &Doc, part: &str) -> Result<(usize, Option<usize>, usiz
         let l: Vec<&str> = d.pages.iter().take(30).map(|x| x.0.trim_start_matches("sheet ")).collect();
         let there = match d.unit.as_str() {
             "" => "It has no pages. Leave part out, or give a line (\"line 120\").".to_string(),
-            "sheet" => format!("Its sheets are: {}.", l.join(", ")),
+            "sheet" => format!("Its sheets are: {}{}.", l.join(", "), if d.pages.len() > l.len() { format!(" and {} more", d.pages.len() - l.len()) } else { String::new() }),
             u if d.total > d.pages.len() => format!("It has {}, and the first {} can be read here.", count(d.total, u), group(d.pages.len() as u64)),
             u => format!("It has {}.", count(d.pages.iter().filter(|p| p.0 != "notes").count(), u)),
         };
@@ -505,13 +554,35 @@ fn flat(t: &str) -> String {
 }
 /// the numbers of the lines on which a phrase begins, also when it goes on in the next line
 fn phrase(t: &str, w: &str) -> Vec<usize> {
-    let (mut all, mut at) = (String::new(), vec![]);
-    for l in t.lines() {
-        at.push(all.len());
-        all.push_str(flat(l).trim());
-        all.push(' ');
+    // (a word that is cut in two at the end of a line is one word: "Rechnungs-" and "betrag". Or it has that hyphen of its own: "well-" and "known")
+    let rows: Vec<&str> = t.lines().collect();
+    let cut = |i: usize| {
+        let l = rows[i].trim_end();
+        let head = l.strip_suffix(['-', '\u{2010}', '\u{ad}']).is_some_and(|h| h.ends_with(char::is_alphabetic));
+        head && rows.get(i + 1).is_some_and(|n| n.trim_start().starts_with(char::is_lowercase))
+    };
+    let cuts: Vec<bool> = (0..rows.len()).map(cut).collect();
+    let mut l = vec![];
+    for own in [false, true] {
+        if own && !cuts.contains(&true) {
+            break;
+        }
+        let (mut all, mut at) = (String::new(), vec![]);
+        for (r, cut) in rows.iter().zip(&cuts) {
+            at.push(all.len());
+            let r = flat(r);
+            match cut {
+                true if !own => all.push_str(r.trim().trim_end_matches('-')),
+                true => all.push_str(r.trim()),
+                false => {
+                    all.push_str(r.trim());
+                    all.push(' ');
+                }
+            }
+        }
+        l.extend(all.match_indices(w).map(|(i, _)| at.partition_point(|a| *a <= i) - 1));
     }
-    let mut l: Vec<usize> = all.match_indices(w).map(|(i, _)| at.partition_point(|a| *a <= i) - 1).collect();
+    l.sort_unstable();
     l.dedup();
     l
 }
@@ -553,6 +624,10 @@ fn found(mut o: String, d: &mut Doc, find: &str, (from, to): (usize, Option<usiz
         o.push_str(&format!("\"{}\" is not in it.", q));
         let l: Vec<String> = single.iter().filter(|_| single.len() > 1).filter_map(|x| (from..end).find(|i| !phrase(&d.pages[*i].1, x).is_empty()).map(|i| format!("\"{}\"{}", x, if d.pages[i].0.is_empty() { String::new() } else { format!(" ({})", d.pages[i].0) }))).collect();
         o.push_str(&if l.is_empty() { " Try other words, or fewer.\n".into() } else { format!(" Of its words there are: {}.\n", l.join(", ")) });
+        let no: Vec<&str> = d.failed.iter().filter(|f| (from..end).contains(&f.0)).take(20).map(|f| d.pages[f.0].0.as_str()).collect();
+        if !no.is_empty() {
+            o.push_str(&format!("But it may stand where nothing could be read this time: {}.\n", no.join(", ")));
+        }
     } else {
         o.push_str(&if together { format!("\"{}\" stands in {}", q, count(places, "place")) } else { format!("\"{}\" does not stand there like that. Its words are together", q) });
         if !d.unit.is_empty() {
@@ -664,6 +739,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// the words of a document are kept nowhere when it stays on this PC, also where a role reads its own copy of the project
+    #[test]
+    fn a_copy_of_a_private_document_leaves_no_words() {
+        let (d, ws, mut c) = place("copied");
+        c.local_only_roots = vec![ws.join("kept")];
+        let copy = c.state_dir.join("worktrees").join("p1").join("sub-1");
+        for f in ["kept/a.txt", "open/a.txt"] {
+            for top in [&ws, &copy] {
+                let p = top.join(crate::os::native(f));
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "words").unwrap();
+            }
+        }
+        let has = |top: &Path, f: &str| kept(&c, &top.join(crate::os::native(f)), "pages").is_some();
+        // (what a copy is of cannot be told: nowhere)
+        assert!(has(&ws, "open/a.txt") && !has(&ws, "kept/a.txt") && !has(&copy, "open/a.txt"));
+        std::fs::write(copy.join(".git"), format!("gitdir: {}/.git/worktrees/sub-1\n", ws.to_string_lossy().replace('\\', "/"))).unwrap();
+        assert!(has(&copy, "open/a.txt") && !has(&copy, "kept/a.txt"));
+        let _ = std::fs::remove_dir_all(d);
+    }
     fn ask(c: &Config, ws: &Path, q: Value) -> Result<String, String> {
         super::super::in_folder(c, ws, |h| (TOOL.run)(&q, h).map(|a| a.text))
     }
@@ -681,6 +776,29 @@ mod tests {
         told("x", &mut d.clone(), part, find, room, &mut |_, _| true)
     }
 
+    /// a word that is cut at the end of a line is found, on the line where it begins
+    #[test]
+    fn a_word_over_two_lines_is_found() {
+        let t = "Der Rechnungs-\n  betrag ist hoch,\na well-\nknown sum. 1990-\n2000 and Nord-\nSee";
+        for (w, at) in [("rechnungsbetrag ist", vec![0]), ("well-known", vec![2]), ("betrag ist hoch, a", vec![1]), ("1990- 2000", vec![3]), ("nord- see", vec![4]), ("hoch", vec![1]), ("nordsee", vec![])] {
+            assert_eq!(phrase(t, w), at, "{}", w);
+        }
+    }
+    /// what went wrong once is not kept as if the document were like that
+    #[test]
+    fn a_page_that_failed_is_tried_again() {
+        let mut d = doc("page", &[("page 1", "one"), ("page 2", ""), ("page 3", "x")]);
+        d.todo = vec![2];
+        d.failed = vec![(1, String::new())];
+        d.pages[1].1 = "(This page could not be drawn)".into();
+        let k = d.to_keep();
+        assert!(k.pages[1].1.is_empty() && k.todo == [1, 2] && k.failed.is_empty() && k.pages[0].1 == "one");
+        let a = say(&d, "", "nowhere", 4000).unwrap();
+        assert!(a.contains("is not in it") && a.contains("could be read this time: page 2."), "{}", a);
+        // (one from before this was looked at is sure of its words)
+        assert!(!serde_json::from_str::<Doc>(r#"{"kind":"PDF","unit":"page","pages":[],"total":1,"todo":[],"looked":[],"notes":[]}"#).unwrap().unsure);
+    }
+
     #[test]
     fn whole_pages_and_how_to_read_on() {
         let long = "word ".repeat(100);
@@ -695,6 +813,7 @@ mod tests {
         }
         assert!(say(&d, "2-3", "", 535).unwrap().ends_with("part \"page 3\"") && say(&d, "1-3", "", 700).unwrap().ends_with("part \"page 2-3\""));
         assert!(say(&d, "p. 3", "", 700).unwrap().contains("--- page 3\nend"));
+        assert!(say(&d, "1 und 3", "", 700).unwrap_err().contains("no part \"1 und 3\""));
         assert_eq!(say(&d, "9", "", 700).unwrap_err(), "There is no part \"9\" in x. It has 3 pages.");
         // one page that fits no answer is given by its lines
         let many: String = (1..=100).map(|i| format!("line number {}\n", i)).collect();
@@ -756,7 +875,7 @@ mod tests {
         assert!(t.contains("4711"));
         std::fs::write(&k[0], t.replace("ALPHA", "BETA")).unwrap();
         assert!(ask(&c, &ws, json!({"file": "scan.pdf", "find": "beta"})).unwrap().contains("on 1 page: 1"));
-        assert!(text_of(&c, &ws.join("scan.pdf"), &|| false).unwrap()[1] .1.contains("4711"));
+        assert!(text_of(&c, &ws.join("scan.pdf"), &|| false).unwrap().0[1].1.contains("4711"));
         // another content is another text; one that must stay on this PC is kept nowhere
         std::fs::write(ws.join("scan.pdf"), pdf(&[Page::Text(&["Now GAMMA stands on this only page"])])).unwrap();
         assert!(ask(&c, &ws, json!({"file": "scan.pdf"})).unwrap().contains("GAMMA"));

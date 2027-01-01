@@ -16,10 +16,10 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, statSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { job, makeToolbox, odToolList } from "./shared.mjs";
+import { GONE, SIGNED_OUT, job, makeLog, makeToolbox, odToolList, soFar } from "./shared.mjs";
 import { kill, word } from "./procs.mjs";
 import { makeSteer } from "./steer.mjs";
 
@@ -31,6 +31,7 @@ const PROMPT_MAX = 20000;
 const EGRESS_TEXT_MAX = 200000;
 
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
+const log = makeLog(out);
 function reply(id, command, data, error) {
   if (error) out({ type: "response", id, command, success: false, error: String(error) });
   else out({ type: "response", id, command, success: true, data: data ?? {} });
@@ -61,14 +62,18 @@ function loadOrCreate() {
 }
 function keep(m) {
   messages.push(m);
-  try { appendFileSync(file, JSON.stringify({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m }) + "\n"); } catch {}
+  log(file, { type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
 }
 
 // ---------------------------------------------------------------- Vabrik's dialogs
 const waiting = new Map();
-function ask(method, title, extra) {
+/// `res`: the gate waits for the answer there. When it gives up (or its step was stopped), the card goes too: nobody would hear a Yes
+function ask(method, title, extra, res) {
   const id = randomUUID();
-  return new Promise((resolve) => { waiting.set(id, resolve); out({ type: "extension_ui_request", id, method, title, ...extra }); });
+  return new Promise((resolve) => {
+    waiting.set(id, resolve); out({ type: "extension_ui_request", id, method, title, ...extra });
+    res?.on("close", () => { if (waiting.delete(id)) { out({ type: "card_gone", id }); resolve(); } });
+  });
 }
 function egress(kind, text) {
   const t = String(text ?? "").slice(0, EGRESS_TEXT_MAX);
@@ -164,6 +169,7 @@ function context() {
 const server = createServer((req, res) => {
   if (req.headers.authorization !== "Bearer " + TOKEN || req.method !== "POST") { res.writeHead(401).end(); return; }
   let body = "";
+  req.setEncoding("utf8");
   req.on("data", (d) => { body += d; if (body.length > 20e6) req.destroy(); });
   req.on("end", async () => {
     let b; try { b = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
@@ -180,7 +186,7 @@ const server = createServer((req, res) => {
       // Vabrik's Allow/Deny card, as for any role
       const input = b.input || {};
       const payload = { id: "gate-" + randomBytes(5).toString("hex"), tool: b.tool, input, cwd: CWD, warn: (Array.isArray(b.warn) ? b.warn : []).map(String), ...(b.git === true ? { git: true } : {}) };
-      const choice = await ask("select", "H1APPROVE:" + JSON.stringify(payload), { options: ["Allow", "Deny"] });
+      const choice = await ask("select", "H1APPROVE:" + JSON.stringify(payload), { options: ["Allow", "Deny"] }, res);
       return send({ allow: choice === "Allow", reason: String(choice || "").startsWith("Deny:") ? String(choice).slice(5).trim() : "" });
     }
     if (req.url === "/sendcheck") {
@@ -261,12 +267,17 @@ function parseEnvelope(s) {
   return null;
 }
 
-async function runTurn({ text, scan, may: files, before }) {
-  busy = true; aborted = false;
-  out({ type: "agent_start" });
-  const user = { role: "user", content: [{ type: "text", text }], to: "gemini", timestamp: Date.now() };
-  out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
+/// `anew`: the same message once more, in a new conversation
+async function runTurn({ text, scan, may: files, before, anew }) {
+  if (!anew) {
+    busy = true; aborted = false;
+    out({ type: "agent_start" });
+    const user = { role: "user", content: [{ type: "text", text }], to: "gemini", timestamp: Date.now() };
+    out({ type: "message_start", message: user }); keep(user); out({ type: "message_end", message: user });
+  }
   const first = !conversation;
+  // (its number comes only with a finished answer: after a Stop in the first one the program knows nothing of what was said)
+  if (first && !anew && !before) { const t = soFar(messages.slice(0, -1)); if (t) before = t + "\n\n---\n\n"; }
   const sent = (first && conf.append ? conf.append + "\n\n---\n\n" : "") + before + context() + text;
   const ck = await sendCheck("prompt", sent, scan);
   if (!ck.allow || aborted) {
@@ -277,7 +288,7 @@ async function runTurn({ text, scan, may: files, before }) {
   }
   if (files.length) {
     may.push(...files);
-    try { appendFileSync(file, JSON.stringify({ type: "attached", files }) + "\n"); } catch {}
+    log(file, { type: "attached", files });
   }
   // a long brief goes into a file the gate lets this role read (the CLI takes the prompt as one argument)
   let prompt = sent, briefFile = "";
@@ -305,8 +316,10 @@ async function runTurn({ text, scan, may: files, before }) {
   mail = [];
   steer.open((m) => { mail.push(m); });
   let stdout = "", stderr = "";
-  p.stdout.on("data", (d) => { if (stdout.length < 4e6) stdout += d; });
-  p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
+  // (said by "close", which comes after it)
+  p.on("error", (e) => { stderr = existsSync(CWD) ? "The Antigravity CLI did not start: " + e.message : "The folder of this chat is not there any more: " + CWD; });
+  p.stdout.setEncoding("utf8").on("data", (d) => { if (stdout.length < 4e6) stdout += d; });
+  p.stderr.setEncoding("utf8").on("data", (d) => { stderr = (stderr + d).slice(-4000); });
   const code = await new Promise((r) => p.on("close", r));
   steer.close();
   child = null;
@@ -316,7 +329,7 @@ async function runTurn({ text, scan, may: files, before }) {
   const env2 = parseEnvelope(stdout);
   if (env2?.conversation_id && env2.conversation_id !== conversation) {
     conversation = String(env2.conversation_id);
-    try { appendFileSync(file, JSON.stringify({ type: "gemini_conversation", id: conversation }) + "\n"); } catch {}
+    log(file, { type: "gemini_conversation", id: conversation });
   }
   const u = env2?.usage || {};
   const input = u.input_tokens || 0, output = (u.output_tokens || 0) + (u.thinking_tokens || 0), cacheRead = u.cache_read_tokens || 0;
@@ -329,7 +342,14 @@ async function runTurn({ text, scan, may: files, before }) {
   const ok = code === 0 && (!env2 || !env2.status || /success/i.test(String(env2.status)));
   if (!ok) {
     const msg = (String(env2?.response || env2?.error || "") + "\n" + stderr + "\n" + (env2 ? "" : stdout)).trim().slice(-1500) || "the Antigravity CLI ended with exit " + code;
-    return done(/not (signed|logged) in|login|sign in|authenticat|unauthori/i.test(msg) ? "Gemini is not signed in on this PC (" + msg.slice(0, 200) + ")" : msg);
+    // (it no longer has the conversation: a new one that is told what was said)
+    if (conversation && !anew && !env2?.usage && GONE.test(msg)) {
+      conversation = "";
+      const t = soFar(messages.slice(0, -1));
+      out({ type: "extension_ui_request", id: randomUUID(), method: "notify", notifyType: "warning", message: "Gemini no longer has this conversation. A new one goes on from what stands here." });
+      return runTurn({ text, scan, may: files, before: t ? t + "\n\n---\n\n" : before, anew: true });
+    }
+    return done(SIGNED_OUT.test(msg) ? "Gemini is not signed in on this PC (" + msg.slice(0, 200) + ")" : msg);
   }
   // the CLI prints only the final answer: that is the reply (with its usage)
   const reply = env2 ? String(env2.response ?? "") : stdout.trim();

@@ -73,38 +73,43 @@ impl Room {
     }
 }
 
+/// the switch's own script with these words: its number at the end, and what it said
+pub(crate) fn run(cfg: &Config, args: &[&str], ms: u64) -> Result<(i32, String), String> {
+    let script = cfg.mode_script().ok_or("This PC has no model mode: its models may always run.")?;
+    let mut child = hidden(Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).args(args))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("The switch could not be asked: {}", e))?;
+    let (pid, mut out) = (child.id(), child.stdout.take());
+    let read = std::thread::spawn(move || {
+        let mut s = vec![];
+        if let Some(o) = out.as_mut() {
+            let _ = std::io::Read::read_to_end(o, &mut s);
+        }
+        String::from_utf8_lossy(&s).into_owned()
+    });
+    let t = std::time::Instant::now();
+    loop {
+        if let Ok(Some(s)) = child.try_wait() {
+            return Ok((s.code().unwrap_or(-1), read.join().unwrap_or_default()));
+        }
+        if t.elapsed().as_millis() as u64 > ms {
+            kill_tree(pid);
+            return Err("The switch gave no answer in time.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+}
+
 impl Shared {
     /// is there a switch on this PC?
     pub fn mode_has(&self) -> bool {
         self.cfg.mode_script().is_some()
     }
     fn mode_run(&self, args: &[&str], ms: u64) -> Result<(i32, String), String> {
-        let script = self.cfg.mode_script().ok_or("This PC has no model mode: its models may always run.")?;
-        let mut child = hidden(Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).args(args))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("The switch could not be asked: {}", e))?;
-        let (pid, mut out) = (child.id(), child.stdout.take());
-        let read = std::thread::spawn(move || {
-            let mut s = vec![];
-            if let Some(o) = out.as_mut() {
-                let _ = std::io::Read::read_to_end(o, &mut s);
-            }
-            String::from_utf8_lossy(&s).into_owned()
-        });
-        let t = std::time::Instant::now();
-        loop {
-            if let Ok(Some(s)) = child.try_wait() {
-                return Ok((s.code().unwrap_or(-1), read.join().unwrap_or_default()));
-            }
-            if t.elapsed().as_millis() as u64 > ms {
-                kill_tree(pid);
-                return Err("The switch gave no answer in time.".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(60));
-        }
+        run(&self.cfg, args, ms)
     }
     /// may this PC be restarted into max mode (maxmode.rs)? Not while a test session runs in its harness
     pub(crate) fn mode_quiet(&self) -> Result<(), String> {

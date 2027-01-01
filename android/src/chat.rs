@@ -135,15 +135,26 @@ fn aside(ui: &mut Ui, q: &str, a: &str, bad: bool, then: &str, side: &crate::ste
     ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + HAIR, r.bottom())), 0.0, over(BG(), ACCENT2(), 0.6));
 }
 
+/// why no PC lets this device in any more (store.rs, keys)
+pub(super) const STRANGER: &str = "This device's own key could not be read, so it has a new one, and your PC does not know it yet. Pair it with your PC again: Settings, Connection, Add a PC.";
+
 impl PhoneApp {
     /// nothing is here yet: why
     pub(super) fn loading(&mut self, ui: &mut Ui, tag: &str) {
         ui.add_space(STEP);
-        if let Some(e) = self.errors.get(tag) {
-            muted(ui, e, 15.5);
-        } else if !matches!(self.conn, Conn::Up { .. }) {
+        if !matches!(self.conn, Conn::Up { .. }) {
             self.told_off = matches!(self.conn, Conn::Down(_));
             muted(ui, if self.told_off { format!("{} is not connected. Is it on, with Vabrik open?", self.pc_name()) } else { format!("Connecting to {}", self.pc_name()) }, 15.5);
+            if self.told_off && self.stranger {
+                muted(ui, STRANGER, 15.5);
+            }
+        } else if let Some(e) = self.errors.get(tag).cloned() {
+            muted(ui, e, 15.5);
+            ui.add_space(GAP);
+            if button(ui, true, "Try again").clicked() {
+                self.errors.remove(tag);
+                if tag == "catalog" { self.net.call(tag, tag, json!({"all": true, "choose": true})) } else { self.load() }
+            }
         } else {
             shimmer(ui, self.turned, 5, 34.0);
         }
@@ -281,7 +292,16 @@ impl PhoneApp {
             let live = t.working && j == n && t.items[i..j].iter().any(|x| matches!(x, Item::Step { done: false, .. }));
             let at = t.here.filter(|x| (i..j).contains(x) && self.spot.as_ref().is_some_and(|x| x.sid == sid)).map(|x| x - i);
             let l: Vec<(Did, String)> = t.items[i..j].iter().filter_map(|x| if let Item::Step { did, out, .. } = x { Some((did.clone(), out.clone())) } else { None }).collect();
-            self.steps(ui, &format!("{}/{}", sid, i), &l, live, at);
+            // (known by its first tool call, not by its place: that moves when the chat is read again. One that began with thoughts gets
+            // that name with the first call, and stays as it was opened)
+            let mut key = format!("{}/{}", sid, i);
+            if let Some(id) = t.items[i..j].iter().find_map(|x| if let Item::Step { id, .. } = x { Some(id.as_str()).filter(|x| !x.is_empty()) } else { None }) {
+                let by_place = std::mem::replace(&mut key, format!("{}/{}", sid, id.replace('/', "_")));
+                if self.open.remove(&by_place) {
+                    self.open.insert(key.clone());
+                }
+            }
+            self.steps(ui, &key, &l, live, at);
             w.busy = live;
             return j;
         }
@@ -452,7 +472,7 @@ impl PhoneApp {
                         }
                     }
                     self.spots.borrow_mut().insert("picture".into(), r);
-                    if resp.clicked() {
+                    if resp.clicked() && !self.pics.lost(&of, &f.id) {
                         match why {
                             Some(e) => self.toast(format!("{}: {}", f.name, e), false),
                             None => self.photo_in_chat(of.clone(), f.id.clone()),
@@ -581,7 +601,7 @@ impl PhoneApp {
                         icon(ui.painter(), Ic::Photo, r.center(), 22.0, MUTED());
                     }
                 }
-                if resp.clicked() {
+                if resp.clicked() && !self.pics.lost(&of, id) {
                     self.photo_in_chat(of.clone(), id.clone());
                 }
             }
@@ -698,7 +718,12 @@ impl PhoneApp {
         }
         let fail = |me: &mut PhoneApp, e: String| {
             me.read.remove(key);
-            me.toast(e, false);
+            // (its own page says it, with a way to try again)
+            if me.screen == Screen::Read(key.into()) {
+                me.errors.insert(format!("page:{}", key), e);
+            } else {
+                me.toast(e, false);
+            }
         };
         let v = match r {
             Ok(v) => v,

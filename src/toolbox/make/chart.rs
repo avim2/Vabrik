@@ -4,7 +4,7 @@
 use super::md::{Al, Block, blocks, words};
 use super::office::{REL, esc};
 use super::sums::{self, Book, Cell, Sheet, Val, column};
-use super::xlsx::{self, number};
+use super::xlsx::{self, number_in};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -67,10 +67,11 @@ pub fn read(lang: &str, t: &str) -> Result<(Chart, Vec<String>), String> {
         return Err(format!("it has {} rows and {} columns of numbers, and nobody can read a chart with more than {CATS} and {}", rows.len() - 1, n - 1, INKS.len()));
     }
     let mut form = String::new();
+    let point = super::xlsx::point_of(rows[1..].iter().flat_map(|r| &r[1..]).map(|c| c.0.as_str()));
     let vals: Vec<Vec<Option<f64>>> = (1..n)
         .map(|c| {
             rows[1..].iter().map(|r| {
-                let (v, f) = r.get(c).and_then(|x| number(&x.0))?;
+                let (v, f) = r.get(c).and_then(|x| number_in(&x.0, point))?;
                 if f.len() > form.len() {
                     form = f;
                 }
@@ -80,7 +81,7 @@ pub fn read(lang: &str, t: &str) -> Result<(Chart, Vec<String>), String> {
         .collect();
     let cats: Vec<String> = rows[1..].iter().map(|r| r[0].0.clone()).collect();
     let sums = rows[1..].iter().flat_map(|r| &r[1..]).filter(|c| c.0.starts_with('=')).count();
-    let odd: Vec<&str> = rows[1..].iter().flat_map(|r| &r[1..]).map(|c| c.0.as_str()).filter(|c| !c.is_empty() && !c.starts_with('=') && number(c).is_none()).collect();
+    let odd: Vec<&str> = rows[1..].iter().flat_map(|r| &r[1..]).map(|c| c.0.as_str()).filter(|c| !c.is_empty() && !c.starts_with('=') && number_in(c, point).is_none()).collect();
     if vals.iter().flatten().all(Option::is_none) && sums == 0 {
         return Err("there are no numbers in its table (a cell has 12, not 12 kg: what it is counted in stands in the head)".into());
     }
@@ -103,9 +104,10 @@ pub fn read(lang: &str, t: &str) -> Result<(Chart, Vec<String>), String> {
 pub fn alone(lang: &str, t: &str) -> Result<(Chart, Vec<String>), String> {
     let (mut c, mut told) = read(lang, t)?;
     if c.rows[1..].iter().flat_map(|r| &r[1..]).any(|x| x.0.starts_with('=')) {
+        let point = super::xlsx::point_of(c.rows[1..].iter().flat_map(|r| &r[1..]).map(|c| c.0.as_str()));
         let cell = |s: &str| match s.strip_prefix('=').map(sums::read) {
             Some(Ok(t)) => Cell::Sum(t),
-            _ => Cell::Is(number(s).map_or_else(|| Val::Text(s.into()), |x| Val::Num(x.0))),
+            _ => Cell::Is(number_in(s, point).map_or_else(|| Val::Text(s.into()), |x| Val::Num(x.0))),
         };
         let sheets = [Sheet { name: "Data".into(), rows: c.rows.iter().map(|r| r.iter().map(|x| if x.0.is_empty() { Cell::Is(Val::Empty) } else { cell(&x.0) }).collect()).collect() }];
         let book = Book::new(&sheets, &|| false);

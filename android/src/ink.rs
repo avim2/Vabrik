@@ -231,8 +231,9 @@ pub fn inks(name: &str, code: &str) -> Vec<(Range<usize>, Ink)> {
             (i, fresh) = (e, false);
             continue;
         }
-        let first = b[..i].iter().rev().take_while(|x| **x != b'\n').all(|x| x.is_ascii_whitespace());
-        if t.heads.contains(&c) && first {
+        // (looked at only where it counts: a line can begin with very many blanks)
+        let first = || b[..i].iter().rev().take_while(|x| **x != b'\n').all(|x| x.is_ascii_whitespace());
+        if t.heads.contains(&c) && first() {
             let e = if c == b'[' { (i..eol(i)).rfind(|k| b[*k] == b']').map(|k| k + 1).unwrap_or(i + 1) } else { i + 1 + b[i + 1..].iter().take_while(|x| letter(**x) || **x == b'-').count() };
             if e > i + 1 {
                 out.push((i..e, Ink::Word));
@@ -293,7 +294,7 @@ pub fn inks(name: &str, code: &str) -> Vec<(Range<usize>, Ink)> {
             let low = format!(" {} ", w.to_ascii_lowercase());
             if !part && !t.commands && NOTHING.contains(&low) {
                 out.push((i..e, Ink::Number));
-            } else if key(&t, b, e) && (first || t.key == Some(b':')) || !part && t.words.contains(&if t.any_case { low } else { format!(" {} ", w) }) {
+            } else if key(&t, b, e) && (first() || t.key == Some(b':')) || !part && t.words.contains(&if t.any_case { low } else { format!(" {} ", w) }) {
                 out.push((i..e, Ink::Word));
             }
             i = e;
@@ -379,6 +380,10 @@ mod tests {
             assert_eq!(seen(FOUND, t), want, "{}", t);
         }
         assert_eq!([of_result("  {\n \"a\": 1"), of_result("[{\"a\": 1}]"), of_result("[info] x"), of_result("{ x }"), of_result("a.rs:1:x")], ["json", "json", FOUND, FOUND, FOUND]);
+        // (a line that begins with very many blanks took a second for every picture: each piece looked back over all of them)
+        let from = std::time::Instant::now();
+        assert_eq!(inks("yaml", &format!("{}key: 5", " ".repeat(MOST - 10))).len(), 2);
+        assert!(from.elapsed().as_millis() < 400, "{:?}", from.elapsed());
         // every sign of the text is in a piece, once and in order
         let t = "\u{e4}/\u{f6}.rs:1:let \u{fc} = \"\u{2014}\";\r\n\r\nx";
         assert_eq!(pieces(FOUND, t).into_iter().map(|(r, _)| &t[r]).collect::<String>(), t);

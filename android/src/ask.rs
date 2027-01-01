@@ -21,6 +21,15 @@ fn fitting(l: &[Value], typed: &str) -> Vec<Value> {
     v.sort_by_key(|x| x.0);
     v.into_iter().map(|x| x.1).collect()
 }
+/// the model that all the words fit, among those that can answer before the others: the newest of its kind (as commands.rs on the PC)
+fn model_like<'a>(l: &'a [Value], q: &str) -> Option<&'a Value> {
+    let nums = |m: &Value| s(m, "label").split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect::<Vec<u32>>();
+    let hit = |m: &&Value| {
+        let n = format!("{} {} {}", s(m, "label"), s(m, "id"), s(m, "provider")).to_lowercase();
+        q.split_whitespace().all(|w| n.contains(w))
+    };
+    l.iter().filter(hit).max_by_key(|m| (m["ready"] != json!(false), nums(m)))
+}
 /// is it written like a command? ("/etc/hosts" and "/ " are words like others)
 pub(super) fn is_command(t: &str) -> bool {
     // ("# ...": something to remember, and no message)
@@ -63,6 +72,12 @@ impl PhoneApp {
             return None;
         }
         if self.cmds.as_ref().is_none_or(|c| c.0 != place) {
+            // (they did not come a moment ago)
+            let wait = self.cmds_at - self.now();
+            if wait > 0.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return None;
+            }
             self.cmds = Some((place.into(), vec![]));
             self.net.call(&format!("commands:{}", place), "commands", self.cmd_args(place));
         }
@@ -106,6 +121,10 @@ impl PhoneApp {
         let (at, sign, q) = named(text)?;
         let key = format!("{} {}{}", place, sign, q);
         if self.named.0 != key {
+            // (of another place, or behind the other sign: not to be chosen here)
+            if !self.named.0.starts_with(&format!("{} {}", place, sign)) {
+                self.named.1.clear();
+            }
             self.named.0 = key.clone();
             let mut a = self.cmd_args(place);
             a["sign"] = json!(sign.to_string());
@@ -144,15 +163,49 @@ impl PhoneApp {
         let mut a = self.cmd_args(place);
         a["text"] = json!(text);
         self.cmd_text = text.into();
+        if let (Some(sid), true) = (place.strip_prefix("sid:"), text.trim() == "/stop") {
+            self.took = Some(sid.into());
+        }
         self.act(&format!("command@{}", place), "command", a);
     }
     /// it was refused: the words are in the box again
     pub(super) fn command_back(&mut self, place: &str) {
         let t = std::mem::take(&mut self.cmd_text);
-        let d = self.drafts.entry(place.into()).or_default();
-        if d.is_empty() {
-            *d = t;
-        }
+        self.draft_back(place, &t);
+    }
+    /// "/model opus", "/effort high", "/permissions edits": what the word means is chosen, as in the window (src\ui\slashui.rs).
+    /// False: it means nothing here, and the sheet with all of them opens. (Auto+ is tapped twice there)
+    fn word_says(&mut self, what: &str, word: &str) -> bool {
+        let Some(now) = self.pick().filter(|_| !word.is_empty()) else { return false };
+        let q = word.to_lowercase();
+        let (new, say) = match what {
+            "model" => {
+                let team = self.place().is_some_and(|p| p.starts_with("pid:")) || matches!(&self.screen, Screen::Session(sid) if self.tx.as_ref().is_some_and(|t| t.sid == *sid && t.project.is_some()));
+                let l: Vec<Value> = self.catalog.as_ref().and_then(|c| c["list"].as_array()).into_iter().flatten().filter(|m| !team || m["draws"] != json!(true)).cloned().collect();
+                let Some(m) = model_like(&l, &q) else {
+                    self.toast(format!("No model here is called \"{}\".", one_line(word, 40)), false);
+                    return false;
+                };
+                if m["ready"] == json!(false) {
+                    self.toast(format!("{}: {}", s(m, "label"), s(m, "note")), false);
+                    return false;
+                }
+                (self.as_pick(m, Some(&now)), format!("{} answers from now on.", s(m, "label")))
+            }
+            "effort" => {
+                let Some(x) = now.levels.iter().find(|x| x.starts_with(&q) || level(x).to_lowercase().starts_with(&q)).cloned() else { return false };
+                let say = format!("Effort: {}.", level(&x));
+                (Pick { thinking: x, ..now }, say)
+            }
+            _ => {
+                let t = self.tx.as_ref().filter(|_| matches!(self.screen, Screen::Session(_)));
+                let Some(f) = compose::free_like(&q).filter(|f| f.0 != "auto+" && !self.free_plain() && !(f.0 == "auto" && t.is_some_and(|t| t.no_auto.is_some()))) else { return false };
+                (Pick { free: f.0.into(), ..now }, format!("{}: {}", f.1, f.2))
+            }
+        };
+        self.choose(new, None);
+        self.toast(say, true);
+        true
     }
     pub(super) fn command_done(&mut self, place: &str, v: &Value) {
         self.cmd_text.clear();
@@ -162,7 +215,7 @@ impl PhoneApp {
         }
         if let Some(t) = v["send"].as_str() {
             if let Err(back) = self.send_words(place, &Self::send_key(place), t.to_string()) {
-                self.drafts.insert(place.into(), back);
+                self.draft_back(place, &back);
             }
             return;
         }
@@ -175,6 +228,7 @@ impl PhoneApp {
         let (rest, pid) = (s(v, "rest").to_string(), s(v, "pid").to_string());
         match s(v, "show") {
             "new" => self.go_root(Screen::Home),
+            w @ ("model" | "effort" | "permissions") if self.word_says(w, rest.trim()) => {}
             "model" | "effort" => {
                 self.net.call("catalog", "catalog", json!({"all": true, "choose": true}));
                 self.open_sheet(Sheet::Model(None));
@@ -185,23 +239,34 @@ impl PhoneApp {
                     self.go(Screen::Set(format!("room:{}", sid), String::new()));
                 }
             }
+            // (`load` looks for them)
             "find" | "search" => {
-                (self.query, self.query_at) = (rest, 0.0);
+                (self.query, self.found) = (rest, None);
                 self.go(Screen::Search);
             }
             "plan" => {
-                self.mode = Mode::Plan;
-                self.drafts.insert(self.place_now().unwrap_or(place.into()), rest);
+                // a plan is made in a project, not in the chat: what is written in a chat goes to its model at once
+                if let Screen::Session(sid) = &self.screen {
+                    let of = self.tx.as_ref().filter(|t| t.sid == *sid).and_then(|t| t.project.clone());
+                    self.go_root(of.map_or(Screen::Home, Screen::Project));
+                }
+                self.set_mode(Mode::Plan);
+                self.draft_add(&self.place_now().unwrap_or(place.into()), &rest);
+                self.focus = true;
             }
             "research" => {
                 self.go_root(Screen::Home);
-                self.mode = Mode::Web;
-                self.drafts.insert(self.place_now().unwrap_or(place.into()), rest);
+                self.set_mode(Mode::Web);
+                self.draft_add(&self.place_now().unwrap_or(place.into()), &rest);
             }
             "look" => self.go(Screen::Colours),
             "weaves" => self.go(Screen::Pages(String::new())),
             // (the list itself, over the box)
-            "help" => _ = self.drafts.insert(place.into(), "/".into()),
+            "help" => {
+                if self.drafts.get(place).is_none_or(|d| d.trim().is_empty()) {
+                    self.drafts.insert(place.into(), "/".into());
+                }
+            }
             "delete" => {
                 if let Some(sid) = place.strip_prefix("sid:") {
                     let ask = format!("Delete \"{}\"? It cannot be brought back.", self.title());
@@ -231,6 +296,12 @@ mod tests {
         assert_eq!(of("/memory"), ["context"]);
         // its name is written: what follows is its own
         assert!(of("/compact the plan").is_empty() && of("hello").is_empty());
+    }
+    #[test]
+    fn a_word_finds_its_model() {
+        let l = [json!({"id": "opus-55", "label": "Claude Opus 5.5", "provider": "claude", "ready": true}), json!({"id": "opus-56", "label": "Claude Opus 5.6", "provider": "claude", "ready": true}), json!({"id": "opus-60", "label": "Claude Opus 6", "provider": "claude", "ready": false}), json!({"id": "qwen", "label": "Qwen4 35B", "provider": "local", "ready": true})];
+        let of = |q: &str| model_like(&l, q).map(|m| s(m, "id").to_string()).unwrap_or_default();
+        assert_eq!([of("opus"), of("opus 5.5"), of("opus-60"), of("qwen"), of("gemini")], ["opus-56", "opus-55", "opus-60", "qwen", ""]);
     }
     #[test]
     fn a_path_is_no_command() {

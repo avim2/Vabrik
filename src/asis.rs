@@ -106,6 +106,8 @@ pub fn as_is(cfg: &Config, folder: &Path) -> Result<AsIs, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // (kept from one time to the next: it knows which files are as they were, so that they need not be read again)
     let index: PathBuf = dir.join(crate::points::name_of(&work));
+    // (a lock of before is from a git that was ended in the middle: here one goes after the other)
+    let _ = std::fs::remove_file(index.with_file_name(format!("{}.lock", index.file_name().unwrap_or_default().to_string_lossy())));
     let g = |args: &[&str], input: &[u8]| run(cfg, args, folder, &index, input);
     if g(&["read-tree", "-m", "HEAD"], b"").is_err() {
         let _ = std::fs::remove_file(&index);
@@ -113,7 +115,11 @@ pub fn as_is(cfg: &Config, folder: &Path) -> Result<AsIs, String> {
     }
     // (it says no when a file differs, which is what is looked for next)
     let _ = g(&["update-index", "-q", "--refresh"], b"");
-    let known: HashSet<String> = g(&["ls-files", "-z"], b"")?.split(|b| *b == 0).filter_map(|b| std::str::from_utf8(b).ok()).map(String::from).collect();
+    let listed = g(&["ls-files", "-s", "-z"], b"")?;
+    let listed: Vec<(&str, &str)> = listed.split(|b| *b == 0).filter_map(|b| std::str::from_utf8(b).ok()?.split_once('\t')).collect();
+    let known: HashSet<&str> = listed.iter().map(|x| x.1).collect();
+    // (a repository inside that git knows as a submodule: a copy has only its empty folder)
+    let mut left: Vec<String> = listed.iter().filter(|x| x.0.starts_with("160000 ")).map(|x| format!("{}/ (a repository of its own, a submodule)", x.1)).collect();
     // (a worker's copy lies in one of Vabrik's own folders: there that one is no reason to leave a file out)
     let own: Vec<PathBuf> = [&cfg.state_dir, &cfg.sessions_dir, &cfg.logs_dir].iter().map(|p| normalize(p)).filter(|o| !inside(&work, o)).collect();
     let mut args: Vec<String> = ["ls-files", "-z", "-o", "-m", "-d", "--exclude-standard"].map(String::from).into();
@@ -133,19 +139,20 @@ pub fn as_is(cfg: &Config, folder: &Path) -> Result<AsIs, String> {
         }
     }
     let (mut take, out) = sort_out(there, ONE, BYTES, FILES);
+    left.extend(out);
     let z = |l: &[String]| l.iter().flat_map(|r| r.bytes().chain([0])).collect::<Vec<u8>>();
     if !gone.is_empty() {
         g(&["update-index", "-z", "--force-remove", "--stdin"], &z(&gone))?;
     }
-    if !take.is_empty() && g(&["update-index", "-z", "--add", "--stdin"], &z(&take)).is_err() {
+    if !take.is_empty() && g(&["update-index", "-z", "--add", "--replace", "--stdin"], &z(&take)).is_err() {
         // one that another program holds must not cost the others
         take.retain(|r| std::fs::File::open(work.join(r)).is_ok_and(|mut f| std::io::Read::read(&mut f, &mut [0; 1]).is_ok()));
-        g(&["update-index", "-z", "--add", "--stdin"], &z(&take))?;
+        g(&["update-index", "-z", "--add", "--replace", "--stdin"], &z(&take))?;
     }
     let tree = line(g(&["write-tree"], b"")?);
     let head = line(g(&["rev-parse", "HEAD"], b"")?);
     let commit = if tree == line(g(&["rev-parse", "HEAD^{tree}"], b"")?) { head } else { line(g(&["commit-tree", &tree, "-p", "HEAD", "-m", "Vabrik: the project's folder as it was"], b"")?) };
-    Ok(AsIs { commit, out: out.len(), left: out.into_iter().take(NAMED).collect() })
+    Ok(AsIs { commit, out: left.len(), left: left.into_iter().take(NAMED).collect() })
 }
 
 /// what the worker is told about its copy
@@ -161,6 +168,18 @@ pub fn say(left: &[String], out: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// a submodule is an empty folder in a copy: the worker hears of it
+    #[test]
+    fn a_submodule_is_named() {
+        let (cfg, d, repo) = crate::saved::tests::place("within");
+        let head = line(crate::chain::git(&cfg, &["rev-parse", "HEAD"], &repo).unwrap());
+        std::fs::create_dir(repo.join("lib")).unwrap();
+        crate::chain::git(&cfg, &["update-index", "--add", "--cacheinfo", &format!("160000,{},lib", head)], &repo).unwrap();
+        crate::chain::git(&cfg, &["commit", "-q", "-m", "lib"], &repo).unwrap();
+        let a = as_is(&cfg, &repo).unwrap();
+        assert_eq!((a.out, a.left), (1, vec!["lib/ (a repository of its own, a submodule)".to_string()]));
+        let _ = std::fs::remove_dir_all(d);
+    }
     #[test]
     fn what_is_too_much_and_what_holds_keys_stays_out() {
         let l = |a: &[(&str, u64)]| a.iter().map(|(f, n)| (f.to_string(), *n)).collect::<Vec<_>>();

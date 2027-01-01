@@ -48,6 +48,9 @@ enum Do {
     Service,
     Setup,
     Look,
+    /// Settings, and one of its lines
+    Settings,
+    Option(&'static crate::options::Opt),
     NewSession,
     NewProject,
     Clone,
@@ -239,11 +242,7 @@ impl App {
                 }
             }
             convo::Action::Plans => self.timed_open(),
-            convo::Action::Unskill { name } => {
-                if let Err(e) = self.be.skill_undo(&name) {
-                    self.toast = Some((e, self.now() + 8.0));
-                }
-            }
+            convo::Action::Unskill { s, tool } => self.unskill(&s, &tool),
             convo::Action::Skills => self.notes_open(2),
             convo::Action::GoBack { at } => self.back_ask(sid, at),
             convo::Action::Changes { at } => self.back_changes(sid, at),
@@ -422,7 +421,8 @@ impl App {
         add(80, "New chat", act(ic::ADD, "New chat", Do::NewSession));
         add(70, "New project", act(ic::ADD, "New project", Do::NewProject));
         add(50, "Clone a repository", act(ic::CLONE, "Clone a repository", Do::Clone));
-        add(50, "My PCs and phone", act(ic::PC, "My PCs and phone", Do::Pcs));
+        add(60, "Settings", act(ic::SETTINGS, "Settings", Do::Settings));
+        add(50, "Phone and PCs", act(ic::PHONE, "Phone and PCs", Do::Pcs));
         add(60, "Research", act(ic::SEARCH, "Research: ask a question", Do::Research));
         add(44, "Bring", act(ic::CHAT, "Bring chats over from Claude Code, Codex, OpenCode or Pi", Do::Bring));
         if crate::maxmode::HERE {
@@ -430,15 +430,19 @@ impl App {
         }
         add(44, "Service", act(ic::CLOUD, "Add a paid service: DeepSeek, OpenRouter and others", Do::Service));
         add(44, "Tutorial", act(ic::PLAY, "Tutorial: a guided tour of Vabrik", Do::Tour));
-        add(50, "Updates and new models", act(ic::REFRESH, "Updates and new models", Do::Updates));
-        add(50, "Set up this PC", act(ic::PC, "Set up this PC", Do::Setup));
-        add(50, "Colours: look, light or dark", act(ic::LOOK, "Colours, light or dark", Do::Look));
+        add(50, "Updates and new versions", act(ic::REFRESH, "Updates and help", Do::Updates));
+        add(50, "What suits this PC? Set up this PC", act(ic::CHIP, "What suits this PC?", Do::Setup));
+        add(50, "Colours: look, light or dark", act(ic::LOOK, "Look: colours, light or dark", Do::Look));
         let plain = self.free_plain();
         for (f, t, _) in super::pickui::FREE.into_iter().filter(|x| !plain || x.0 == super::Freedom::Plus).chain(plain.then_some(super::pickui::ITSELF)) {
             add(45, "Permission mode: how much this chat asks first", act(ic::CHECK, &format!("Permissions: {}", t), Do::Free(f)));
         }
         add(45, "Loop guard", act(ic::REFRESH, if self.guard_on { "Turn the loop guard off" } else { "Turn the loop guard on" }, Do::Guard));
         add(40, "Archived chats", act(ic::ARCHIVE, if self.show_archived { "Hide archived chats" } else { "Show archived chats" }, Do::Archived));
+        // (a setting by its name or by another word for it, after what fits by its own name)
+        for (i, x) in crate::options::find(q).into_iter().take(8).enumerate() {
+            v.push((400 - i as i32, Line { icon: ic::SETTINGS, col: MUTED(), name: x.name.into(), where_: crate::options::place(x), go: Do::Option(x) }));
+        }
         v.sort_by_key(|x| -x.0);
         let mut out: Vec<Line> = v.into_iter().map(|x| x.1).take(if q.is_empty() { 9 } else { 40 }).collect();
         if !q.trim().is_empty() {
@@ -522,11 +526,11 @@ impl App {
             return;
         }
         match run {
-            Some(d) => self.pal_run(d),
+            Some(d) => self.pal_run(ctx, d),
             None => self.desk.pal = Some(pal),
         }
     }
-    fn pal_run(&mut self, d: Do) {
+    fn pal_run(&mut self, ctx: &egui::Context, d: Do) {
         match d {
             Do::Open(id) => {
                 if self.pj.projects.iter().any(|p| p["id"] == json!(id)) {
@@ -547,7 +551,9 @@ impl App {
             Do::Tour => self.tour_map(),
             Do::Service => self.svc_open(""),
             Do::Setup => self.setup_open(),
-            Do::Look => self.look.open = true,
+            Do::Look => self.set_open("look"),
+            Do::Settings => self.set_gear(),
+            Do::Option(x) => self.set_find(ctx, x),
             Do::NewSession => self.start_page(),
             Do::NewProject => self.open_dialog(false),
             Do::Clone => self.open_dialog(true),

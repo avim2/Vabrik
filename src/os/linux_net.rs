@@ -51,7 +51,7 @@ pub fn https(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quie
     let why = |e: &str| match e {
         "time" => "It did not answer in time.".to_string(),
         "name" => format!("{} was not found. Is this PC online?", p.host),
-        "certificate" => "Its certificate is not right, so nothing was sent.".to_string(),
+        "certificate" => crate::service::no_certificate(&p.host),
         e => format!("{} could not be reached ({}).", p.host, if e.is_empty() { "no answer" } else { e }),
     };
     let Some(status) = h["status"].as_u64() else { return Err(why(h["error"].as_str().unwrap_or(""))) };

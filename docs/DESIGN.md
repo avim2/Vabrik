@@ -42,20 +42,45 @@ page in a light palette too.
 - A list on the phone runs on as any Android list does: as fast as the finger was, faster with every flick, and a finger on it stops it and presses
   nothing (`android/src/flick.rs`; every list that goes up and down is drawn with `flick::list`).
 - The sidebar holds New chat, Search, what waits and what is at work (only while there is something), Projects, Chats. All else is one
-  press further: behind "More" at its foot. In a window narrower than 760 it is away and slides in over the page.
+  press further: at its foot stand "More" (Research, Weaves, Schedules, Archived chats: what is opened to work with) and "Settings" (all that can be set). In a window narrower than 760 it is away and slides in over the page.
 - Which models are at work, and since when, is at the top of the sidebar on every page. A chat that asks something, has a new reply
   or failed says so in its row until it was opened. The window's title and the taskbar say it too, and Windows shows a notice when
   Vabrik is not in front.
 - A notice of the phone leads to the thing it is about, and goes away by itself when that is seen or answered anywhere.
 - What the owner did on purpose is no error: after their own Stop the phone's chat says "You stopped this" in the small grey of a
   side note, not in red.
-- Two levels of tabs: Home, Work, Files, Team, Permissions, Records. A new feature joins one of these; it does not get a tab of its own at
-  the top. (Permissions got one because people look for it when something was refused.) The phone uses the same names for the same pages.
+- A project's Permissions are one page (31 Dec 2026): what waits for a yes, how much the team may do alone, where its text may go, what needs no card any more,
+  then what was changed for this project, and the rest behind "More options" (`src/ui/permitui.rs`).
+- Two levels of tabs: Home, Work (Board, Changes, Timeline, Records), Files (Files, Weaves, Git), Team, Permissions, Settings. A new feature joins one of these; it does not get a tab
+  of its own at the top. (Permissions got one because people look for it when something was refused.) The phone uses the same names for the same pages.
+- What is only read now and then is a line on Records, and the brief with its rules and memory a line on the project's Settings. Such a page has the way back up above it (`homeui::above`).
+- Changes shows the work, not the switches about it. How finished work goes in and what is checked before stand on the project's Settings (`src/ui/projset.rs`), and "Change" leads there.
+- Team (`src/ui/teamui.rs`): one line for each role with its work and its model; a press opens it. Nothing has to be saved: a change is kept as soon as the hand is off the field, "Saved" and
+  "Undo" stand beside "Add a role", and Undo brings back whose a role was as well. A role without a name waits until it has one.
+- A choice of a few at the right end of a line reads from left to right (`theme::seg`).
 - Nothing may push the page down under the pointer: messages float.
 - The long explanation sits behind the small "i" or on hover. On the page there is one line.
 - A menu shows only what applies: a model's effort levels are that model's, not a general list.
 - It must work at the smallest window, 640 x 420, and in the phone app at 412 x 915.
 - Every button, switch and icon has a name a screen reader can say.
+
+## Settings (31 Dec 2026)
+
+One Settings with ten pages, the same names in the same order in the window, on the phone and in `/settings`: Accounts, Models on this PC; Chats, Permissions,
+About you, Voice, Look; Phone and PCs, Add-ons, Updates and help (`src/options.rs` `PAGES`, `src/ui/settingsui.rs`, `src/phoneset.rs` `set_root`).
+
+- **One place for each option.** Where it is needed elsewhere too, a line there leads to it. What belongs to one project is in the project, what belongs to one
+  chat is in the chat; the search says so.
+- **What most people need stands on the page; the rest behind "More options"** at its end, a line that names what is in it. An option that somebody changed
+  stands in sight, so nobody has to look for what they did. It moves only when the page is opened anew, never under the pointer.
+- **"Show all options"** at the foot of the list opens every fold for good. It is no second mode: the pages, names and order are the same (the owner chose
+  this over a normal and an expert view).
+- **"Find a setting"** knows every option by its name and by other words people use for it. A new option needs a line in `OPTIONS`; a test asks for its place.
+  What is found comes into sight and glows once.
+- A page is a column 760 wide beside the list, 208. In a window without room for both, the list comes first and a page has an arrow back.
+- A setting is one line: its name, under it what On and Off do, and the switch or choice at the right. No page has tabs of its own.
+- A phone cannot switch on what only the owner at the PC may (websites, programs, a new pairing, a sign-in): it says where that is, instead of leaving it out.
+- The window test opens the pages with every fold open; `QD_UITEST_FOLDED=1` shows them as they are at first.
 
 ## The message box and the chat (window)
 

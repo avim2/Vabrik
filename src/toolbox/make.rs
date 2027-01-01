@@ -103,10 +103,10 @@ fn iso() -> String {
 fn many(n: usize, one: &str) -> String {
     format!("{} {one}{}", group(n as u64), if n == 1 { "" } else { "s" })
 }
-/// "3 headings, 1 table, 2 pictures, about 420 words"
-fn told(l: &[Block]) -> String {
+/// "3 headings, 1 table, 2 pictures, about 420 words". `put`: how many of its pictures really are in it
+fn told(l: &[Block], put: usize) -> String {
     let n = |f: fn(&Block) -> bool| l.iter().filter(|b| f(b)).count();
-    let mut o: Vec<String> = [("heading", n(|b| matches!(b, Block::Head(..)))), ("table", n(|b| matches!(b, Block::Table(..)))), ("chart", n(|b| matches!(b, Block::Code(c, t) if chart::is(c) && chart::read(c, t).is_ok()))), ("picture", n(|b| matches!(b, Block::Picture { .. })))].iter().filter(|x| x.1 > 0).map(|(w, n)| many(*n, w)).collect();
+    let mut o: Vec<String> = [("heading", n(|b| matches!(b, Block::Head(..)))), ("table", n(|b| matches!(b, Block::Table(..)))), ("chart", n(|b| matches!(b, Block::Code(c, t) if chart::is(c) && chart::read(c, t).is_ok()))), ("picture", put)].iter().filter(|x| x.1 > 0).map(|(w, n)| many(*n, w)).collect();
     fn count(b: &Block) -> usize {
         let r = |r: &[md::Run]| md::words(r).split_whitespace().count();
         match b {
@@ -150,13 +150,15 @@ fn ask(ask: &Value, h: &Here) -> Result<Answer, String> {
         text = plain(&f.path)?;
     }
     let sheet = matches!(kind.as_str(), "csv" | "tsv" | "tab");
-    let blocks = if sheet || page_of { vec![] } else { md::blocks(&text) };
+    let blocks = if sheet || page_of { vec![] } else if kind == "txt" { md::blocks(&md::typed(&text)) } else { md::blocks(&text) };
     let mut left: Vec<String> = vec![];
     let mut out = Answer::default();
-    let mut n = 0;
+    let (mut n, put) = (0, std::cell::Cell::new(0));
     let mut pic = |s: &str| {
         n += 1;
-        if n > PICTURES { Err(format!("it is more than the {PICTURES} pictures one file gets")) } else { picture(h, &beside, s) }
+        let p = if n > PICTURES { Err(format!("it is more than the {PICTURES} pictures one file gets")) } else { picture(h, &beside, s) };
+        put.set(put.get() + usize::from(p.is_ok()));
+        p
     };
     // what stands in a CSV file, for a Word page, slides or a PDF: one table
     let rows = |text: &str| -> Vec<Vec<(String, bool)>> { xlsx::csv(text) };
@@ -172,7 +174,7 @@ fn ask(ask: &Value, h: &Here) -> Result<Answer, String> {
             let p = docx::Page { wide: if wide { b } else { a }, high: if wide { a } else { b }, title: String::new(), when };
             let (b, l) = docx::make(&blocks, &p, &mut pic);
             left = l;
-            (b, told(&blocks))
+            (b, told(&blocks, put.get()))
         }
         "pptx" => {
             let much = |n: String| Err(format!("{n} are more than anybody shows. Slides need the few words that are said to them; the whole text is better a Word document."));
@@ -187,7 +189,7 @@ fn ask(ask: &Value, h: &Here) -> Result<Answer, String> {
                 return much(format!("{} slides", group(n as u64)));
             }
             left = l;
-            (b, format!("{}, {}", many(n, "slide"), told(&blocks)))
+            (b, format!("{}, {}", many(n, "slide"), told(&blocks, put.get())))
         }
         "xlsx" => {
             let (l, words, more) = if sheet { (vec![xlsx::Table { name: title, al: vec![], rows: rows(&text), chart: None }], 0, vec![]) } else { xlsx::tables(&blocks) };
@@ -217,7 +219,7 @@ fn ask(ask: &Value, h: &Here) -> Result<Answer, String> {
             };
             left.extend(p.left);
             out.pictures = p.pictures;
-            (p.pdf, format!("{}{}", many(p.pages, "page"), if page_of { String::new() } else { format!(", {}", told(&blocks)) }))
+            (p.pdf, format!("{}{}", many(p.pages, "page"), if page_of { String::new() } else { format!(", {}", told(&blocks, put.get())) }))
         }
     };
     if (h.stop)() {

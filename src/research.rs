@@ -47,6 +47,10 @@ fn settings_file(cfg: &Config) -> PathBuf {
 fn keys_file(cfg: &Config) -> PathBuf {
     cfg.state_dir.join("research-keys.json")
 }
+/// a second copy of that file (a Vabrik of before made one) would still hold a key that was taken away
+pub(crate) fn forget_old_keys(cfg: &Config) {
+    let _ = std::fs::remove_file(crate::store::backup_of(&keys_file(cfg)));
+}
 pub fn library_dir(cfg: &Config) -> PathBuf {
     if cfg.test_mode {
         return cfg.state_dir.join("library");
@@ -158,11 +162,17 @@ impl Shared {
         } else {
             k[id] = json!(key);
         }
-        crate::store::save_state(&keys_file(&self.cfg), &k).map_err(|e| e.to_string())?;
+        // (a file that is there and cannot be read holds the other keys: it is not written over)
+        let f = keys_file(&self.cfg);
+        if f.exists() && !read_json(&f).is_some_and(|v| v.is_object()) {
+            return Err(format!("The file with the keys cannot be read, so nothing was changed. Put it right or delete it: {}", f.display()));
+        }
+        write_json(&f, &k).map_err(|e| e.to_string())?;
+        forget_old_keys(&self.cfg);
         Ok(self.research_view())
     }
     fn research_keys(&self) -> Value {
-        crate::store::read_state(&keys_file(&self.cfg), Value::is_object).unwrap_or(json!({}))
+        read_json(&keys_file(&self.cfg)).filter(Value::is_object).unwrap_or(json!({}))
     }
 
     /// the model that answers: the owner's choice, else a small one made for this, else what is loaded, else the first there is
@@ -251,6 +261,9 @@ impl Shared {
         };
         let conf = self.research_conf(&card, |_| true);
         if conf["sources"].as_array().is_none_or(|a| a.is_empty()) {
+            if str_of(&conf, "planOff").is_empty() {
+                return Err("All sources are switched off, so there is nothing to search. Switch one on, on the Research page.".into());
+            }
             return Err(format!("Your AI subscription is the only source that is switched on, and it cannot search now: {}. Switch another source on, or pick another subscription.", str_of(&conf, "planOff").trim_end_matches('.')));
         }
         let lease = self.sched_acquire(&id, &format!("research {}", sid.chars().take(8).collect::<String>()))?;
@@ -380,6 +393,20 @@ mod tests {
     fn the_reader_listens_on_this_pc_only_and_ends_with_the_app() {
         let a = reader_args(4711, 99);
         assert!(a.contains(&"--address=127.0.0.1".to_string()) && a.contains(&"--port=4711".to_string()) && a.contains(&"--attachToProcess=99".to_string()) && a.contains(&"--blockexternal".to_string()));
+    }
+    /// a key that was taken away is nowhere any more, not in a second copy of the file either
+    #[test]
+    fn a_key_taken_away_leaves_no_copy() {
+        let (base, be) = crate::core::of_test(&[]);
+        let id = SOURCES.iter().find(|s| s.3).unwrap().0;
+        let old = crate::store::backup_of(&keys_file(&be.cfg));
+        std::fs::write(&old, "{}").unwrap();
+        be.research_key(id, "BSAabcdefgh123456").unwrap();
+        be.research_key(id, "BSAzyxwvuts654321").unwrap();
+        be.research_key(id, "").unwrap();
+        let left: Vec<String> = std::fs::read_dir(&be.cfg.state_dir).unwrap().flatten().filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("BSA"))).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.is_empty() && !old.exists(), "{:?}", left);
+        let _ = std::fs::remove_dir_all(base);
     }
     #[test]
     fn a_key_is_one_plain_word() {

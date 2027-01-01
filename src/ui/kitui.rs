@@ -2,7 +2,7 @@
 // project's settings, and the part of the Updates page where it is fetched and deleted. Nothing is fetched but what the owner presses
 use super::theme::*;
 use super::uitest::probe;
-use super::App;
+use super::{App, Op};
 use crate::gamekit::{self, Line};
 use crate::util::str_of;
 use eframe::egui::{self, Frame, RichText, Ui};
@@ -24,6 +24,8 @@ pub struct KitUi {
     asked_at: Option<f64>,
     /// what a test sees of what would be opened
     pub opened: String,
+    /// it was asked for: until the updater has begun, a second press asks for nothing
+    going: bool,
 }
 /// how long a look holds, in seconds
 const HOLDS: f64 = 2.0;
@@ -99,7 +101,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                let b = if l == Line::Comes { button(ui, true, yes) } else { primary(ui, true, yes) };
+                let b = if l == Line::Comes { button(ui, true, yes) } else { primary(ui, !self.kit.going, yes) };
                 probe("kit:yes", &b);
                 go = b.clicked();
                 if l != Line::Comes {
@@ -146,7 +148,17 @@ impl App {
         (self.toast_good, self.toast) = (t.clone(), Some((t, self.now() + 6.0)));
     }
     fn kit_fetch(&mut self) {
-        if let Err(e) = self.be.kit_get() {
+        self.kit_op(|be| be.kit_get());
+    }
+    /// (beside the window: what runs by itself is stopped first, and that can take a while)
+    fn kit_op(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<(), String> + Send + 'static) {
+        if !std::mem::replace(&mut self.kit.going, true) {
+            self.op(Op::Kit, move |be| f(be).map(|_| Value::Null));
+        }
+    }
+    pub(super) fn on_kit(&mut self, r: Result<Value, String>) {
+        self.kit.going = false;
+        if let Err(e) = r {
             self.toast = Some((e, self.now() + 8.0));
         }
         self.pj.upd.job = self.be.updates_job();
@@ -182,7 +194,7 @@ impl App {
                     probe("kit:switch", &b);
                     press = b.clicked();
                 } else {
-                    let b = button(ui, !self.pj.upd.job.is_object(), "Get it");
+                    let b = button(ui, !self.pj.upd.job.is_object() && !self.kit.going, "Get it");
                     probe("kit:get", &b);
                     press = b.clicked();
                     muted(ui, gamekit::mb(&st["left"]), 12.0);
@@ -206,7 +218,7 @@ impl App {
             return;
         }
         let st = self.kit_st();
-        let (busy, here, idle) = (self.be.kit_busy(), gamekit::here(&self.be.cfg), !self.pj.upd.busy && !self.pj.upd.job.is_object());
+        let (busy, here, idle) = (self.be.kit_busy(), gamekit::here(&self.be.cfg), !self.pj.upd.busy && !self.pj.upd.job.is_object() && !self.kit.going);
         if st.is_null() && idle && self.kit.asked_at.is_none_or(|t| self.now() - t > AGAIN) {
             self.kit.asked_at = Some(self.now());
             let _ = self.be.kit_look();
@@ -287,12 +299,7 @@ impl App {
             "get" => self.kit_fetch(),
             "stop" => self.updates_halt(),
             "tools" => self.kit_tools(),
-            "drop" => {
-                if let Err(e) = self.be.kit_drop() {
-                    self.toast = Some((e, self.now() + 8.0));
-                }
-                self.pj.upd.job = self.be.updates_job();
-            }
+            "drop" => self.kit_op(|be| be.kit_drop()),
             _ => return,
         }
         self.kit_event();
@@ -304,5 +311,22 @@ fn said_of(job: &Value) -> String {
     match job["pct"].as_u64() {
         Some(n) => format!("{}, {} %", t, n),
         None => t.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// what runs by itself is stopped before the kit is fetched, and that can take a minute
+    #[test]
+    fn the_window_does_not_wait_for_the_kit() {
+        let mut t = super::super::boxtest::start();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        t.app.kit_op(move |_| wait.recv().map_err(|e| e.to_string()).and(Err("the disk is full".into())));
+        // (here while it is still at it; a second press asks for nothing)
+        assert!(t.app.kit.going);
+        t.app.kit_op(|_| panic!("asked for twice"));
+        go.send(()).unwrap();
+        t.wait("it says why", |a| !a.kit.going);
+        assert!(t.app.toast.as_ref().is_some_and(|x| x.0 == "the disk is full"));
     }
 }

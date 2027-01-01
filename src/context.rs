@@ -316,6 +316,11 @@ impl Shared {
         f(&mut v);
         write_json(&p, &v).map_err(|e| e.to_string())
     }
+    /// what holds for every chat, for the Settings page (ui/settingsui.rs)
+    pub fn chats_prefs(&self) -> Value {
+        let r = Room::load(&self.cfg.state_dir);
+        json!({"auto": r.auto, "at": r.at, "chosen": r.chosen, "aside": crate::aside::wanted(&self.cfg), "suggest": crate::suggest::wanted(&self.cfg)})
+    }
     /// a message to a chat at work is answered at once (aside.rs)
     pub fn aside_set(&self, on: bool) -> Result<Value, String> {
         self.context_put(|v| v["aside"] = json!(on))?;

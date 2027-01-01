@@ -126,7 +126,9 @@ pub fn models_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     // the next start
     crate::models::load(&cfg);
     t.check("models: all of it is there again at the next start", order("claude").first().is_some_and(|n| n == "Nova 6") && row("claude", "claude-haiku-5-5")["fav"] == json!(false), format!("{:?}", order("claude")));
-    let team = be.project_create("Kin", &ab.join("ws").to_string_lossy(), &claude(), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]}))).unwrap_or_default();
+    let kin = ab.join("ws").join("kin");
+    let _ = std::fs::create_dir_all(&kin);
+    let team = be.project_create("Kin", &kin.to_string_lossy(), &claude(), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]}))).unwrap_or_default();
     let pid = str_of(&team, "id").to_string();
     let r = be.project_set_roster(&pid, &[json!({"name": "coder", "model": {"provider": "claude", "id": "claude-nova-6"}, "thinking": "max", "permission": "read", "job": "writes"})]);
     t.check("models: a role of a project can have one of them", r.is_ok(), format!("{:?}", r.err()));
@@ -177,7 +179,7 @@ pub fn models_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     t.check("models: what another account has is not called new", rows("claude").iter().all(|m| m["new"] != json!(true)), format!("{:?}", rows("claude").iter().map(|m| (m["id"].clone(), m["new"].clone())).collect::<Vec<_>>()));
     // it is tried, and does not answer
     let no = json!({"provider": "claude", "model": "claude-mythos-5-2", "stopReason": "error", "errorMessage": "There's an issue with the selected model (claude-mythos-5-2). It may not exist or you may not have access to it."});
-    let said = be.barred_heard(&no).unwrap_or_default();
+    let said = be.barred_heard(&no, "").unwrap_or_default();
     let shut = row("claude", "claude-mythos-5-2")["barred"] == json!(true);
     // the same account once more: nothing is asked again
     let when = || read_json(&cfg.state_dir.join("models.json")).map(|v| v["claude"]["asked"].clone()).unwrap_or_default();
@@ -199,7 +201,7 @@ pub fn models_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     // the same account gets it later: its plan has grown
     serve(&small);
     be.models_look(0);
-    let _ = be.barred_heard(&no);
+    let _ = be.barred_heard(&no, "");
     let shut = row("claude", "claude-mythos-5-2")["barred"] == json!(true);
     serve(&[&small[..], &["claude-mythos-5-2"]].concat());
     be.models_look(0);

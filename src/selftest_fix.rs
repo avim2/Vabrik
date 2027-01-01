@@ -335,7 +335,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, forced_r
     let r2 = be.project_update(&lp_id, &json!({"boundary": cloud_ok.clone()}));
     t.check(
         "Gemini: a project under the private folders list refuses a Gemini role (and cannot be made cloud-ok)",
-        lp.is_ok() && r1.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false) && r2.as_ref().map(|p| p["boundary"]["mode"] == json!("local-only")).unwrap_or(true),
+        lp.is_ok() && r1.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false) && r2.as_ref().map(|p| p["boundary"]["mode"] == json!("local-only")).unwrap_or(true),
         format!("{:?} {:?} {:?}", lp.as_ref().err(), r1.err(), r2.map(|p| p["boundary"].clone())),
     );
     if !lp_id.is_empty() {

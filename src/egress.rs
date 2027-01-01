@@ -228,7 +228,9 @@ fn prefixed(t: &[u8], out: &mut Vec<(usize, usize, &'static str, &'static str)>,
 }
 
 const PLACEHOLDER: [&str; 19] = ["changeme", "change_me", "example", "your", "xxxx", "<", ">", "${", "{{", "%(", "placeholder", "dummy", "redacted", "****", "todo", "replace", "secret_here", "insert", "...."];
-const SECRET_PARTS: [&str; 11] = ["KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PWD", "PASS", "CREDENTIAL", "CREDENTIALS", "AUTH"];
+const SECRET_PARTS: [&str; 13] = ["KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PWD", "PASS", "CREDENTIAL", "CREDENTIALS", "AUTH", "PASSWORT", "KENNWORT"];
+/// words that stand for a password in an example, and those every trial database has
+const NO_PASSWORDS: [&str; 16] = ["password", "passwd", "passwort", "kennwort", "pass", "pwd", "secret", "token", "user", "username", "root", "admin", "test", "guest", "postgres", "mysql"];
 
 /// a .env / YAML / INI style line `NAME=value` or `name: value` whose name says it holds a secret and whose value looks real
 fn env_line(line: &str) -> Option<(usize, usize)> {
@@ -267,7 +269,7 @@ fn env_line(line: &str) -> Option<(usize, usize)> {
     let val = &line[vs..j];
     let up = key.to_uppercase();
     let parts: Vec<&str> = up.split(['_', '.', '-']).filter(|s| !s.is_empty()).collect();
-    let named = parts.iter().any(|p| SECRET_PARTS.contains(p) || p.ends_with("KEY") || p.ends_with("TOKEN") || p.ends_with("SECRET") || p.ends_with("PASSWORD"));
+    let named = parts.iter().any(|p| SECRET_PARTS.contains(p) || p.ends_with("KEY") || p.ends_with("TOKEN") || p.ends_with("SECRET") || p.ends_with("PASSWORD") || p.ends_with("PASSWORT"));
     if !named || parts.last().map(|p| ["FILE", "PATH", "DIR", "URL", "NAME", "ID", "TYPE", "LENGTH", "SIZE", "HEADER", "FIELD", "ENV", "VAR"].contains(p)).unwrap_or(false) {
         return None;
     }
@@ -289,6 +291,87 @@ fn env_line(line: &str) -> Option<(usize, usize)> {
         return None;
     }
     Some((vs, j))
+}
+
+/// `"password": "..."` as JSON has it, also many in one line: where each value is. A name that only says key or token counts when its value is not made of words
+fn json_keys(line: &str) -> Vec<(usize, usize)> {
+    let b = line.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let from = i + 1;
+        let end = from + b[from..].iter().take(80).take_while(|c| is_word(**c) || matches!(c, b'.' | b'-')).count();
+        i = from;
+        let rest = line.get(end..).and_then(|r| r.strip_prefix('"')).map(str::trim_start);
+        if end == from || !rest.is_some_and(|r| r.starts_with(':') && r[1..].trim_start().starts_with('"')) {
+            continue;
+        }
+        i = end + 1;
+        let name = line[from..end].to_uppercase();
+        let grave = ["PASS", "PWD", "SECRET", "CREDENTIAL", "KENNWORT"].iter().any(|w| name.contains(w));
+        if let Some((s, e)) = env_line(&line[from..]).filter(|_| name != "KEY") {
+            let v = &line[from + s..from + e];
+            if grave || worded(v) < 0.7 && v.bytes().any(|c| c.is_ascii_digit()) {
+                out.push((from + s, from + e));
+            }
+            i = from + e;
+        }
+    }
+    out
+}
+fn no_password(p: &str) -> bool {
+    let low = p.to_lowercase();
+    p.chars().count() < 6 || NO_PASSWORDS.contains(&low.as_str()) || PLACEHOLDER.iter().any(|x| low.contains(x)) || p.starts_with(['$', '%', '{', '[', ':']) || p.chars().all(|c| p.starts_with(c))
+}
+/// the password in an address: scheme://name:password@host, or a pass alone before the host of a place for repositories
+fn in_addresses(text: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    for (i, _) in text.match_indices("://") {
+        let from = i + 3;
+        let end = text[from..].bytes().take(600).position(|c| c <= b' ' || matches!(c, b'/' | b'"' | b'\'' | b'`' | b'<' | b'>' | b'(' | b')' | b'?' | b'#' | b',' | b'\\')).map_or_else(|| text.len().min(from + 600), |n| from + n);
+        let Some(who) = text.get(from..end).and_then(|a| a.rsplit_once('@')) else { continue };
+        let (at, p) = match who.0.split_once(':') {
+            Some((n, p)) if p != n => (from + n.len() + 1, p),
+            None if who.0.len() >= 20 && who.0.bytes().any(|c| c.is_ascii_digit()) && ["github.com", "gitlab.com", "bitbucket.org"].contains(&who.1) => (from, who.0),
+            _ => continue,
+        };
+        if !no_password(p) {
+            out.push((at, at + p.len()));
+        }
+    }
+    out
+}
+/// what a line sends to sign in with: `Authorization: Basic ...`, `Bearer ...`, and `login x password y` of a .netrc
+fn signs_in(line: &str) -> Vec<(usize, usize)> {
+    let low = line.to_ascii_lowercase();
+    let mut out = vec![];
+    for (w, least, i) in [("bearer ", 20), ("basic ", 12)].into_iter().flat_map(|(w, n)| low.match_indices(w).map(move |(i, _)| (w, n, i))) {
+        if i > 0 && is_word(low.as_bytes()[i - 1]) {
+            continue;
+        }
+        let s = i + w.len();
+        let e = s + line.as_bytes()[s..].iter().take_while(|c| c.is_ascii_alphanumeric() || b"-._~+/=".contains(c)).count();
+        let t = &line[s..e];
+        let real = if w == "basic " {
+            low[..i].contains("authorization") && crate::prints::unbase64(t).and_then(|b| String::from_utf8(b).ok()).is_some_and(|x| x.split_once(':').is_some_and(|(_, p)| !no_password(p)))
+        } else {
+            t.bytes().any(|c| c.is_ascii_digit()) && worded(t) < 0.7 && !no_password(t)
+        };
+        if t.len() >= least && real {
+            out.push((s, e));
+        }
+    }
+    // (four words in a row, and the last one no word of a sentence)
+    let w: Vec<&str> = if low.contains("login ") { line.split_whitespace().take(12).collect() } else { vec![] };
+    for l in w.windows(4).filter(|l| l[0] == "login" && l[2] == "password" && (w[0] == "machine" || l[3].bytes().any(|c| c.is_ascii_digit())) && !no_password(l[3])) {
+        let s = l[3].as_ptr() as usize - line.as_ptr() as usize;
+        out.push((s, s + l[3].len()));
+    }
+    out
 }
 
 /// Shannon entropy per character
@@ -413,6 +496,18 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
     }
     prefixed(t, &mut raw, "hf_", alnum, 30, 255, "huggingface-token", "Hugging Face token");
     prefixed(t, &mut raw, "npm_", alnum, 36, 36, "npm-token", "npm token");
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    for p in ["dop_v1_", "doo_v1_", "dor_v1_"] {
+        prefixed(t, &mut raw, p, hex, 64, 64, "digitalocean-token", "DigitalOcean token");
+    }
+    for p in ["shpat_", "shpca_", "shppa_", "shpss_"] {
+        prefixed(t, &mut raw, p, |b| b.is_ascii_hexdigit(), 32, 32, "shopify-token", "Shopify token");
+    }
+    prefixed(t, &mut raw, "xkeysib-", token_cs, 60, 255, "brevo-key", "Brevo API key");
+    prefixed(t, &mut raw, "SK", hex, 32, 32, "twilio-key", "Twilio API key");
+    for (a, b) in in_addresses(text) {
+        raw.push((a, b, "url-password", "password in an address"));
+    }
     // JWT: three base64url parts
     let mut i = 0;
     while i + 3 < t.len() {
@@ -465,6 +560,12 @@ pub fn scan_text(text: &str, entropy_min: f64) -> Vec<Hit> {
     for line in text.split('\n') {
         if let Some((a, b)) = env_line(line.trim_end_matches('\r')) {
             raw.push((off + a, off + b, "env-secret", "password or key in a setting"));
+        }
+        for (a, b) in json_keys(line) {
+            raw.push((off + a, off + b, "env-secret", "password or key in a setting"));
+        }
+        for (a, b) in signs_in(line) {
+            raw.push((off + a, off + b, "sign-in", "password or pass for a sign-in"));
         }
         off += line.len() + 1;
     }
@@ -546,6 +647,8 @@ pub fn scan_file(path: &str, text: &str, entropy_min: f64) -> Vec<Hit> {
 /// a file whose name says it holds secrets (.env, keys, certificates with private parts, credential stores)
 pub fn secret_name(path: &str) -> Option<&'static str> {
     let name = basename(path).to_lowercase();
+    // (Windows opens `.env::$DATA` as `.env`)
+    let name = if cfg!(windows) { name.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']).to_string() } else { name };
     if name.ends_with(".pub") {
         return None;
     }
@@ -560,13 +663,17 @@ pub fn secret_name(path: &str) -> Option<&'static str> {
     if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| name == *k || name.starts_with(&format!("{}_", k)) || name.starts_with(&format!("{}.", k))) {
         return Some("SSH private key");
     }
-    if ["credentials", "credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env", "keys.dat", "research-keys.json"].contains(&name.as_str()) {
+    if ["credentials", "credentials.json", ".credentials.json", "credentials.toml", ".claude.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", "auth.json", "server-key.txt", "creds.env", "keys.dat"].contains(&name.as_str()) || name.starts_with("research-keys.json") {
         return Some("credentials file");
     }
     if name.contains("firebase-adminsdk") {
         return Some("private key of a Google project");
     }
-    if name.contains("secret") || name.contains("api-key") || name.contains("api_key") || name.contains("apikey") {
+    // (a secretary is no secret, and an example shows what is to be filled in)
+    if [".example", ".sample", ".template"].iter().any(|e| name.contains(e)) {
+        return None;
+    }
+    if name.match_indices("secret").any(|(i, w)| !["ar", "ion", "ive"].iter().any(|e| name[i + w.len()..].starts_with(e))) || name.contains("api-key") || name.contains("api_key") || name.contains("apikey") {
         return Some("file named like a secret");
     }
     None
@@ -577,9 +684,13 @@ pub fn secret_name(path: &str) -> Option<&'static str> {
 pub fn secret_place(rel: &Path) -> bool {
     let segs: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
     let Some((name, dirs)) = segs.split_last() else { return true };
+    // (`.git::$INDEX_ALLOCATION` is `.git` to Windows, `.env::$DATA` is `.env`: no plain name has a colon there)
+    if cfg!(windows) && rel.components().any(|c| matches!(c, std::path::Component::Normal(s) if s.to_string_lossy().contains(':'))) {
+        return true;
+    }
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     dirs.iter().any(|d| [".git", ".agents", ".ssh", ".aws", ".gnupg", ".gemini", ".claude", ".codex", ".devin", "secret", "secrets", "keys"].contains(&d.as_str()))
-        || dirs.windows(2).any(|w| w[0] == ".config" && w[1] == "gh")
+        || dirs.windows(2).any(|w| w[0] == ".config" && ["gh", "devin"].contains(&w[1].as_str()))
         || secret_name(name).is_some()
         || (["token", "password", "credential"].iter().any(|w| name.contains(w)) && ["txt", "json", "xml", "env", "ini"].contains(&ext))
 }
@@ -604,20 +715,20 @@ pub fn instruction_files(folder: &Path) -> Vec<PathBuf> {
             dirs.truncate(1);
         }
     }
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = crate::os::home();
     let mut out = vec![];
     for d in dirs {
         if home.as_ref().map(|h| same_path(h, &d)).unwrap_or(false) {
             continue;
         }
         for f in ["CLAUDE.md", "CLAUDE.local.md", r".claude\CLAUDE.md", r".claude\settings.json", r".claude\settings.local.json", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", r".agents\rules.json", r".agents\skills.json", r".gemini\GEMINI.md"] {
-            let p = d.join(f);
+            let p = d.join(crate::os::rel(f));
             if p.is_file() {
                 out.push(p);
             }
         }
         for sub in [r".agents\rules", r".claude\rules"] {
-            if let Ok(rd) = std::fs::read_dir(d.join(sub)) {
+            if let Ok(rd) = std::fs::read_dir(d.join(crate::os::rel(sub))) {
                 for e in rd.flatten().take(50) {
                     if e.path().extension().map(|x| x == "md").unwrap_or(false) {
                         out.push(e.path());
@@ -684,9 +795,10 @@ pub fn folder_words(hits: &[Value], who: &str) -> String {
     format!("{}{} may hold a secret. May {} read {}?", names.iter().take(3).cloned().collect::<Vec<_>>().join(", "), more, who, if one { "it" } else { "them" })
 }
 
-/// files in a folder the scan flags (by name or content), relative path -> hits; .git, node_modules, target, .agents skipped
-pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<Hit>)> {
-    let mut out = vec![];
+/// files in a folder the scan flags (by name or content), relative path -> hits; .git, node_modules, target, .agents skipped. false: there is more in it
+/// than is looked through here
+pub fn scan_folder(root: &Path, entropy_min: f64) -> (Vec<(String, FileSeen, Vec<Hit>)>, bool) {
+    let (mut out, mut all) = (vec![], true);
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut n = 0;
     while let Some((d, depth)) = stack.pop() {
@@ -696,8 +808,8 @@ pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<
             let name = e.file_name().to_string_lossy().to_lowercase();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if depth < 10 && ![".git", "node_modules", "target", ".agents", ".venv", "__pycache__", "dist", "build"].contains(&name.as_str()) {
-                    stack.push((p, depth + 1));
+                if ![".git", "node_modules", "target", ".agents", ".venv", "__pycache__", "dist", "build"].contains(&name.as_str()) {
+                    if depth < 10 { stack.push((p, depth + 1)) } else { all = false }
                 }
                 continue;
             }
@@ -706,9 +818,11 @@ pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<
             }
             n += 1;
             if n > SCAN_FILES_MAX {
-                return out;
+                (stack, all) = (vec![], false);
+                break;
             }
             let Some(fs) = read_file_seen(&p) else { continue };
+            all &= fs.bytes <= FILE_MAX || !reads_as_text(&p);
             let hits = fs.text.as_deref().map(|t| scan_file(&name, t, entropy_min)).unwrap_or_default();
             if fs.name_rule.is_some() || !hits.is_empty() {
                 let rel = p.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| fs.path.clone());
@@ -717,7 +831,11 @@ pub fn scan_folder(root: &Path, entropy_min: f64) -> Vec<(String, FileSeen, Vec<
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    (out, all)
+}
+fn reads_as_text(p: &Path) -> bool {
+    let mut b = vec![];
+    std::fs::File::open(p).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 8192), &mut b)).is_ok() && !b.contains(&0)
 }
 
 pub fn egress_file(cfg: &Config, pid: &str) -> PathBuf {
@@ -906,21 +1024,21 @@ impl Shared {
     /// the text of a file a send carried (as it was when it left)
     pub fn project_egress_file(&self, pid: &str, sha: &str) -> Result<Value, String> {
         if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("No such file in the egress log.".into());
+            return Err("That file is not in the list of what was sent.".into());
         }
         let t = std::fs::read_to_string(blob_dir(&self.cfg, pid).join(sha)).map_err(|_| "The file's text was not kept (binary or over 2 MB).".to_string())?;
         Ok(json!({"sha": sha, "text": t}))
     }
     /// the text of one egress entry (the owner reads what went out)
     pub fn project_egress_text(&self, pid: &str, n: u64) -> Result<Value, String> {
-        let s = std::fs::read_to_string(egress_file(&self.cfg, pid)).map_err(|_| "No egress text kept for this project.".to_string())?;
+        let s = std::fs::read_to_string(egress_file(&self.cfg, pid)).map_err(|_| "Vabrik kept no text of what this project sent.".to_string())?;
         for ln in s.lines().rev() {
             let Ok(v) = serde_json::from_str::<Value>(ln) else { continue };
             if v["n"].as_u64() == Some(n) {
                 return Ok(v);
             }
         }
-        Err("That entry is not in the egress file.".into())
+        Err("That entry is not in the list of what was sent.".into())
     }
 
     fn keep_blob(&self, pid: &str, f: &FileSeen) {
@@ -1009,7 +1127,9 @@ impl Shared {
     /// one entry in the project's egress log (and its exact text in the egress file)
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn egress_log(&self, pid: &str, sid: Option<&str>, sub: Option<&str>, role: &str, prov: &str, model: &str, kind: &str, text: &str, bytes: u64, files: Vec<Value>, hits: Vec<Value>, decision: &str, note: &str) -> u64 {
-        let label = crate::projects::cloud_label(prov, model);
+        // (with several accounts of one maker: whose it went to, accounts.rs)
+        let acc = self.account_sent(pid, sid, sub, prov, role);
+        let label = format!("{}{}", crate::projects::cloud_label(prov, model), acc.as_str().map(|a| format!(", {}", a)).unwrap_or_default());
         let t: String = text.chars().take(TEXT_KEEP).collect();
         let at = now_ms();
         let file = egress_file(&self.cfg, pid);
@@ -1024,7 +1144,7 @@ impl Shared {
                 }
                 let a = r["egress"].as_array_mut().unwrap();
                 a.push(json!({"n": n, "at": at, "sid": sid, "sub": sub, "role": role, "model": {"provider": prov, "id": model}, "provider": prov,
-                    "modelLabel": label, "kind": kind, "bytes": bytes, "files": files, "hits": hits, "decision": decision, "blocked": blocked, "note": note}));
+                    "modelLabel": label, "account": acc, "kind": kind, "bytes": bytes, "files": files, "hits": hits, "decision": decision, "blocked": blocked, "note": note}));
                 let k = a.len();
                 if k > KEEP_ENTRIES {
                     a.drain(..k - KEEP_ENTRIES);
@@ -1312,6 +1432,7 @@ impl Shared {
         if !crate::projects::is_cloud_provider(&prov) {
             return json!({"allow": true});
         }
+        self.boundary_look();
         let kind = match str_of(p, "kind") {
             "" => "prompt".to_string(),
             k => k.chars().take(40).collect(),
@@ -1321,11 +1442,14 @@ impl Shared {
         let label = crate::projects::cloud_label(&prov, &model);
         if self.provider_off(&pid, &prov) {
             let n = self.egress_log(&pid, sid.as_deref(), sub.as_deref(), &role, &prov, &model, &kind, &text, bytes, vec![], vec![], "provider-off", "the owner switched this provider off for the project");
-            return json!({"allow": false, "n": n, "reason": format!("{} is switched off for this project (the owner's switch on the Egress tab). Nothing was sent.", crate::projects::provider_name(&prov))});
+            return json!({"allow": false, "n": n, "reason": format!("{} is stopped for this project (by the owner, on its Permissions page). Nothing was sent.", crate::projects::provider_name(&prov))});
         }
         // the owner may have closed the project to this maker since the chat or the role began
-        let closed = self.lock().projects.recs.get(&pid).is_none_or(|r| r["boundary"]["mode"] != json!("cloud-ok") || !r["boundary"]["providers"].as_array().is_some_and(|a| a.iter().any(|x| x == &json!(prov))));
-        if closed || self.forced_local(Path::new(&cwd)) {
+        let rec = self.lock().projects.recs.get(&pid).cloned();
+        let closed = rec.as_ref().is_none_or(|r| r["boundary"]["mode"] != json!("cloud-ok") || !r["boundary"]["providers"].as_array().is_some_and(|a| a.iter().any(|x| x == &json!(prov))));
+        // (a role works in a copy: where the project itself lies counts as well)
+        let home = rec.filter(|_| pid != crate::chats::PLAIN).map(|r| PathBuf::from(str_of(&r, "folder"))).unwrap_or_else(|| PathBuf::from(&cwd));
+        if closed || self.forced_local(Path::new(&cwd)) || self.forced_local(&home) {
             let n = self.egress_log(&pid, sid.as_deref(), sub.as_deref(), &role, &prov, &model, &kind, &text, bytes, vec![], vec![], "blocked", "the project is not open to this maker");
             return json!({"allow": false, "n": n, "reason": format!("This stays on this PC now: {} may not get it. Nothing was sent.", crate::projects::provider_name(&prov))});
         }
@@ -1398,7 +1522,11 @@ impl Shared {
                     let c = self.lock();
                     c.lives.get(&lid).is_some_and(|l| self.plus_now(&c, l))
                 };
-                let found = if plus { vec![] } else { scan_folder(&root, ent) };
+                let (found, all) = if plus { (vec![], true) } else { scan_folder(&root, ent) };
+                // (said once in a chat: what is not looked through can still be read)
+                if !all && self.egress_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(format!("part|{}|{}", sid.as_deref().unwrap_or(""), cwd), "said".into()).is_none() {
+                    self.emit(json!({"t": "notice", "sid": sid, "level": "info", "text": format!("This folder holds more than Vabrik looks through for keys before {} reads in it, so a key inside a file may be missed. Files that are named like keys stay closed.", crate::projects::provider_name(&prov))}));
+                }
                 let ok = self.folder_ask(lid, &pid, &prov, &label, &role, &cwd, &found);
                 let allow_next: Vec<Value> = self.lock().projects.recs.get(&pid).and_then(|r| r["egressAllowNext"].as_array().cloned()).unwrap_or_default();
                 let mut withheld = vec![];
@@ -1439,7 +1567,7 @@ impl Shared {
                     if changed {
                         let hs: Vec<Value> = withheld.iter().flat_map(|w| w["hits"].as_array().cloned().unwrap_or_default()).collect();
                         let fs: Vec<Value> = withheld.iter().map(|w| json!({"path": w["path"], "sha": w["sha"], "bytes": w["bytes"]})).collect();
-                        self.egress_log(&pid, sid.as_deref(), sub.as_deref(), &role, &prov, &model, "withheld", &deny_reads.join("\n"), 0, fs, hs, "withheld", "files the scan flagged in the role's folder: Read denied for them (Allow once or False positive on the Egress tab)");
+                        self.egress_log(&pid, sid.as_deref(), sub.as_deref(), &role, &prov, &model, "withheld", &deny_reads.join("\n"), 0, fs, hs, "withheld", "files the scan flagged in the role's folder: Read denied for them (Allow once or False positive under Records, Sent to companies)");
                     }
                 }
             }
@@ -1593,6 +1721,32 @@ mod tests {
         assert_eq!(folder_words(&[json!({"where": "a/x.c"}), json!({"where": "a/x.c"}), json!({"where": "b.txt"})], "Claude"), "x.c, b.txt may hold a secret. May Claude read them?");
     }
 
+    /// what the look through a folder leaves out is told, so that nobody takes it for clean
+    #[test]
+    fn a_folder_that_was_not_looked_through_whole_says_so() {
+        let d = std::env::temp_dir().join(format!("od-scan-{}", crate::util::rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), "hello").unwrap();
+        std::fs::write(d.join("server.pem"), "x").unwrap();
+        std::fs::write(d.join("film.bin"), vec![0u8; FILE_MAX as usize + 10]).unwrap();
+        let (l, all) = scan_folder(&d, ENTROPY_DEFAULT);
+        assert!(all && l.iter().any(|x| x.0 == "server.pem"), "{:?}", l.iter().map(|x| &x.0).collect::<Vec<_>>());
+        std::fs::write(d.join("log.txt"), "x".repeat(FILE_MAX as usize + 10)).unwrap();
+        assert!(!scan_folder(&d, ENTROPY_DEFAULT).1);
+        std::fs::remove_file(d.join("log.txt")).unwrap();
+        let deep = (0..14).fold(d.clone(), |p, i| p.join(format!("d{}", i)));
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(!scan_folder(&d, ENTROPY_DEFAULT).1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn another_name_for_the_same_file_is_known() {
+        for p in [".env::$DATA", "id_rsa::$DATA", r"sub\.git::$INDEX_ALLOCATION\config", r"a.txt:hidden"] {
+            assert!(secret_place(Path::new(p)), "{}", p);
+        }
+        assert!(secret_name(r"C:\p\.env::$DATA").is_some() && !secret_place(Path::new(r"C:\p\a.txt")));
+    }
     #[test]
     fn scan_finds_and_masks() {
         let t = "config:\nAWS=AKIAIOSFODNN7EXAMPLE\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789 end\nOPENAI_API_KEY=sk-proj-AbCdEf0123456789xyzXYZ\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\n";
@@ -1668,6 +1822,34 @@ mod tests {
             assert_eq!(found(&big).len(), 60_000);
             assert!(at.elapsed().as_secs() < 20, "{:?}", at.elapsed());
         }
+        // (put together here: no such key stands in the source)
+        let j = |a: &str, b: &str| format!("{}{}", a, std::hint::black_box(b));
+        let (hex, pw) = (j("3f9a07c1e4b85d26", "0f7ae19c5b3d4821"), j("Tr0ub4", "dor-3x"));
+        for (t, rule) in [
+            (format!("DB is postgres://app:{}@db.example/shop", pw), "url-password"),
+            (format!("DATABASE_URL=mongodb+srv://app:{}@db.example/shop", pw), "url-password"),
+            (format!("https://someone:{}@github.com", hex), "url-password"),
+            (format!("https://{}@github.com/a/b.git", hex), "url-password"),
+            (format!("{}_v1_{}{}", "dop", hex, hex), "digitalocean-token"),
+            (format!("{}at_{}", "shp", hex), "shopify-token"),
+            (format!("{}sib-{}{}-aB3dE5fG7h", "xkey", hex, hex), "brevo-key"),
+            (format!("S{}{}", "K", hex), "twilio-key"),
+            (format!("curl -H 'Authorization: Basic {}'", crate::attach::base64(format!("app:{}", pw).as_bytes())), "sign-in"),
+            (format!("Authorization: Bearer {}deadbeef", hex), "sign-in"),
+            (format!("machine api.example login app password {}", pw), "sign-in"),
+            (format!("  \"password\": \"{}\",", pw), "env-secret"),
+            (format!("{{\"user\":\"app\",\"api_key\":\"{}\"}}", &hex[..20]), "env-secret"),
+            (format!("Passwort: {}", pw), "env-secret"),
+        ] {
+            assert_eq!(found(&t), [rule], "{}", t);
+        }
+        for t in [
+            "postgres://postgres:postgres@localhost:5432/app", "postgres://user:password@db/app", "https://user:${TOKEN}@github.com/a/b", "redis://default:<password>@host", "https://example.com:8080/a@b", "ssh://git@github.com/a/b.git",
+            "Send it as Authorization: Bearer YOUR_ACCESS_TOKEN_12345", "The Basic authentication1234 of it", "a bearer of good news and more", "login page password forgotten?", "please login with password authentication",
+            "{\"key\": \"ctrl+shift+alt+p2\", \"command\": \"x\"}", "\"token_type\": \"access-token-2\"", "\"passwordLabel\": \"Password\"", "\"next_token\": \"page-number-2026\"", "SKU 12345678", "\"password\": \"your-password-here1\"",
+        ] {
+            assert!(found(t).is_empty(), "{} {:?}", t, scan_text(t, ENTROPY_DEFAULT).iter().map(|h| (h.rule, h.text.clone())).collect::<Vec<_>>());
+        }
         // a made-up key of letters and digits is found as often as before (one in 300 may read like words)
         let (mut seed, mut all, mut missed, mut named) = (0x2545_F491_4F6C_DD1Du64, 0, 0, 0);
         for n in 0..4_000 {
@@ -1696,6 +1878,9 @@ mod tests {
         assert_eq!(secret_name(r"C:\p\.env"), Some(".env file"));
         assert_eq!(secret_name(r"C:\p\.env.example"), None);
         assert_eq!(secret_name("keys/id_ed25519.pub"), None);
+        assert!(["state/claude/.credentials.json", "state/claude-0f9a1b/.claude.json", "devin/credentials.toml"].iter().all(|f| secret_name(f).is_some()));
+        assert!(secret_name("secrets.example.txt").is_none() && secret_name("secrets.txt").is_some() && secret_name("example.pem").is_some());
+        assert!(secret_name("secretary.txt").is_none() && secret_name("The secretary's secret.txt").is_some() && secret_name("client_secrets.json").is_some() && secret_name("secretkey.txt").is_some());
         assert!(secret_name("deploy/server.pem").is_some());
         assert_ne!(fingerprint("x", "a"), fingerprint("x", "b"));
     }

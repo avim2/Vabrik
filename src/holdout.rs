@@ -121,7 +121,7 @@ impl Shared {
         }
         let cmd = str_of(p, "command").trim().to_string();
         if !cmd.is_empty() && (!cmd.contains("{checks_file}") || cmd.contains('\n')) {
-            return err("The holdout command is one line with {checks_file} where the checks file goes, e.g. python {checks_file}.".into());
+            return err("The command for hidden checks is one line with {checks_file} where the checks file goes, e.g. python {checks_file}.".into());
         }
         let guidance = str_of(p, "guidance").to_string();
         if !guidance.trim().is_empty() {
@@ -477,7 +477,7 @@ impl Shared {
         }
         let last = runs.iter().rev().find(|r| r["sub"] == json!(sid));
         Some(match (str_of(h, "status"), last) {
-            ("no-checker", _) => format!("Apply is locked: {} needs hidden checks, and the roster has no read-only role on a different model to write them. The architect can accept the work with a reason.", tid),
+            ("no-checker", _) => format!("Apply is locked: {} needs hidden checks, and the team has no role that only reads, on another model, to write them. The architect can accept the work with a reason.", tid),
             (_, Some(r)) => format!("Apply is locked: {} of {} hidden checks passed on this work ({}). The architect can accept it with a reason (checks can be wrong).", r["passed"], r["total"], tid),
             _ => format!("Apply is locked: the hidden checks for {} have not passed on this work yet.", tid),
         })
@@ -494,7 +494,7 @@ impl Shared {
     pub fn project_holdout_cmd_set(self: &Arc<Self>, pid: &str, cmd: &str) -> Result<Value, String> {
         let c = cmd.trim();
         if c.is_empty() || c.contains('\n') || !c.contains("{checks_file}") {
-            return Err("The holdout command is one line with {checks_file} where the checks file goes, e.g. python {checks_file}.".into());
+            return Err("The command for hidden checks is one line with {checks_file} where the checks file goes, e.g. python {checks_file}.".into());
         }
         self.with_proj(pid, |r| {
             r["holdoutCmd"] = json!(c);

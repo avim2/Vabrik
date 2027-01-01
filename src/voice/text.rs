@@ -190,9 +190,40 @@ pub fn split_sentences(s: &str) -> Vec<String> {
     v
 }
 
+/// links and pictures as their words. A mere number before an address is a source, and those are not read out
+fn without_links(s: &str) -> String {
+    let close = |s: &str, open: char, shut: char| {
+        let mut deep = 0;
+        s.char_indices().take(4000).find_map(|(i, c)| {
+            deep += (c == open) as i32 - (c == shut) as i32;
+            (deep == 0).then_some(i)
+        })
+    };
+    let (mut out, mut rest) = (String::with_capacity(s.len()), s);
+    while let Some(a) = rest.find('[') {
+        let t = &rest[a..];
+        let hit = close(t, '[', ']').filter(|b| t[b + 1..].starts_with('(') && !rest[..a].ends_with(char::is_alphanumeric)).and_then(|b| close(&t[b + 1..], '(', ')').map(|e| (b, b + 1 + e)));
+        let Some((b, e)) = hit else {
+            out.push_str(&rest[..a + 1]);
+            rest = &rest[a + 1..];
+            continue;
+        };
+        let words = t[1..b].trim();
+        out.push_str(rest[..a].strip_suffix('!').unwrap_or(&rest[..a]));
+        if words.chars().all(|c| c.is_ascii_digit()) {
+            out.truncate(out.trim_end().len());
+        } else {
+            out.push_str(words);
+        }
+        rest = &t[e + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// markdown and machine text out of one line of prose
 pub fn clean_markdown(s: &str) -> String {
-    let mut t = s.trim_start().to_string();
+    let mut t = without_links(s.trim_start());
     // headings, quotes, list bullets
     for p in ["###### ", "##### ", "#### ", "### ", "## ", "# ", "> ", "- ", "* ", "+ "] {
         if let Some(x) = t.strip_prefix(p) {
@@ -353,6 +384,19 @@ mod tests {
         let fin = s.finish();
         assert_eq!(fin.last().map(|x| x.as_str()), Some("The rest is on screen."));
         assert_eq!(s.more(), vec!["Second paragraph waits.".to_string()]);
+    }
+    #[test]
+    fn a_link_is_its_words() {
+        for (s, want) in [
+            ("The tower is 330 m high [1](https://example.org/a_(b)/c).", "The tower is 330 m high."),
+            ("Two of them [1](https://a.example/x) [2](https://b.example/y), at least.", "Two of them, at least."),
+            ("See [the manual of the tool](https://example.org/docs/a/b.html), page 3", "See the manual of the tool, page 3"),
+            ("![A cat](pictures/cats/one.png) sleeps", "A cat sleeps"),
+            ("[https://example.org/a/b](https://example.org/a/b) has it", "a link has it"),
+            ("Use list[0](x) and [this", "Use list0 and this"),
+        ] {
+            assert_eq!(clean_markdown(s), want);
+        }
     }
     #[test]
     fn commands() {

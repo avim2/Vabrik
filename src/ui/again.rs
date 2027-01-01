@@ -21,8 +21,8 @@ pub fn draws(file: &str) -> bool {
 #[derive(Default)]
 pub struct Keep {
     pub cur: Option<String>,
-    pub msg: String,
-    pub files: super::attachui::AttUi,
+    /// what was written and not sent, in each place
+    pub drafts: std::collections::HashMap<String, super::draftui::Draft>,
     /// where it stood, and whether it filled the screen
     pub place: Option<(egui::Rect, bool)>,
     pub test: Option<UiTest>,
@@ -35,8 +35,10 @@ pub fn kept() -> Option<Keep> {
 impl Drop for App {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let k = Keep { cur: self.cur.take(), msg: std::mem::take(&mut self.msg), files: std::mem::take(&mut self.att), place: self.place, test: self.ut.take() };
+            let k = Keep { drafts: self.drafts_all(), cur: self.cur.take(), place: self.place, test: self.ut.take() };
             *KEEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(k);
+        } else if self.shot.is_none() {
+            self.drafts_save();
         }
     }
 }

@@ -75,6 +75,8 @@ struct Index {
     parts: Vec<String>,
     /// their text, where it is not simply the file
     text: Option<Vec<String>>,
+    /// pages of it that are pictures nobody has read yet
+    blank: usize,
 }
 impl Index {
     fn size(&self) -> usize {
@@ -221,6 +223,10 @@ fn keep(p: &Path, st: (SystemTime, u64), index: Arc<Index>) {
     let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     k.get_or_insert_with(HashMap::new).insert(p.to_path_buf(), Kept { time: st.0, size: st.1, used: now_ms(), index });
 }
+/// pages of it were read meanwhile (docs.rs)
+pub(super) fn forget(p: &Path) {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|k| k.remove(p));
+}
 /// what was not used for the longest time goes
 fn tidy(most: usize) {
     let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -351,10 +357,10 @@ pub(super) fn of_files(here: &Here, begin: Instant, notes: &mut String) -> Resul
             // (a picture's words and a recording's are there only when somebody had them read before)
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| docs::text_of(cfg, &f.path, &|| halt.load(Ordering::Relaxed)))).unwrap_or_else(|_| Err("it is broken".into()));
             match r {
-                Ok(l) => {
+                Ok((l, blank)) => {
                     let one = l.len() == 1;
                     let l = l.into_iter().enumerate().map(|(i, (n, t))| (if !n.is_empty() { n } else if one { String::new() } else { format!("page {}", i + 1) }, t)).collect();
-                    let x = Arc::new(index(l, false, true));
+                    let x = Arc::new(Index { blank, ..index(l, false, true) });
                     if !room.take(&f.name, &x) {
                         continue;
                     }
@@ -388,6 +394,11 @@ pub(super) fn of_files(here: &Here, begin: Instant, notes: &mut String) -> Resul
         if !l.is_empty() {
             *notes += &format!("Note: {}, {}: {}\n", count(l.len(), "document", "documents"), why, some(&l, 5));
         }
+    }
+    let mut blank: Vec<String> = out.iter().filter(|s| s.index.blank > 0).map(|s| s.name.clone()).collect();
+    if !blank.is_empty() {
+        blank.sort();
+        *notes += &format!("Note: {} pages that are pictures and that nobody has read yet, so what is on them is not in this search (open_document reads them): {}\n", if blank.len() == 1 { "1 document has".into() } else { format!("{} documents have", blank.len()) }, some(&blank, 5));
     }
     *notes += &held.note();
     *notes += &limits(here);
@@ -623,7 +634,8 @@ fn shown(t: &str, q: &Asked, most: usize) -> String {
         .map(|l| l.chars().filter(|c| !(c.is_control() && *c != '\t') && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect::<String>().replace('\t', "    ").trim_end().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    let left = lines.iter().map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    // (blanks of different width, a wide one in one line and a small one in the next, have no end at the same place: then they stay)
+    let left = lines.iter().map(|l| l.len() - l.trim_start().len()).min().filter(|n| lines.iter().all(|l| l.is_char_boundary(*n))).unwrap_or(0);
     let lines: Vec<&str> = lines.iter().map(|l| &l[left.min(l.len() - l.trim_start().len())..]).collect();
     if lines.iter().map(|l| l.len() + 1).sum::<usize>() <= most {
         return lines.join("\n");
@@ -746,7 +758,7 @@ fn answer(mut q: Asked, words: &str, l: &[Source], (files, chats, facts): (usize
     let what: Vec<String> = [(files, "file", "files"), (chats, "earlier chat", "earlier chats"), (facts, "known fact", "known facts")].iter().filter(|w| w.0 > 0).map(|w| count(w.0, w.1, w.2)).collect();
     let what = if what.is_empty() { "nothing: there are no texts, documents or chats here".to_string() } else { what.join(", ") };
     if best.is_empty() {
-        return Ok(format!("Nothing fits \"{}\". Looked through {}.\n{}", one_line(words, 100), what, notes).into());
+        return Ok(format!("Nothing fits \"{}\". Looked through {}.\n{}{}", one_line(words, 100), what, notes, if files > 0 { super::passed_over(here) } else { String::new() }).into());
     }
     let room = here.room.max(1500).min(ANSWER);
     if notes.len() > room / 4 {
@@ -858,6 +870,18 @@ mod tests {
         }
     }
 
+    /// a scan that nobody has read is no document in which a word is missing
+    #[test]
+    fn scans_that_nobody_has_read_are_told() {
+        let k = Kit::new(&[("a.txt", "blue whales\n")]);
+        let jpg = docs::sample::words_in(&k.d.join("w.png"), "Pay 500 euro", 1200, 800);
+        k.file("scan.pdf", &docs::sample::pdf(&[docs::sample::Page::Text(&["The first page has words enough to be read"]), docs::sample::Page::Picture(&jpg, 1200, 800)]));
+        for w in ["submarine", "whales"] {
+            let a = k.say(w, "files");
+            assert!(a.contains("Note: 1 document has pages that are pictures and that nobody has read yet") && a.contains("scan.pdf"), "{}", a);
+        }
+        k.end();
+    }
     const PLAN: &str = if cfg!(windows) { "notes\\plan.md" } else { "notes/plan.md" };
     #[test]
     fn each_passage_has_its_place() {

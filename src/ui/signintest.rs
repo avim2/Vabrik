@@ -23,7 +23,7 @@ impl App {
     }
     pub(super) fn ut_sign(&mut self, ctx: &egui::Context, stage: u32, el: f64) -> Option<u32> {
         let frames = self.ut.as_ref().unwrap().frames;
-        const END: u32 = SIGN_STAGE + 18;
+        const END: u32 = SIGN_STAGE + 19;
         macro_rules! wait {
             ($cond:expr, $name:expr) => {{
                 if !$cond {
@@ -98,7 +98,7 @@ impl App {
                     self.look_set(ctx, Look { palette: PALETTES.iter().position(|p| p.id == pal).unwrap_or(0), light, tex: None, gradient: true });
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
                     self.pages_away();
-                    self.setup_open();
+                    self.set_open("accounts");
                 }
                 if frames < 60 {
                     return None;
@@ -179,31 +179,38 @@ impl App {
             12 => {
                 wait!(self.sign_state("claude") == "signed-in" && ut_still("claude:chat"), "UI: signed in, the setup page offers \"Start a chat\"");
                 self.ut_shoot("sign-done.png");
+                self.ut.as_mut().unwrap().look = 0;
+                next
+            }
+            // (one more account of Claude's, and the page as it was: accountstest.rs)
+            13 => {
+                self.ut_accs_setup(ctx, el)?;
+                wait!(ut_still("claude:chat"), "UI: signed in, (again) \"Start a chat\"");
                 self.ut_click("claude:chat", PointerButton::Primary);
                 next
             }
-            13 => {
+            14 => {
                 wait!(!self.pj.setup.open && self.cur.is_none() && self.chosen().id.contains("opus"), "UI: \"Start a chat\" opens the message box with Claude chosen");
                 self.ut_check("UI: \"Start a chat\" opens the message box with Claude chosen", probe_rect("msgbox").is_some(), self.chosen().label);
                 let _ = std::fs::remove_file(self.be.cfg.claude_config.join("fake-signed-in"));
                 next
             }
             // Devin: signed in, its row says which of its models stand in the menus, and more of them are chosen there
-            14 => {
+            15 => {
                 if frames == 1 {
                     // (the looks before ended in the smallest window; the list and its search box are asked for together)
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
                     let h = &self.be.cfg.devin_home;
                     let _ = std::fs::create_dir_all(h).and_then(|_| std::fs::write(h.join("fake-signed-in"), "ui test"));
                     self.be.devin_check();
-                    self.setup_open();
+                    self.set_open("accounts");
                 }
                 wait!(self.sign_state("devin") == "signed-in" && ut_still("devin:choose"), "UI: Devin signed in: the setup page offers its models");
                 self.ut_check("UI: Devin signed in: the row says which of its models stand in the menus", cleantest::words(ctx).iter().any(|w| w.starts_with("In your menus: SWE-2.1")), format!("{:?}", cleantest::words(ctx)));
                 self.ut_click("devin:choose", PointerButton::Primary);
                 next
             }
-            15 => {
+            16 => {
                 wait!(ut_still("devinmodel:kimi-k3") && probe_rect("devin:find").is_some(), "UI: Devin: every model of the account can be ticked there");
                 let cut = cleantest::faults(ctx);
                 self.ut_check("UI: Devin: the list of its models is whole, each with what it costs the plan", cut.is_empty() && cleantest::words(ctx).iter().any(|w| w.contains("High cost")), format!("{:?}", cut));
@@ -211,14 +218,14 @@ impl App {
                 self.ut_click("devinmodel:kimi-k3", PointerButton::Primary);
                 next
             }
-            16 => {
+            17 => {
                 let has = |a: &Self| a.be.catalogue().iter().any(|m| m["provider"] == json!("devin") && m["id"] == json!("kimi-k3"));
                 wait!(has(self), "UI: Devin: a ticked model comes into the menus");
                 self.ut_check("UI: Devin: a ticked model comes into the menus", self.pj.devin.msg.is_none(), format!("{:?}", self.pj.devin.msg));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(640.0, 420.0)));
                 next
             }
-            17 => {
+            18 => {
                 if frames < 60 {
                     return None;
                 }
@@ -239,7 +246,7 @@ impl App {
                 }
                 self.be.claude_check();
                 self.be.gemini_check();
-                (self.signing, self.getting, self.alert) = (None, None, None);
+                (self.signing, self.getting, self.alert) = (vec![], None, None);
                 self.look_set(ctx, Look::default());
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
                 self.pj.setup.open = false;

@@ -67,13 +67,17 @@ pub fn skills_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let after = std::fs::read_to_string(&file).unwrap_or_default();
     let _ = ev.wait(500, |_| false);
     let cards = ev.log.iter().filter(|v| v["t"] == json!("approval")).count() - n;
-    let back = be.skill_undo("cut-roses");
+    let saved = |text: &str, said: &str| crate::skills::kept("skill", &json!({"about": "When roses are cut", "text": text}), said.find("Saved as the skill").map_or("", |i| &said[i..]));
+    let undo = |s: Option<crate::skills::Saved>| s.ok_or("nothing was saved".to_string()).and_then(|s| be.skill_undo(&s));
+    let back = undo(saved("Cut in the morning.", &plus));
     let old = std::fs::read_to_string(&file).unwrap_or_default();
-    let gone = be.skill_undo("cut-roses");
+    let twice = undo(saved("Cut in the morning.", &plus));
+    let still = file.exists();
+    let gone = undo(saved("Cut above a bud.", &yes));
     t.check(
-        "skills: in Auto+ it is saved without a card, Undo brings back what was there before; and one of the folder's is not a model's to change",
-        same.contains("Choose another name") && plus.contains("in place of the one before") && cards == 0 && after.contains("in the morning") && back.is_ok() && old.contains("above a bud") && gone.is_ok() && !file.exists() && theirs.join("SKILL.md").is_file(),
-        format!("{} | {} {} | {} | {:?} {} {:?}", same, plus, cards, after, back, old, gone),
+        "skills: in Auto+ it is saved without a card, Undo brings back what was there before, once; and one of the folder's is not a model's to change",
+        same.contains("Choose another name") && plus.contains("in place of the one before") && cards == 0 && after.contains("in the morning") && back.is_ok() && old.contains("above a bud") && twice.is_err() && still && gone.is_ok() && !file.exists() && theirs.join("SKILL.md").is_file(),
+        format!("{} | {} {} | {} | {:?} {} {:?} {} {:?}", same, plus, cards, after, back, old, twice, still, gone),
     );
 
     // ---- a key in one goes to no company

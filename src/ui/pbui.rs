@@ -22,13 +22,16 @@ pub struct PbState {
     /// the last save / export / import result: (text, is error)
     pub msg: Option<(String, bool)>,
     pub busy: bool,
+    /// the playbook somebody wants to use here, before they said yes to what it replaces: the project and its name
+    pub sure: Option<(String, String)>,
 }
 
 pub enum PbOp {
     Saved,
     Applied { pid: String },
     /// a new project from a playbook (sidebar or dialog); on failure the dialog opens with the error
-    Created { playbook: String, folder: String, name: String },
+    /// `no`: the form it was asked in; None: the menu beside Projects
+    Created { playbook: String, folder: String, name: String, no: Option<u64> },
     Exported,
     Imported,
 }
@@ -55,6 +58,10 @@ impl App {
                     if !w.is_empty() {
                         t.push_str(&format!(" Left out because it looks like a secret: {}.", w.join(", ")));
                     }
+                    let n: Vec<String> = v["notes"].as_array().map(|a| a.iter().map(js_string).collect()).unwrap_or_default();
+                    if !n.is_empty() {
+                        t.push_str(&format!(" Not in it: {}.", n.join("; ")));
+                    }
                     self.pj.pb.selected = str_of(&v, "name").to_string();
                     self.pj.pb.msg = Some((t, false));
                 }
@@ -71,7 +78,9 @@ impl App {
                 }
                 Err(e) => self.pj.pb.msg = Some((e, true)),
             },
-            PbOp::Created { playbook, folder, name } => match r {
+            // (the form was closed meanwhile)
+            PbOp::Created { no: Some(no), .. } if self.pj.dlg.as_ref().is_none_or(|d| d.no != no) => self.new_proj_late(r),
+            PbOp::Created { playbook, folder, name, .. } => match r {
                 Ok(v) => {
                     let pid = str_of(&v, "id").to_string();
                     self.pj.dlg = None;
@@ -79,7 +88,7 @@ impl App {
                         Some(p) => *p = std::sync::Arc::new(v),
                         None => self.pj.projects.push(std::sync::Arc::new(v)),
                     }
-                    self.pj.tab = super::projui::Tab::Team;
+                    self.pj.tab = super::projui::Tab::Settings;
                     self.select(&pid);
                 }
                 Err(e) => match self.pj.dlg.as_mut() {
@@ -121,7 +130,7 @@ impl App {
         self.pj.pb.busy = true;
         let (pb, f, n) = (playbook.to_string(), folder.trim().to_string(), name.trim().to_string());
         let (pb2, f2, n2) = (pb.clone(), f.clone(), n.clone());
-        self.op(Op::Proj(POp::Pb(PbOp::Created { playbook: pb, folder: f, name: n })), move |be| be.project_from_playbook(&pb2, &f2, &n2));
+        self.op(Op::Proj(POp::Pb(PbOp::Created { playbook: pb, folder: f, name: n, no: None })), move |be| be.project_from_playbook(&pb2, &f2, &n2));
     }
 
     /// the sidebar's "Playbook ▾": one click opens it, one click on a playbook makes the project
@@ -182,7 +191,7 @@ impl App {
         if self.pj.pb.selected.is_empty() || !list.iter().any(|x| str_of(x, "name") == self.pj.pb.selected) {
             self.pj.pb.selected = list.first().map(|x| str_of(x, "name").to_string()).unwrap_or_default();
         }
-        let more = format!("A playbook is this project's setup in one file: architect and dispatcher, data boundary, roster, contracts, approval rules, policies, test and hidden-checks commands, merge queue mode, the owner's-note references and the flow. Files live in {} (edit them by hand; README.md there explains the format). A playbook never carries secrets, and applying one never loosens a folder under a local-only root.", if self.pj.pb.dir.is_empty() { "state\\playbooks" } else { &self.pj.pb.dir });
+        let more = format!("A playbook is this project's setup in one file: the architect and the dispatcher, where its text may go, the roles and their reports, rules, policies, the test commands, whether finished work waits for you, which notes on models it relies on, and the plan. The files are in {} (you can edit them by hand; README.md there explains how). A playbook never carries secrets, and none opens up a folder that must stay on this PC.", if self.pj.pb.dir.is_empty() { "state\\playbooks" } else { &self.pj.pb.dir });
         let fr = setting(ui, "Playbooks", "This whole setup in one file: reuse it, share it.", &more, |ui| ui.scope(|ui| {
             // the playbook this project came from, and what applying it did
             if p["playbook"].is_object() {
@@ -242,9 +251,7 @@ impl App {
                             probe(&format!("pb:apply:{}", i), &b);
                             ui.label(RichText::new(str_of(x, "summary")).font(sans(10.5)).color(MUTED()));
                             if b.clicked() {
-                                self.pj.pb.busy = true;
-                                let (p2, n) = (pid.clone(), str_of(x, "name").to_string());
-                                self.op(Op::Proj(POp::Pb(PbOp::Applied { pid: pid.clone() })), move |be| be.playbook_apply(&p2, &n));
+                                self.pj.pb.sure = Some((pid.clone(), str_of(x, "name").to_string()));
                                 ui.close();
                             }
                         }
@@ -252,6 +259,25 @@ impl App {
                 });
                 probe("pb:apply", &r.inner.response);
             });
+            if let Some((_, n)) = self.pj.pb.sure.clone().filter(|s| s.0 == pid) {
+                ui.add_space(TIGHT);
+                notice(ui, "warn", Some(&format!("Use \"{}\" here?", n)), "It replaces this project's team, its contracts, permissions and settings. The project's files, chats and memory stay.", &[]);
+                ui.horizontal(|ui| {
+                    let b = primary(ui, !self.pj.pb.busy, "Use it");
+                    probe("pb:sure:yes", &b);
+                    if b.clicked() {
+                        self.pj.pb.busy = true;
+                        self.pj.pb.sure = None;
+                        let p2 = pid.clone();
+                        self.op(Op::Proj(POp::Pb(PbOp::Applied { pid: pid.clone() })), move |be| be.playbook_apply(&p2, &n));
+                    }
+                    let b = button(ui, true, "Cancel");
+                    probe("pb:sure:no", &b);
+                    if b.clicked() {
+                        self.pj.pb.sure = None;
+                    }
+                });
+            }
             ui.add_space(TIGHT);
             // export / import: the box takes what the button at its right leaves
             let on = !self.pj.pb.busy;

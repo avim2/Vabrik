@@ -7,7 +7,7 @@ use super::{Ev, T, wait_until};
 use crate::core::Backend;
 use crate::util::*;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn subs_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let ab = base.join("subs");
@@ -329,6 +329,17 @@ fn passes(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, f: &Fake, sv: &str
         "Declined: a subagent's task goes to the next model too, and the chat's model hears who did it",
         said.contains("TOOK OVER") && said.contains("passed it on to B Free") && told(&evs, "takes it over, as you set it") && recs.len() == 2 && recs[0]["status"] == json!("refused") && recs[0]["passed"].is_object() && recs[1]["status"] == json!("done"),
         format!("{} {}", said, l),
+    );
+
+    // the chat is deleted: its subagents' own files and their lines go with it, those of other chats stay
+    let of = |mine: bool| be.lock().projects.recs.get(crate::chats::PLAIN).map(|r| r["subs"].as_array().into_iter().flatten().filter(|s| (s["parent"] == json!(c)) == mine).filter_map(|s| s["file"].as_str().map(PathBuf::from)).filter(|f| f.is_file()).collect::<Vec<_>>()).unwrap_or_default();
+    let (mine, others) = (of(true), of(false));
+    let gone = be.session_delete(&c, true);
+    let left = be.lock().projects.recs.get(crate::chats::PLAIN).is_some_and(|r| r["subs"].as_array().into_iter().flatten().any(|s| s["parent"] == json!(c)));
+    t.check(
+        "Subagents: a deleted chat takes the files of its subagents along, and nothing of another chat",
+        gone.is_ok() && !mine.is_empty() && mine.iter().all(|f| !f.exists()) && !left && !others.is_empty() && others.iter().all(|f| f.exists()),
+        format!("{:?} {:?} {} {}", gone.err(), mine, left, others.len()),
     );
 
     // a team's task: its board, its record, and the same task again

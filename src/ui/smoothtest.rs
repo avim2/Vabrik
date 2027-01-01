@@ -6,7 +6,7 @@ use super::super::projui::Tab;
 pub(super) const SMOOTH_STAGE: u32 = 2170;
 /// what a picture of the big one may take longer, in ms (a program built for tests alone is some six times slower)
 const MORE: f32 = if cfg!(debug_assertions) { 14.0 } else { 4.0 };
-const TABS: [Tab; 13] = [Tab::Home, Tab::Team, Tab::Board, Tab::Files, Tab::Git, Tab::Sessions, Tab::Escalations, Tab::Egress, Tab::Score, Tab::Memory, Tab::Rules, Tab::Queue, Tab::Policies];
+const TABS: [Tab; 12] = [Tab::Home, Tab::Team, Tab::Board, Tab::Files, Tab::Git, Tab::Sessions, Tab::Escalations, Tab::Egress, Tab::Score, Tab::Memory, Tab::Rules, Tab::Queue];
 const IDS: [&str; 2] = ["p0000000000aa", "p0000000000bb"];
 const PIECE: &str = "sub-0000000b03";
 #[derive(Default)]

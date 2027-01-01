@@ -572,11 +572,19 @@ mod tests {
     /// Gemini's guard, the rules of the other adapters and how a program is ended, on this PC (test/guards_test.mjs)
     #[test]
     fn the_guards_hold_here() {
+        by_node("guards_test.mjs");
+    }
+    /// a maker's program that is not there, has lost a conversation, or is stopped at an awkward moment (test/adapters-test.mjs)
+    #[test]
+    fn the_adapters_go_on() {
+        by_node("adapters-test.mjs");
+    }
+    fn by_node(name: &str) {
         let cfg = Config::load(&|_| None);
         if !cfg.node.is_file() {
             return println!("NOT TRIED: no Node beside this program");
         }
-        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("test").join("guards_test.mjs");
+        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("test").join(name);
         let o = crate::util::hidden(std::process::Command::new(&cfg.node).arg(f)).output().unwrap();
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     }

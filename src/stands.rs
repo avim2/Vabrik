@@ -5,7 +5,7 @@
 // every folder it may stand in, the one the line began in always among them: a question too many, never one too few.
 // Sure is only a plain `cd <place>`, to a folder that is there, that nothing before it can have kept from running or taken away, outside
 // of loops, pipes, comments and what one of the shells would read in another way.
-use crate::freedom::{below, called, carried, commands, place, One};
+use crate::freedom::{below, called, carried, commands_as, place, One};
 use crate::rules::prog;
 use crate::util::*;
 use std::collections::HashMap;
@@ -115,6 +115,10 @@ fn aim(words: &[String], pwd: bool) -> Aim {
             l.push(w);
         }
     }
+    if l.is_empty() && !a.opens && !words.iter().any(|w| w.starts_with('-')) {
+        (a.plain, a.to) = (false, crate::os::home().map(|h| h.to_string_lossy().replace('\\', "/")));
+        return a;
+    }
     let [w] = l[..] else { return a };
     // (the person's own folder: in quotes one shell takes the ~ as it stands)
     let own = w.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])).and_then(|r| crate::os::home().map(|h| h.join(r.trim_start_matches(['/', '\\'])).to_string_lossy().replace('\\', "/")));
@@ -201,8 +205,16 @@ impl Group {
 
 /// the commands of a line, each with the folders it may stand in
 pub(crate) fn laid(line: &str, base: &Path) -> Vec<Laid> {
+    let mut l = laid_as(line, base, true);
+    // (`it\'s`: a quote to one shell and none to the other. Both ways are looked at)
+    if line.contains("\\'") || line.contains("\\\"") {
+        l.extend(laid_as(line, base, false));
+    }
+    l
+}
+fn laid_as(line: &str, base: &Path, ps: bool) -> Vec<Laid> {
     let (main, _) = carried(line);
-    let own = commands(&main, 0);
+    let own = commands_as(&main, 0, ps);
     let low = main.to_lowercase();
     // (a text for another shell is a line of its own, and these words change what `cd` means)
     let mut lost = main.contains("<<") || low.contains("cdpath") || own.iter().any(|c| c.how.odd);
@@ -352,7 +364,7 @@ pub(crate) fn laid(line: &str, base: &Path) -> Vec<Laid> {
     // what a line only carries (a text that goes into a file, code for a language) names places too
     if main != line {
         let mut had: Vec<Vec<String>> = out.iter().map(|l| l.c.raw.clone()).collect();
-        for c in commands(line, 0) {
+        for c in commands_as(line, 0, ps) {
             if let Some(i) = had.iter().position(|r| *r == c.raw) {
                 had.swap_remove(i);
                 continue;

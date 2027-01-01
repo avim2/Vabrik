@@ -214,7 +214,9 @@ impl App {
     fn transcript(&mut self, ui: &mut egui::Ui, cid: &str, name: &str, key: &str, header: impl FnOnce(&mut egui::Ui)) {
         let id = Id::new(("cx", cid, key));
         let st = CollapsingState::load_with_default_open(ui.ctx(), id, false);
-        let tkey = format!("{}/{}", cid, name);
+        // (an attempt that is over is read anew: of what was looked at before, the end is missing)
+        let live = key.ends_with(".live");
+        let tkey = format!("{}/{}{}", cid, name, if live { ".live" } else { "" });
         let open = st.is_open();
         st.show_header(ui, header).body(|ui| match self.transcripts.get(&tkey) {
             None | Some(None) => muted(ui, "Loading the transcript...", 12.0),
@@ -236,6 +238,10 @@ impl App {
                 ui.label("")
             }
         });
+        // (there is more of it when it is opened again)
+        if live && !open {
+            self.transcripts.remove(&tkey);
+        }
         if open && !self.transcripts.contains_key(&tkey) {
             self.transcripts.insert(tkey.clone(), None);
             let (c2, n2) = (cid.to_string(), name.to_string());
@@ -554,7 +560,9 @@ impl App {
                         let u = self.chain_ui.get_mut(id).unwrap();
                         u.busy = true;
                         u.msg = None;
-                        let extra = std::mem::take(&mut u.extra);
+                        // (it leaves the box when the new plan has begun)
+                        let extra = u.extra.clone();
+                        u.sent = Some(extra.clone());
                         let i2 = id.to_string();
                         self.op(Op::ChainCall { id: id.into() }, move |be| be.chain_replan(&i2, &extra));
                     }

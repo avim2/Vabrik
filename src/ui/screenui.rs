@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 pub struct ScreenUi {
     pub open: bool,
     pub due: bool,
-    page: Option<Value>,
-    error: String,
+    pub(super) page: Option<Value>,
+    pub(super) error: String,
     /// a new sign-in: the programs that are open, the chosen one, and what is typed
     pub(super) programs: Option<Vec<Value>>,
     new: bool,
@@ -59,39 +59,14 @@ impl App {
             notice(ui, "error", None, &e, &[]);
             ui.add_space(GAP);
         }
-        let (on, can) = (p["on"] == json!(true), p["can"] == json!(true));
-        ui.horizontal(|ui| {
-            heading(ui, "Let models work in your programs");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = switch(ui, can, on, "Let models work in your programs");
-                probe("pcuse:on", &r);
-                if r.clicked() {
-                    self.op(Op::Screen, move |be| be.screen_set(!on).map(|_| json!({})));
-                }
-            });
-        });
+        let can = p["can"] == json!(true);
         let line = |ui: &mut Ui, t: &str| {
             ui.add(Label::new(RichText::new(t).font(sans(12.5)).color(MUTED())).wrap());
             ui.add_space(TIGHT);
         };
+        // (the two switches stand on Permissions: settingsui.rs)
+        section(ui, "Websites", "It does so in a browser window that Vabrik opens for it (Edge or Chrome), which knows nothing of your own browser.");
         ui.add_space(TIGHT);
-        line(ui, "On: a chat's model can open programs, read their windows, press and write in them. What stands in those windows goes to the maker of the chat's model.");
-        line(ui, if can { "Off: no model can." } else { "This works on Windows only." });
-        ui.add_space(PAD);
-        let web = p["web"] == json!(true);
-        ui.horizontal(|ui| {
-            heading(ui, "Let models use websites");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = switch(ui, true, web, "Let models use websites");
-                probe("pcuse:web", &r);
-                if r.clicked() {
-                    self.op(Op::Screen, move |be| be.web_set(!web).map(|_| json!({})));
-                }
-            });
-        });
-        ui.add_space(TIGHT);
-        line(ui, "On: a chat's model can open websites, read them, press and write there. It does so in a browser window that Vabrik opens for it (Edge or Chrome), which knows nothing of your own browser: none of your sign-ins, history or bookmarks. What stands on the pages goes to the maker of the chat's model.");
-        line(ui, "Off: no model can.");
         line(ui, "When a website wants you to sign in, do it yourself in that window. It stays signed in there for the next time.");
         if p["webKept"] == json!(true) {
             let sure = self.screen.sure.as_deref() == Some("web:");

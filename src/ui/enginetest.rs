@@ -36,7 +36,7 @@ impl App {
             }
             1 => {
                 wait!(!self.be.lock().running() && frames > 10, 20.0, "UI: Engines: no model runs before the test");
-                wait!(self.ut_click("updbtn", PointerButton::Primary), 25.0, "UI: Engines: the Updates button");
+                wait!(self.ut_click("set:models", PointerButton::Primary), 25.0, "UI: Engines: Models on this PC");
                 Some(stage + 1)
             }
             2 => {

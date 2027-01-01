@@ -21,7 +21,7 @@ pub struct Incident {
 }
 static INCIDENTS: Mutex<Vec<Incident>> = Mutex::new(vec![]);
 
-fn incident(file: &Path, text: String) {
+pub(crate) fn incident(file: &Path, text: String) {
     let mut v = INCIDENTS.lock().unwrap_or_else(|e| e.into_inner());
     // one line per file and message (a full disk fails every save)
     if !v.iter().any(|i| i.file == file && i.text == text) && v.len() < 50 {
@@ -40,6 +40,8 @@ pub fn incidents_seen(root: &Path) {
 #[derive(Default)]
 struct FileSt {
     backup_at: u64,
+    /// it was there and could not be read: what is in it is put aside before anything is written over it
+    unread: bool,
 }
 type Locks = Mutex<HashMap<PathBuf, Arc<Mutex<FileSt>>>>;
 static LOCKS: OnceLock<Locks> = OnceLock::new();
@@ -60,6 +62,10 @@ pub fn backup_of(p: &Path) -> PathBuf {
 
 /// write everything to a file of its own, flush it to the disk, then put it in place in one step
 fn replace(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_when(p, bytes, || Ok(()))
+}
+/// `ready`: a last look at the old file, once the new one is whole on the disk; with an error everything stays as it was
+pub fn replace_when(p: &Path, bytes: &[u8], ready: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
     static N: AtomicU64 = AtomicU64::new(0);
     let t = beside(p, &format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let r = (|| {
@@ -67,6 +73,7 @@ fn replace(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
+        ready()?;
         // a virus scanner or an indexer may hold the old file for a moment
         let mut tries = 0;
         loop {
@@ -103,6 +110,18 @@ pub fn save_with(p: &Path, latest: impl FnOnce() -> Option<Value>) -> std::io::R
     let l = file_lock(p);
     let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
     let Some(v) = latest() else { return Ok(()) };
+    if g.unread {
+        let kept = beside(p, &format!(".unread-{}", iso_for_file(now_ms())));
+        match std::fs::copy(p, &kept) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                incident(p, format!("Could not save {}: another program holds it ({}). Your last change is only in memory: close that program, then change anything on that page to save again.", name(p), e));
+                return Err(e);
+            }
+            Ok(_) => incident(p, format!("{} could not be read when Vabrik started. What was in it is kept as {}.", name(p), name(&kept))),
+            _ => {}
+        }
+        g.unread = false;
+    }
     if now_ms().saturating_sub(g.backup_at) > BACKUP_EVERY_MS {
         // the file about to be replaced becomes the last-good copy, if it is good
         if let Some(old) = std::fs::read(p).ok().filter(|b| serde_json::from_slice::<Value>(b).is_ok()) {
@@ -116,6 +135,17 @@ pub fn save_with(p: &Path, latest: impl FnOnce() -> Option<Value>) -> std::io::R
         incident(p, format!("Could not save {}: {}. Your last change is only in memory: free some space or check the folder, then change anything on that page to save again.", name(p), e));
     }
     r
+}
+/// one of the owner's records that is about to be changed. Err: it is there and cannot be read just now (another program holds it, say). Then
+/// nobody may begin a new one in its place, nor change the last good copy, which may be older
+pub fn read_to_change(p: &Path, shape: fn(&Value) -> bool) -> Result<Option<Value>, String> {
+    let v = read_state(p, shape);
+    let unread = file_lock(p).lock().unwrap_or_else(|e| e.into_inner()).unread;
+    match v {
+        _ if unread => Err(format!("{} cannot be read just now, so nothing was written. Try again in a moment.", name(p))),
+        None if !matches!(p.try_exists(), Ok(false)) => Err(format!("{} cannot be read just now, so nothing was written. Try again in a moment.", name(p))),
+        v => Ok(v),
+    }
 }
 pub fn save_state(p: &Path, v: &Value) -> std::io::Result<()> {
     save_with(p, || Some(v.clone()))
@@ -131,19 +161,31 @@ fn of_today(mut v: Value) -> Value {
     v
 }
 
+/// what is in a file, if it is whole and of the right shape
+fn good(p: &Path, shape: fn(&Value) -> bool) -> Option<(Vec<u8>, Value)> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok().filter(shape).map(|v| (b, v)))
+}
 /// one of the owner's records. No file: None. A damaged file (or one of the wrong shape) is moved aside, never deleted,
 /// and the last-good copy takes its place; either way the owner is told.
 pub fn read_state(p: &Path, shape: fn(&Value) -> bool) -> Option<Value> {
     let l = file_lock(p);
     let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes = match std::fs::read(p) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            incident(p, format!("Could not read {}: {}.", name(p), e));
-            return None;
+    let t0 = std::time::Instant::now();
+    let bytes = loop {
+        match std::fs::read(p) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            // (a virus scanner or a backup may hold it for a moment)
+            Err(_) if t0.elapsed().as_millis() < 2000 => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => {
+                g.unread = true;
+                let bak = good(&backup_of(p), shape);
+                incident(p, format!("Could not read {}: {}.{}", name(p), e, if bak.is_some() { " Vabrik took its last good copy." } else { "" }));
+                return bak.map(|(_, v)| of_today(v));
+            }
         }
     };
+    g.unread = false;
     if let Some(v) = serde_json::from_slice::<Value>(&bytes).ok().filter(shape).map(of_today) {
         if g.backup_at == 0 && replace(&backup_of(p), &bytes).is_ok() {
             g.backup_at = now_ms();
@@ -153,8 +195,7 @@ pub fn read_state(p: &Path, shape: fn(&Value) -> bool) -> Option<Value> {
     let kept = beside(p, &format!(".damaged-{}", iso_for_file(now_ms())));
     let moved = std::fs::rename(p, &kept).is_ok();
     let kept_text = if moved { format!("The damaged file is kept as {}.", name(&kept)) } else { "The damaged file could not be moved aside.".into() };
-    let bak = std::fs::read(backup_of(p)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok().filter(shape).map(|v| (b, v)));
-    match bak {
+    match good(&backup_of(p), shape) {
         Some((b, v)) => {
             let when = std::fs::metadata(backup_of(p)).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| crate::util::local_datetime_string(d.as_millis() as u64)).unwrap_or_else(|| "an earlier time".into());
             if moved {
@@ -250,6 +291,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// a virus scanner or a backup holds the file: that is no empty record
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = dir("held");
+        let f = d.join("index.json");
+        save_state(&f, &json!({"titles": {"a": "one"}})).unwrap();
+        assert!(read_state(&f, Value::is_object).is_some());
+        write_json(&f, &json!({"titles": {"a": "two"}})).unwrap();
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        // for a moment: it is waited for
+        let h = hold();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(h);
+        });
+        assert_eq!(read_state(&f, Value::is_object).unwrap()["titles"]["a"], json!("two"));
+        t.join().unwrap();
+        assert!(incidents(&d).is_empty());
+        // for longer: the last good copy counts, nothing goes over the file while it is held, and what was in it is kept
+        let h = hold();
+        assert_eq!(read_state(&f, Value::is_object).unwrap()["titles"]["a"], json!("one"));
+        assert!(save_state(&f, &json!({"titles": {}})).is_err());
+        drop(h);
+        assert_eq!(crate::util::read_json(&f).unwrap()["titles"]["a"], json!("two"));
+        save_state(&f, &json!({"titles": {"a": "one", "b": "new"}})).unwrap();
+        let kept = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains(".unread-")).unwrap();
+        assert_eq!(crate::util::read_json(&kept).unwrap()["titles"]["a"], json!("two"));
+        incidents_seen(&d);
+        let _ = std::fs::remove_dir_all(d);
+    }
     #[test]
     fn damaged_without_copy_is_reported_not_silent() {
         let d = dir("nobak");
@@ -259,6 +332,20 @@ mod tests {
         assert_eq!(incidents(&d).len(), 1);
         assert!(read_state(&f, Value::is_object).is_none());
         assert_eq!(incidents(&d).len(), 1); // a missing file is not an incident
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// one that is there and cannot be read (a folder of that name does for it on every system) is never taken for one that is not there
+    #[test]
+    fn what_cannot_be_read_is_not_begun_anew() {
+        let d = dir("shut");
+        let f = d.join("own.json");
+        assert_eq!(read_to_change(&f, Value::is_object), Ok(None));
+        save_state(&f, &json!({"a": 1})).unwrap();
+        assert_eq!(read_to_change(&f, Value::is_object).unwrap().unwrap()["a"], json!(1));
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(read_to_change(&f, Value::is_object).unwrap_err().contains("cannot be read just now"));
         let _ = std::fs::remove_dir_all(d);
     }
 

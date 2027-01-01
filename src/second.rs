@@ -1,13 +1,13 @@
 // A second opinion on a plan, before anything of it is built: a model of another maker reads the owner's wish and the plan once, and says
 // what will go wrong.
-//   . When: the first piece that changes files goes out, and at least three pieces of the plan wait that nobody has looked at. Once for each
+//   - When: the first piece that changes files goes out, and at least three pieces of the plan wait that nobody has looked at. Once for each
 //     message of the owner, so its cost is known: one reader, three minutes at most
-//   . Holes: nothing is started. The architect reads them instead, decides about each, and hands the work out again. No holes, no answer in
+//   - Holes: nothing is started. The architect reads them instead, decides about each, and hands the work out again. No holes, no answer in
 //     time, a refusal or an error: the work goes out as if nobody had been asked
-//   . Who: the strongest of another maker that this project may use anyway, with room in its plan. It can only read. With one maker there is
+//   - Who: the strongest of another maker that this project may use anyway, with room in its plan. It can only read. With one maker there is
 //     nobody to ask, and nothing happens. So nothing here opens a company, the cloud, a paid service or another PC
-//   . What it says is an opinion for the architect: it changes no file, no task and no setting by itself
-//   . The owner's switch, for each project. On by itself only where the architect sets up the team, and not at "Quick" (autoteam.rs)
+//   - What it says is an opinion for the architect: it changes no file, no task and no setting by itself
+//   - The owner's switch, for each project. On by itself only where the architect sets up the team, and not at "Quick" (autoteam.rs)
 use crate::arch::ToolCtx;
 use crate::autoteam::{models, Aim};
 use crate::core::Shared;
@@ -40,7 +40,7 @@ pub fn alone(rec: &Value) -> bool {
     let (home, _) = mref_of(&rec["architect"]);
     !rec["boundary"]["providers"].as_array().into_iter().flatten().any(|p| {
         let p = p.as_str().unwrap_or("");
-        rec["boundary"]["mode"] == json!("cloud-ok") && is_cloud_provider(p) && p != home && p != "devin" && rec["egressOff"][p] != json!(true)
+        rec["boundary"]["mode"] == json!("cloud-ok") && is_cloud_provider(p) && p != home && p != "devin" && p != crate::service::PROVIDER && rec["egressOff"][p] != json!(true)
     })
 }
 /// what the architect is told of it
@@ -126,7 +126,7 @@ pub(crate) fn listed(report: &str, word: &str, none: &str, most: usize) -> Optio
         let t = x.trim().trim_start_matches(|c: char| c.is_ascii_digit() || "*-#.)•> ".contains(c)).replace("**", "");
         let t = t.trim();
         let up = t.to_uppercase();
-        if up.strip_prefix(word).is_some_and(|r| r.trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':')) {
+        if up.strip_prefix(word).is_some_and(|r| r.trim_start().trim_start_matches('#').trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':')) {
             l.push(t.split_once(':').map_or("", |(_, r)| r).trim().to_string());
             open = true;
         } else if t.is_empty() {
@@ -184,8 +184,8 @@ impl Shared {
         if l.len() < LEAST || last["turn"] == json!(words.len()) {
             return Ok(String::new());
         }
-        let (records, plans) = (self.score_records(), self.plans_view());
-        let Some((model, effort)) = reader(&rec, &self.team_rows(), &records, &|r| Self::plan_used(&plans, r)) else { return Ok(String::new()) };
+        let (records, plans) = (self.score_records(), self.plans_of(&rec));
+        let Some((model, effort)) = reader(&rec, &self.team_rows_of(&rec), &records, &|r| Self::plan_used(&plans, r)) else { return Ok(String::new()) };
         let label = self.labels().get(&mkey(&model)).cloned().unwrap_or_else(|| mkey(&model));
         let wish = words.iter().rev().take(3).rev().map(|w| cut(w, WISH / 2)).collect::<Vec<_>>().join("\n\n");
         let say = |t: String| self.emit(json!({"t": "notice", "sid": ctx.parent, "level": "info", "text": t}));
@@ -197,13 +197,15 @@ impl Shared {
         let me = self.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(me.run_sub(spec)).ok());
-        let fin = rx.recv_timeout(std::time::Duration::from_millis(WAIT_MS.load(SeqCst))).ok().or_else(|| {
+        let fin = self.waited(&ctx.pid, &rx, WAIT_MS.load(SeqCst)).or_else(|| {
             self.stop_named(&ctx.pid, &ctx.parent, NAME);
             rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
         }).unwrap_or_default();
         let h = holes(str_of(&fin, "report")).filter(|_| fin["status"] == json!("done"));
         let look = json!({"sid": ctx.parent, "at": now_ms(), "turn": words.len(), "sub": fin["id"], "modelLabel": label, "pieces": l.len(), "holes": h, "status": fin["status"]});
-        let ids: Vec<&str> = l.iter().map(|t| str_of(t, "id")).filter(|i| !i.is_empty()).collect();
+        // (one that was late or cut off has read nothing: the plan is still to be looked at)
+        let read = matches!(str_of(&fin, "status"), "done" | "refused");
+        let ids: Vec<&str> = l.iter().map(|t| str_of(t, "id")).filter(|i| read && !i.is_empty()).collect();
         let _ = self.with_proj(&ctx.pid, |r| {
             for t in r["board"].as_array_mut().into_iter().flatten().filter(|t| ids.contains(&str_of(t, "id"))) {
                 t["looked"] = fin["id"].clone();
@@ -290,6 +292,7 @@ mod tests {
         assert_eq!(ask(&all, &[("codex", 90.0), ("gemini", 50.0)]).map(|x| x.0), Some("gemini-4-neon".into()), "one whose plan is nearly used up is spared");
         assert_eq!(ask(&rec(&["claude"]), &[]), None, "with one maker there is nobody to ask");
         assert_eq!(ask(&rec(&["claude", "devin"]), &[]), None);
+        assert!(alone(&rec(&["claude", crate::service::PROVIDER])), "nobody pays by use for it");
         let mut here = all.clone();
         here["boundary"] = json!({"mode": "local-only"});
         assert_eq!(ask(&here, &[]), None, "what stays on this PC is read by no company");
@@ -307,6 +310,7 @@ mod tests {
         let l = holes("Here is what I found:\n\n1. **HOLE:** Nobody makes the save file.\nAdd a piece for it.\n\n2. HOLE: Pieces 2 and 3 both change main.rs. Do them one after the other.\n\nGood luck!").unwrap();
         assert_eq!(l, ["Nobody makes the save file. Add a piece for it.", "Pieces 2 and 3 both change main.rs. Do them one after the other."]);
         assert_eq!(holes(&"HOLE: something is missing here\n".repeat(9)).unwrap().len(), HOLES);
+        assert_eq!(holes("HOLE #2: nobody writes the tests").unwrap().len(), 1);
         assert_eq!(holes("- HOLE 1: the last piece needs the first one").unwrap().len(), 1);
     }
     #[test]

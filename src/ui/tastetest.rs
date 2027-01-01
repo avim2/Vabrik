@@ -163,7 +163,7 @@ impl App {
             18 => {
                 // (off: the Notes page says what that means, and keeps the lines until somebody deletes them)
                 if !OPENED.load(std::sync::atomic::Ordering::Relaxed) {
-                    wait!(self.be.mind_page()["taste"] == json!(false) && words().contains("The Notes page switches your taste on again"), "UI: taste: one press turns all of it off, and says where it is switched on again");
+                    wait!(self.be.mind_page()["taste"] == json!(false) && words().contains("Settings, About you, switches your taste on again"), "UI: taste: one press turns all of it off, and says where it is switched on again");
                     OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.notes_open(0);
                     return None;

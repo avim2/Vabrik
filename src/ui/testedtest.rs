@@ -47,7 +47,7 @@ impl App {
                 self.ut_check("UI: tests by themselves: (setup) a project", !p.is_empty(), String::new());
                 *PID.lock().unwrap() = p.clone();
                 self.select(&p);
-                self.pj.tab = Tab::Team;
+                self.pj.tab = Tab::Settings;
                 self.scroll_probe = Some("tests:section".into());
                 next
             }
@@ -72,7 +72,13 @@ impl App {
                 next
             }
             4 => {
-                wait!(words().contains("Found in the folder: cargo test. Last run: passed, 4.2 s.") && ut_still("tests:cmd"), "UI: tests by themselves: what was found stands there, with its last run");
+                // (first the line under the checks, then the box further down: not in sight together in a small window)
+                static READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !READ.load(std::sync::atomic::Ordering::SeqCst) {
+                    wait!(ut_still("tests:state") && words().contains("Found in the folder: cargo test. Last run: passed, 4.2 s."), "UI: tests by themselves: what was found stands there, with its last run");
+                    READ.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                wait!(ut_still("tests:cmd"), "UI: tests by themselves: the box for an own command");
                 let f = cleantest::faults(ctx);
                 self.ut_check("UI: tests by themselves: the box for an own command is empty meanwhile", f.is_empty() && !words().contains("Your own command is used"), format!("{:?}", f));
                 self.ut_shoot("tested-found.png");
@@ -90,7 +96,7 @@ impl App {
                 next
             }
             7 => {
-                wait!(self.proj(&pid).is_some_and(|p| p["tests"]["cmd"] == json!("npm test") && !crate::tested::found(p)) && words().contains("Your own command is used."), "UI: tests by themselves: an own command takes the place of what was found");
+                wait!(self.proj(&pid).is_some_and(|p| p["tests"]["cmd"] == json!("npm test") && !crate::tested::found(p)) && ut_still("tests:state") && words().contains("Your own command is used."), "UI: tests by themselves: an own command takes the place of what was found");
                 let run = "run-pale";
                 let _ = self.be.tl_bulk(&pid, crate::timeline::demo_events(60, 900.0, now_ms() - 960_000, run));
                 self.pj.tab = Tab::Timeline;

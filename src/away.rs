@@ -4,7 +4,6 @@
 use crate::core::Shared;
 use crate::util::str_of;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +54,18 @@ fn say(m: &Value) -> String {
         l.push("Loaded right now.".into());
     }
     l.join(" ")
+}
+/// the same for a line in a list: only what tells it from the others
+pub fn brief(m: &Value) -> String {
+    if m["loose"] == json!(true) {
+        return "No model in your list uses this file".into();
+    }
+    if m["there"] == json!(false) {
+        return "Its file is gone from this PC".into();
+    }
+    let used: Vec<String> = [("roles", "role"), ("chats", "chat")].iter().filter_map(|(k, t)| m[*k].as_u64().filter(|n| *n > 0).map(|n| many(n as usize, t))).collect();
+    let l: Vec<String> = [(m["loaded"] == json!(true)).then(|| "Loaded now".to_string()), (!used.is_empty()).then(|| format!("Used by {}", used.join(" and ")))].into_iter().flatten().collect();
+    l.join(". ")
 }
 /// what the button is called, and what the second press says
 pub fn words(m: &Value) -> (&'static str, String) {
@@ -118,10 +129,6 @@ impl Shared {
             }
         }
         self.updates_run(&["away", key], false, false, &format!("{} {}", if words(&m).0 == "Delete" { "Deleting" } else { "Taking off" }, name))
-    }
-    /// free room on the drive of the models, asked anew
-    pub fn models_free(&self) -> Option<u64> {
-        crate::os::free(&PathBuf::from(&self.cfg.llm_root).join("models"))
     }
 }
 

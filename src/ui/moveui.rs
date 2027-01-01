@@ -115,7 +115,7 @@ fn shown(ui: &mut egui::Ui, v: &Value) {
 fn draw(ui: &mut egui::Ui, m: &mut MoveUi) -> Option<MOp> {
     let mut act = None;
     let idle = !m.busy;
-    section(ui, "Move to another PC", "The file holds the look, your choices on the Updates page, how the voice sounds, your team templates and playbooks, and the names of the models you use. It is plain text you can read. A playbook comes without its rules, policies and test command, and no role comes with the right to run commands: you give those again on the new PC.");
+    section(ui, "Move to another PC", "The file holds the look, your choices about updates, how the voice sounds, your team templates and playbooks, and the names of the models you use. It is plain text you can read. A playbook comes without its rules, policies and test command, and no role comes with the right to run commands: you give those again on the new PC.");
     muted(ui, "Save your settings to one file here, then load that file on the new PC.", 13.0);
     muted(ui, "Sign-ins, keys, rules and policies are not in the file. Set them up again on the new PC.", 13.0);
     ui.add_space(TIGHT);

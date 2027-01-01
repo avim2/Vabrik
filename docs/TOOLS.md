@@ -66,7 +66,7 @@ A line called Max or Min may be a person: it is left out only where other such l
 Off until the owner switches it on ("Project memory" on the project's Memory page). Measured on 25 Dec 2026 with Qwen (the card `ista-131k`), three pairs of questions about
 one made-up file each, three times with it and three times without: 9 of 9 right both times, but 90,000 tokens against 52,000 and 28 s against 11 s. While it is off nothing of it is paid for: no words at the start of a chat, no tool in the list, no search.
 
-The program looks at the proof, it does not understand it: the line stands there, the numbers are the same, there is a word in common, one does
+The program looks at the proof, it does not understand it: the line stands there, the numbers are the same, there is a word in common (not asked of the user's own words: they may be in another language than the note), one does
 not say the opposite of the other. 42 pairs of fact and line as models might word them are in the test `do_fact_and_proof_agree`. A false
 fact that keeps to all of that gets through (`port = 8123` in a file that nothing uses). A true one that is worded too freely is kept as a guess.
 

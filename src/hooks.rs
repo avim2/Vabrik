@@ -66,16 +66,21 @@ fn file(cfg: &Config) -> PathBuf {
 fn load(cfg: &Config) -> Value {
     read_json(&file(cfg)).filter(|v| v["list"].is_array()).unwrap_or_else(|| json!({"n": 0, "list": []}))
 }
-fn change<T>(cfg: &Config, f: impl FnOnce(&mut Value) -> T) -> T {
+/// (said, not swallowed: a hook that was switched off would go on running, and a file that cannot be read is no empty list to write over)
+fn change<T>(cfg: &Config, f: impl FnOnce(&mut Value) -> T) -> Result<T, String> {
     let _one = BOOK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = file(cfg);
+    if p.exists() && !read_json(&p).is_some_and(|v| v["list"].is_array()) {
+        return Err(format!("The file with your hooks cannot be read, so nothing was changed and none of them runs. Put it right or delete it: {}", p.display()));
+    }
     let mut v = load(cfg);
     let was = v.clone();
     let r = f(&mut v);
     if v != was {
         let _ = std::fs::create_dir_all(&cfg.state_dir);
-        let _ = crate::store::write_json(&file(cfg), &v);
+        crate::store::write_json(&p, &v).map_err(|e| format!("This could not be kept, so the hooks are as they were: {}", e))?;
     }
-    r
+    Ok(r)
 }
 fn row<'a>(v: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     v["list"].as_array_mut()?.iter_mut().find(|x| str_of(x, "id") == id)
@@ -209,6 +214,15 @@ impl Shared {
     pub(crate) fn stays(&self, dir: &Path, pid: Option<&str>) -> bool {
         self.forced_local(dir) || pid.is_some_and(|p| self.lock().projects.recs.get(p).is_some_and(|r| r["boundary"]["mode"] == json!("local-only")))
     }
+    /// ... or a private folder lies in it or came up in this chat: then nothing of the chat goes to a service or a website, no more than a question does (lookup.rs)
+    pub(crate) fn keeps_in(&self, lid: u64, dir: &Path, pid: Option<&str>) -> bool {
+        let file = self.lock().lives.get(&lid).and_then(|l| l.file.clone());
+        self.keeps_in_file(dir, pid, file.as_deref().map(Path::new))
+    }
+    fn keeps_in_file(&self, dir: &Path, pid: Option<&str>, file: Option<&Path>) -> bool {
+        let roots = &self.cfg.local_only_roots;
+        self.stays(dir, pid) || crate::lookup::stays_here(roots, dir) || file.is_some_and(|f| crate::lookup::came_up(roots, f).is_some())
+    }
     /// the ones that are on for this moment, in this place. One of Claude Code's whose text there has changed is switched off instead
     fn hooks_for(&self, when: &str, dir: &Path, pid: Option<&str>) -> Vec<Value> {
         let l: Vec<Value> = load(&self.cfg)["list"].as_array().into_iter().flatten().filter(|h| h["on"] == json!(true) && str_of(h, "when") == when).cloned().collect();
@@ -220,13 +234,14 @@ impl Shared {
             .filter(|h| match &h["where"] {
                 Value::Null => !stays,
                 w if w["pid"].is_string() => w["pid"].as_str() == pid,
-                w => under(dir, Path::new(str_of(w, "dir"))),
+                // (one for the folder above is none of a private folder's own)
+                w => Some(Path::new(str_of(w, "dir"))).is_some_and(|d| under(dir, d) && (!stays || same_path(dir, d) || crate::attach::stays(&self.cfg, d))),
             })
             .filter(|h| {
                 let f = &h["from"];
                 let same = same_text(&self.cfg, h);
                 if !same {
-                    change(&self.cfg, |v| {
+                    let _ = change(&self.cfg, |v| {
                         if let Some(x) = row(v, str_of(h, "id")) {
                             (x["on"], x["why"]) = (json!(false), json!(format!("Switched off: its text in {} is not the one you allowed.", str_of(f, "file"))));
                         }
@@ -296,7 +311,7 @@ impl Shared {
             h["id"] = json!(id);
             v["list"].as_array_mut().ok_or("no list")?.push(h);
             Ok(id)
-        })?;
+        })??;
         self.emit(json!({"t": "hooks"}));
         Ok(id)
     }
@@ -354,10 +369,10 @@ impl Shared {
             Ok(())
         });
         self.emit(json!({"t": "hooks"}));
-        r
+        r?
     }
     pub fn hook_drop(&self, id: &str) -> Result<(), String> {
-        change(&self.cfg, |v| v["list"].as_array_mut().map(|l| l.retain(|h| str_of(h, "id") != id)));
+        change(&self.cfg, |v| v["list"].as_array_mut().map(|l| l.retain(|h| str_of(h, "id") != id)))?;
         self.emit(json!({"t": "hooks"}));
         Ok(())
     }
@@ -427,7 +442,7 @@ impl Shared {
             go(&names, &j)
         };
         let text = crate::shorts::middle_out(text.trim_end(), KEEPS);
-        change(&self.cfg, |v| {
+        let _ = change(&self.cfg, |v| {
             if let Some(x) = row(v, id) {
                 x["last"] = json!({"at": began, "ms": now_ms() - began, "ok": ok, "out": text});
             }
@@ -729,6 +744,59 @@ pub fn tells(when: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// one for the folder above does not run in a private folder below it (rule 33), one of the private folder's own does
+    #[test]
+    fn a_hook_of_the_folder_above_is_none_of_a_private_one() {
+        let (base, be) = crate::core::of_test(&["work/kept"]);
+        let (work, kept) = (base.join("work"), base.join("work").join("kept"));
+        let prog = kept.join("prog");
+        std::fs::create_dir_all(&prog).unwrap();
+        std::fs::create_dir_all(work.join("open")).unwrap();
+        let add = |d: &Path| be.hook_add("answer", "echo hi", json!({"dir": d.to_string_lossy()}), 5, false).unwrap();
+        let n = |d: &Path| be.hooks_for("answer", d, None).len();
+        add(&work);
+        be.hook_add("answer", "echo hi", Value::Null, 5, false).unwrap();
+        assert_eq!((n(&prog), n(&kept), n(&work.join("open"))), (0, 0, 2));
+        add(&kept);
+        assert_eq!((n(&prog), n(&kept)), (1, 1));
+        let _ = std::fs::remove_dir_all(base);
+    }
+    /// no service, website or program of this PC for a chat that has to do with a private folder: it holds one, or one came up in it (rules 34, 38, 40)
+    #[test]
+    fn a_chat_that_knows_a_private_folder_sends_nothing_elsewhere() {
+        let (base, be) = crate::core::of_test(&["work/kept"]);
+        let far = base.join("elsewhere");
+        std::fs::create_dir_all(&far).unwrap();
+        let f = base.join("chat.jsonl");
+        std::fs::write(&f, json!({"content": format!("see {}", base.join("work").join("kept").join("plan.txt").display())}).to_string()).unwrap();
+        assert!(be.keeps_in(1, &base.join("work"), None) && be.keeps_in(1, &base.join("work").join("kept").join("x"), None) && !be.keeps_in(1, &far, None));
+        assert!(be.keeps_in_file(&far, None, Some(&f)));
+        let _ = std::fs::remove_dir_all(base);
+    }
+    /// what cannot be kept is said, and a damaged list is not written over
+    #[test]
+    fn a_change_that_is_not_kept_is_told() {
+        let (base, be) = crate::core::of_test(&[]);
+        let id = be.hook_add("answer", "echo hi", Value::Null, 5, false).unwrap();
+        let f = file(&be.cfg);
+        let lock = |on: bool| {
+            let mut p = std::fs::metadata(&f).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&f, p).unwrap();
+        };
+        // (Windows puts no file in the place of a locked one)
+        if cfg!(windows) {
+            lock(true);
+            assert!(be.hook_set(&id, &json!({"on": false})).is_err() && be.hook_drop(&id).is_err());
+            lock(false);
+        }
+        assert!(be.hook_set(&id, &json!({"on": false})).is_ok());
+        std::fs::write(&f, "{\"n\": 1, \"list\": [{\"id\"").unwrap();
+        let was = std::fs::read(&f).unwrap();
+        assert!(be.hook_add("answer", "echo two", Value::Null, 5, false).unwrap_err().contains("cannot be read") && be.hook_drop(&id).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), was);
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn its_message_is_vabriks() {
         let m = format!("{}\"npm test\" failed. Nobody typed this.)\n\nAfter your answer", MARK);

@@ -110,7 +110,7 @@ impl Net {
 
 /// did a request fail only because there is no link, or a slow one?
 pub fn lost(e: &str) -> bool {
-    e.starts_with("not connected") || e == "the link to the PC closed" || e.starts_with("no answer from the PC")
+    e.starts_with("not connected") || e == "the link to the PC closed" || e.starts_with("no answer from the PC") || e.starts_with("send failed")
 }
 /// what a PC says in its first line that it can do beyond the first version
 fn can(hello: &Value) -> Vec<String> {
@@ -366,7 +366,7 @@ mod tests {
         for old in [json!({"ok": true, "name": "PC"}), json!({"can": "files"}), json!({"can": []})] {
             assert!(can(&old).is_empty(), "{}", old);
         }
-        assert!(lost("not connected to the PC") && lost("the link to the PC closed") && !lost("That project is hidden on your other devices"));
+        assert!(lost("not connected to the PC") && lost("the link to the PC closed") && lost("send failed: broken pipe") && !lost("That project is hidden on your other devices"));
     }
     /// after some tries in the background the pause is long; when the app is in sight again it tries at once
     #[test]

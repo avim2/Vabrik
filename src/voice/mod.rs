@@ -188,7 +188,9 @@ impl Settings {
     pub fn save(&self, state_dir: &Path) -> Result<(), String> {
         let d = state_dir.join("voice");
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-        std::fs::write(d.join("settings.json"), serde_json::to_string_pretty(self).unwrap_or_default()).map_err(|e| e.to_string())
+        // (by way of the text, or 0.7 would stand there as 0.699999988)
+        let v = serde_json::to_string(self).and_then(|s| serde_json::from_str(&s)).map_err(|e| e.to_string())?;
+        crate::store::write_json(&d.join("settings.json"), &v).map_err(|e| e.to_string())
     }
     /// the owner's replace list on recognised text (whole words, case-insensitive)
     pub fn apply_replace(&self, text: &str) -> String {
@@ -206,15 +208,21 @@ impl Settings {
 }
 
 fn replace_words(s: &str, from: &str, to: &str) -> String {
-    let lower = s.to_lowercase();
-    let f = from.to_lowercase();
+    // (letter by letter: a small letter may be longer than its capital, and then places in the one text are not places in the other)
+    let low = |c: char| c.to_lowercase().collect::<String>();
+    let f: Vec<String> = from.chars().map(low).collect();
+    let at: Vec<(usize, char)> = s.char_indices().collect();
     let mut out = String::new();
-    let mut i = 0;
-    while let Some(k) = lower[i..].find(&f) {
-        let st = i + k;
-        let en = st + f.len();
-        let before_ok = st == 0 || !lower[..st].chars().last().map(|c| c.is_alphanumeric()).unwrap_or(false);
-        let after_ok = en >= lower.len() || !lower[en..].chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
+    let (mut i, mut n) = (0, 0);
+    while n + f.len() <= at.len() {
+        if f.is_empty() || !at[n..n + f.len()].iter().zip(&f).all(|(c, w)| low(c.1) == *w) {
+            n += 1;
+            continue;
+        }
+        let (st, en) = (at[n].0, at.get(n + f.len()).map_or(s.len(), |x| x.0));
+        let before_ok = n == 0 || !at[n - 1].1.is_alphanumeric();
+        let after_ok = at.get(n + f.len()).is_none_or(|c| !c.1.is_alphanumeric());
+        n += f.len();
         out.push_str(&s[i..st]);
         if before_ok && after_ok {
             out.push_str(to);
@@ -245,6 +253,8 @@ pub enum Event {
     TurnEnd { audio_ms: u64 },
     /// somebody still speaks: phrase `n` of this turn reads like this so far (`whole`: it will not change any more)
     Part { turn: u64, n: u32, text: String, whole: bool },
+    /// a speaker or microphone that was not there is there now
+    Again,
     /// nothing was said for a minute: the microphone goes off by itself
     Quiet,
     /// recognised text, and how long from the end of speech to the text. `turn`: the number of the talk key's turn, 0 hands-free
@@ -277,5 +287,7 @@ mod tests {
         let old = super::Settings { replace: "open desk = Open Desk\nmine = Yours".into(), ..Default::default() }.today();
         assert_eq!(old.replace, "vabrick = Vabrik\nmine = Yours");
         assert_eq!(s.apply_replace("vabricks"), "vabricks");
+        // (its small letter is longer than itself)
+        assert_eq!(s.apply_replace("\u{130}\u{130} say quen, Quen"), "\u{130}\u{130} say Qwen, Qwen");
     }
 }

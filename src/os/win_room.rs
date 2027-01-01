@@ -44,6 +44,39 @@ impl Drop for Job {
     }
 }
 
+/// all that one program starts, so that it can be ended together, also when the program itself is gone by then
+pub struct Pack(Option<usize>, u32);
+impl Pack {
+    /// (tie_to_app comes first: a job that is empty can be put inside another one, not around it)
+    pub fn of(child: &std::process::Child) -> Pack {
+        use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: the job is ours, and is closed when this goes
+        unsafe {
+            let j = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if !j.is_null() && AssignProcessToJobObject(j, child.as_raw_handle() as *mut _) == 0 {
+                CloseHandle(j);
+                return Pack(None, child.id());
+            }
+            Pack((!j.is_null()).then_some(j as usize), child.id())
+        }
+    }
+    pub fn end(&self) {
+        kill_tree(self.1);
+        if let Some(j) = self.0 {
+            // SAFETY: as above
+            unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(j as *mut _, 1) };
+        }
+    }
+}
+impl Drop for Pack {
+    fn drop(&mut self) {
+        if let Some(j) = self.0 {
+            // SAFETY: closed once
+            unsafe { CloseHandle(j as *mut _) };
+        }
+    }
+}
+
 /// a program that runs, with its pipes. It ends when this goes
 pub struct Kid {
     pub process: OwnedHandle,

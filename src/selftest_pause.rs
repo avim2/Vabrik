@@ -74,6 +74,10 @@ pub fn pause_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let said = be.command(Some(&c), None, "/pause now").unwrap_or_default();
     let still = wait_until(15000, || subs().get(n).is_some_and(|s| s["rested"].is_string() && st(s) == "queued"));
     let took = now_ms() - from;
+    // (the lists of chats, here and on the phone, say so too: neither the held turn nor the one in line is at work)
+    let row = || be.list_sessions().into_iter().find(|r| str_of(r, "id") == c).map(|r| r["paused"].clone()).unwrap_or_default();
+    wait_until(5000, || row() == json!("Paused"));
+    t.check("pause now: the chat's line in the lists says that it is paused", row() == json!("Paused"), row().to_string());
     let s = subs().get(n).cloned().unwrap_or_default();
     let kept = git(&["show", "--stat", "--format=%s", str_of(&s["worktree"], "branch")], &dir);
     std::thread::sleep(Duration::from_millis(800));
@@ -86,6 +90,7 @@ pub fn pause_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let over = rests(&c);
     let s = subs().get(n).cloned().unwrap_or_default();
     let talk = be.sub_open(str_of(&s, "id")).map(|v| v["history"].to_string()).unwrap_or_default();
+    t.check("pause now: and when it goes on the line says so no longer", row().is_null(), row().to_string());
     t.check(
         "pause now: it goes on in the same conversation, and its work counts as one change",
         over && st(&s) == "done" && s["sid"] == sid && sid.is_string() && talk.contains("Your work was paused for a while") && s["changed"].as_array().is_some_and(|a| a.iter().any(|x| x["path"] == json!("half.txt"))) && text(&be, &c).contains("it is in"),

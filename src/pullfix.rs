@@ -32,6 +32,9 @@ const QUIET: u64 = 10 * 60_000;
 /// what the host refused to merge is tried again after this time
 pub(crate) const AGAIN: u64 = 3_600_000;
 const MARK: &str = "(Vabrik: pull request ";
+const ASKED: &str = "The architect's chat waits for an answer from you.";
+/// how it is said that the other branch came in, and then the tests fail
+const NEWEST: &str = "the project's tests fail.";
 
 pub fn level(rec: &Value) -> &'static str {
     let c = &rec["pullConf"];
@@ -321,7 +324,7 @@ impl Shared {
         let (rec, dir) = self.pull_rec(pid)?;
         if to != "press" {
             if crate::testrun::test_conf(&rec).is_none() {
-                return Err("This needs the project's test command (Team page, Tests): only tested work goes on by itself.".into());
+                return Err("This needs a test (the project's Settings, Checks): only tested work goes on by itself.".into());
             }
             let (host, stays) = (self.pull_remote(&dir), self.forced_local(&dir) || rec["boundary"]["mode"] == json!("local-only"));
             // (nothing leaves the PC where there is no host: then the last step means the folder itself)
@@ -335,7 +338,9 @@ impl Shared {
                 }
             }
         }
-        let conf = json!({"auto": to != "press", "draft": draft, "level": to});
+        // (where there is no repository host it means this folder alone, and says so: a host that is added later gets nothing by it)
+        let alone = to == "all" && self.pull_remote(&dir).is_none();
+        let conf = if alone { json!({"auto": false, "draft": draft, "level": "press", "here": true}) } else { json!({"auto": to != "press", "draft": draft, "level": to}) };
         self.with_proj(pid, |r| {
             let from = r["pullConf"].clone();
             if from != conf {
@@ -350,6 +355,18 @@ impl Shared {
         self.pulls_auto(pid);
         self.finish_here(pid);
         self.project_get(pid)
+    }
+
+    /// "Do everything" that was chosen before 0.3.5 in a folder without a repository host does not say that it meant the folder alone. It is written
+    /// down as long as there still is none: a host that is added later gets nothing by it
+    pub(crate) fn pulls_alone(&self) {
+        let old: Vec<(String, PathBuf)> = self.lock().projects.recs.iter().filter(|(_, r)| level(r) == "all" && r["pulls"].as_array().is_none_or(|a| a.is_empty())).map(|(k, r)| (k.clone(), PathBuf::from(str_of(r, "folder")))).collect();
+        for (pid, _) in old.iter().filter(|(_, d)| d.is_dir() && self.pull_remote(d).is_none()) {
+            let _ = self.with_proj(pid, |r| {
+                r["pullConf"] = json!({"auto": false, "draft": r["pullConf"]["draft"], "level": "press", "here": true});
+                Ok(())
+            });
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ repairs
@@ -384,7 +401,15 @@ impl Shared {
                     continue;
                 }
                 if let Err(e) = self.pull_fix(pid, id, true) {
-                    self.pull_put(pid, id, |x| x["fixNote"] = json!(e));
+                    // (what only has to wait costs nothing; anything else is a try, or it would begin again at every look)
+                    let waits = e.contains(crate::pulls::SILENT) || e == crate::pulls::BUSY_TEXT || e == ASKED;
+                    self.pull_put(pid, id, |x| {
+                        if !waits {
+                            let (n, had) = (x["fix"]["n"].as_u64().unwrap_or(0) + 1, x["fix"]["asked"].clone());
+                            x["fix"] = json!({"n": n, "head": x["head"], "asked": had, "at": now, "open": false, "why": trouble(p)});
+                        }
+                        x["fixNote"] = json!(e);
+                    });
                 }
                 continue;
             }
@@ -427,14 +452,19 @@ impl Shared {
         let role = str_of(&sub, "role").to_string();
         let chat = self.fix_chat(&rec, str_of(&sub, "sub"))?;
         if self.question_open(&chat).is_some() {
-            return Err("The architect's chat waits for an answer from you.".into());
+            return Err(ASKED.into());
         }
         let s = {
             let _b = busy(pid)?;
             self.fix_start(pid, &dir, &p, l.contains(&"conflict"))?
         };
+        let mut fails = None;
         if s.onto.is_some() && s.files.is_empty() && l == ["conflict"] {
-            return self.fix_own(pid, &dir, &rec, &p, &r, &s);
+            match self.fix_own(pid, &dir, &rec, &p, &r, &s) {
+                // (nothing is in conflict, and it does not work any more: that is for the team)
+                Err(e) if e.ends_with(NEWEST) => fails = Some(e),
+                r => return r,
+            }
         }
         let (words, asked) = self.fix_words(&r, &p, &l)?;
         let what: Vec<&str> = [("checks", "a check failed"), ("review", "changes were asked for"), ("conflict", "it does not fit any more")].iter().filter(|x| l.contains(&x.0)).map(|x| x.1).collect();
@@ -442,6 +472,9 @@ impl Shared {
         let mut t = format!("Pull request #{} (\"{}\") needs a repair: {}.\n", n, str_of(&p, "title"), what.join(", "));
         if !s.files.is_empty() {
             t.push_str(&format!("\n{} has changed the same lines since. The copy for this task already holds both; what is left are the marked places (<<<<<<< to >>>>>>>) in: {}. Keep what both sides wanted.\n", base, s.files.join(", ")));
+        }
+        if let Some(e) = &fails {
+            t.push_str(&format!("\n{} The copy for this task holds both already, and nothing in it is in conflict. Run the tests there and put right what fails.\n", e));
         }
         t.push_str(&words);
         let tid = self.with_proj(pid, |rec| {
@@ -453,6 +486,8 @@ impl Shared {
             b["pullStart"] = json!({"tip": s.tip, "onto": s.onto, "files": s.files});
             Ok(tid)
         })?;
+        // (that role may be gone since, and the cloud is none)
+        let role = Some(role).filter(|n| rec["roster"].as_array().into_iter().flatten().any(|r| str_of(r, "name") == n)).unwrap_or_default();
         let who = if role.is_empty() { "the role that fits".to_string() } else { format!("the role {}, which wrote it", role) };
         let msg = format!(
             "{}#{} needs a repair. {}; nobody may be at the PC now. This is the board's task {}: hand it to {}, with delegate and board_id=\"{}\". Its copy begins at the pull request's branch, so nothing has to be fetched or pushed. Check what comes back and sign it off: Vabrik then adds it to the pull request.)\n\n{}",
@@ -535,7 +570,7 @@ impl Shared {
             let mut tested = false;
             if let Some((cmd, secs)) = crate::testrun::test_conf(rec) {
                 if crate::testrun::exec(&self.cfg, &cmd, &path, secs * 1000)["pass"] != json!(true) {
-                    return Err(format!("With what {} has now, the project's tests fail.", str_of(p, "base")));
+                    return Err(format!("With what {} has now, {}", str_of(p, "base"), NEWEST));
                 }
                 tested = true;
             }
@@ -629,7 +664,7 @@ impl Shared {
                 }
                 let e = r.err();
                 // (no connection: it stays on its way, and the next look tries again)
-                if e.as_ref().is_some_and(|e| e.contains("did not answer") || e == crate::pulls::BUSY_TEXT) {
+                if e.as_ref().is_some_and(|e| e.contains(crate::pulls::SILENT) || e == crate::pulls::BUSY_TEXT) {
                     me.mq_set(&pid, &q, |i| i["pullTried"] = json!(false));
                     continue;
                 }
@@ -708,6 +743,13 @@ impl Shared {
         Ok(done)
     }
 
+    /// waits until what was signed off is in the folder, where it goes in by itself (two minutes at most)
+    pub(crate) fn finish_waits(&self, pid: &str, stop: &dyn Fn() -> bool) {
+        let end = now_ms() + 120_000;
+        while now_ms() < end && !stop() && self.pull_rec(pid).is_ok_and(|(r, d)| here(&r) && next_here(&r).is_some() && self.pull_remote(&d).is_none()) {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
     /// the last step without a repository host: signed-off, tested work goes into the folder and is committed there
     pub(crate) fn finish_here(self: &Arc<Self>, pid: &str) {
         let Ok((rec, dir)) = self.pull_rec(pid) else { return };
@@ -730,7 +772,7 @@ impl Shared {
                 let names: Vec<&str> = files.iter().map(String::as_str).collect();
                 // (only these: what else lies uncommitted there is the owner's)
                 git(&me.cfg, &[&["add", "-A", "--"][..], &names].concat(), &dir)?;
-                git(&me.cfg, &[&["-c", &hooks, "commit", "-q", "--no-verify", "-m", &title, "--"][..], &names].concat(), &dir)?;
+                git(&me.cfg, &[&["-c", &hooks, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", &title, "--"][..], &names].concat(), &dir)?;
                 Ok(())
             });
             match r {
@@ -751,6 +793,19 @@ impl Shared {
             drop(b);
             me.finish_here(&pid);
         });
+    }
+
+    /// what is signed off is on its way in here: until all of it is in the folder and committed, or it is known that it will not be
+    pub(crate) fn here_settled(self: &Arc<Self>, pid: &str, stop: &dyn Fn() -> bool) {
+        let end = now_ms() + 180_000;
+        while now_ms() < end && !stop() {
+            let Ok((rec, dir)) = self.pull_rec(pid) else { return };
+            if !here(&rec) || self.pull_remote(&dir).is_some() || next_here(&rec).is_none() && busy(pid).is_ok() {
+                return;
+            }
+            self.finish_here(pid);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
     }
 
     /// for pull_open: a repair that brought another branch in becomes a commit with both behind it. In the copy, everything in place. Ok(None): it is an ordinary one
@@ -775,6 +830,26 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a host that comes later gets nothing by a choice that was made when there was none, also one of an older version
+    #[test]
+    fn everything_without_a_host_stays_in_the_folder() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("alone");
+        let be = team(cfg, &repo);
+        let set = |v: Value| be.with_proj(pid(), |r| { r["pullConf"] = v; Ok(()) }).unwrap();
+        let old = json!({"auto": true, "draft": true, "level": "all"});
+        set(old.clone());
+        be.pulls_alone();
+        let r = rec(&be);
+        assert!(level(&r) == "press" && here(&r) && r["pullConf"]["auto"] == json!(false) && r["pullConf"]["draft"] == json!(true), "{}", r["pullConf"]);
+        // (one that has a host was meant for it)
+        crate::chain::git(&be.cfg, &["remote", "add", "origin", "https://github.com/acme/shop.git"], &repo).unwrap();
+        set(old.clone());
+        be.pulls_alone();
+        assert_eq!(rec(&be)["pullConf"], old);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn ready() -> Value {
         json!({"id": "pr-1", "state": "open", "number": 7, "head": "abc", "tested": "abc", "commits": ["x", "abc"], "updated": 0, "mergeable": "MERGEABLE", "review": "", "asked": "", "spoke": "",

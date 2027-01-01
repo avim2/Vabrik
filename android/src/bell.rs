@@ -44,7 +44,7 @@ pub(super) fn heard(plat: &Platform, pc: &str, e: &Value) -> bool {
 }
 
 impl PhoneApp {
-    fn pc_id(&self) -> String {
+    pub(super) fn pc_id(&self) -> String {
         self.pc.as_ref().map(|p| odlink::node_id_of(&p.public)).unwrap_or_default()
     }
     /// with every picture: a notice was tapped, or the chat it is about is in view
@@ -88,6 +88,14 @@ impl PhoneApp {
         let pc = self.pc_id();
         let other = |what: &str| what.starts_with("answer:") || what == "test:";
         self.plat.keep_notices(|n| !n.split_once('|').is_some_and(|(p, what)| p == pc && !other(what) && !open.contains(what)));
+    }
+    /// the PC's list of chats: the notice of an answer goes once somebody read that answer at the PC. (One that is still at work, and a chat
+    /// that is not in the list, a hidden one say, tell nothing)
+    pub(super) fn notices_read(&self, chats: &Value) {
+        let read = |x: &Value| x["run"].is_null() && x.get("unread").is_some_and(|u| u.is_null() || u["seen"] == json!(true));
+        let ids: HashSet<String> = chats["list"].as_array().into_iter().flatten().filter(|x| read(x)).map(|x| format!("answer:{}", s(x, "id"))).collect();
+        let pc = self.pc_id();
+        self.plat.keep_notices(|n| !n.split_once('|').is_some_and(|(p, what)| p == pc && ids.contains(what)));
     }
     /// a PC that is forgotten has nothing more to say
     pub(super) fn notices_forget(&self) {
@@ -206,6 +214,14 @@ mod tests {
         let mut l = left(&a);
         l.sort();
         assert_eq!(l, ["answer:s-2", "card:r-9"]);
+        // read at the PC: not while it works on, not while it is new there, and nothing is known of a chat that is not named
+        let row = |id: &str, run: Value, unread: Value| json!({"id": id, "run": run, "unread": unread});
+        for l in [json!([]), json!([{"id": "s-2"}]), json!([row("s-2", json!({"state": "working"}), Value::Null)]), json!([row("s-2", Value::Null, json!({"kind": "done"})), row("s-1", Value::Null, Value::Null)])] {
+            a.on_reply("sessions:".into(), Ok(json!({"list": l})));
+            assert_eq!(left(&a).len(), 2, "{:?}", left(&a));
+        }
+        a.on_reply("sessions:".into(), Ok(json!({"list": [row("s-2", Value::Null, Value::Null)]})));
+        assert_eq!(left(&a), ["card:r-9"]);
         // and a PC that is forgotten takes its own along
         a.forget();
         assert_eq!(left(&a), ["card:r-9"]);

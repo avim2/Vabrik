@@ -149,10 +149,21 @@ impl App {
             }
             14 => {
                 wait!(self.proj(&pid).is_some_and(|p| p["paused"]["now"] == json!(true) && p["paused"]["until"].is_u64()), "UI: pause: \"Stop now\" does not wait for the step, and keeps the time");
+                // (the one at work rests too)
+                if let Some(s) = self.be.lock().projects.recs.get_mut(&pid).and_then(|r| r["subs"].as_array_mut()).and_then(|l| l.iter_mut().find(|s| s["id"] == json!(HAND))) {
+                    (s["status"], s["started"]) = (json!("queued"), Value::Null);
+                }
+                self.be.push_sessions();
+                self.be.emit_projects();
                 next
             }
             15 => {
                 wait!(probe_rect("pause:stopnow").is_none() && ut_still("pause:resume"), "UI: pause: after it only Resume is left");
+                let row = || self.sessions.iter().find(|r| r["project"] == json!(pid)).cloned().unwrap_or_default();
+                wait!(str_of(&row(), "paused").starts_with("Paused, goes on tomorrow") && el > 0.5, "UI: pause: the chat's own line knows that all of it rests");
+                let w = words();
+                self.ut_check("UI: pause: in the list of chats it says paused, and nobody is at work", w.lines().any(|x| x == "paused") && !w.lines().any(|x| x == "at work" || x == "1 working" || x == "1 model at work") && !w.contains("still to stop"), w.chars().take(900).collect());
+                self.ut_shoot("pause-held.png");
                 self.ut_click("pause:resume", PointerButton::Primary);
                 next
             }

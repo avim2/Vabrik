@@ -106,6 +106,17 @@ fn inline(s: &str, look: &Run, out: &mut Vec<Run>, depth: usize) {
             i += 2;
             continue;
         }
+        // (&euro; and &nbsp; as a page has them)
+        if c == '&' && let Some(e) = r.bytes().take(12).position(|b| b == b';') {
+            let sign = crate::toolbox::xml::plain(&r[..=e]);
+            if sign != r[..=e] {
+                flush!();
+                push(out, look, &sign);
+                i += e + 1;
+                from = i;
+                continue;
+            }
+        }
         if c == '`' {
             let n = r.bytes().take_while(|b| *b == b'`').count();
             let ticks = &r[..n];
@@ -298,6 +309,33 @@ pub fn runs(s: &str) -> Vec<Run> {
 fn indent(l: &str) -> usize {
     l.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
+/// "10. Mai", "3. Okt. 2026": a day and no third point of a list
+fn dated(l: &str) -> bool {
+    const MONTHS: [&str; 33] = [
+        "januar", "j\u{e4}nner", "februar", "feber", "m\u{e4}rz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember", "jan", "feb", "m\u{e4}r", "apr", "jun", "jul", "aug", "sep", "sept", "okt", "nov",
+        "dez", "marts", "maj", "december", "mars", "desember", "january", "february",
+    ];
+    let t = l.trim_start();
+    let n = t.bytes().take_while(u8::is_ascii_digit).count();
+    let Some(r) = t[n..].strip_prefix(". ").filter(|_| t[..n].parse().is_ok_and(|d: u32| (1..=31).contains(&d))) else { return false };
+    let w: String = r.trim_start().chars().take_while(|c| c.is_alphabetic()).collect::<String>().to_lowercase();
+    MONTHS.contains(&w.as_str())
+}
+/// a plain text file, whose line ends count: a line is written on only where the next word had no room in it any more
+pub fn typed(text: &str) -> String {
+    let l: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let wide = l.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(60);
+    let mut o = String::with_capacity(text.len() + l.len() * 2);
+    for (i, t) in l.iter().enumerate() {
+        o += t;
+        let next = l.get(i + 1).and_then(|n| n.split_whitespace().next());
+        if !t.is_empty() && !t.starts_with('|') && next.is_some_and(|w| t.chars().count() + 1 + w.chars().count() <= wide) {
+            o += "  ";
+        }
+        o.push('\n');
+    }
+    o
+}
 /// "- x", "* x", "+ x", "3. x", "3) x" -> its number, what comes after the mark, how wide the mark is
 fn item(l: &str) -> Option<(Option<u32>, &str, usize)> {
     let t = l.trim_start();
@@ -309,7 +347,7 @@ fn item(l: &str) -> Option<(Option<u32>, &str, usize)> {
     let n = t.bytes().take_while(u8::is_ascii_digit).count();
     let r = t.get(n..)?;
     let r = r.strip_prefix(". ").or(r.strip_prefix(") "))?;
-    if (1..=9).contains(&n) { Some((Some(t[..n].parse().ok()?), r.trim(), n + 2)) } else { None }
+    if (1..=9).contains(&n) && !dated(t) { Some((Some(t[..n].parse().ok()?), r.trim(), n + 2)) } else { None }
 }
 fn heading(l: &str) -> Option<(usize, &str)> {
     let t = l.trim();
@@ -543,6 +581,17 @@ fn read(l: &[&str], deep: usize) -> Vec<Block> {
             out.extend(pics);
             continue;
         }
+        // (a line of = under it makes a heading of a line)
+        if para.len() == 1 && t.len() > 2 && t.bytes().all(|b| b == b'=') {
+            lists.clear();
+            out.push(Block::Head(1, runs(para.remove(0).trim())));
+            i += 1;
+            continue;
+        }
+        // (each day begins a line of its own)
+        if dated(line) {
+            close(&mut para, &mut out, !lists.is_empty());
+        }
         if let Some((number, r, _)) = item(line) {
             close(&mut para, &mut out, !lists.is_empty());
             while lists.last().is_some_and(|x| x.0 > ind) {
@@ -672,6 +721,22 @@ mod tests {
             assert!(t0.elapsed().as_secs() < 8, "{m:?} {:?}", t0.elapsed());
         }
         assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+    }
+    /// how a text looks that nobody wrote as Markdown
+    #[test]
+    fn simple_texts_keep_their_shape() {
+        let s = |t: &str| blocks(t).iter().map(|b| match b {
+            Block::Head(n, r) => format!("h{n} {}", say(r)),
+            Block::Text(r) => format!("t {}", say(r)),
+            Block::Item { number, runs, .. } => format!("i{} {}", number.unwrap_or(0), say(runs)),
+            _ => "?".into(),
+        }).collect::<Vec<_>>().join("|");
+        assert_eq!(s(&typed("Ann Example\nLong Street 5\n12345 Town\n\nDear Ann")), "t Ann Example/Long Street 5/12345 Town|t Dear Ann");
+        // (a line that was full goes on in the next one)
+        let full = "This line of a letter was written until there was no more room in it";
+        assert_eq!(s(&typed(&format!("{full}\nand goes on here\nBye"))), format!("t {full} and goes on here/Bye"));
+        assert_eq!(s("10. Mai Doctor\n12. Mai Dentist\n3. Juni Party\n\n1. a\n5. b"), "t 10. Mai Doctor|t 12. Mai Dentist|t 3. Juni Party|i1 a|i2 b");
+        assert_eq!(s("Title\n=====\n5&nbsp;&euro; and &nothing; `&euro;` == x"), "h1 Title|t 5 \u{20ac} and &nothing; <`:&euro;> == x");
     }
     /// what stands in the text stands in the file: no word and no picture is dropped
     #[test]

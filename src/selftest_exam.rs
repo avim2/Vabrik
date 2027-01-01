@@ -84,6 +84,13 @@ pub fn exam_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let v = be.exam_view();
     t.check("exam: Stop ends it at once, says so, and the result from before stays", begun && over && now_ms() - t0 < 12_000 && str_of(&v, "error").starts_with("The exam was stopped") && str_of(&of(&v), "line").starts_with("2 of 5"), format!("{} {} {}", begun, over, v["error"]));
 
+    // (pressed before anything has begun, it counts just the same)
+    let _ = be.exam_start(&claude());
+    be.exam_stop();
+    let over = wait_until(12_000, || be.exam_view()["run"].is_null());
+    let v = be.exam_view();
+    t.check("exam: Stop in the first moment ends it too", over && str_of(&v, "error").starts_with("The exam was stopped"), v["error"].to_string());
+
     // ---- a model that the account may not use: said once, not ten times
     let _ = std::fs::remove_dir_all(&at);
     for n in 1..=5 {

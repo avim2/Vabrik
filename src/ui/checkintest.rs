@@ -140,7 +140,7 @@ impl App {
                 let (w, f) = (words(), cleantest::faults(ctx));
                 self.ut_check("UI: check-in: that line says what it is, and the page is whole with it", w.contains("catch fireflies") && !w.contains("Can be tried now") && f.is_empty(), format!("{:?}", f));
                 self.ut_shoot("try-kept.png");
-                self.pj.tab = Tab::Team;
+                self.pj.tab = Tab::Settings;
                 self.scroll_probe = Some("tests:section".into());
                 next
             }

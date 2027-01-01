@@ -58,6 +58,10 @@ fn columns(l: Vec<Vec<char>>, deep: usize, o: &mut Vec<Vec<char>>) {
     let mut at: HashMap<usize, usize> = HashMap::new();
     for c in l.iter().filter(|_| deep < 4) {
         let first = c.iter().position(|c| *c != ' ').unwrap_or(c.len());
+        // (a line of the right side alone: its neighbour on the left stands a little higher or lower)
+        if (WIDE..c.len()).contains(&first) {
+            *at.entry(first).or_insert(0) += 1;
+        }
         for i in first + 3..c.len() {
             if c[i] != ' ' && c[i - 1] == ' ' && c[i - 2] == ' ' {
                 *at.entry(i).or_insert(0) += 1;
@@ -66,17 +70,23 @@ fn columns(l: Vec<Vec<char>>, deep: usize, o: &mut Vec<Vec<char>>) {
     }
     let mut at: Vec<(usize, usize)> = at.into_iter().filter(|x| x.1 >= LINES).collect();
     at.sort_by_key(|x| (std::cmp::Reverse(x.1), x.0));
-    let found = at.iter().take(6).find_map(|(at, _)| blocks(&l, *at).into_iter().find(|b| two(&l[b.clone()], *at)).map(|b| (*at, b)));
-    let Some((at, b)) = found else {
+    let found = at.iter().take(6).find_map(|(at, _)| blocks(&l, *at).into_iter().find_map(|b| two(&l[b.clone()], *at).map(|apart| (*at, b, apart))));
+    let Some((at, b, apart)) = found else {
         o.extend(l);
         return;
     };
     let part = |r: Range<usize>, c: Range<usize>| l[r].iter().map(|l| l[c.start.min(l.len())..c.end.min(l.len())].to_vec()).collect::<Vec<_>>();
     columns(part(0..b.start, 0..usize::MAX), deep + 1, o);
-    columns(part(b.clone(), 0..at), deep + 1, o);
+    let side = |c: Range<usize>| if apart { closed(part(b.clone(), c)) } else { part(b.clone(), c) };
+    columns(side(0..at), deep + 1, o);
     o.push(vec![]);
-    columns(part(b.clone(), at..usize::MAX), deep + 1, o);
+    columns(side(at..usize::MAX), deep + 1, o);
     columns(part(b.end..l.len(), 0..usize::MAX), deep + 1, o);
+}
+/// one side of two whose lines stand at different heights: a single empty line is where the other side has one. More of them are a gap
+fn closed(l: Vec<Vec<char>>) -> Vec<Vec<char>> {
+    let none: Vec<bool> = l.iter().map(|l| l.iter().all(|c| *c == ' ')).collect();
+    l.into_iter().enumerate().filter(|(i, _)| !none[*i] || *i > 0 && none[i - 1] || none.get(i + 1) == Some(&true)).map(|x| x.1).collect()
 }
 /// the lines that follow each other and leave the gap before `at` free
 fn blocks(l: &[Vec<char>], at: usize) -> Vec<Range<usize>> {
@@ -92,10 +102,12 @@ fn blocks(l: &[Vec<char>], at: usize) -> Vec<Range<usize>> {
     o
 }
 /// is this text on both sides, and no table: its lines are long, a sentence goes on in the next line, and the paragraphs of one side
-/// do not begin where those of the other do, as the rows of a table would
-fn two(l: &[Vec<char>], at: usize) -> bool {
+/// do not begin where those of the other do, as the rows of a table would. Some(true): it is, and hardly a line of one side stands level with one of the other
+fn two(l: &[Vec<char>], at: usize) -> Option<bool> {
     let text = |c: &[char]| c.iter().filter(|c| c.is_alphabetic()).count();
-    let both: Vec<(&[char], &[char])> = l.iter().filter(|l| l.len() > at).map(|l| l.split_at(at)).filter(|(a, b)| text(a) > 0 && text(b) > 0).collect();
+    // (each side counts on its own: their lines may stand at different heights)
+    let (left, right): (Vec<&[char]>, Vec<&[char]>) = (l.iter().map(|l| &l[..at.min(l.len())]).filter(|c| text(c) > 0).collect(), l.iter().map(|l| &l[at.min(l.len())..]).filter(|c| text(c) > 0).collect());
+    let both = l.iter().filter(|l| l.len() > at && text(&l[..at]) > 0 && text(&l[at..]) > 0).count();
     let side = |s: Vec<&[char]>| {
         let mut n: Vec<usize> = s.iter().map(|c| text(c)).collect();
         n.sort_unstable();
@@ -107,9 +119,10 @@ fn two(l: &[Vec<char>], at: usize) -> bool {
     let rows: Vec<&Vec<char>> = l.split(|l| l.iter().all(|c| *c == ' ')).filter_map(|r| r.first()).collect();
     let level = rows.iter().filter(|l| l.len() > at && text(&l[..at]) > 0 && text(&l[at..]) > 0).count();
     if rows.len() > 2 && level * 5 >= rows.len() * 4 {
-        return false;
+        return None;
     }
-    both.len() >= LINES && side(both.iter().map(|x| x.0).collect()) && side(both.iter().map(|x| x.1).collect())
+    let apart = both * 3 < left.len().min(right.len());
+    (left.len() >= LINES && right.len() >= LINES && side(left) && side(right)).then_some(apart)
 }
 
 #[cfg(test)]
@@ -129,6 +142,16 @@ mod tests {
         assert_eq!(page(&format!("{}\n{}\n{}\n{}", head, two, head, two)), format!("{0}\n{1}\n\n\n{2}\n{0}\n{1}\n\n\n{2}", head, L.join("\n"), R.join("\n")));
         // three of them
         assert_eq!(page(&beside(&two.lines().collect::<Vec<_>>(), &L, 100)), format!("{}\n\n\n{}\n\n{}", L.join("\n"), R.join("\n"), L.join("\n")));
+    }
+    #[test]
+    fn columns_whose_lines_stand_at_different_heights() {
+        // each line of the right side a little lower than the one beside it; a paragraph ends on the left after two lines
+        let l: Vec<&str> = L[..2].iter().chain(&[""]).chain(&L[2..]).copied().collect();
+        let two = l.iter().zip(R).map(|(l, r)| format!("{}\n{:50}{}", l, "", r)).collect::<Vec<_>>().join("\n");
+        let t = page(&two);
+        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(words(&t), format!("{} {}", words(&L.join(" ")), words(&R.join(" "))));
+        assert!(t.starts_with(&L[..2].join("\n")) && t.contains(&L[2..].join("\n")) && t.contains(&R.join("\n")), "{}", t);
     }
     #[test]
     fn tables_stay_as_they_are() {

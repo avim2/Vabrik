@@ -231,7 +231,7 @@ pub fn work_along(t: &mut T, a: &Backend, s: &PhoneSession, fb: &Path, hidden: &
     let mut again = ask.as_ref().map(|v| v["again"].clone()).unwrap_or_default();
     again["yes"] = json!(true);
     let yes = call("work_do", again);
-    let log = call("log", json!({})).unwrap_or_default().to_string();
+    let log = json!(a.phone_log_read(30)).to_string();
     t.check(
         "phone work: a push that holds what looks like a key asks first, with the file and the kind; \"yes\" sends it; the key is in no answer and no log",
         ask.as_ref().is_ok_and(|v| str_of(v, "ask").contains("notes.txt") && str_of(v, "ask").contains("GitHub token") && !v.to_string().contains(&key[..12])) && held == "Roof"

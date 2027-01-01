@@ -75,6 +75,10 @@ fn is_test(path: &str) -> bool {
 fn made(s: &Value) -> bool {
     s["status"] == json!("done") && !s["lost"].is_object() && matches!(str_of(s, "kind"), "delegate" | "fan_out") && !judges(str_of(s, "role")) && !paths(s).is_empty()
 }
+/// one that was stopped, or came to no end, and had changed files by then: they are on its branch
+pub fn half(s: &Value) -> bool {
+    matches!(str_of(s, "status"), "failed" | "stopped") && !s["lost"].is_object() && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && matches!(str_of(s, "kind"), "delegate" | "fan_out") && !judges(str_of(s, "role")) && !paths(s).is_empty()
+}
 /// ... and code: what this is about
 fn piece(s: &Value) -> bool {
     made(s) && paths(s).into_iter().any(is_code)
@@ -95,6 +99,9 @@ pub fn named(reviewer: &Value) -> Vec<String> {
 }
 /// why a piece does not go into the folder by itself yet
 pub fn waits(rec: &Value, s: &Value) -> Option<String> {
+    if s["off"].is_object() {
+        return Some(crate::stopwork::says(s));
+    }
     (wants(rec, s) && !approved(s)).then(|| match str_of(&s["judged"], "why") {
         _ if crate::tested::red(s) => "its tests fail".to_string(),
         "" => "nobody has judged it yet".to_string(),
@@ -113,11 +120,11 @@ pub fn missing(rec: &Value, tid: &str) -> Option<String> {
 fn bad(s: &Value) -> bool {
     crate::notes::rejected(s) || crate::tested::red(s)
 }
-/// The piece that the next one for a task goes on from: a rejected one, whoever did it, and a good one of the same role that is not in the
+/// The piece that the next one for a task goes on from: a rejected one, whoever did it, and a good or an unfinished one of the same role that is not in the
 /// project's folder yet (without it that role would stand before a folder in which its own work is missing). Good work that the merge queue
 /// sent back does not fit the folder as it is now: that task begins with the folder's newer state (projects.rs run_sub_inner)
 pub fn goes_on<'a>(rec: &'a Value, tid: &str, role: &str) -> Option<&'a Value> {
-    let s = rec["subs"].as_array()?.iter().rev().find(|s| s["board"] == json!(tid) && made(s))?;
+    let s = rec["subs"].as_array()?.iter().rev().find(|s| s["board"] == json!(tid) && (made(s) || half(s)))?;
     let back = || rec["queue"]["items"].as_array().is_some_and(|l| l.iter().any(|i| i["sub"] == s["id"] && i["state"] == json!("bounced")));
     ((bad(s) || (s["role"] == json!(role) && !back())) && s["worktree"].is_object() && s["worktree"]["discarded"] != json!(true) && !s["applied"].is_object()).then_some(s)
 }
@@ -285,6 +292,9 @@ impl Shared {
         let c = self.lock();
         let subs = c.projects.recs.get(pid)?["subs"].as_array()?;
         let s = subs.iter().find(|s| str_of(s, "id") == old)?;
+        if half(s) {
+            return Some(format!("\n\n(This goes on from work that was not finished ({}: {}): its files are in your folder already. Look at them first, and go on from there.)", old, crate::projects::one_line(str_of(s, "error"), 200)));
+        }
         if crate::tested::red(s) && !crate::notes::rejected(s) {
             return Some(format!("\n\n(This goes on from work whose tests failed ({}): its files are in your folder already. Change what has to change and leave the rest as it is. The first thing that went wrong:\n{})", old, str_of(&s["tested"], "what")));
         }
@@ -399,14 +409,16 @@ impl Shared {
         (t, rejects)
     }
 
-    /// a finished piece that no call of the architect waits for: judged, and into the queue unless it was rejected
-    pub(crate) fn take_in(self: &Arc<Self>, sp: &SubSpec, s: &Value) {
-        let out = self.judge_piece(sp, s).is_some_and(|j| !self.judged_say(&sp.pid, s, &j).1.is_empty()) || crate::tested::red(s);
+    /// a finished piece that no call of the architect waits for: judged, and into the queue unless it was rejected. What the judge said
+    pub(crate) fn take_in(self: &Arc<Self>, sp: &SubSpec, s: &Value) -> String {
+        let (said, rejects) = self.judge_piece(sp, s).map(|j| self.judged_say(&sp.pid, s, &j)).unwrap_or_default();
+        let out = !rejects.is_empty() || crate::tested::red(s);
         self.after_try(&sp.pid, s);
         if !out {
             let _ = self.mq_enqueue(&sp.pid, &self.find_sub(str_of(s, "id")).map(|x| x.1).unwrap_or(s.clone()));
             self.mq_auto_next(&sp.pid);
         }
+        said
     }
     /// what was with a judge when the app was closed goes to one again
     pub(crate) fn judge_again(self: &Arc<Self>) {
@@ -415,8 +427,10 @@ impl Shared {
             let parent = str_of(&s, "parent").to_string();
             let sp = SubSpec { stops: self.stops_of(&parent), pid, parent, ..Default::default() };
             let me = self.clone();
+            let job = self.team_again(&sp);
             std::thread::spawn(move || {
-                me.take_in(&sp, &s);
+                let said = me.take_in(&sp, &s);
+                me.team_told(&sp, job, &said);
                 me.emit_projects();
             });
         }
@@ -439,6 +453,10 @@ impl Shared {
     pub fn project_judging(self: &Arc<Self>, pid: &str, on: bool) -> Result<Value, String> {
         self.with_proj(pid, |r| {
             r["judging"] = json!(if on { "each" } else { "off" });
+            // (from now on it is as the person set it: autoteam.rs)
+            if r["auto"].is_object() {
+                r["auto"]["judgeOff"] = Value::Null;
+            }
             Ok(())
         })?;
         // (what only waited for a verdict goes in now)
@@ -557,5 +575,18 @@ mod tests {
         assert!(!is_test("src/latest.rs") && !is_test("contest/a.rs") && is_test("game/tests/test_a.gd") && is_test("a.spec.ts"));
         assert_eq!(whole("short", 9), "short");
         assert!(whole(&format!("{}END", "a".repeat(100)), 30).ends_with("END"));
+    }
+    /// stopped in the middle, its files are on its branch: the same role goes on from them
+    #[test]
+    fn unfinished_work_is_gone_on_from() {
+        for st in ["stopped", "failed"] {
+            let mut r = team();
+            let mut s = work("sub-1", "t-1", "a.rs");
+            s["status"] = json!(st);
+            r["subs"] = json!([s]);
+            assert_eq!(goes_on(&r, "t-1", "coder").map(|s| str_of(s, "id")), Some("sub-1"), "{}", st);
+            r["subs"][0]["worktree"]["discarded"] = json!(true);
+            assert!(goes_on(&r, "t-1", "coder").is_none());
+        }
     }
 }

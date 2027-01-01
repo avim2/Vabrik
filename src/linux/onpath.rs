@@ -10,7 +10,7 @@ fn link() -> Option<PathBuf> {
     Some(crate::os::home()?.join(".local/bin/vabrik"))
 }
 fn is_ours(l: &Path, root: &Path) -> bool {
-    std::fs::read_link(l).is_ok_and(|t| t == program(root))
+    std::fs::read_link(l).is_ok_and(|t| t == program(root) || t.ends_with("bin/vabrik") && t.ancestors().nth(2).is_some_and(|r| crate::os::same_place(r, root)))
 }
 /// is there a program for a terminal beside this Vabrik?
 pub fn can(cfg: &Config) -> bool {
@@ -55,6 +55,11 @@ mod tests {
         assert!(put(&l, &root, true).is_ok() && is_ours(&l, &root) && put(&l, &root, true).is_ok());
         assert!(put(&l, &t.join("another"), false).is_ok() && is_ours(&l, &root));
         assert!(put(&l, &t.join("another"), true).is_err() && is_ours(&l, &root));
+        assert!(put(&l, &root, false).is_ok() && std::fs::symlink_metadata(&l).is_err());
+        // the folder by another way to it
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&t, t.join("way")).unwrap();
+        assert!(put(&l, &t.join("way/Vabrik"), true).is_ok() && is_ours(&l, &root) && !is_ours(&l, &t.join("another")));
         assert!(put(&l, &root, false).is_ok() && std::fs::symlink_metadata(&l).is_err());
         std::fs::write(&l, "mine").unwrap();
         assert!(put(&l, &root, true).is_err() && put(&l, &root, false).is_ok() && std::fs::read(&l).unwrap() == b"mine");

@@ -1,8 +1,8 @@
-// The Look panel: which palette, dark or light, which texture (the colours themselves: palette.rs, shared with the phone app).
+// The Look page of Settings: which palette, dark or light, which texture (the colours themselves: palette.rs, shared with the phone app).
 pub use super::palette::*;
 use super::theme::*;
 use super::{uitest::probe, App};
-use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Rect, RichText, Sense, Stroke};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +70,6 @@ const WHOLE: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
 #[derive(Default)]
 pub struct LookUi {
     pub look: Look,
-    pub open: bool,
     /// another device chose the look: it is put on with the next picture
     pub put: bool,
     /// the logo's show on the start page: how far it is (None: it stands still), and whether it ran by itself already
@@ -271,98 +270,84 @@ impl App {
         self.look_apply(ctx);
     }
 
-    /// beside the sidebar, over the page: what is chosen shows in the app itself at once
-    pub(super) fn look_panel(&mut self, ctx: &egui::Context) {
-        if !self.look.open {
-            return;
-        }
-        let full = ctx.content_rect();
-        let w = 404.0f32.min(full.width() - 24.0);
-        let h = full.height() - 32.0;
+    /// Settings, Look: what is chosen shows in the app itself at once
+    pub(super) fn look_page(&mut self, ui: &mut egui::Ui) {
+        use super::settingsui::lines;
+        ui.add_space(GAP);
+        intro(ui, "The colours, and how large everything is.", "It holds for this PC and for the phones that are connected to it.");
         let mut next = self.look.look.clone();
-        let mut close = false;
-        let at = pos2(292.0f32.min(full.right() - w - 12.0).max(12.0), full.top() + 16.0);
-        let r = egui::Area::new(egui::Id::new("look")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
-            super::dialog_frame().inner_margin(pad4(WIDE, GAP, WIDE, PAD)).show(ui, |ui| {
-                ui.set_width(w - 28.0);
-                ui.set_height(h - 28.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Colours").font(display(18.0)).color(TEXT()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(TIGHT);
-                        let b = icon_button(ui, true, ic::CLOSE, false, "Close");
-                        probe("look:close", &b);
-                        close = b.clicked();
-                    });
-                });
-                ui.add_space(TIGHT);
-                ui.horizontal(|ui| {
-                    for (name, light) in [("Dark", false), ("Light", true)] {
-                        let on = next.light == light;
-                        let b = egui::Button::new(RichText::new(name).font(din(13.0)).color(if on { INK() } else { TEXT() })).min_size(vec2(74.0, 28.0));
-                        let r = ui.add(if on { b.fill(PAPER()).stroke(Stroke::NONE) } else { b });
-                        probe(&format!("look:{}", name), &r);
-                        if r.clicked() {
-                            next.light = light;
-                        }
-                    }
-                    if next.palette != 0 {
-                        ui.add_space(GAP);
-                        let r = toggle(ui, next.gradient, "Show the gradient").on_hover_text("Shows the theme's picture behind the sidebar, the message box and your messages. Off: plain colours");
-                        probe("look:gradient", &r);
-                        if r.clicked() {
-                            next.gradient = !next.gradient;
-                        }
-                    }
-                });
-                ui.add_space(TIGHT);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Size").font(sans(13.0)).color(MUTED()));
-                    for (key, sign, up, tip) in [("look:smaller", ic::MINUS, false, "Smaller (Ctrl and -)"), ("look:larger", ic::ADD, true, "Larger (Ctrl and +)")] {
-                        let b = icon_button(ui, true, sign, false, tip);
-                        probe(key, &b);
-                        if b.clicked() {
-                            let s = super::wheel::step(self.wheel.size, up);
-                            self.wheel.set(s);
-                        }
-                        if !up {
-                            let b = ui.add(egui::Button::new(RichText::new(format!("{}%", self.wheel.size)).font(din(13.0)).color(TEXT())).frame(false)).on_hover_text("Back to 100% (Ctrl and 0)");
-                            probe("look:size", &b);
-                            if b.clicked() {
-                                self.wheel.set(100);
+        let top = ui.cursor().min;
+        lines(ui, |ui, l| {
+            let names = ["Dark", "Light"];
+            let keep = names.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), din(12.5), TEXT()).size().x + 20.0).sum::<f32>() + GAP;
+            l.line(ui, "", "Dark or light", "", keep, false, |ui| {
+                seg(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (name, light) in names.into_iter().zip([false, true]).rev() {
+                            let r = seg_btn(ui, next.light == light, name, None);
+                            probe(&format!("look:{}", name), &r);
+                            if r.clicked() {
+                                next.light = light;
                             }
                         }
-                    }
-                });
-                ui.add_space(GAP);
-                egui::ScrollArea::vertical().id_salt("look").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                    let cw = ((ui.available_width() - 12.0 - 16.0) / 3.0).floor();
-                    self.look_cards(ui, cw, 0..1, &mut next);
-                    ui.add_space(TIGHT);
-                    eyebrow(ui, "Textured");
-                    self.look_cards(ui, cw, 1..SKIES, &mut next);
-                    ui.add_space(TIGHT);
-                    eyebrow(ui, "Skies, from before dawn to midnight");
-                    self.look_cards(ui, cw, SKIES..PALETTES.len(), &mut next);
-                    if next.shows_gradient() {
-                        ui.add_space(TIGHT);
-                        eyebrow(ui, "Texture");
-                        self.look_textures(ui, cw, &mut next);
-                    }
-                    ui.add_space(GAP);
+                    })
                 });
             });
+            l.line(ui, "", "Size", "How large everything is. Also with Ctrl and + or -.", 124.0, false, |ui| {
+                // (from the right)
+                for (key, sign, up, tip) in [("look:larger", ic::ADD, true, "Larger (Ctrl and +)"), ("look:smaller", ic::MINUS, false, "Smaller (Ctrl and -)")] {
+                    let b = icon_button(ui, true, sign, false, tip);
+                    probe(key, &b);
+                    if b.clicked() {
+                        let s = super::wheel::step(self.wheel.size, up);
+                        self.wheel.set(s);
+                    }
+                    if up {
+                        let b = ui.add(egui::Button::new(RichText::new(format!("{}%", self.wheel.size)).font(din(13.0)).color(TEXT())).frame(false)).on_hover_text("Back to 100% (Ctrl and 0)");
+                        probe("look:size", &b);
+                        if b.clicked() {
+                            self.wheel.set(100);
+                        }
+                    }
+                }
+            });
         });
-        super::uitest::probe("look:panel", &r.response);
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+        ui.add_space(GAP);
+        heading(ui, "Colours");
+        ui.add_space(TIGHT);
+        let whole = ui.available_width();
+        let n = ((whole + GAP) / (124.0 + GAP)).floor().max(2.0);
+        let cw = ((whole - (n - 1.0) * GAP) / n).floor();
+        let n = n as usize;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+            self.look_cards(ui, cw, n, 0..SKIES, &mut next);
+            ui.add_space(TIGHT);
+            eyebrow(ui, "Skies, from before dawn to midnight");
+            self.look_cards(ui, cw, n, SKIES..PALETTES.len(), &mut next);
+        });
+        if next.palette != 0 && self.more(ui, "look", "the gradient, textures") {
+            lines(ui, |ui, l| {
+                let on = next.gradient;
+                if l.switch(ui, "look:gradient", "Show the gradient", "On: the picture of the colours shows behind the sidebar, the message box and your messages.\nOff: only its colours.", true, on) {
+                    next.gradient = !on;
+                }
+            });
+            if next.shows_gradient() {
+                heading(ui, "Texture");
+                ui.add_space(TIGHT);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                    self.look_textures(ui, cw, n, &mut next);
+                });
+            }
         }
-        self.look.open = !close;
-        self.look_set(ctx, next);
+        super::uitest::probe_at("look:panel", Rect::from_min_max(top, pos2(top.x + whole, ui.cursor().top())));
+        let ctx = ui.ctx().clone();
+        self.look_set(&ctx, next);
     }
-    fn look_cards(&mut self, ui: &mut egui::Ui, w: f32, which: std::ops::Range<usize>, next: &mut Look) {
-        for row in which.collect::<Vec<_>>().chunks(3) {
+    fn look_cards(&mut self, ui: &mut egui::Ui, w: f32, n: usize, which: std::ops::Range<usize>, next: &mut Look) {
+        for row in which.collect::<Vec<_>>().chunks(n) {
             ui.horizontal(|ui| {
                 for &i in row {
                     let tex = if i == 0 { "" } else { next.tex.unwrap_or(PALETTES[i].tex) };
@@ -373,11 +358,11 @@ impl App {
             });
         }
     }
-    fn look_textures(&mut self, ui: &mut egui::Ui, w: f32, next: &mut Look) {
+    fn look_textures(&mut self, ui: &mut egui::Ui, w: f32, n: usize, next: &mut Look) {
         let own = PALETTES[next.palette].tex;
         let mut all: Vec<(Option<&'static str>, &'static str, &'static str)> = vec![(None, own, "The palette's own"), (Some(""), "", "Smooth")];
         all.extend(TEXTURES.iter().map(|t| (Some(*t), *t, *t)));
-        for row in all.chunks(3) {
+        for row in all.chunks(n) {
             ui.horizontal(|ui| {
                 for (v, tex, name) in row {
                     let mut label = name.replace("crt", "CRT").replace("led", "LED").replace("ascii", "ASCII");
@@ -542,7 +527,7 @@ mod tests {
             let still = logo_rgba(0, n, false, true, logo::STILL);
             assert_eq!(logo_rgba(0, n, false, true, logo::SHOW), still, "at rest when it ends: {}", n);
             // nothing of the V at first; then it grows, goes a little too far and comes back
-            let ink = |t: f32| (0..n * n).map(|i| (logo_rgba(0, n, false, false, t)[i * 4 + 1] < 60) as usize).sum::<usize>();
+            let ink = |t: f32| logo_rgba(0, n, false, false, t).chunks(4).filter(|p| p[1] < 60).count();
             let all = ink(logo::STILL);
             assert!(ink(0.0) == 0 && ink(0.5) > 0 && ink(0.8) < all, "{}: {:?} of {}", n, [ink(0.0), ink(0.5), ink(0.8)], all);
             assert!((80..160).map(|i| ink(i as f32 / 100.0)).max().unwrap() > all, "{}: it bounces", n);

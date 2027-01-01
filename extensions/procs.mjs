@@ -29,5 +29,9 @@ export function kill(pid) {
   }
   for (const p of all) { try { process.kill(p, "SIGKILL"); } catch {} }
 }
+/// ... and what a shell left behind that has ended itself (`npm start &`): nobody is the parent of that any more, but it is still in the
+/// shell's group, if the shell was started with one of its own. (On Windows it ends with Vabrik)
+export const group = (pid) => { if (WIN) return false; try { process.kill(-pid, 0); return true; } catch { return false; } };
+export function killAll(pid) { kill(pid); if (group(pid)) try { process.kill(-pid, "SIGKILL"); } catch {} }
 /// one word of a command for the shell of this PC. (On Linux nothing in it may be read as a sign: $, `, ")
 export const word = (s) => (WIN ? "\"" + s + "\"" : "'" + String(s).replaceAll("'", "'\\''") + "'");

@@ -207,11 +207,208 @@ fn a_page_that_comes_anew_does_not_put_another_piece_under_the_key() {
     let applied = |rx: &Receiver<(String, Value)>| rx.try_iter().filter(|x| x.0 == "work_do").map(|x| s(&x.1, "id").to_string()).collect::<Vec<_>>();
     page(&mut a, &["cart", "till"]);
     page(&mut a, &["new", "cart", "till"]);
+    // (one letter alone changes nothing: it asks)
     key(&mut a, "a");
+    assert!(applied(&rx).is_empty() && seen(&mut a).contains("Put \"cart\" into the folder?"));
+    earlier(&mut a);
+    key(&mut a, "y");
     assert_eq!(applied(&rx), ["cart"]);
     page(&mut a, &["new", "till"]);
     key(&mut a, "a");
     assert!(applied(&rx).is_empty());
+}
+/// what sends work out or throws it away is never one letter away
+#[test]
+fn every_letter_on_changes_asks_first() {
+    for (k, says) in [("p", "Push this folder?"), ("r", "Open a pull request for"), ("x", "Reject \"cart\"?")] {
+        let (mut a, rx) = app(vec![]);
+        a.pid = Some("p1".into());
+        a.go(Tab::Changes);
+        a.hear(Msg::Ans("tab:Changes".into(), Ok(json!({"git": {}, "list": [{"id": "w1", "title": "cart", "state": "ready", "canApply": true, "canPull": true}]}))));
+        key(&mut a, k);
+        assert!(seen(&mut a).contains(says) && !rx.try_iter().any(|x| x.0 == "work_do"), "{}", k);
+        earlier(&mut a);
+        key(&mut a, "y");
+        assert!(rx.try_iter().any(|x| x.0 == "work_do"), "{}", k);
+    }
+}
+/// a card whose first lines have no room, and one that is longer than its line in the list: a yes opens it, and counts once its end was in sight
+#[test]
+fn a_yes_to_what_does_not_stand_there_is_none() {
+    let long = "echo one &&\necho two &&\necho three &&\nrm -rf everything";
+    let c = card("r1", "s1", json!({"what": long, "input": {"command": long}, "warn": ["It deletes"]}));
+    let low = |a: &mut App| {
+        a.tick();
+        a.draw((80, 12)).all()
+    };
+    let (mut a, rx) = app(vec![c.clone()]);
+    open(&mut a, "s1", json!([]));
+    assert!(low(&mut a).contains("There is more above"));
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert!(answers(&rx).is_empty() && low(&mut a).contains("What it wants to do"));
+    // (closed before its end: it opens again)
+    a.hear(Msg::In(Event::Key(Key::Esc, Mods::default())));
+    low(&mut a);
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert!(answers(&rx).is_empty());
+    a.hear(Msg::In(Event::Key(Key::End, Mods::default())));
+    assert!(low(&mut a).contains("rm -rf everything"));
+    a.hear(Msg::In(Event::Key(Key::Esc, Mods::default())));
+    low(&mut a);
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert_eq!(answers(&rx).len(), 1);
+    // with room for all of it one letter is enough
+    let (mut a, rx) = app(vec![c]);
+    open(&mut a, "s1", json!([]));
+    seen(&mut a);
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert_eq!(answers(&rx).len(), 1);
+    // the list under For you has one line for it
+    let (mut a, rx) = app(vec![card("r1", "s1", json!({"what": "x".repeat(300)}))]);
+    a.go(Tab::You);
+    seen(&mut a);
+    earlier(&mut a);
+    key(&mut a, "y");
+    assert!(answers(&rx).is_empty() && seen(&mut a).contains("What it wants to do"));
+}
+/// a change of several places is shown whole before a yes is asked for
+#[test]
+fn every_place_of_a_change_is_printed() {
+    let l = changed(&json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "two"}, {"oldText": "three", "newText": "four"}]}));
+    assert_eq!(l, ["  - one", "  + two", "  ...", "  - three", "  + four"]);
+}
+#[test]
+fn what_is_being_written_stays_with_its_chat() {
+    let (mut a, rx) = app(vec![]);
+    let ctrl_n = |a: &mut App| a.hear(Msg::In(Event::Key(Key::Char('n'), Mods { ctrl: true, ..Default::default() })));
+    key(&mut a, "for a new one");
+    ctrl_n(&mut a);
+    assert_eq!(a.edit.text, "for a new one");
+    open(&mut a, "s2", json!([]));
+    assert_eq!(a.edit.text, "");
+    key(&mut a, "for the second");
+    ctrl_n(&mut a);
+    assert_eq!(a.edit.text, "for a new one");
+    a.open_chat("s2");
+    assert_eq!(a.edit.text, "for the second");
+    // the open chat is deleted on another device
+    a.edit.set("");
+    ctrl_n(&mut a);
+    a.edit.set("");
+    a.open_chat("s2");
+    key(&mut a, "still here");
+    // (it could not be read for a moment: it stays open, and is read again)
+    a.hear(Msg::Ans("transcript:s2".into(), Err("Not now.".into())));
+    assert!(a.sid.as_deref() == Some("s2") && a.reread.is_some());
+    a.rows.retain(|r| s(r, "id") != "s2");
+    a.hear(Msg::Ans("transcript:s2".into(), Err("It is gone.".into())));
+    assert!(a.sid.is_none() && a.edit.text == "still here");
+    // written while the first message of a new chat is on its way
+    a.edit.set("");
+    key(&mut a, "First\nand mo");
+    let n = a.nth;
+    a.hear(Msg::Ans(format!("new:{}", n), Ok(json!({"sid": "s9"}))));
+    assert!(a.sid.as_deref() == Some("s9") && a.edit.text == "and mo");
+    // a command of the owner's own that did not work, while another chat is open: its words wait in their own chat, and nobody waits for it
+    a.open_chat("s2");
+    a.edit.set("");
+    key(&mut a, "!make\n");
+    let n = a.nth;
+    open(&mut a, "s1", json!([]));
+    a.hear(Msg::Ans(format!("run:{}", n), Err("No.".into())));
+    assert!(a.edit.text.is_empty() && a.sent.is_empty());
+    a.open_chat("s2");
+    assert_eq!(a.edit.text, "!make");
+    // taken back before its model had begun
+    a.edit.set("");
+    a.stop();
+    a.hear(Msg::Ev(json!({"ev": "tx", "e": {"t": "waiting", "sid": "s2", "waiting": null, "back": {"text": "Wait for me", "files": []}}})));
+    assert_eq!(a.edit.text, "Wait for me");
+    drop(rx);
+}
+/// two messages right behind each other are one chat, not two
+#[test]
+fn a_second_message_waits_for_its_chat() {
+    let (mut a, rx) = app(vec![]);
+    key(&mut a, "One\nTwo\n");
+    let ops = |rx: &Receiver<(String, Value)>| rx.try_iter().filter(|x| matches!(x.0.as_str(), "chat_new" | "send")).map(|x| (x.0, x.1["text"].clone())).collect::<Vec<_>>();
+    assert_eq!(ops(&rx), [("chat_new".to_string(), json!("One"))]);
+    a.hear(Msg::Ans("new:1".into(), Ok(json!({"sid": "s9"}))));
+    assert_eq!(ops(&rx), [("send".to_string(), json!("Two"))]);
+    // it could not be begun: both come back
+    let (mut a, _rx) = app(vec![]);
+    key(&mut a, "One\nTwo\n");
+    a.hear(Msg::Ans("new:1".into(), Err("No.".into())));
+    assert_eq!(a.edit.text, "One\nTwo");
+}
+/// what the terminal was started with holds for a chat that is there already, before the words go to it; and a slip sends nothing
+#[test]
+fn the_start_words_hold_for_an_old_chat_too() {
+    let begin = |b: Begin| {
+        let (tx, rx) = channel();
+        let mut a = App::new(Begin { text: Some("And this?".into()), ..b });
+        a.desk = Some(Desk::test(tx));
+        a.hear(Msg::Up(json!({"t": "desk", "ticket": "t", "look": {}})));
+        for (t, v) in [("catalog", json!([{"provider": "claude", "id": "opus", "label": "Opus 5.6"}])), ("projects", json!([])), ("sessions", json!([{"id": "s1", "cwd": "D:\\shop", "updated": 5}]))] {
+            a.hear(Msg::Ans(t.into(), Ok(json!({"list": v}))));
+        }
+        (a, rx)
+    };
+    let went = |rx: &Receiver<(String, Value)>| rx.try_iter().filter(|x| matches!(x.0.as_str(), "send" | "chat_new" | "chat_set")).collect::<Vec<_>>();
+    let (mut a, rx) = begin(Begin { chat: Some("s1".into()), mode: Some("manual".into()), ..Default::default() });
+    let l = went(&rx);
+    assert!(l.len() == 1 && l[0].0 == "chat_set" && l[0].1["free"] == json!("manual") && l[0].1["sid"] == json!("s1"), "{:?}", l);
+    a.hear(Msg::Ans("begin:send".into(), Ok(json!({"free": "manual"}))));
+    assert_eq!(went(&rx)[0].0, "send");
+    // (it did not take the mode: nothing goes to it)
+    let (mut a, rx) = begin(Begin { chat: Some("s1".into()), mode: Some("manual".into()), ..Default::default() });
+    a.hear(Msg::Ans("begin:send".into(), Err("Not now.".into())));
+    assert!(went(&rx).len() == 1 && a.edit.text == "And this?");
+    for b in [Begin { model: Some("nobody".into()), ..Default::default() }, Begin { project: Some("nowhere".into()), ..Default::default() }] {
+        let (a, rx) = begin(b);
+        assert!(went(&rx).is_empty() && a.edit.text == "And this?");
+    }
+}
+#[test]
+fn a_stroke_and_a_foreign_word_are_no_command_and_no_crash() {
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s1", json!([]));
+    for t in ["/ \u{130}stanbul", "/ \u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}", "/\u{130} x"] {
+        a.edit.set(t);
+        a.send();
+    }
+    assert_eq!(rx.try_iter().filter(|x| x.0 == "command").count(), 3);
+    // the lists fit a low window too
+    a.pick_chat();
+    a.draw((80, 10));
+}
+/// Esc says "back to the card" while somebody writes beside one: it does not stop the model
+#[test]
+fn esc_goes_back_to_the_card_first() {
+    let (mut a, rx) = app(vec![card("r1", "s1", json!({}))]);
+    open(&mut a, "s1", json!([]));
+    a.talk.as_mut().unwrap().working = true;
+    seen(&mut a);
+    a.hear(Msg::In(Event::Key(Key::Tab, Mods::default())));
+    assert!(a.writes);
+    a.hear(Msg::In(Event::Key(Key::Esc, Mods::default())));
+    assert!(!a.writes && !rx.try_iter().any(|x| x.0 == "stop"));
+}
+/// a plain chat is in no project, whatever was open before it
+#[test]
+fn a_plain_chat_takes_no_project_along() {
+    let (mut a, rx) = app(vec![]);
+    open(&mut a, "s1", json!([]));
+    assert_eq!(a.pid.as_deref(), Some("p1"));
+    open(&mut a, "s2", json!([]));
+    assert!(a.pid.is_none());
+    a.new_chat();
+    key(&mut a, "Hello\n");
+    assert!(rx.try_iter().any(|x| x.0 == "chat_new" && x.1["pid"].is_null()));
 }
 #[test]
 fn two_messages_and_the_first_does_not_arrive() {
@@ -476,4 +673,22 @@ fn a_question_in_the_list_shows_its_answers_and_a_picture_says_where_it_is() {
     a.all_open = true;
     let t = seen(&mut a);
     assert!(t.contains("1 picture (640 × 400)") && !t.contains("[image]"), "{}", t);
+}
+
+/// a new chat of a project begins with the mode its owner chose for the project, and the line below the box says that one
+#[test]
+fn a_new_chat_of_a_project_shows_the_projects_mode() {
+    let (mut a, _rx) = app(vec![]);
+    let was = a.free();
+    let own = |a: &mut App, w: &str| a.hear(Msg::Ans("projects".into(), Ok(json!({"list": [{"id": "p1", "name": "Shop", "folder": "shop", "architect": "Opus 5.6", "begins": w}]}))));
+    own(&mut a, "auto+");
+    assert_eq!(a.free(), was, "no project is chosen");
+    a.pid = Some("p1".into());
+    assert_eq!(a.free(), "auto+");
+    own(&mut a, "");
+    assert_eq!(a.free(), was);
+    // what is chosen for this chat goes before it
+    own(&mut a, "auto+");
+    a.fresh.free = "manual".into();
+    assert_eq!(a.free(), "manual");
 }

@@ -192,16 +192,10 @@ fn one(cfg: &Config, sid: &str) -> Option<Value> {
     all(cfg).into_iter().find(|s| s["id"] == json!(sid))
 }
 fn keys(cfg: &Config) -> Map<String, Value> {
-    std::fs::read(dir(cfg).join("keys.dat")).ok().and_then(|b| crate::google::unlock(&b)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    crate::google::keys_in(&dir(cfg).join("keys.dat")).unwrap_or_default()
 }
 fn keys_put(cfg: &Config, k: &Map<String, Value>) -> Result<(), String> {
-    let f = dir(cfg).join("keys.dat");
-    if k.is_empty() {
-        return if f.exists() { std::fs::remove_file(&f).map_err(|e| e.to_string()) } else { Ok(()) };
-    }
-    let b = crate::google::lock_up(json!(k).to_string().as_bytes()).ok_or(crate::os::says("Windows could not lock the key up, so it was not kept.", "This PC could not lock the key up, so it was not kept."))?;
-    std::fs::create_dir_all(dir(cfg)).map_err(|e| e.to_string())?;
-    std::fs::write(&f, b).map_err(|e| e.to_string())
+    crate::google::keys_to(&dir(cfg).join("keys.dat"), k, crate::os::says("Windows could not lock the key up, so it was not kept.", "This PC could not lock the key up, so it was not kept."))
 }
 fn month() -> String {
     iso_for_file(now_ms()).chars().take(7).collect()
@@ -256,7 +250,7 @@ pub fn rows(cfg: &Config) -> Vec<Value> {
             s["models"].as_array().cloned().unwrap_or_default().into_iter().map(move |m| {
                 let c = card_of(s, &m);
                 json!({"provider": PROVIDER, "id": c["api"]["modelId"], "label": m["label"], "enabled": true, "badge": "cloud", "providerName": s["name"], "signin": if there { "signed-in" } else { "not-signed-in" },
-                    "signinText": if there { "" } else { "Its key is gone. Put it in again on the Setup page." }, "levels": m["levels"], "effortDefault": c["api"]["effortDefault"], "cost": m["cost"], "paid": true})
+                    "signinText": if there { "" } else { "Its key is gone. Put it in again under Settings, Accounts." }, "levels": m["levels"], "effortDefault": c["api"]["effortDefault"], "cost": m["cost"], "paid": true})
             })
         })
         .collect()
@@ -280,6 +274,11 @@ pub fn agent_models(card: &Value, port: u16) -> Value {
 }
 
 // ---------------------------------------------------------------- https
+/// a certificate that does not hold. The clock of this PC is the usual reason, so its date stands there to be looked at
+pub fn no_certificate(host: &str) -> String {
+    let t = local_time(now_ms());
+    format!("The certificate of {} is not right, so nothing was sent. If the date of this PC is wrong, set it right first: here it is {}-{:02}-{:02}.", host, t.year, t.month, t.day)
+}
 pub struct Reply {
     pub status: u16,
     pub json: bool,
@@ -306,7 +305,7 @@ fn whole(p: &Place, verb: &str, path: &str, headers: &str, body: &[u8], quiet: D
 fn refusal(name: &str, status: u16, body: &Value) -> String {
     let said = ["/error/message", "/message", "/error", "/detail"].iter().find_map(|p| body.pointer(p).and_then(Value::as_str)).unwrap_or("");
     match status {
-        401 | 403 => format!("{} did not accept the key. You can put in another one on the Setup page.", name),
+        401 | 403 => format!("{} did not accept the key. You can put in another one under Settings, Accounts.", name),
         402 => format!("There is no money left on your {} account.", name),
         429 => format!("{} asks to wait a moment: too many requests{}", name, if said.is_empty() { ".".into() } else { format!(". It says: {}", one_line(said, 200)) }),
         300..=399 => format!("{} answers from another address now, and your key is not sent there.", name),
@@ -408,10 +407,17 @@ fn answer(b: &Value) -> String {
 }
 
 // ---------------------------------------------------------------- what is new in a request
+/// a picture or a file as letters, in which no word can be read: `data:image/png;base64,...`, or nothing but such letters. (A file that begins with
+/// `data:`, and JSON without a blank, are texts)
+fn only_data(t: &str) -> bool {
+    let letters = |t: &str| t.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=-_".contains(&c));
+    let head = t.strip_prefix("data:").and_then(|r| r.split_once(";base64,")).filter(|x| x.0.len() < 100 && !x.0.contains(char::is_whitespace));
+    head.is_some_and(|x| letters(x.1.trim_end())) || t.len() > 2000 && letters(t)
+}
 /// the words of one message, without pictures and other data
 fn words(v: &Value, out: &mut String) {
     match v {
-        Value::String(t) if !(t.starts_with("data:") || (t.len() > 2000 && !t.contains([' ', '\n']))) => {
+        Value::String(t) if !only_data(t) => {
             out.push_str(t);
             out.push('\n');
         }
@@ -618,7 +624,7 @@ impl Shared {
         let who = held(&self.service.passes).get(&a.pass).map(|p| (p.lid, p.model.clone()));
         let Some((Some(lid), model)) = who else { return reply(&mut s, 403, "Vabrik does not know this program.", None) };
         let (sid, raw) = model.split_once('/').unwrap_or_default();
-        let Some(sv) = one(&self.cfg, sid) else { return reply(&mut s, 400, "This service was removed on the Setup page.", None) };
+        let Some(sv) = one(&self.cfg, sid) else { return reply(&mut s, 400, "This service was removed under Settings, Accounts.", None) };
         let name = str_of(&sv, "name").to_string();
         let (Some(api), Ok(at)) = (Api::of(str_of(&sv, "api")), place(str_of(&sv, "base"), self.cfg.test_mode)) else { return reply(&mut s, 400, "The address of this service is not right.", None) };
         // the one path of its form at the one address, and nothing else of the service: not its files, not the account
@@ -635,7 +641,7 @@ impl Shared {
         if let Err(e) = self.service_may(lid, sid, &name, &sv, &mut body) {
             return reply(&mut s, 400, &e, None);
         }
-        let Some(key) = keys(&self.cfg).get(sid).and_then(Value::as_str).map(String::from) else { return reply(&mut s, 401, &format!("The key for {} is gone. Put it in again on the Setup page.", name), None) };
+        let Some(key) = keys(&self.cfg).get(sid).and_then(Value::as_str).map(String::from) else { return reply(&mut s, 401, &format!("The key for {} is gone. Put it in again under Settings, Accounts.", name), None) };
         let mut h = format!("Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n{}", api.key(&key));
         let plain = |t: &str| !t.is_empty() && t.len() < 400 && t.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
         if api == Api::Messages {
@@ -681,7 +687,7 @@ impl Shared {
         let limit = sv["limit"].as_f64().unwrap_or(0.0);
         let (usd, _) = spent(&self.cfg, sid);
         if usd >= limit {
-            return Err(format!("This month's limit for {} is reached: {} of {}. You can raise it on the Setup page.", name, dollars(usd), dollars(limit)));
+            return Err(format!("This month's limit for {} is reached: {} of {}. You can raise it under Settings, Accounts.", name, dollars(usd), dollars(limit)));
         }
         let (kind, cwd, chat) = {
             let c = self.lock();
@@ -875,7 +881,7 @@ impl Shared {
                 (1..).map(|n| if n == 1 { plain.clone() } else { format!("{}-{}", plain, n) }).find(|i| !l.iter().any(|s| s["id"] == json!(i))).unwrap_or(plain)
             }
         };
-        let mut k = keys(&self.cfg);
+        let mut k = crate::google::keys_in(&dir(&self.cfg).join("keys.dat"))?;
         // (a key goes to the address it was given for, and to no other)
         if old.is_some_and(|i| l[i]["base"] != json!(base)) && key.trim().is_empty() {
             return Err("The address is a new one: paste the key for it.".into());
@@ -907,7 +913,7 @@ impl Shared {
     }
     /// it and its key are gone; what it cost stays in the list of the month
     pub fn service_remove(self: &Arc<Self>, sid: &str) -> Result<(), String> {
-        let mut k = keys(&self.cfg);
+        let mut k = crate::google::keys_in(&dir(&self.cfg).join("keys.dat"))?;
         k.remove(sid);
         keys_put(&self.cfg, &k)?;
         let l: Vec<Value> = all(&self.cfg).into_iter().filter(|s| s["id"] != json!(sid)).collect();
@@ -928,7 +934,7 @@ impl Shared {
         if usd >= sv["limit"].as_f64().unwrap_or(0.0) {
             return Err(format!("This month's limit for {} is reached.", name));
         }
-        let key = keys(&self.cfg).get(sid).and_then(Value::as_str).map(String::from).ok_or_else(|| format!("The key for {} is gone. Put it in again on the Setup page.", name))?;
+        let key = keys(&self.cfg).get(sid).and_then(Value::as_str).map(String::from).ok_or_else(|| format!("The key for {} is gone. Put it in again under Settings, Accounts.", name))?;
         let h = format!("Content-Type: application/json\r\nAccept: application/json\r\n{}{}", api.key(&key), if api == Api::Messages { "anthropic-version: 2023-06-01\r\n" } else { "" });
         let out = body.to_string();
         let (st, b) = whole(&at, "POST", api.path(), &h, out.as_bytes(), Duration::from_secs(180))?;
@@ -947,7 +953,7 @@ impl Shared {
     /// a question on the side of a chat that is at work (aside.rs), without tools
     pub(crate) fn service_ask(self: &Arc<Self>, lid: u64, model: &str, how: &str, text: &str) -> Result<String, String> {
         let (sid, raw) = model.split_once('/').ok_or("This chat's model is not there any more.")?;
-        let sv = one(&self.cfg, sid).ok_or("This service was removed on the Setup page.")?;
+        let sv = one(&self.cfg, sid).ok_or("This service was removed under Settings, Accounts.")?;
         let api = Api::of(str_of(&sv, "api")).ok_or("Which form its requests have is not known.")?;
         let one = json!([{"role": "user", "content": text}]);
         let mut body = match api {
@@ -985,6 +991,20 @@ pub fn dollars(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// pictures are left out of what is looked through for keys, and nothing else is
+    #[test]
+    fn only_a_pictures_letters_are_not_looked_through() {
+        let pixels = "iVBORw0KGgo".repeat(300);
+        let out = |t: &str| {
+            let mut o = String::new();
+            words(&json!([{"content": t}]), &mut o);
+            o
+        };
+        assert!(out(&format!("data:image/png;base64,{}==", pixels)).is_empty() && out(&pixels).is_empty());
+        for t in ["data:\n  password: abc".to_string(), format!("data:image/png;base64,{} and more", pixels), format!("{{\"a\":\"{}\",\"b\":\"{}\"}}", pixels, "c"), "data:,hello".into()] {
+            assert_eq!(out(&t).trim_end_matches('\n'), t);
+        }
+    }
     #[test]
     fn a_key_goes_only_to_a_name_on_the_internet_over_https() {
         assert_eq!(place("https://api.deepseek.com/", false), Ok(Place { host: "api.deepseek.com".into(), port: 443, path: "".into(), secure: true }));

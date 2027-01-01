@@ -408,6 +408,15 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, base: &Pat
     let back = ev.wait(5000, |v| v["t"] == json!("waiting") && v["back"].is_object());
     std::thread::sleep(Duration::from_millis(2500));
     t.check("chats: Stop takes a waiting message back, with its words", stop.is_ok() && back.as_ref().is_some_and(|b| b["back"]["text"] == json!("Never mind")) && flat(&hist(&lo)).len() == 2 && !ev.since(k).iter().any(|v| v["t"] == json!("user")), format!("{:?} {:?} {:?}", stop, back, flat(&hist(&lo))));
+    // sent, taken back while the model loads, and sent again: it goes once
+    let _ = be.stop_model();
+    wait_until(10000, || !be.lock().running());
+    let k = ev.mark();
+    let sent: Vec<bool> = vec![be.chat_send(&lo, "Once only", &[]).is_ok(), be.session_abort(&lo).is_ok(), be.chat_send(&lo, "Once only", &[]).is_ok()];
+    let _ = ev.wait(60000, |v| v["sid"] == json!(lo) && v["t"] == json!("working") && v["on"] == json!(false));
+    std::thread::sleep(Duration::from_millis(2500));
+    let (l, n) = (flat(&hist(&lo)), ev.since(k).iter().filter(|v| v["sid"] == json!(lo) && v["t"] == json!("user")).count());
+    t.check("chats: a message that was taken back while its model loads, and sent again, goes once", sent == [true; 3] && n == 1 && l.len() == 4 && l.iter().filter(|x| x.contains("Once only")).count() >= 1, format!("{:?} {} {:?}", sent, n, l));
     let br = be.chat_new(None, None, Some(&m("local", "breaks")), None, None).unwrap_or_default();
     let _ = be.chat_send(&br, "Anyone there?", &[]);
     let bad = ev.wait(60000, |v| v["sid"] == json!(br) && v["t"] == json!("waiting") && v["waiting"]["failed"] == json!(true));

@@ -102,7 +102,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.startswith("/zip/"): blob = W["engine"][1]
         elif u.startswith("/v/"):
             blob = W.get("raw", {}).get(u)
-            if blob is None: return self.send(b"", 404)
+            if blob is None or isinstance(blob, int): return self.send(b"", blob or 404)
         elif u.startswith("/api/models") and W.get("hf") == "limit": return self.send(b"{}", 429)
         elif u.startswith("/api/models?"):
             rs = list(repos().values()); m = re.search(r"author=([^&]+)", u); j = [r for r in rs if r["id"].split("/")[0] == m.group(1)] if m else rs
@@ -203,6 +203,11 @@ try:
     ok("newer Claude model found in the CLI, older and dated ones not", [m["id"] for m in v["newModels"]] == ["claude-opus-9-1"], v["newModels"])
     m = v["mine"][r"models\glimmer15\old.gguf"]; ok("local model: replaced upload seen, but not taken as ours without proof", m["status"] == "available" and not m["verified"], m)
     ok("new model from a trusted maker found", F(v, "Trusted/Star-30B-A3B-GGUF").get("status") == "found", v["finds"])
+    # the settings file cut in half: the last good copy counts, and without one nothing is fetched by itself (it was: all of it, as on a new PC)
+    s = J(r"st\settings.json"); good = open(s).read(); say = [sys.executable, "-c", "import sys, json; sys.path.insert(0, sys.argv[1]); import updates as U; print('=' + json.dumps(U.settings()))", HERE]
+    read = lambda: json.loads(subprocess.run(say, capture_output=True, text=True, env=env, timeout=60).stdout.split("=", 1)[1])
+    open(s, "w").write(good[:len(good) // 2]); d = read(); ok("damaged settings: nothing by itself", not any(v for k, v in d.items() if k.startswith("auto")) and d["check"], d)
+    open(s + ".bak", "w").write(json.dumps({"autoEngine": False})); d = read(); ok("... and the last good copy counts", d["autoNew"] and not d["autoEngine"], d); os.remove(s + ".bak"); open(s, "w").write(good)
     ok("stranger's model only listed", F(v, "Stranger/Moon-GGUF").get("status") == "listed", v["finds"])
     for lic, why in (("license:other", "maker's own"), ("license:cc-by-nc-4.0", "cc-by-nc-4.0"), ("", "names no licence")):
         W["lic"] = lic; run("check", "new"); f = F(V(), "Trusted/Star-30B-A3B-GGUF"); ok("a model that %s is only listed, with the reason" % (why if "names" in why else "has %s licence" % why), f.get("status") == "listed" and why in f["why"], f)
@@ -417,11 +422,11 @@ try:
     # another file of the page takes the place of the one that is used; the owner's own file stays
     fetched = lambda n: [x for x in hits()[n:] if "/resolve/" in str(x)]; small = J(cj(f["card"])["server"]["parts"]["text"]); names = lambda: [x for d, _, n in os.walk(J("models")) for x in n]
     rc = run("own", "huggingface.co/" + lz) or run("own-take", "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf"); f2 = F(V(), lz); c = cj(f["card"]); ok("another file of the same page takes its place in the list", rc == 0 and f2["card"] == f["card"] and f2["status"] == "added" and c["server"]["model"].endswith("distilled-Q4_K_M.gguf") and os.path.exists(there) and f2.get("mine") and len([x for x in os.listdir(J("app", "cards")) if x.startswith("film-")]) == 1, (rc, f2, c, run.ev[-3:], run.err[-400:]))
-    os.remove(J("app", "cards", f["card"] + ".json")); ok("deleting it takes what Vabrik fetched and leaves the owner's", run("drop", lz) == 0 and not [x for x in names() if "Q4_K_M" in x and "ltx" in x] and os.path.exists(there), (names(), run.ev[-2:]))
+    os.remove(J("app", "cards", f["card"] + ".json")); ok("deleting it takes what Vabrik fetched, its parts too, and leaves the owner's", run("drop", lz) == 0 and not os.path.exists(small) and not [x for x in names() if "Q4_K_M" in x and "ltx" in x] and os.path.exists(there), (names(), run.ev[-2:]))
     # making its text part smaller breaks off: the next run goes on, and the whole part goes in the end
-    fresh = lambda: edit_state(lambda s: s["finds"].pop(lz, None)); fresh(); os.remove(small); good = open(J("cli.py")).read(); put("cli.py", "import sys; a = sys.argv; open(a[a.index('-o') + 1], 'wb').write(b'GGUF'); sys.exit(1)"); big = lambda: [x for x in names() if "gemma4" in x]
+    fresh = lambda: edit_state(lambda s: s["finds"].pop(lz, None)); fresh(); good = open(J("cli.py")).read(); put("cli.py", "import sys; a = sys.argv; open(a[a.index('-o') + 1], 'wb').write(b'GGUF'); sys.exit(1)"); big = lambda: [x for x in names() if "gemma4" in x]
     rc = run("own", "huggingface.co/" + lz) or run("own-take", "distilled/ltx-2.5-22b-distilled-Q6_K.gguf"); ok("a text part that could not be made smaller is said, and no half one stays", "could not be made smaller" in (F(V(), lz).get("why") or "") and big() == ["gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"], (rc, F(V(), lz), big()))
-    put("cli.py", good); n0 = len(hits()); rc = run("own-take", "distilled/ltx-2.5-22b-distilled-Q6_K.gguf"); ok("the next run goes on from there, fetches nothing again, and the whole part is gone", rc == 0 and F(V(), lz)["status"] == "added" and big() == ["gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"] and not fetched(n0), (rc, F(V(), lz), big(), fetched(n0)))
+    put("cli.py", good); n0 = len(hits()); rc = run("own-take", "distilled/ltx-2.5-22b-distilled-Q6_K.gguf"); ok("the next run goes on from there, fetches the part that it has not again, and the whole one is gone", rc == 0 and F(V(), lz)["status"] == "added" and big() == ["gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"] and not [x for x in fetched(n0) if "text_encoders" in x], (rc, F(V(), lz), big(), fetched(n0)))
     # a file of the right name and size that is not whole
     os.remove(J("app", "cards", F(V(), lz)["card"] + ".json")); fresh(); was = open(there, "rb").read(); open(there, "wb").write(was[:900] + b"\0" * (len(was) - 900)); os.utime(there, (1, 1)); n0 = len(hits())
     rc = run("own", "huggingface.co/" + lz) or run("own-take", "distilled/ltx-2.5-22b-distilled-Q6_K.gguf"); ok("a damaged file is said, and nothing is fetched or deleted without a word", "damaged or not whole" in (F(V(), lz).get("why") or "") and not fetched(n0) and os.path.exists(there) and not [x for x in os.listdir(J("app", "cards")) if x.startswith("film-")], (rc, F(V(), lz), fetched(n0)))
@@ -524,6 +529,16 @@ for n, x in enumerate(l): print("  Vulkan%d: %s (%d MiB, %d MiB free)" % (n, x[0
     c = cj("literesearcher"); c["label"] = "Mine"; put(r"app\cards\literesearcher.json", json.dumps(c)); run("library-get", '["model"]'); ok("and a card the owner changed is left as it is", cj("literesearcher")["label"] == "Mine")
     shutil.rmtree(J("library")); ok("setup: what was ticked for the Research page comes with it", run("setup", json.dumps({"engine": V()["setup"]["run"]["engine"], "models": [], "library": ["wikipedia-top"]})) == 0 and RUN()["done"] and lf() == ["wikipedia_en_top_nopic_2026-12.zim"], (RUN(), run.ev[-3:], run.err))
     shutil.rmtree(J("library")); W["kiwix"] = "down"; edit_state(lambda s: s["library"].update(at=0)); ok("setup: a library that does not come does not spoil the rest, and is kept for the Research page", run("setup", json.dumps({"engine": V()["setup"]["run"]["engine"], "models": [], "library": ["wikipedia-top"]})) == 0 and RUN()["done"] and "Kiwix" in RUN()["libraryWhy"] and LB()["want"] == ["wikipedia-top"], (RUN(), LB().get("want"), run.ev[-3:]))
+    # ---- the small model for any PC: it is no part of the setup file and comes when it is asked for (parts.py)
+    W["raw"] = {"/v/LICENSE": b"free, with this text", "/v/m.gguf": GOOD}; p1 = lambda rel, u: [rel, B + u, sha(W["raw"][u]), len(W["raw"][u])]
+    env["UPD_PARTS"] = json.dumps([p1("models/lfm3-1.7b/LICENSE", "/v/LICENSE"), p1("models/lfm3-1.7b/LFM3-1.7B-QAD-Q4_0.gguf", "/v/m.gguf")]); sm = lambda: V()["small"]
+    eng = J("llama.cpp-cpu-b13614", os.path.basename(SERVER)) if "SERVER" in globals() else J("llama.cpp-cpu-b13614", "llama-server.exe" if os.name == "nt" else "llama-server")
+    n0 = len(W["hits"]); ok("small model: without its engine it is not offered, and nothing is fetched", not sm()["have"] and not sm()["can"] and run("small-get") == 1 and len(W["hits"]) == n0 and "engine" in sm()["why"], sm())
+    os.makedirs(os.path.dirname(eng), exist_ok=True); open(eng, "wb").write(b"x"); keep = W["raw"]["/v/m.gguf"]; W["raw"]["/v/m.gguf"] = b"y" * len(keep)
+    ok("small model: a file that is not what its checksum says is not kept, and no card names it", run("small-get") == 1 and "checksum" in sm()["why"] and not os.path.exists(J("models", "lfm3-1.7b", "LFM3-1.7B-QAD-Q4_0.gguf")) and not os.path.exists(J("app", "cards", "lfm3-1.7b.json")), sm())
+    W["raw"]["/v/m.gguf"] = keep; ok("small model: asked for once more it comes with its licence and its card, and says so", run("small-get") == 0 and sm()["have"] and not sm()["left"] and not sm()["why"] and os.path.exists(J("models", "lfm3-1.7b", "LICENSE")) and cj("lfm3-1.7b")["packed"] is True, sm())
+    c = cj("lfm3-1.7b"); c["label"] = "Mine"; put(r"app\cards\lfm3-1.7b.json", json.dumps(c)); n0 = len(W["hits"]); ok("small model: what is here is not fetched again, and a card the owner changed stays", run("small-get") == 0 and len(W["hits"]) == n0 and cj("lfm3-1.7b")["label"] == "Mine")
+    shutil.rmtree(J("models", "lfm3-1.7b")); os.remove(J("app", "cards", "lfm3-1.7b.json")); shutil.rmtree(os.path.dirname(eng))
     # ---- voices (on the same fake PC): the small one, a natural one, and the setup
     vs = lambda i: next(p for p in V()["voices"]["list"] if p["id"] == i); W["raw"] = {"/v/small.bin": b"s" * 900, "/v/lex.json": b"{}", "/v/nat.gguf": GOOD, "/v/prog.zip": VPROG}
     prog = {"dir": "voice/engines/x", "sub": "", "need": ["speak.exe", "model_specs/a.json"], "take": r"[A-Za-z0-9_.-]+\.(exe|dll|json)", "url": B + "/v/prog.zip", "sha": sha(VPROG), "size": len(VPROG), "what": "the program behind it"}
@@ -540,7 +555,8 @@ for n, x in enumerate(l): print("  Vulkan%d: %s (%d MiB, %d MiB free)" % (n, x[0
     W["raw"]["/v/lex.json"] = b"{}"; n0 = len(W["hits"]); ok("voices: going on fetches only what is missing", run("voices-get", '["small"]') == 0 and vs("small")["have"] and not V()["voices"]["want"] and not V()["voices"]["why"] and not any("small.bin" in h for h in W["hits"][n0:]), (V()["voices"], W["hits"][n0:]))
     ok("voices: of the program's archive only its own files are taken, and none lands elsewhere", run("voices-get", '["natural"]') == 0 and vs("natural")["have"] and [x for x in here() if x.startswith("engines/")] == ["engines/x/a.dll", "engines/x/model_specs/a.json", "engines/x/speak.exe"] and not os.path.exists(J("evil.exe")) and not os.path.exists(J("voice", "evil.exe")), here())
     n0 = len(W["hits"]); ok("voices: what is here is not fetched again", run("voices-get", '["small", "natural"]') == 0 and len(W["hits"]) == n0, W["hits"][n0:])
-    shutil.rmtree(J("voice")); run("voices-get", "[]"); W["raw"].pop("/v/small.bin"); run("voices-get", '["small"]'); ok("voices: leaving it clears the order", V()["voices"]["want"] == ["small"] and run("voices-stop") == 0 and not V()["voices"]["want"] and not V()["voices"]["why"], V()["voices"])
+    shutil.rmtree(J("voice")); run("voices-get", "[]"); W["raw"].pop("/v/small.bin"); rc = run("voices-get", '["small"]'); ok("voices: one whose file is not at its site any more is not waited for, and the reason is said", rc == 1 and not V()["voices"]["want"] and "no longer at" in V()["voices"]["why"].get("small", ""), (rc, V()["voices"]))
+    W["raw"]["/v/small.bin"] = 503; run("voices-get", '["small"]'); ok("voices: leaving it clears the order", V()["voices"]["want"] == ["small"] and run("voices-stop") == 0 and not V()["voices"]["want"] and not V()["voices"]["why"], V()["voices"])
     # (the names for sounds: the one thing here the owner may delete again; the program it shares stays)
     W["raw"]["/v/ced.bin"] = b"c" * 700; pk = json.loads(env["UPD_VOICE_PACKS"]); env["UPD_VOICE_PACKS"] = json.dumps(pk + [["sounds", "Names for sounds", "", 0, [prog], [f("voice/sounds/ced/model.onnx", "/v/ced.bin")]]])
     ok("sounds: the names for sounds come only when asked for, and are marked as here then", run("voices") == 0 and not vs("sounds")["have"] and vs("sounds")["fits"] and not V()["voices"]["want"] and run("voices-get", '["sounds"]') == 0 and vs("sounds")["have"] and "sounds/ced/model.onnx" in here(), (V()["voices"], here()))

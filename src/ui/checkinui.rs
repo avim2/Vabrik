@@ -213,23 +213,4 @@ impl App {
     pub(super) fn ut_checkin_text(&self) -> String {
         self.checkin.text.values().next().map(|x| x.1.clone()).unwrap_or_default()
     }
-    /// among the project's settings
-    pub(super) fn checkin_row(&mut self, ui: &mut Ui, p: &Value) {
-        let (pid, on) = (str_of(p, "id").to_string(), checkin::waits(p));
-        let mut press = false;
-        setting(
-            ui,
-            "Something to try",
-            "Shows you a card when a step is done that you can try, here and on the phone.",
-            "On: the team finishes what it has in hand and waits for your answer. Off: it goes on, and hears of a change you want in the middle of its work.",
-            |ui| {
-                let b = toggle(ui, on, "Wait for my answer");
-                probe("checkin:switch", &b);
-                press = b.clicked();
-            },
-        );
-        if press && let Err(e) = self.be.project_checkin_wait(&pid, !on) {
-            self.toast = Some((e, self.now() + 8.0));
-        }
-    }
 }

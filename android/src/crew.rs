@@ -70,6 +70,8 @@ pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
     // the chat that is at work, or else the newest one
     let chat = chats.iter().max_by_key(|c| (rank(s(c, "status")).max(if c["run"].is_object() { 2 } else { 0 }), c["updated"].as_u64().unwrap_or(0)));
     let a = &team["architect"];
+    // (the project is paused: nobody is at work, and who stands in line is held)
+    let held = chats.iter().any(|c| c["paused"].is_string());
     let state = chat.map_or(0, |c| {
         // (a chat's row also says "waiting" for its helpers, which have places of their own)
         let own = c["run"].is_object() && s(&c["run"], "state") != "team";
@@ -81,7 +83,7 @@ pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
         model: if model(a).is_empty() { "nobody yet".into() } else { model(a) },
         note: s(a, "note").into(),
         state,
-        doing: if state == 0 && !live.is_empty() { "waits for its team".into() } else { String::new() },
+        doing: if held { "paused".into() } else if state == 0 && !live.is_empty() { "waits for its team".into() } else { String::new() },
         time: String::new(),
         n: 1,
         to: chat.map_or(To::Role(String::new()), |c| To::Chat(s(c, "id").into())),
@@ -99,7 +101,7 @@ pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
             name: called(&role),
             note: if m.is_empty() { String::new() } else { Some(s(r, "state")).filter(|x| *x != "working").unwrap_or("").into() },
             model: if m.is_empty() { "nobody yet".into() } else { m },
-            state: top.map_or(0, |x| rank(s(x, "status"))),
+            state: top.map(|x| rank(s(x, "status"))).filter(|n| !held || *n > 1).unwrap_or(0),
             doing: top.map(|x| s(x, "task").to_string()).unwrap_or_default(),
             time: top.and_then(|x| x["since"].as_u64()).map(since).unwrap_or_default(),
             n: mine.len(),
@@ -111,6 +113,14 @@ pub(super) fn seats(team: &Value, chats: &[Value]) -> Vec<Seat> {
         });
     }
     out
+}
+/// what the PC says of one of a team: a role, the dispatcher beside them, or the architect ("")
+pub(super) fn who(team: &Value, role: &str) -> Option<Value> {
+    if role.is_empty() {
+        return team.get("architect").cloned();
+    }
+    let r = list(&team["roles"]).into_iter().find(|r| s(r, "role") == role);
+    r.or_else(|| Some(&team["dispatcher"]).filter(|d| role == "dispatcher" && d.is_object()).cloned())
 }
 /// where everybody sits, from the top left corner: the architect over the whole width, the others in two columns, one that is
 /// left over (or alone) over the whole width again
@@ -258,7 +268,7 @@ impl PhoneApp {
         rich::Text::new(&name, display(20.0), TEXT()).show(ui, &name);
         ui.add_space(GAP);
         let team = self.teams.get(pid).cloned().unwrap_or(Value::Null);
-        let r = if role.is_empty() { team["architect"].clone() } else { list(&team["roles"]).into_iter().find(|r| s(r, "role") == role).unwrap_or(Value::Null) };
+        let r = who(&team, role).unwrap_or(Value::Null);
         if r.is_object() {
             let m = Model::of(if r["model"].is_object() { &r["model"] } else { &r });
             let say = m.map(|m| [short_model(&m.label).to_string(), level(s(&r, "thinking"))].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "nobody yet".into());
@@ -341,6 +351,11 @@ mod tests {
         let l = seats(&t, &[]);
         assert_eq!(l.iter().map(|x| (x.name.as_str(), x.model.as_str())).collect::<Vec<_>>(), [("Architect", "Opus 5.6, Extra"), ("Creative director", "Sonnet 5.6, Medium"), ("Judge", "Gemini 4 Neon"), ("Painter", "nobody yet")]);
         assert_eq!(l[1].key, "creative-director");
+        // the project is paused: who stood in line has nothing to do, and a card still waits for the owner
+        let chat = json!({"id": "s-1", "status": "working", "updated": 5, "paused": "Paused", "subs": [sub("coder", "queued"), sub("judge", "waiting")]});
+        let l = seats(&team(), &[chat]);
+        assert_eq!(l.iter().map(|x| x.state).collect::<Vec<_>>(), [0, 0, 3, 0]);
+        assert_eq!(l[0].doing, "paused");
         // nobody works: the newest chat
         assert_eq!(seats(&team(), &[json!({"id": "s-0", "updated": 9}), json!({"id": "s-2", "updated": 3})])[0].to, To::Chat("s-0".into()));
         assert_eq!(seats(&team(), &[])[0].to, To::Role(String::new()));

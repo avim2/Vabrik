@@ -18,6 +18,8 @@ struct Form {
     /// where it runs: the choices, and which one is taken
     to: Vec<(String, Value)>,
     pick: usize,
+    /// Save was pressed, and the answer is on its way
+    saving: bool,
 }
 #[derive(Default)]
 pub struct HooksUi {
@@ -57,11 +59,17 @@ impl App {
                 if let Some(id) = v["tried"].as_str() {
                     (self.hooks.busy, self.hooks.show) = (None, Some(id.into()));
                 }
+                // (not a form that was opened since)
                 if v["shut"] == json!(true) {
-                    self.hooks.form = None;
+                    self.hooks.form.take_if(|f| f.saving);
                 }
             }
-            Err(e) => (self.hooks.error, self.hooks.due, self.hooks.busy) = (e, true, None),
+            Err(e) => {
+                (self.hooks.error, self.hooks.due, self.hooks.busy) = (e, true, None);
+                if let Some(f) = &mut self.hooks.form {
+                    f.saving = false;
+                }
+            }
         }
     }
     fn hooks_do(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<(), String> + Send + 'static) {
@@ -78,7 +86,7 @@ impl App {
     }
     pub(super) fn hooks_form(&mut self) {
         let to = self.hooks_places();
-        self.hooks.form = Some(Form { id: None, when: "files", cmd: String::new(), secs: SECS.to_string(), tell: false, pick: to.len() - 1, to });
+        self.hooks.form = Some(Form { id: None, when: "files", cmd: String::new(), secs: SECS.to_string(), tell: false, pick: to.len() - 1, to, saving: false });
         self.hooks.error.clear();
     }
     pub(super) fn hooks_page(&mut self, ui: &mut Ui) {
@@ -187,7 +195,7 @@ impl App {
                     let b = button(ui, true, "Edit");
                     probe(&format!("hooks:edit:{}", id), &b);
                     if b.clicked() {
-                        self.hooks.form = Some(Form { id: Some(id.clone()), when: moment(str_of(h, "when")).map_or("files", |m| m.0), cmd: str_of(h, "cmd").into(), secs: h["secs"].as_u64().unwrap_or(SECS).to_string(), tell: h["tell"] == json!(true), to: vec![(str_of(h, "place").into(), Value::Null)], pick: 0 });
+                        self.hooks.form = Some(Form { id: Some(id.clone()), when: moment(str_of(h, "when")).map_or("files", |m| m.0), cmd: str_of(h, "cmd").into(), secs: h["secs"].as_u64().unwrap_or(SECS).to_string(), tell: h["tell"] == json!(true), to: vec![(str_of(h, "place").into(), Value::Null)], pick: 0, saving: false });
                         self.hooks.error.clear();
                     }
                     let sure = self.hooks.sure.as_deref() == Some(&id);
@@ -290,7 +298,7 @@ impl App {
         }
         let (mut save, mut leave) = (false, false);
         ui.horizontal(|ui| {
-            let b = primary(ui, secs.is_some() && !f.cmd.trim().is_empty(), "Save");
+            let b = primary(ui, secs.is_some() && !f.cmd.trim().is_empty() && !f.saving, "Save");
             probe("hooks:save", &b);
             save = b.clicked();
             let b = button(ui, true, "Cancel");
@@ -298,6 +306,7 @@ impl App {
             leave = b.clicked();
         });
         if let (true, Some(secs)) = (save, secs) {
+            f.saving = true;
             let g = f.clone();
             self.op(Op::Hooks, move |be| {
                 match &g.id {
@@ -311,6 +320,17 @@ impl App {
         if leave {
             self.hooks.error.clear();
         }
+    }
+    #[cfg(test)]
+    pub(super) fn hooks_filled(&mut self) -> bool {
+        self.hooks_form();
+        let f = self.hooks.form.as_mut().unwrap();
+        f.cmd = "made-up".into();
+        std::mem::take(&mut f.saving)
+    }
+    #[cfg(test)]
+    pub(super) fn hooks_saving(&self) -> Option<bool> {
+        self.hooks.form.as_ref().map(|f| f.saving)
     }
     /// for the look at every page (cleantest.rs): the form, or a list with long names
     pub(super) fn ut_hooks(&mut self, long: &str) {

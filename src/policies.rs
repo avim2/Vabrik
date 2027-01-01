@@ -34,7 +34,7 @@ pub const LOCK_REASON: &str = "this folder is set to stay on this PC";
 pub const LOCKED_KEYS: [&str; 4] = ["webCloud", "localWeb", "onDecline", "localNetwork"];
 /// what localWeb can be, and how the owner reads it
 pub const WEB: [(&str, &str); 3] = [("off", "Off"), ("ask", "Ask me first"), ("on", "On")];
-const KEEP_LOG: usize = 300;
+pub(crate) const KEEP_LOG: usize = 300;
 /// an Open of a runnable file that needs the owner's confirmation first (the window shows a dialog)
 pub const CONFIRM_PREFIX: &str = "CONFIRM: ";
 
@@ -194,7 +194,7 @@ impl Shared {
     pub fn policy_effective(&self, pid: &str) -> Value {
         let app = app_values(&self.cfg);
         let rec = self.lock().projects.recs.get(pid).cloned().unwrap_or(json!({}));
-        let forced = self.forced_local(Path::new(str_of(&rec, "folder")));
+        let forced = self.forced_rec(&rec);
         let mut v = effective(&app, &rec, forced);
         if self.no_web(&rec) {
             v["onDecline"]["on"] = json!(false);
@@ -202,11 +202,10 @@ impl Shared {
         }
         v
     }
-    /// a project whose folder holds a private folder is not locked as a whole, but its models send no question to the web:
+    /// the models of a project whose folder is private, or holds a private one, send no question to the web:
     /// their worktrees are elsewhere, so it has to be decided here, by the project's own folder (lookup.rs)
     fn no_web(&self, rec: &Value) -> bool {
-        let f = str_of(rec, "folder");
-        !f.is_empty() && crate::lookup::stays_here(&self.cfg.local_only_roots, Path::new(f))
+        self.forced_rec(rec)
     }
     /// the file the adapters and guards read (rewritten on every change and before a child starts)
     pub fn write_policy_file(&self, pid: &str) -> PathBuf {
@@ -221,7 +220,7 @@ impl Shared {
         let (rec, forced) = match pid {
             Some(p) => {
                 let rec = self.lock().projects.recs.get(p).cloned().unwrap_or(json!({}));
-                let forced = self.forced_local(Path::new(str_of(&rec, "folder")));
+                let forced = self.forced_rec(&rec);
                 (Some(rec), forced)
             }
             None => (None, false),
@@ -248,7 +247,18 @@ impl Shared {
             Some(r) => r["policyLog"].clone(),
             None => read_json(&app_file(&self.cfg)).map(|f| f["log"].clone()).unwrap_or(json!([])),
         };
-        json!({"list": list, "locked": forced, "lockReason": if forced { json!(LOCK_REASON) } else { Value::Null }, "cloudRolesLocked": forced, "log": log})
+        // (what this project's chats begin with, and where a step is not there: freedom.rs)
+        let begins = match (pid, &rec) {
+            (Some(p), Some(r)) => {
+                let (dir, c) = (PathBuf::from(str_of(r, "folder")), self.lock());
+                let (own, shut) = (crate::freedom::begins(&c.projects, p), crate::freedom::locked(&c.projects, p));
+                drop(c);
+                let no = crate::freedom::no_auto(&self.cfg, &dir);
+                json!({"own": own.map(|f| f.word()), "all": self.freedom_all().word(), "noAuto": no, "noPlus": crate::freedom::no_plus(&self.cfg, &dir, shut).or(no), "plain": self.nocode_all()})
+            }
+            _ => Value::Null,
+        };
+        json!({"list": list, "locked": forced, "lockReason": if forced { json!(LOCK_REASON) } else { Value::Null }, "cloudRolesLocked": forced, "log": log, "begins": begins})
     }
 
     /// the owner changes one policy for a project (null: back to the app default); locked keys are refused. Of the tools only those
@@ -292,6 +302,8 @@ impl Shared {
             Ok(())
         })?;
         self.write_policy_file(pid);
+        // (every page that shows them reads them again, whoever changed them)
+        self.emit(json!({"t": "policies", "pid": pid}));
         Ok(self.policies_view(Some(pid)))
     }
 
@@ -299,7 +311,7 @@ impl Shared {
     pub fn app_policy_set(self: &Arc<Self>, key: &str, value: &Value) -> Result<Value, String> {
         let v = norm_value(key, value)?;
         let f = app_file(&self.cfg);
-        let mut cur = crate::store::read_state(&f, Value::is_object).unwrap_or(json!({"values": {}, "log": []}));
+        let mut cur = crate::store::read_to_change(&f, Value::is_object)?.unwrap_or(json!({"values": {}, "log": []}));
         let before = app_values(&self.cfg)[key].clone();
         if !cur["values"].is_object() {
             cur["values"] = json!({});
@@ -315,6 +327,7 @@ impl Shared {
             self.write_policy_file(&p);
         }
         self.emit_projects();
+        self.emit(json!({"t": "policies", "pid": ""}));
         Ok(self.policies_view(None))
     }
 }

@@ -37,7 +37,7 @@ impl App {
             0 => {
                 // (programs: Windows only. Websites have their switch everywhere)
                 if !cfg!(windows) {
-                    self.screen_open();
+                    self.set_open("permissions");
                     return Some(PC_STAGE + 17);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
@@ -49,11 +49,11 @@ impl App {
                 self.start_page();
                 let r = self.be.command(None, None, "/screen");
                 self.ut_check("UI: use this PC: /screen leads to its page", r.as_ref().is_ok_and(|v| v["go"] == json!("screen")), format!("{:?}", r));
-                self.screen_open();
+                self.set_open("permissions");
                 next
             }
             1 => {
-                wait!(ut_still("pcuse:on") && says("When it asks you"), "UI: use this PC: the page opens");
+                wait!(ut_still("pcuse:on") && says("Programs on this PC"), "UI: use this PC: the page opens");
                 self.ut_check("UI: use this PC: it is off at first", self.be.screen_view()["on"] == json!(false), String::new());
                 whole(self, "UI: use this PC: the page is whole");
                 self.ut_shoot("pcuse.png");
@@ -61,9 +61,16 @@ impl App {
                 next
             }
             2 => {
-                wait!(self.be.screen_view()["on"] == json!(true) && ut_still("pcuse:add"), "UI: use this PC: one press switches it on");
+                wait!(self.be.screen_view()["on"] == json!(true) && ut_still("pcuse:more"), "UI: use this PC: one press switches it on");
+                self.ut_click("pcuse:more", PointerButton::Primary);
+                Some(PC_STAGE + 24)
+            }
+            24 => {
+                wait!(ut_still("pcuse:add") && says("When it asks you"), "UI: use this PC: when it asks and saved sign-ins have a page of their own");
+                whole(self, "UI: use this PC: that page is whole");
+                self.ut_shoot("pcuse-more.png");
                 self.ut_click("pcuse:add", PointerButton::Primary);
-                next
+                Some(PC_STAGE + 3)
             }
             3 => {
                 wait!(says("No program is open that this can be saved for"), "UI: use this PC: a sign-in needs a program that is open");
@@ -152,7 +159,7 @@ impl App {
             15 => {
                 wait!(ut_still("allow:pc-last"), "UI: use this PC: that card is still there");
                 self.be.emit(json!({"t": "approval_done", "sid": c, "reqId": "pc-last", "allow": false, "decision": "block"}));
-                self.screen_open();
+                self.set_open("permissions");
                 next
             }
             16 => {
@@ -162,7 +169,7 @@ impl App {
             }
             17 => {
                 wait!(self.be.screen_view()["on"] == json!(false) && ut_still("pcuse:web"), "UI: use this PC: and one press switches it off");
-                self.ut_check("UI: websites: off at first, with a switch of their own", self.be.screen_view()["web"] == json!(false) && says("Let models use websites"), String::new());
+                self.ut_check("UI: websites: off at first, with a switch of their own", self.be.screen_view()["web"] == json!(false) && says("Websites"), String::new());
                 self.ut_click("pcuse:web", PointerButton::Primary);
                 next
             }

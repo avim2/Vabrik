@@ -31,6 +31,8 @@ fn state(x: &Value) -> (&'static str, Option<(String, Color32)>) {
     let fresh = new.is_object() && new["seen"] != json!(true) && run.is_null();
     match (s(x, "status"), s(new, "kind")) {
         ("waiting", _) => ("waiting", Some(("Waits for you".into(), WAIT()))),
+        // (its project is paused, and what it has in hand is held: an older PC does not say so)
+        ("working" | "running" | "queued", _) if x["paused"].is_string() => ("paused", Some((s(x, "paused").into(), MUTED()))),
         (_, _) if run.is_object() => {
             let m = if s(run, "label").is_empty() { "A model" } else { short_model(s(run, "label")) };
             ("working", Some((if s(run, "state") == "team" { format!("{} waits for its team", m) } else { format!("{} is at work", m) }, ACCENT())))
@@ -39,6 +41,7 @@ fn state(x: &Value) -> (&'static str, Option<(String, Color32)>) {
         (_, "question") if fresh => ("waiting", Some((format!("Asks: {}", s(new, "text")), WAIT()))),
         (_, "failed") if fresh => ("failed", Some((format!("{}: {}", if new["early"] == json!(true) { "Stopped early" } else { "Failed" }, s(new, "text")), BAD()))),
         (_, "done") if fresh => ("new", None),
+        _ if x["paused"].is_string() => ("paused", None),
         _ => ("", None),
     }
 }
@@ -48,6 +51,10 @@ impl PhoneApp {
     pub(super) fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.notices();
+        // (is this the PC that was meant? The question stays until it is answered, also after the tap on a notice)
+        if self.compare.is_some() && self.screen != Screen::Pair {
+            self.go_root(Screen::Pair);
+        }
         let now = self.now();
         // what the phone's own bars and its keyboard cover (it moves with the keyboard, and asks for a new picture itself)
         let ppp = ctx.pixels_per_point();
@@ -102,6 +109,7 @@ impl PhoneApp {
         }
         let side = ((ui.available_width() - 820.0) / 2.0).clamp(if wide { 24.0 } else { 16.0 }, 120.0);
         egui::Panel::top("top").frame(Frame::new().inner_margin(m(if wide { side } else { STEP }, top + 6.0, if wide { side } else { STEP }, 6.0))).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        self.room = ui.available_height();
         if self.has_box() {
             egui::Panel::bottom("composer").frame(Frame::new().inner_margin(m(side - GAP, 4.0, side - GAP, 8.0))).show_separator_line(false).show(ui, |ui| self.composer(ui));
         } else if worker {
@@ -374,7 +382,7 @@ impl PhoneApp {
     /// something new waits for the owner while another page is open: a press brings its buttons
     fn banner_layer(&mut self, ctx: &egui::Context, top: f32, now: f64) {
         let Some((t, at)) = self.banner.clone() else { return };
-        if now - at > 8.0 || self.needs.is_some() && self.needs_count() == 0 && now - at > 1.5 {
+        if now - at > 8.0 || self.needs.is_some() && !self.for_owner() && now - at > 1.5 {
             self.banner = None;
             return;
         }
@@ -657,8 +665,13 @@ impl PhoneApp {
         let old = if self.archive { self.sessions.get("archived").map(|v| list(&v["list"])) } else { None };
         let n = chats.len();
         chats.extend(old.iter().flatten().cloned());
+        // (the PC lists the newest only)
+        let older = |ui: &mut Ui, v: Option<&Value>| if let Some(k) = v.and_then(|v| v["more"].as_u64()).filter(|k| *k > 0) {
+            muted(ui, if k == 1 { "1 older chat is not listed. Search finds it.".into() } else { format!("{} older chats are not listed. Search finds them.", k) }, 14.5);
+        };
         for (i, x) in chats.iter().enumerate() {
             if i == n {
+                older(ui, self.sessions.get(""));
                 ui.add_space(GAP);
                 heading(ui, "In the archive");
             }
@@ -666,6 +679,7 @@ impl PhoneApp {
                 self.go(Screen::Session(s(x, "id").into()));
             }
         }
+        older(ui, self.sessions.get(if chats.len() > n { "archived" } else { "" }));
         if old.is_some_and(|l| l.is_empty()) {
             muted(ui, "Nothing is in the archive.", 14.5);
         }
@@ -739,8 +753,10 @@ impl PhoneApp {
             if now >= self.query_at {
                 self.query_at = 0.0;
                 let q = self.query.trim().to_string();
+                self.errors.retain(|k, _| !k.starts_with("search:"));
                 if q.len() > 1 {
                     self.net.call(&format!("search:{}", self.query), "search", json!({"q": q}));
+                    self.looks = Some(self.query.clone());
                 } else {
                     self.found = None;
                 }
@@ -749,9 +765,17 @@ impl PhoneApp {
             }
         }
         ui.add_space(GAP);
+        // why nothing comes, or that it is looked for
+        let tag = format!("search:{}", self.query);
+        if self.errors.contains_key(&tag) || self.query.trim().len() > 1 && !matches!(self.conn, Conn::Up { .. }) {
+            return self.loading(ui, &tag);
+        }
+        if self.looks.as_ref() == Some(&self.query) {
+            muted(ui, "Searching", 15.5);
+        }
         let Some(f) = self.found.clone() else { return };
         let l = list(&f["list"]);
-        if l.is_empty() {
+        if l.is_empty() && self.looks.is_none() {
             muted(ui, "Nothing with these words.", 15.5);
         }
         ui.spacing_mut().item_spacing.y = GAP;
@@ -1040,6 +1064,13 @@ mod tests {
         assert_eq!(st(json!({"run": {"label": "Claude Opus 5.6", "state": "work"}, "status": "working"})).1.map(|x| x.0).as_deref(), Some("Opus 5.6 is at work"));
         assert_eq!(st(json!({"run": null, "unread": {"kind": "done"}})).0, "new");
         assert_eq!(st(json!({"run": null, "unread": {"kind": "done", "seen": true}})).0, "");
+        // a paused project: held, whatever its turn and its team are in the middle of. A question and news come first
+        let held = |v: Value| { let mut v = v; v["paused"] = json!("Paused"); let (d, t) = state(&v); (d, t.map(|x| x.0).unwrap_or_default()) };
+        assert_eq!(held(json!({"run": {"label": "Claude Opus 5.6", "state": "team"}, "status": "working"})), ("paused", "Paused".to_string()));
+        assert_eq!(held(json!({"run": null, "status": "working"})), ("paused", "Paused".to_string()));
+        assert_eq!(held(json!({"run": null, "status": "waiting"})).0, "waiting");
+        assert_eq!(held(json!({"run": null, "status": "idle", "unread": {"kind": "done"}})).0, "new");
+        assert_eq!(held(json!({"run": null, "status": "idle"})), ("paused", String::new()));
         assert_eq!(when(now_ms() - 125_000), "2 min");
         assert_eq!(when(now_ms() - 90_000_000), "yesterday");
     }

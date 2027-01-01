@@ -270,7 +270,7 @@ fn ask(v: &Value, here: &Here) -> Result<Answer, String> {
     if q.split_whitespace().count() < 2 {
         return Err("question is missing: ask in a whole sentence what you want to know.".into());
     }
-    let at = places(v["where"].as_str().unwrap_or(""));
+    let at: Vec<String> = places(v["where"].as_str().unwrap_or("")).iter().map(|p| from_here(p, &here.cwd).replace('\\', "/")).filter(|p| !p.is_empty()).collect();
     let seen: Vec<Found> = here.seen.iter().filter(|f| within(&f.name, &at)).cloned().collect();
     if seen.is_empty() {
         return Err(if at.is_empty() { "There is no file here to look through.".into() } else { format!("There is no file here in {}. Leave `where` out to look everywhere.", at.join(", ")) });

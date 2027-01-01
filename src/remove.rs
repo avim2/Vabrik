@@ -60,7 +60,9 @@ const PARTS: &[(&str, Of)] = &[
     ("state/claude/.claude.json", SignIns),
     ("state/codex/auth.json", SignIns),
     ("pi/agent/auth.json", SignIns),
-    ("app/state/research-keys.json", SignIns),
+    ("app/state/research-keys.json*", SignIns),
+    // the browser of "Let models use websites": where somebody is signed in there (web/mod.rs)
+    ("app/state/browser", SignIns),
     // this PC's key and the phones and PCs that were paired with it
     ("app/state/nodes", SignIns),
     ("app/state/control", SignIns),
@@ -74,6 +76,9 @@ const PARTS: &[(&str, Of)] = &[
     ("app/state/push", SignIns),
 ];
 fn of(rel: &str) -> Option<Of> {
+    // (every account of Claude's has a folder like the first one's: accounts.rs)
+    let rel = crate::accounts::as_first(rel);
+    let rel = rel.as_str();
     let fits = |p: &str| match p.strip_suffix('*') {
         Some(start) => rel.starts_with(start),
         None => rel == p || rel.strip_prefix(p).is_some_and(|r| r.starts_with('/')),
@@ -82,7 +87,8 @@ fn of(rel: &str) -> Option<Of> {
 }
 /// something in there belongs elsewhere than the folder itself
 fn mixed(rel: &str) -> bool {
-    PARTS.iter().any(|p| p.0.strip_prefix(rel).is_some_and(|r| r.starts_with('/')))
+    let rel = crate::accounts::as_first(rel);
+    PARTS.iter().any(|p| p.0.strip_prefix(rel.as_str()).is_some_and(|r| r.starts_with('/')))
 }
 
 /// what goes along with the program
@@ -211,7 +217,7 @@ fn told(dir: &Path, stays: &[String]) -> String {
     }
     let has = |o: Of| stays.iter().any(|s| of(&s.to_lowercase()) == Some(o));
     let mut v: Vec<String> = [(Chats, "chats and settings"), (Models, "models and voices"), (SignIns, "sign-ins")].into_iter().filter(|x| has(x.0)).map(|x| x.1.into()).collect();
-    v.extend(stays.iter().filter(|s| of(&s.to_lowercase()).is_none()).map(|s| s.replace('/', "\\")));
+    v.extend(stays.iter().filter(|s| of(&s.to_lowercase()).is_none()).map(|s| if cfg!(windows) { s.replace('/', "\\") } else { s.clone() }));
     format!("Vabrik is removed. In {} there still is: {}. Install Vabrik into that folder again to go on with it, or delete the folder.", dir.display(), v.join(", "))
 }
 
@@ -241,7 +247,7 @@ fn questions(dir: &Path) -> Option<Also> {
     Some(Also {
         chats: one(Chats, &|_| "Delete your chats and settings too?\n\nThe records of your projects go with them, and work of helpers that was not taken over into a project yet.".into())?,
         models: one(Models, &|n| format!("Delete the models and voices too? They take {}.", gb(n)))?,
-        signins: one(SignIns, &|_| "Delete the sign-ins too?\n\nThat is Claude, Codex, the connected services, the keys of paid services, of search services and of the notices through Google, and the phones and PCs you paired.".into())?,
+        signins: one(SignIns, &|_| "Delete the sign-ins too?\n\nThat is Claude, Codex, the websites you signed in to in Vabrik's browser window, the connected services, the keys of paid services, of search services and of the notices through Google, and the phones and PCs you paired.".into())?,
     })
 }
 
@@ -249,23 +255,70 @@ const COPY: &str = "vabrik-remove-";
 /// a program cannot delete itself: a copy in the folder for temporary files does it, and that copy goes when it is done
 fn from_a_copy(dir: &Path, args: &[String]) -> Result<(), String> {
     let e = |x: std::io::Error| format!("Nothing was removed: {}", x);
-    let to = std::env::temp_dir().join(format!("{}{}", COPY, rand_hex(8)));
-    std::fs::create_dir(&to).map_err(e)?;
-    let exe = to.join(format!("vabrik{}", crate::os::EXE));
-    std::fs::copy(crate::util::my_exe().map_err(e)?, &exe).map_err(e)?;
-    let rest = args.iter().filter(|a| ["--quiet", "--chats", "--models", "--sign-ins", "--no-shortcut"].contains(&a.as_str()));
-    let mut c = std::process::Command::new(exe);
-    c.current_dir(&to).args(["--remove", "--dir"]).arg(dir).args(rest);
-    if cfg!(unix) {
-        // (in the place of this one: it may ask in the terminal, and that belongs to the program in front)
-        return Err(e(crate::os::becomes(&mut c)));
+    let me = crate::util::my_exe().map_err(e)?;
+    let start = |to: &Path| -> std::io::Result<()> {
+        // (a new one: a folder that is there already may be somebody else's)
+        to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        std::fs::create_dir(to)?;
+        let exe = to.join(format!("vabrik{}", crate::os::EXE));
+        std::fs::copy(&me, &exe)?;
+        along(&me, to)?;
+        let rest = args.iter().filter(|a| ["--quiet", "--chats", "--models", "--sign-ins", "--no-shortcut"].contains(&a.as_str()));
+        let mut c = std::process::Command::new(exe);
+        c.current_dir(to).args(["--remove", "--dir"]).arg(dir).args(rest);
+        if cfg!(unix) {
+            // (in the place of this one: it may ask in the terminal, and that belongs to the program in front)
+            return Err(crate::os::becomes(&mut c));
+        }
+        c.args(["--after", &std::process::id().to_string()]).spawn().map(|_| ())
+    };
+    let mut l = places().into_iter().peekable();
+    while let Some(p) = l.next() {
+        let to = p.join(format!("{}{}", COPY, rand_hex(8)));
+        let Err(x) = start(&to) else { return Ok(()) };
+        if x.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_dir_all(&to);
+        }
+        // (a folder for temporary files that lets no program run, as some Linux PCs have it)
+        if x.kind() != std::io::ErrorKind::PermissionDenied || l.peek().is_none() {
+            return Err(e(x));
+        }
     }
-    c.args(["--after", &std::process::id().to_string()]).spawn().map_err(e)?;
     Ok(())
+}
+/// where such a copy may lie
+fn places() -> Vec<PathBuf> {
+    std::iter::once(std::env::temp_dir()).chain(crate::os::home().filter(|_| cfg!(unix)).map(|h| h.join(".cache"))).collect()
+}
+/// Microsoft's C++ libraries, which lie beside the program: on a PC that has none of its own the copy would end at once, without a word
+fn along(me: &Path, to: &Path) -> std::io::Result<()> {
+    for n in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+        let l = me.with_file_name(n);
+        if l.is_file() {
+            std::fs::copy(l, to.join(n))?;
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn the_copy_has_what_it_needs_to_start() {
+    let d = std::env::temp_dir().join(format!("od-along-{}", crate::util::rand_hex(4)));
+    let (a, b) = (d.join("desk"), d.join("copy"));
+    [&a, &b].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+    // (a part that is not beside the program is no fault: then the PC has its own)
+    for n in ["vcruntime140.dll", "msvcp140.dll", "other.dll"] {
+        std::fs::write(a.join(n), n).unwrap();
+    }
+    along(&a.join("vabrik.exe"), &b).unwrap();
+    let mut l: Vec<String> = std::fs::read_dir(&b).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    l.sort();
+    assert_eq!(l, ["msvcp140.dll", "vcruntime140.dll"]);
+    let _ = std::fs::remove_dir_all(d);
 }
 fn copy_goes() {
     let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) else { return };
-    if d.parent().is_some_and(|p| crate::util::same_path(p, &std::env::temp_dir())) && d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY)) {
+    if d.parent().is_some_and(|p| places().iter().any(|t| crate::util::same_path(p, t))) && d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY)) {
         crate::os::goes_later(&d);
     }
 }
@@ -383,9 +436,9 @@ mod tests {
     }
     const PROGRAM: &[&str] = &["desk/vabrik.exe", "desk/extensions/a.mjs", "llmroot.py", "LICENCES.txt", "pi/node_modules/a.js", "pi/package.json", "runtime/git/cmd/git.exe", "rocm-10.0/bin/a.dll", "app/extensions/approve.ts",
         "app/logs/a.log", "lab/qlab.py", "chain/qchain.py", "phone/vabrik-phone.apk", "dl/a.zip", "claude-signin.cmd"];
-    const CHATS: &[&str] = &["app/sessions/a.jsonl", "app/state/projects/p1/p.json", "app/state/connect/apps.json", "app/state/worktrees/p1/a/.git", "state/claude/projects/a/b.jsonl", "state/codex/config.toml", "pi/agent/settings.json"];
+    const CHATS: &[&str] = &["app/sessions/a.jsonl", "app/state/projects/p1/p.json", "app/state/connect/apps.json", "app/state/worktrees/p1/a/.git", "state/claude/projects/a/b.jsonl", "state/claude-0f9a1b/projects/a/b.jsonl", "app/state/accounts.json", "state/codex/config.toml", "pi/agent/settings.json"];
     const MODELS: &[&str] = &["models/A/a.gguf", "llama.cpp-vulkan-b200/llama-server.exe", "sd.cpp-vulkan-b1/sd-server.exe", "app/cards/a.json", "voice/models/model.onnx", "library/w.zim", "lab/configs.json"];
-    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/service/keys.dat", "app/state/connect/keys.dat", "app/state/screen/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
+    const SIGNINS: &[&str] = &["state/claude/.credentials.json", "state/claude-0f9a1b/.credentials.json", "state/claude-0f9a1b/.claude.json", "state/claude/.claude.json", "state/codex/auth.json", "pi/agent/auth.json", "app/state/research-keys.json", "app/state/research-keys.json.bak", "app/state/browser/profile/Default/Cookies", "app/state/service/keys.dat", "app/state/connect/keys.dat", "app/state/screen/keys.dat", "app/state/nodes/identity.json", "app/state/push/sender.dat"];
     fn used(to: &Path) {
         for v in [PROGRAM, CHATS, MODELS, SIGNINS] {
             put(to, v);

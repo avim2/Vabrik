@@ -8,6 +8,7 @@ use crate::phoneset::{act, card, go, head, line, note, sure, sw, warn, words};
 use crate::projects::one_line;
 use crate::util::*;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const SHOWN: usize = 12;
@@ -40,7 +41,27 @@ fn to_fix(cmd: &str, out: &str) -> String {
     format!("I ran the tests with `{}` and they failed. Find the cause and fix it, without weakening a test.\n\n```\n{}\n```", cmd, last_lines(out, 40))
 }
 
+/// what of a chat's folder no other device gets (rule 9): what keeps keys by its name, and what lies in a private folder below it. (its path in there,
+/// is it a folder) -> it stays. The terminal is on this PC
+pub(crate) fn shut_in(cfg: &Config, home: PathBuf) -> impl Fn(&str, bool) -> bool + '_ {
+    let real = crate::rules::real_near(&home);
+    move |rel, dir| {
+        if crate::termdesk::here() {
+            return false;
+        }
+        let rel = PathBuf::from(crate::os::native(rel));
+        let at = home.join(&rel);
+        // (a folder is judged by what would lie in it)
+        let keys = |r: &Path| crate::egress::secret_place(&if dir { r.join("x") } else { r.to_path_buf() });
+        keys(&rel) || crate::rules::real_near(&at).strip_prefix(&real).is_ok_and(keys) || crate::attach::stays(cfg, &at)
+    }
+}
+const STAYS: &str = "This file stays on the PC: it holds keys, or it lies in a folder that stays there.";
+
 impl Shared {
+    pub(crate) fn place_shut(&self, sid: &str) -> impl Fn(&str, bool) -> bool + '_ {
+        shut_in(&self.cfg, self.row_of(sid).map(|r| PathBuf::from(str_of(&r, "cwd"))).unwrap_or_default())
+    }
     pub(crate) fn set_place(self: &Arc<Self>, rest: &str) -> Result<Value, String> {
         let (sid, what, rel) = parts(rest);
         self.back_may(sid)?;
@@ -48,6 +69,9 @@ impl Shared {
             "" => self.place_main(sid),
             "files" => self.place_files(sid, rel),
             "file" => {
+                if self.place_shut(sid)(rel, false) {
+                    return Err(STAYS.into());
+                }
                 let v = self.chat_file(sid, rel)?;
                 let l = match v["text"].as_str() {
                     Some(t) if !t.is_empty() => {
@@ -66,15 +90,23 @@ impl Shared {
         }
     }
     fn place_files(&self, sid: &str, rel: &str) -> Result<Value, String> {
+        let shut = self.place_shut(sid);
+        if !rel.is_empty() && shut(rel, true) {
+            return Err("This folder stays on the PC.".into());
+        }
         let v = self.chat_files(sid, rel)?;
         let l = v["list"].as_array().cloned().unwrap_or_default();
-        let mut out: Vec<Value> = l.iter().map(|e| {
+        let mut out: Vec<Value> = l.iter().filter_map(|e| {
             let (n, dir) = (str_of(e, "name"), e["dir"] == json!(true));
             let to = if rel.is_empty() { n.to_string() } else { format!("{}/{}", rel, n) };
-            go(&format!("folder:{}:{}:{}", sid, if dir { "files" } else { "file" }, to), n, if dir { "folder" } else { "" })
+            (!shut(&to, dir)).then(|| go(&format!("folder:{}:{}:{}", sid, if dir { "files" } else { "file" }, to), n, if dir { "folder" } else { "" }))
         }).collect();
-        if out.is_empty() {
+        let kept = l.len() - out.len();
+        if l.is_empty() {
             out.push(note("This folder is empty."));
+        }
+        if kept > 0 {
+            out.push(note(format!("{} not shown here: {} on the PC.", kept, if kept == 1 { "it stays" } else { "they stay" })));
         }
         if let Some(n) = v["more"].as_u64().filter(|n| *n > 0) {
             out.push(note(format!("and {} more", n)));
@@ -83,8 +115,20 @@ impl Shared {
     }
     fn place_main(self: &Arc<Self>, sid: &str) -> Result<Value, String> {
         let v = self.chat_place(sid)?;
-        let mut l = vec![line(str_of(&v, "name"), "", str_of(&v, "home"))];
+        // (where it lies on this PC is for this PC's own terminal)
+        let mut l = vec![line(str_of(&v, "name"), "", if crate::termdesk::here() { str_of(&v, "home") } else { "" })];
         let shared = v["shared"] == json!(true);
+        if let Some(t) = v["lost"].as_str() {
+            l.push(warn(t));
+            if v["copy"].is_object() {
+                l.push(act("keep", "Keep the copy"));
+            } else if crate::termdesk::here() {
+                l.push(words("move", "To another folder", "The model still knows what was said.", "", 400, 1));
+            } else {
+                l.push(note("Moving it to another folder is done at the PC."));
+            }
+            return Ok(json!({"title": "Folder", "items": l}));
+        }
         if shared {
             l.push(note("All chats without a folder share this one. In a folder of your own you can use git, tests and a separate copy."));
         } else {
@@ -99,7 +143,7 @@ impl Shared {
                 l.push(note("This chat can work in its own copy of the folder. Yours stays unchanged until you bring the changes over."));
                 l.push(act("copy", "Work in a copy"));
             }
-            self.place_git_items(&v["git"], c.is_object(), &mut l);
+            self.place_git_items(sid, &v["git"], c.is_object(), &mut l);
             self.place_pull_items(&v["pull"], &mut l);
             let t = &v["tests"];
             l.push(head("Tests"));
@@ -143,7 +187,8 @@ impl Shared {
                 }
             }
         }
-        Ok(json!({"title": "Folder", "items": l}))
+        // (while its tests run the device asks again: how they went comes by itself)
+        Ok(json!({"title": "Folder", "items": l, "live": v["tests"]["last"]["running"] == json!(true)}))
     }
     /// this chat's pull request (chatpull.rs)
     fn place_pull_items(&self, v: &Value, l: &mut Vec<Value>) {
@@ -177,7 +222,7 @@ impl Shared {
             l.push(act("pr:fix", "Have it repaired"));
         }
         if v["undo"] == json!(true) {
-            l.push(sure("pr:undo", "Take the unfinished repair back"));
+            l.push(act("pr:undo", "Take the unfinished repair back"));
         }
         l.push(act("pr:look", &format!("Ask {} how it stands", host)));
         if p["number"].is_u64() {
@@ -185,10 +230,10 @@ impl Shared {
             l.push(sw("pr:auto:merge", "Merge it by itself", "It is merged once its checks pass, it fits and nobody wrote anything on it.", p["auto"]["merge"] == json!(true)));
         }
     }
-    fn place_git_items(&self, g: &Value, copy: bool, l: &mut Vec<Value>) {
+    fn place_git_items(&self, sid: &str, g: &Value, copy: bool, l: &mut Vec<Value>) {
         if g["isRepo"] != json!(true) {
             l.push(head("Git"));
-            l.push(note("This folder has no git yet. Ask the model to set it up."));
+            l.push(note(crate::place::no_git(g)));
             return;
         }
         l.push(head(&format!("Git, branch {}", g["branch"].as_str().unwrap_or("?"))));
@@ -196,11 +241,12 @@ impl Shared {
         if n == 0 {
             l.push(note("Everything is committed."));
         } else {
-            let mut c: Vec<Value> = g["changedFiles"].as_array().into_iter().flatten().take(SHOWN).map(|f| {
+            let shut = self.place_shut(sid);
+            let mut c: Vec<Value> = g["changedFiles"].as_array().into_iter().flatten().filter(|f| !shut(str_of(f, "path"), false)).take(SHOWN).map(|f| {
                 line(str_of(f, "path"), match str_of(f, "status").trim().chars().next() { Some('?' | 'A') => "new", Some('D') => "deleted", Some('U') => "conflict", _ => "changed" }, "")
             }).collect();
-            if n > SHOWN {
-                c.push(line(&format!("and {} more", n - SHOWN), "", ""));
+            if n > c.len() {
+                c.push(line(&if c.is_empty() { format!("{} changed, not shown here", n) } else { format!("and {} more", n - c.len()) }, "", ""));
             }
             l.push(card(c));
         }
@@ -231,6 +277,9 @@ impl Shared {
             if text.is_empty() {
                 return Err("Write something about the line first.".into());
             }
+            if self.place_shut(sid)(rel, false) {
+                return Err(STAYS.into());
+            }
             let f = self.chat_file(sid, rel)?;
             let r = f["text"].as_str().and_then(|t| crate::lines::find(&as_lines(t), key)).ok_or("That line is not there any more. Open the file again.")?;
             self.chat_send(sid, &crate::points::comments(&[(rel.to_string(), r.no, r.text, text.to_string())]), &[])?;
@@ -259,9 +308,13 @@ impl Shared {
                 self.chat_pull_fix(sid, false)?;
                 say("The model is told what is wrong.")
             }
-            "pr:undo" => {
-                self.chat_pull_undo(sid, true)?;
-                say("The folder is as it was at the last commit.")
+            // (edits of the person's own would go along: asked with the number of files, as at the PC)
+            "pr:undo" | "pr:undo!" => {
+                let r = self.chat_pull_undo(sid, key == "pr:undo!")?;
+                match r["ask"].as_str() {
+                    Some(q) => Ok(json!({"ask": q, "op": "set_do", "again": {"page": format!("folder:{}", sid), "pid": "", "key": "pr:undo!", "value": Value::Null}, "button": "Take it all back"})),
+                    None => say("The folder is as it was at the last commit."),
+                }
             }
             "pr:look" => {
                 self.chat_pull_look(sid)?;
@@ -294,6 +347,10 @@ impl Shared {
             "copy" => {
                 self.chat_copy(sid)?;
                 say("This chat now works in its own copy.")
+            }
+            "keep" => {
+                self.chat_copy_keep(sid)?;
+                say("The copy is a folder of its own now.")
             }
             "bring" => {
                 let n = self.chat_copy_bring(sid)?["files"].as_array().map_or(0, |l| l.len());
@@ -335,5 +392,31 @@ mod tests {
         let d = as_lines("one\n\ntwo\n");
         assert_eq!(d, "@@ -1,3 +1,3 @@\n one\n \n two\n");
         assert_eq!(last_lines("a\nb\nc\n", 2), "b\nc");
+    }
+    /// what keeps keys, and what lies in a private folder below the chat's, is neither shown nor named to another device
+    #[test]
+    fn a_phone_gets_no_keys_and_nothing_private_out_of_a_chats_folder() {
+        let (base, be) = crate::core::of_test(&["work/kept"]);
+        let work = base.join("work");
+        std::fs::create_dir_all(work.join("keys")).unwrap();
+        for f in ["notes.txt", ".env", "server.pem", "keys/a.txt", "kept/plan.txt"] {
+            std::fs::write(work.join(f), "TOKEN=1234").unwrap();
+        }
+        let sid = crate::core::chat_of_test(&be, &work, &["Hello"]);
+        let shut = be.place_shut(&sid);
+        for (f, dir) in [(".env", false), ("server.pem", false), ("keys", true), ("keys/a.txt", false), ("kept", true), ("kept/plan.txt", false), ("KEPT/plan.txt", false)] {
+            assert!(shut(f, dir), "{}", f);
+        }
+        assert!(!shut("notes.txt", false) && !shut("src", true));
+        let l = be.place_files(&sid, "").unwrap()["items"].to_string();
+        assert!(l.contains("notes.txt") && l.contains("4 not shown here") && ["env", "pem", "keys", "kept"].iter().all(|w| !l.contains(w)), "{}", l);
+        assert!(be.place_files(&sid, "kept").is_err());
+        for (f, may) in [("notes.txt", true), (".env", false), ("server.pem", false)] {
+            assert_eq!(be.set_place(&format!("{}:file:{}", sid, f)).is_ok(), may && !be.forced_local(&work), "{}", f);
+            assert!(may || be.set_place_do(&format!("{}:file:{}", sid, f), "say:1", &json!("what is it?")).is_err());
+        }
+        let at = |away: bool| be.short_names(Some(&sid), None, None, '@', "", away).iter().map(|x| str_of(x, "t").to_string()).collect::<Vec<_>>().join(" ");
+        assert!(["env", "pem", "keys", "kept"].iter().all(|w| !at(true).contains(w)), "{}", at(true));
+        let _ = std::fs::remove_dir_all(base);
     }
 }

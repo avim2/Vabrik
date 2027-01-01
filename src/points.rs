@@ -5,13 +5,14 @@
 //   taken      before a message goes to a model that may change files, and again when its answer is done, so that it can be told
 //              what this answer changed and what somebody else changed since
 //   left out   what the folder's .gitignore names, folders that programs fill by themselves (node_modules, .venv, ...), files above
-//              ONE, another repository inside the folder, whatever a link leads to, and Vabrik's own state
+//              ONE, another repository inside the folder, whatever a link leads to, and Vabrik's own state. Their names are kept with the
+//              point: going back leaves such a file alone, whatever .gitignore says by then
 //   too large  a folder with more than FILES files or BYTES has no points, and the view says so
 //   how long   KEEP points of a chat, at most DAYS days; they go with the chat
 //
 // Going back writes and deletes files in the owner's folder. So: only on the owner's press, never by a model; the files are named
-// first; a point of the present is taken before, for "Undo"; and afterwards the folder is looked at again, so that a file that could
-// not be put back is told.
+// first; a point of the present is taken and written down before, for "Undo", also of one that ends halfway; and afterwards the folder is
+// looked at again, so that a file that could not be put back is told. What no point holds is neither deleted nor written over.
 use crate::core::{LiveKind, Shared};
 use crate::projects::one_line;
 use crate::util::*;
@@ -25,8 +26,9 @@ use std::time::{Duration, Instant};
 
 const FILES: usize = 20_000;
 const BYTES: u64 = 400 << 20;
-/// a larger file is left out
+/// a larger file is left out, unless it grew after it was taken in; then up to GROWN
 const ONE: u64 = 8 << 20;
+const GROWN: u64 = 64 << 20;
 const KEEP: usize = 40;
 const DAYS: u64 = 14;
 /// what one look may cost
@@ -103,9 +105,12 @@ impl Store {
             }
         }
         // what the owner's own repository holds already need not be kept a second time; it is only read
-        if let Some(o) = [s.work.join(".git").join("objects")].into_iter().find(|p| p.is_dir()) {
+        let f = s.dir.join("objects").join("info").join("alternates");
+        let o = s.work.join(".git").join("objects");
+        if !o.is_dir() {
+            let _ = std::fs::remove_file(&f);
+        } else {
             let t = format!("{}\n", o.to_string_lossy().replace('\\', "/"));
-            let f = s.dir.join("objects").join("info").join("alternates");
             if std::fs::read_to_string(&f).ok().as_deref() != Some(&t) {
                 let _ = std::fs::create_dir_all(f.parent().unwrap());
                 std::fs::write(f, t).map_err(|e| e.to_string())?;
@@ -152,7 +157,7 @@ impl Store {
                     Ok(None) => {
                         kill_tree(p.id());
                         let _ = p.wait();
-                        break Err("It took too long.".to_string());
+                        break Err(SLOW.to_string());
                     }
                     Err(e) => break Err(e.to_string()),
                 }
@@ -186,21 +191,61 @@ impl Store {
     }
     /// the folder as it is now
     fn take(&self) -> Result<String, String> {
-        let out = self.run(&["ls-files", "-z", "-o", "-m", "-d", "--exclude-standard"], &[], b"", false)?;
+        self.now().map(|x| x.0)
+    }
+    /// ... for a point: with the names of what is there and not in it, where they could be read
+    fn take_point(&self) -> Result<(String, Option<String>), String> {
+        let (tree, mut out) = self.now()?;
+        self.hold(&tree)?;
+        // (a folder that is left out as a whole stands there by its own name, "dist/")
+        let names = self.run(&["ls-files", "-z", "-o", "-i", "--directory", "--exclude-standard"], &[], b"", false).and_then(|l| {
+            out.extend(l.split(|b| *b == 0).filter_map(|b| std::str::from_utf8(b).ok()).filter(|n| !n.is_empty()).map(String::from));
+            let all: Vec<u8> = out.iter().flat_map(|n| n.bytes().chain([0])).collect();
+            let id = String::from_utf8_lossy(&self.run(&["hash-object", "-w", "--stdin"], &[], &all, false)?).trim().to_string();
+            self.hold(&id)?;
+            Ok(id)
+        });
+        Ok((tree, names.ok()))
+    }
+    /// (state, what is there and too large or not readable)
+    fn now(&self) -> Result<(String, Vec<String>), String> {
+        // (left behind by a git that was ended in its work; whoever is here has the folder's turn, so nobody else is writing)
+        let _ = std::fs::remove_file(self.dir.join("index.lock"));
+        self.read().or_else(|e| {
+            if e == LARGE || e == SLOW {
+                return Err(e);
+            }
+            // (the owner's repository was deleted or made anew, and what was only borrowed from it is gone: all is taken in once more)
+            let _ = std::fs::remove_file(self.dir.join("index"));
+            self.read()
+        })
+    }
+    fn read(&self) -> Result<(String, Vec<String>), String> {
+        let all = self.run(&["ls-files", "-t", "-z", "-o", "-m", "-d", "--exclude-standard"], &[], b"", false)?;
         let first = !self.dir.join("index").is_file();
-        let (mut add, mut gone, mut known, mut bytes, mut seen) = (vec![], vec![], HashMap::new(), 0u64, HashSet::new());
-        for rel in out.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        let (mut add, mut gone, mut out, mut known, mut bytes, mut seen) = (vec![], vec![], vec![], HashMap::new(), 0u64, HashSet::new());
+        for e in all.split(|b| *b == 0).filter(|b| b.len() > 2) {
             // (a name that is no text, and another repository inside: "sub/")
-            let Ok(rel) = std::str::from_utf8(rel) else { continue };
-            if rel.ends_with('/') || !seen.insert(rel) {
+            let (new, Ok(rel)) = (e[0] == b'?', std::str::from_utf8(&e[2..])) else { continue };
+            if !seen.insert(rel) {
                 continue;
             }
+            if rel.ends_with('/') {
+                out.push(rel.to_string());
+                continue;
+            }
+            let most = if new { ONE } else { GROWN };
             match std::fs::symlink_metadata(self.work.join(rel)) {
-                Ok(m) if m.is_file() && m.len() <= ONE && self.straight(rel, &mut known) => {
+                Ok(m) if m.is_file() && m.len() <= most && self.straight(rel, &mut known) => {
                     bytes += m.len();
                     add.push(rel);
                 }
-                _ => gone.push(rel),
+                m => {
+                    gone.push(rel);
+                    if m.is_ok() {
+                        out.push(rel.to_string());
+                    }
+                }
             }
         }
         if add.len() > FILES || bytes > BYTES {
@@ -212,14 +257,40 @@ impl Store {
         }
         if !add.is_empty() && self.run(&["update-index", "-z", "--add", "--stdin"], &[], &list(&add), false).is_err() {
             // one that cannot be read (another program holds it) must not cost the others
-            add.retain(|r| std::fs::File::open(self.work.join(r)).is_ok_and(|mut f| f.read(&mut [0; 1]).is_ok()));
+            add.retain(|r| {
+                let ok = std::fs::File::open(self.work.join(r)).is_ok_and(|mut f| f.read(&mut [0; 1]).is_ok());
+                if !ok {
+                    out.push(r.to_string());
+                }
+                ok
+            });
             self.run(&["update-index", "-z", "--add", "--stdin"], &[], &list(&add), false)?;
         }
         if first && add.is_empty() && !self.dir.join("index").is_file() {
             // an empty folder has an empty state
             self.run(&["read-tree", "--empty"], &[], b"", false)?;
         }
-        self.text(&["write-tree"])
+        Ok((self.text(&["write-tree"])?, out))
+    }
+    /// was this file there when the point was taken, though the point does not hold it?
+    fn had<'a>(&'a self, p: &Value) -> impl Fn(&str) -> bool + 'a {
+        let at = p["at"].as_u64().unwrap_or(0);
+        let names: Option<HashSet<String>> = p["out"].as_str().and_then(|o| self.run(&["cat-file", "blob", o], &[], b"", false).ok()).map(|b| b.split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| spelled(&String::from_utf8_lossy(b))).collect());
+        move |rel: &str| {
+            let r = spelled(rel);
+            // (of a folder only its name was kept, and an older point has no names at all: then it goes by the file's age)
+            let maybe = names.as_ref().is_none_or(|n| r.match_indices('/').any(|(i, _)| n.contains(&r[..=i])));
+            let born = || std::fs::symlink_metadata(self.work.join(rel)).and_then(|m| m.created().or_else(|_| m.modified())).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+            names.as_ref().is_some_and(|n| n.contains(&r)) || maybe && born() < at
+        }
+    }
+    /// of what differs between now and a point: does going back change this file? Not one that no point holds: it was there before the
+    /// message (`had`), or it is there now and could not be taken in, so that nothing could bring it back
+    fn moves(&self, l: &[(String, &'static str)], had: &dyn Fn(&str) -> bool) -> Vec<(String, &'static str)> {
+        let goes: HashSet<String> = l.iter().filter(|x| x.1 == "deleted").map(|x| spelled(&x.0)).collect();
+        // (a name that only changed its capitals is one file on Windows)
+        let held = |p: &str| !goes.contains(&spelled(p)) && std::fs::symlink_metadata(self.work.join(p)).is_ok_and(|m| m.is_file());
+        l.iter().filter(|x| match x.1 { "deleted" => !had(&x.0), "created" => !held(&x.0), _ => true }).cloned().collect()
     }
     fn hold(&self, tree: &str) -> Result<(), String> {
         self.run(&["update-ref", &format!("refs/points/{}", tree), tree], &[], b"", false).map(|_| ())
@@ -239,32 +310,48 @@ impl Store {
         let l: Vec<&str> = t.split('\0').collect();
         Ok(l.chunks_exact(2).map(|p| (p[1].to_string(), match p[0] { "A" => "created", "D" => "deleted", _ => "changed" })).collect())
     }
-    /// the folder is put back from `now` to `want` (of some files alone: `only`); what could not be is named
-    fn back(&self, now: &str, want: &str, only: Option<&HashSet<String>>) -> Result<Vec<String>, String> {
+    /// the folder is put back from `now` to `want` (of some files alone: `only`; `had`: files that were there before). What could not be
+    /// is named, and the state of the folder after it
+    fn back(&self, now: &str, want: &str, only: Option<&HashSet<String>>, had: &dyn Fn(&str) -> bool) -> Result<(Vec<String>, String), String> {
         let mine = |l: Vec<(String, &'static str)>| l.into_iter().filter(|x| only.is_none_or(|o| o.contains(&x.0))).collect::<Vec<_>>();
-        let l = mine(self.between(now, want)?);
+        let l = self.moves(&mine(self.between(now, want)?), had);
         let ix = self.dir.join(format!("back-{}", rand_hex(5))).to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", ix.as_str())];
-        let r = self.run(&["read-tree", want], &env, b"", false);
-        let mut known = HashMap::new();
-        for (p, _) in l.iter().filter(|x| x.1 == "deleted") {
-            let f = self.work.join(p);
-            if self.straight(p, &mut known) && std::fs::remove_file(&f).is_ok() {
-                // (and the folders that stood only for it)
-                let mut up = f.parent();
-                while let Some(d) = up.filter(|d| *d != self.work && std::fs::remove_dir(d).is_ok()) {
-                    up = d.parent();
+        if let Err(e) = self.run(&["read-tree", want], &env, b"", false) {
+            let _ = std::fs::remove_file(&ix);
+            return Err(e);
+        }
+        // first what is written, then what goes: a disk that is full must not cost files. Only what stands in the way of one that is written
+        // goes before it (a file where a folder was, or the same name with other capitals)
+        let puts: HashSet<String> = l.iter().filter(|x| x.1 != "deleted").map(|x| spelled(&x.0)).collect();
+        let ways: HashSet<&str> = puts.iter().flat_map(|p| p.match_indices('/').map(|(i, _)| &p[..i])).collect();
+        let bars = |p: &str| puts.contains(p) || ways.contains(p) || p.match_indices('/').any(|(i, _)| puts.contains(&p[..i]));
+        let (before, after): (Vec<&str>, Vec<&str>) = l.iter().filter(|x| x.1 == "deleted").map(|x| x.0.as_str()).partition(|p| bars(&spelled(p)));
+        let remove = |l: &[&str]| {
+            let mut known = HashMap::new();
+            for p in l {
+                let f = self.work.join(p);
+                if self.straight(p, &mut known) && std::fs::remove_file(&f).is_ok() {
+                    // (and the folders that stood only for it)
+                    let mut up = f.parent();
+                    while let Some(d) = up.filter(|d| *d != self.work && std::fs::remove_dir(d).is_ok()) {
+                        up = d.parent();
+                    }
                 }
             }
-        }
+        };
+        remove(&before);
         let mut known = HashMap::new();
         let put: Vec<u8> = l.iter().filter(|x| x.1 != "deleted" && self.free(&x.0, &mut known)).flat_map(|x| x.0.bytes().chain([0])).collect();
         // (one that is held open by another program does not stop the others: what did not work is seen below)
-        let r = r.map(|_| if put.is_empty() { None } else { self.run(&["checkout-index", "-f", "-z", "--stdin"], &env, &put, false).err() });
+        if !put.is_empty() {
+            let _ = self.run(&["checkout-index", "-f", "-z", "--stdin"], &env, &put, false);
+        }
         let _ = std::fs::remove_file(&ix);
-        r?;
+        remove(&after);
         let is = self.take()?;
-        Ok(mine(self.between(&is, want)?).into_iter().map(|x| x.0).collect())
+        let left = mine(self.between(&is, want)?).into_iter().map(|x| x.0).collect();
+        Ok((left, is))
     }
     fn diff(&self, a: &str, b: &str) -> Result<String, String> {
         let out = self.run(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", a, b], &[], b"", false)?;
@@ -272,6 +359,7 @@ impl Store {
     }
 }
 pub const LARGE: &str = "This folder is too large to go back in.";
+const SLOW: &str = "It took too long.";
 
 // ------------------------------------------------------------------------------------------------ the points of a chat
 
@@ -307,7 +395,7 @@ fn point_of<'a>(book: &'a Value, asked: &[u64], at: u64) -> Option<&'a Value> {
 pub(crate) fn told_anew(lines: Vec<Value>) -> Vec<Value> {
     lines
         .into_iter()
-        .filter(|o| !matches!(str_of(o, "type"), "claude_started" | "codex_thread" | "devin_thread" | "made_room"))
+        .filter(|o| !matches!(str_of(o, "type"), "claude_started" | "codex_thread" | "devin_thread" | "gemini_conversation" | "made_room"))
         .map(|mut o| {
             if o["type"] == json!("session") {
                 if let Some(s) = o.as_object_mut() {
@@ -322,6 +410,24 @@ pub(crate) fn told_anew(lines: Vec<Value>) -> Vec<Value> {
             o
         })
         .collect()
+}
+/// ... and which conversations the makers' programs keep of what was said there (`was`: the lines as they were), so that these go with the chat when it is
+/// deleted (listen.rs, forget). Behind the first line: Pi takes a file's last line for the place where the chat stands
+pub(crate) fn with_earlier(mut l: Vec<Value>, was: &[Value]) -> Vec<Value> {
+    let mut ids: Vec<Value> = vec![];
+    for o in was {
+        let e = match str_of(o, "type") {
+            "session" | "claude_started" if o["claudeSession"].is_string() => json!({"type": "earlier", "claudeSession": o["claudeSession"]}),
+            t @ ("codex_thread" | "devin_thread") => json!({"type": "earlier", "of": t, "thread": o["thread"]}),
+            _ => continue,
+        };
+        if !ids.contains(&e) && !l.contains(&e) {
+            ids.push(e);
+        }
+    }
+    let at = l.len().min(1);
+    l.splice(at..at, ids);
+    l
 }
 /// what the owner said about lines of a change, as one message: (file, line, what stands there, words)
 pub(crate) fn comments(l: &[(String, u32, String, String)]) -> String {
@@ -431,9 +537,7 @@ impl Shared {
             let r = Store::of(&me.cfg, &folder).and_then(|s| {
                 let turn = turn_of(&s.dir);
                 let _g = turn.lock().unwrap_or_else(|e| e.into_inner());
-                let t = s.take()?;
-                s.hold(&t)?;
-                Ok(t)
+                s.take_point()
             });
             // (too late: the model may have changed something by now)
             if tx.send(()).is_err() {
@@ -443,12 +547,12 @@ impl Shared {
             change(&me.cfg, &id, |b| {
                 b["folder"] = json!(folder.to_string_lossy());
                 b["why"] = r.as_ref().err().map_or(Value::Null, |e| json!(e));
-                if let (Ok(t), Some(l)) = (r, b["list"].as_array_mut()) {
+                if let (Ok((t, out)), Some(l)) = (r, b["list"].as_array_mut()) {
                     // (the next message went out before anybody looked: the answer before it ended here)
                     if let Some(p) = l.last_mut().filter(|p| p["end"].is_null()) {
                         p["end"] = json!(t);
                     }
-                    l.push(json!({"at": at, "tree": t}));
+                    l.push(json!({"at": at, "tree": t, "out": out}));
                     let old = now_ms().saturating_sub(DAYS * 86_400_000);
                     l.retain(|p| p["at"].as_u64().unwrap_or(0) > old);
                     let n = l.len().saturating_sub(KEEP);
@@ -609,12 +713,19 @@ impl Shared {
             let turn = turn_of(&s.dir);
             let _g = turn.lock().unwrap_or_else(|e| e.into_inner());
             let now = s.take()?;
-            let last = b["list"].as_array().and_then(|l| l.last()).and_then(|p| p["end"].as_str()).map(String::from);
-            // what changed after this chat's last answer was somebody else: the owner, a program, another chat
-            let other: HashSet<String> = last.map(|e| s.between(&e, &now)).transpose()?.unwrap_or_default().into_iter().map(|x| x.0).collect();
-            Ok(s.between(str_of(p, "tree"), &now)?
+            // what changed between the end of one of this chat's answers and its next message, or after the last one, was somebody else: the
+            // owner, a program, another chat
+            let mut other = HashSet::new();
+            let from: Vec<&Value> = b["list"].as_array().into_iter().flatten().skip_while(|x| x["at"] != p["at"]).collect();
+            for (i, x) in from.iter().enumerate() {
+                let next = from.get(i + 1).map_or(now.as_str(), |n| str_of(n, "tree"));
+                if let Some(e) = x["end"].as_str() {
+                    other.extend(s.between(e, next)?.into_iter().map(|x| x.0));
+                }
+            }
+            Ok(s.moves(&s.between(str_of(p, "tree"), &now)?.into_iter().map(|(f, how)| (f, match how { "created" => "deleted", "deleted" => "created", _ => how })).collect::<Vec<_>>(), &s.had(p))
                 .into_iter()
-                .map(|(path, how)| json!({"path": path, "does": match how { "created" => "goes", "deleted" => "returns", _ => "back" }, "other": other.contains(&path)}))
+                .map(|(path, how)| json!({"path": path, "does": match how { "deleted" => "goes", "created" => "returns", _ => "back" }, "other": other.contains(&path)}))
                 .collect::<Vec<_>>())
         });
         match r {
@@ -628,7 +739,7 @@ impl Shared {
         if !chat && !files {
             return Err("Choose what goes back.".into());
         }
-        let busy = |c: &mut crate::core::Core| crate::abreast::owes(c, sid) || c.live_by_sid(sid).is_some_and(|l| l.streaming) || c.index["chats"][sid]["waiting"].is_object();
+        let busy = |c: &mut crate::core::Core| crate::abreast::owes(c, sid) || c.live_by_sid(sid).is_some_and(|l| l.streaming || l.sending) || c.index["chats"][sid]["waiting"].is_object();
         if busy(&mut self.lock()) {
             return Err("It is still at work. Stop it first.".into());
         }
@@ -638,8 +749,14 @@ impl Shared {
         let (words, along) = crate::shorts::bare(&words);
         let along = self.short_ids(words, along);
         let b = read(&self.cfg, sid);
+        let before = b["undo"].clone();
         let mut undo = json!({"at": at, "made": now_ms()});
         let mut left = vec![];
+        // (what ended halfway says so, and the way back is there: the chat's page is read anew and shows it)
+        let half = |e: String| {
+            self.emit(json!({"t": "rewound", "sid": sid, "at": at, "chat": false, "files": true}));
+            format!("{} Files may have changed already: Undo has them as they were.", e.trim_end_matches('.').to_string() + ".")
+        };
         if files {
             let p = point_of(&b, &asked(&l), at).ok_or_else(|| b["why"].as_str().unwrap_or("Nothing was kept of the files at that time.").to_string())?;
             let s = Store::of(&self.cfg, Path::new(str_of(&b, "folder")))?;
@@ -650,7 +767,14 @@ impl Shared {
             let want = str_of(p, "tree");
             undo["tree"] = json!(now);
             undo["files"] = json!(s.between(&now, want)?.into_iter().map(|x| x.0).collect::<Vec<_>>());
-            left = s.back(&now, want, None)?;
+            // written down before the first file is touched. (An earlier way back is still good as long as this one is not through)
+            undo["before"] = before.clone();
+            change(&self.cfg, sid, |b| b["undo"] = undo.clone());
+            let r = s.back(&now, want, None, &s.had(p));
+            // (what the folder holds from here on is told apart from what the owner changes later: point_undo)
+            undo["after"] = json!(r.as_ref().map(|x| x.1.clone()).or_else(|_| s.take()).ok().filter(|t| s.hold(t).is_ok()));
+            change(&self.cfg, sid, |b| b["undo"] = undo.clone());
+            left = r.map_err(half)?.0;
         }
         if chat {
             // (what was taken back orders nothing any more)
@@ -658,10 +782,15 @@ impl Shared {
             // the program behind the chat has it in its memory: it goes, and the next message starts another
             let _rests = self.chat_rests(sid);
             let copy = self.cfg.state_dir.join("points").join("cut").join(format!("{}.jsonl", rand_hex(8)));
-            std::fs::create_dir_all(copy.parent().unwrap()).map_err(|e| e.to_string())?;
-            std::fs::copy(&file, &copy).map_err(|e| format!("The chat could not be kept: {}", e))?;
-            let t: String = told_anew(l[..i].to_vec()).iter().map(|o| format!("{}\n", o)).collect();
-            whole(&file, t.as_bytes()).map_err(|e| format!("The chat could not be changed: {}", e))?;
+            let t: String = with_earlier(told_anew(l[..i].to_vec()), &l).iter().map(|o| format!("{}\n", o)).collect();
+            let cut = std::fs::create_dir_all(copy.parent().unwrap())
+                .and_then(|_| std::fs::copy(&file, &copy))
+                .map_err(|e| format!("The chat could not be kept: {}", e))
+                .and_then(|_| whole(&file, t.as_bytes()).map_err(|e| format!("The chat could not be changed: {}", e)));
+            if let Err(e) = cut {
+                let _ = std::fs::remove_file(&copy);
+                return Err(if files { half(e) } else { e });
+            }
             undo["cut"] = json!(copy.to_string_lossy());
             undo["len"] = json!(t.len());
             undo["asides"] = json!(self.asides_take(sid, at));
@@ -672,10 +801,9 @@ impl Shared {
             (true, false) => json!("(Vabrik: the owner has taken back the end of this chat, but not the files. They may hold work that is not in the chat any more. Look at a file before you rely on it.)"),
         };
         self.chat_put(sid, |r| r["note"] = note);
-        if let Some(old) = read(&self.cfg, sid)["undo"]["cut"].as_str() {
-            let _ = std::fs::remove_file(old);
-        }
+        undo.as_object_mut().map(|o| o.remove("before"));
         change(&self.cfg, sid, |b| b["undo"] = undo);
+        self.cut_gone(&before, false);
         self.push_sessions();
         self.emit(json!({"t": "rewound", "sid": sid, "at": at, "chat": chat, "files": files}));
         Ok(json!({"ok": true, "text": if chat { words } else { "" }, "along": if chat { along } else { vec![] }, "left": left, "undo": true}))
@@ -699,25 +827,36 @@ impl Shared {
             return Err("There is nothing to undo.".into());
         }
         let (file, _) = self.chat_lines(sid)?;
-        if let Some(cut) = u["cut"].as_str() {
+        let mut cut = None;
+        if let Some(c) = u["cut"].as_str() {
             if std::fs::metadata(&file).map(|m| m.len()).ok() != u["len"].as_u64() {
                 return Err("The chat has gone on since then.".into());
             }
-            let t = std::fs::read(cut).map_err(|e| format!("What was taken back is not there any more: {}", e))?;
-            let _rests = self.chat_rests(sid);
-            whole(&file, &t).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(cut);
-            self.asides_return(sid, &u["asides"]);
+            cut = Some((c, std::fs::read(c).map_err(|e| format!("What was taken back is not there any more: {}", e))?));
         }
+        // (the files first: when they do not work out, the chat is still as it is, and Undo can be pressed again)
         let mut left = vec![];
         if let Some(t) = u["tree"].as_str() {
             let s = Store::of(&self.cfg, Path::new(str_of(&b, "folder")))?;
             let turn = turn_of(&s.dir);
             let _g = turn.lock().unwrap_or_else(|e| e.into_inner());
-            let only: HashSet<String> = u["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
-            left = s.back(&s.take()?, t, Some(&only))?;
+            let mut only: HashSet<String> = u["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
+            let now = s.take()?;
+            // a file that somebody wrote to since it went back is theirs, and is named
+            if let Some(a) = u["after"].as_str() {
+                let since: HashSet<String> = s.between(a, &now)?.into_iter().map(|x| x.0).filter(|f| only.contains(f)).collect();
+                only.retain(|f| !since.contains(f));
+                left.extend(s.between(&now, t)?.into_iter().map(|x| x.0).filter(|f| since.contains(f)));
+            }
+            left.extend(s.back(&now, t, Some(&only), &|_| false)?.0);
         }
-        change(&self.cfg, sid, |b| b["undo"] = Value::Null);
+        if let Some((c, t)) = cut {
+            let _rests = self.chat_rests(sid);
+            whole(&file, &t).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(c);
+            self.asides_return(sid, &u["asides"]);
+        }
+        change(&self.cfg, sid, |b| b["undo"] = u["before"].clone());
         self.chat_put(sid, |r| r["note"] = Value::Null);
         self.push_sessions();
         self.emit(json!({"t": "rewound", "sid": sid, "undo": true}));
@@ -725,21 +864,31 @@ impl Shared {
     }
     /// a message goes out: from now on there is no way forward again
     pub(crate) fn point_settled(&self, sid: &str) {
-        if let Some(cut) = read(&self.cfg, sid)["undo"].as_object().map(|u| u.get("cut").and_then(|c| c.as_str()).map(String::from)) {
-            if let Some(f) = cut {
-                let _ = std::fs::remove_file(f);
-            }
+        let u = read(&self.cfg, sid)["undo"].clone();
+        if u.is_object() {
             change(&self.cfg, sid, |b| b["undo"] = Value::Null);
+            self.cut_gone(&u, false);
         }
     }
     /// a chat is deleted: its points go with it, and once in a while what nothing points to any more
     pub(crate) fn points_drop(&self, sid: &str) {
         let b = read(&self.cfg, sid);
-        if let Some(f) = b["undo"]["cut"].as_str() {
-            let _ = std::fs::remove_file(f);
-        }
         let _ = std::fs::remove_file(book(&self.cfg, sid));
+        self.cut_gone(&b["undo"], true);
     }
+    /// what was taken back of a chat is let go of, with the files that went along with it. (`now`: at once, the chat is deleted. Else they
+    /// may be in the box again, with the words: they count as never sent, attach.rs)
+    fn cut_gone(&self, undo: &Value, now: bool) {
+        for f in ways_back(undo).filter_map(|u| u["cut"].as_str()) {
+            let t = String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()).into_owned();
+            let _ = std::fs::remove_file(f);
+            if now { crate::attach::forget(&self.cfg, &t) } else { crate::attach::unsent(&self.cfg, &t) }
+        }
+    }
+}
+/// the way back of a chat, and the one before it that is still good, because the newer one ended halfway
+fn ways_back(undo: &Value) -> impl Iterator<Item = &Value> {
+    std::iter::successors(Some(undo), |u| Some(&u["before"])).take_while(|u| u.is_object())
 }
 /// what no chat needs any more is let go of: at the program's start, on a thread of its own
 pub(crate) fn tidy(cfg: &Config) {
@@ -757,21 +906,25 @@ pub(crate) fn tidy(cfg: &Config) {
         }
         let n = need.entry(name_of(Path::new(str_of(&b, "folder")))).or_default();
         for p in b["list"].as_array().into_iter().flatten() {
-            n.extend([&p["tree"], &p["end"]].into_iter().filter_map(|t| t.as_str().map(String::from)));
+            n.extend([&p["tree"], &p["end"], &p["out"]].into_iter().filter_map(|t| t.as_str().map(String::from)));
         }
-        n.extend(b["undo"]["tree"].as_str().map(String::from));
+        n.extend(ways_back(&b["undo"]).flat_map(|u| [&u["tree"], &u["after"]]).filter_map(|t| t.as_str().map(String::from)));
     }
+    // (a message may go out in this very moment: the point it just got is in no chat's record yet)
+    let fresh = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d.as_secs() < 3600);
     for d in std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|d| d.join("HEAD").is_file()) {
         let id = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let turn = turn_of(&d);
         let _g = turn.lock().unwrap_or_else(|e| e.into_inner());
         let Some(keep) = need.get(&id) else {
-            let _ = std::fs::remove_dir_all(&d);
+            if !["HEAD", "index"].map(|n| d.join(n)).iter().any(|f| f.exists() && fresh(f)) {
+                let _ = std::fs::remove_dir_all(&d);
+            }
             continue;
         };
         let s = Store { dir: d.clone(), work: d.clone(), git: PathBuf::from(&cfg.git), env: clean_env(cfg), skip: vec![] };
         let refs = d.join("refs").join("points");
-        let gone: Vec<PathBuf> = std::fs::read_dir(&refs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !keep.contains(&*p.file_name().unwrap_or_default().to_string_lossy())).collect();
+        let gone: Vec<PathBuf> = std::fs::read_dir(&refs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !keep.contains(&*p.file_name().unwrap_or_default().to_string_lossy()) && !fresh(p)).collect();
         for g in &gone {
             let _ = std::fs::remove_file(g);
         }
@@ -833,16 +986,16 @@ mod tests {
         assert_eq!(ch, [("a.txt".to_string(), "changed"), ("gone.txt".into(), "deleted"), ("new/dir/n.txt".into(), "created")]);
         assert!(s.diff(&t0, &t1).unwrap().contains("+TWO"));
         let now = all(&f);
-        assert_eq!(s.back(&t1, &t0, None).unwrap(), Vec::<String>::new());
+        assert_eq!(s.back(&t1, &t0, None, &|_| false).unwrap().0, Vec::<String>::new());
         let mut back = all(&f);
         assert_eq!(back.insert("node_modules/x/i.js".into(), "not kept".into()).as_deref(), Some("changed, and not ours"));
         assert_eq!(back, was);
         assert!(!f.join("new").exists());
         // and forward: only one file of it, then all
-        assert_eq!(s.back(&t0, &t1, Some(&["a.txt".to_string()].into())).unwrap(), Vec::<String>::new());
+        assert_eq!(s.back(&t0, &t1, Some(&["a.txt".to_string()].into()), &|_| false).unwrap().0, Vec::<String>::new());
         assert!(f.join("gone.txt").exists() && std::fs::read_to_string(f.join("a.txt")).unwrap().contains("TWO"));
         let is = s.take().unwrap();
-        assert_eq!(s.back(&is, &t1, None).unwrap(), Vec::<String>::new());
+        assert_eq!(s.back(&is, &t1, None, &|_| false).unwrap().0, Vec::<String>::new());
         assert_eq!(all(&f), now);
         // no trace in the folder, and nothing of a folder that is a repository is touched
         assert!(!f.join(".git").exists());
@@ -860,7 +1013,7 @@ mod tests {
         std::fs::remove_dir_all(f.join("sub")).unwrap();
         if link(&out, &f.join("sub")) {
             let t1 = s.take().unwrap();
-            let left = s.back(&t1, &t0, None).unwrap_or_default();
+            let left = s.back(&t1, &t0, None, &|_| false).unwrap_or_default().0;
             assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "somebody else's");
             assert_eq!(left, ["sub/a.txt"]);
         }
@@ -870,7 +1023,7 @@ mod tests {
         std::fs::remove_file(f.join("b")).unwrap();
         put(&f, "b/node_modules/x.js", "x");
         let t3 = s.take().unwrap();
-        let left = s.back(&t3, &t2, None).unwrap();
+        let left = s.back(&t3, &t2, None, &|_| false).unwrap().0;
         assert!(f.join("b/node_modules/x.js").is_file() && left.contains(&"b".to_string()), "{:?}", left);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -881,6 +1034,79 @@ mod tests {
     #[cfg(unix)]
     fn link(to: &Path, at: &Path) -> bool {
         std::os::unix::fs::symlink(to, at).is_ok()
+    }
+
+    #[test]
+    fn what_no_point_holds_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("vabrik-points-{}", rand_hex(4)));
+        let f = d.join("work");
+        let s = {
+            put(&f, "a.txt", "a");
+            put(&f, ".gitignore", ".env\ndist/\n");
+            put(&f, ".env", "MINE=1");
+            put(&f, "dist/report.txt", "made before");
+            std::fs::write(f.join("data.bin"), vec![1u8; ONE as usize + 1]).unwrap();
+            std::fs::write(f.join("grows.bin"), vec![2u8; 1000]).unwrap();
+            Store::of(&cfg(&d), &f).unwrap()
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        let (t0, out) = s.take_point().unwrap();
+        let p = json!({"at": now_ms(), "tree": t0, "out": out});
+        std::thread::sleep(Duration::from_millis(30));
+        // the answer shows what was ignored, makes a large file small and a small one large, and makes files of its own
+        put(&f, ".gitignore", "");
+        put(&f, "new.txt", "new");
+        put(&f, "dist/also-new.txt", "new");
+        std::fs::write(f.join("data.bin"), "small now").unwrap();
+        std::fs::write(f.join("grows.bin"), vec![3u8; ONE as usize + 1]).unwrap();
+        let t1 = s.take().unwrap();
+        let l = s.moves(&s.between(&t1, &t0).unwrap(), &s.had(&p));
+        assert!(!l.iter().any(|x| x.0 == ".env" || x.0 == "data.bin"), "{:?}", l);
+        let (mut left, t2) = s.back(&t1, &t0, None, &s.had(&p)).unwrap();
+        left.sort();
+        assert_eq!(left, [".env", "data.bin", "dist/report.txt"]);
+        let is = |n: &str| std::fs::read(f.join(n)).unwrap_or_default();
+        assert_eq!((is(".env"), is("data.bin"), is("dist/report.txt"), is("grows.bin").len()), (b"MINE=1".to_vec(), b"small now".to_vec(), b"made before".to_vec(), 1000));
+        assert!(!f.join("new.txt").exists() && !f.join("dist/also-new.txt").exists());
+        // and forward again: the large one is there, as it was
+        assert!(s.back(&t2, &t1, None, &|_| false).unwrap().0.is_empty());
+        assert_eq!(is("grows.bin"), vec![3u8; ONE as usize + 1]);
+        // a file that is there and in no state is not written over
+        std::fs::write(f.join("a.txt"), vec![4u8; GROWN as usize + 1]).unwrap();
+        let t3 = s.take().unwrap();
+        assert_eq!(s.back(&t3, &t1, None, &|_| false).unwrap().0, ["a.txt"]);
+        assert_eq!(std::fs::metadata(f.join("a.txt")).unwrap().len(), GROWN + 1);
+        // of a point from before the names were kept it is told by the file's age
+        assert!(s.had(&json!({"at": now_ms() + 60_000}))(".env") && !s.had(&json!({"at": 1}))(".env"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_broken_store_mends_itself() {
+        let d = std::env::temp_dir().join(format!("vabrik-points-{}", rand_hex(4)));
+        let (f, cfg) = (d.join("work"), cfg(&d));
+        put(&f, "a.txt", "a file of the owner's repository");
+        let own = |a: &[&str]| crate::chain::git(&cfg, a, &f).map(|_| ());
+        own(&["init", "-q"]).unwrap();
+        own(&["-c", "core.autocrlf=false", "add", "-A"]).unwrap();
+        let s = Store::of(&cfg, &f).unwrap();
+        let t0 = s.take().unwrap();
+        // a git that was ended in its work
+        std::fs::write(s.dir.join("index.lock"), "").unwrap();
+        put(&f, "b.txt", "b");
+        let t1 = s.take().unwrap();
+        assert_ne!(t0, t1);
+        // the owner's repository goes, and with it what was only borrowed from it
+        std::fs::remove_dir_all(f.join(".git")).unwrap();
+        let s = Store::of(&cfg, &f).unwrap();
+        put(&f, "b.txt", "b2");
+        let t2 = s.take().unwrap();
+        s.hold(&t2).unwrap();
+        put(&f, "a.txt", "changed");
+        let t3 = s.take().unwrap();
+        assert!(s.back(&t3, &t2, None, &|_| false).unwrap().0.is_empty());
+        assert_eq!(std::fs::read_to_string(f.join("a.txt")).unwrap(), "a file of the owner's repository");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

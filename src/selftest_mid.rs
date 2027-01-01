@@ -336,6 +336,43 @@ fn itself(t: &mut T, be: &Backend, ev: &mut Ev, dir: &Path) {
         t.check(&format!("a message meanwhile: {} is told how to treat it, and the owner does not see that", who), !hist(be, &c).iter().filter(|x| x.starts_with("U ")).any(|x| x.contains("while you are at work")), format!("{:?}", hist(be, &c)));
         let _ = be.session_delete(&c, true);
     }
+    // what a newer Claude says between two steps comes as a thought of its own before the call: it is read as text. Its first thought stays
+    // one; and after a message of the owner's the only one there is, is the answer
+    let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&claude()), None, Some(Freedom::Plus)).unwrap_or_default();
+    let k = ev.mark();
+    let _ = be.chat_send(&c, "Long one\n@note I wonder where the list is :: Now I am reading the plants.\n@read plants.txt\n@note Only a thought\n@slow 5000 green beds\n@sleep 1000\n@say ALL DONE", &[]);
+    let _ = ev.wait(40_000, |v| v["sid"] == json!(c) && v["t"] == json!("tool_start") && v["name"] == json!("bash"));
+    let asked = be.chat_send(&c, "How long is the bed?\n@note The bed is ten metres long.\n@read plants.txt\n@say HERE I AM", &[]);
+    let done = rests(be, &c);
+    // (and a file that such an answer names has its card at once, under it)
+    let song = dir.join("song.wav");
+    let _ = std::fs::write(&song, [b"RIFF".as_slice(), &[7u8; 4000]].concat());
+    let k2 = ev.mark();
+    let _ = be.chat_send(&c, "Long one\n@slow 9000 green beds\n@sleep 3000\n@say ALL DONE", &[]);
+    let _ = ev.wait(40_000, |v| v["sid"] == json!(c) && v["t"] == json!("tool_start") && v["name"] == json!("bash"));
+    let _ = be.chat_send(&c, &format!("Can you send the song here?\n@note The song is at {}, and I go on with the beds.\n@read plants.txt\n@sleep 2500", song.display()), &[]);
+    let card = ev.wait(20_000, |v| v["sid"] == json!(c) && v["t"] == json!("made") && v["made"][0]["name"] == json!("song.wav")).is_some();
+    let early = works(be, &c);
+    let done = rests(be, &c) && done;
+    let under = be.chat_history(&c).unwrap_or_default()["history"].as_array().into_iter().flatten().any(|h| h["made"][0]["name"] == json!("song.wav") && h["blocks"].to_string().contains("The song is at"));
+    t.check("Claude: a file that an answer in the middle of the work names has its card at once, under that answer", card && early && under, format!("{} {} {} {:?}", card, early, under, ev.since(k2).iter().filter(|v| v["t"] == json!("made") || v["t"] == json!("delta")).map(|v| v.to_string().chars().take(160).collect::<String>()).collect::<Vec<_>>()));
+    let _ = ends(ev, k, &c);
+    let blocks: Vec<(String, String)> = be.chat_history(&c).unwrap_or_default()["history"].as_array().into_iter().flatten().filter(|h| h["role"] == json!("assistant")).flat_map(|h| h["blocks"].as_array().cloned().unwrap_or_default())
+        .map(|b| (str_of(&b, "type").to_string(), str_of(&b, "text").to_string())).collect();
+    let is = |kind: &str, words: &str| blocks.iter().any(|(k, t)| k == kind && t == words);
+    let live: Vec<Value> = ev.since(k).iter().filter(|v| v["sid"] == json!(c) && v["t"] == json!("delta")).cloned().collect();
+    let heard = |kind: &str| live.iter().filter(|v| v["kind"] == json!(kind)).map(|v| str_of(v, "delta")).collect::<String>();
+    t.check(
+        "Claude: what it says between two steps is text, in the chat and while it comes, and its thinking stays folded",
+        asked.is_ok() && done && is("thinking", "I wonder where the list is") && is("text", "Now I am reading the plants.") && is("thinking", "Only a thought") && !is("text", "Only a thought") && heard("text").contains("Now I am reading the plants.") && !heard("thinking").contains("Now I am"),
+        format!("{:?} {:?} live {:?}", asked.as_ref().err(), blocks, live.iter().map(|v| (v["kind"].clone(), v["delta"].clone())).collect::<Vec<_>>()),
+    );
+    t.check(
+        "Claude: an answer to the owner that came as a thought can be read",
+        is("text", "The bed is ten metres long.") && !is("thinking", "The bed is ten metres long.") && heard("text").contains("The bed is ten metres long."),
+        format!("{:?}", blocks),
+    );
+    let _ = be.session_delete(&c, true);
     // the same words twice are two messages, each there once; and what Vabrik sends by itself is no word of the owner's: it waits
     let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&claude()), None, Some(Freedom::Plus)).unwrap_or_default();
     let k = ev.mark();
@@ -362,10 +399,10 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     let _ = be.aside_set(true);
     let prompts = || lines(&ab.join("claude.jsonl.prompts")).iter().map(|p| str_of(p, "prompt").to_string()).collect::<Vec<_>>();
     let c = be.chat_new(None, Some(&dir.to_string_lossy()), Some(&claude()), None, Some(Freedom::Auto)).unwrap_or_default();
-    let _ = be.chat_send(&c, "Long one\n@sleep 7000\n@say ONE", &[]);
+    let _ = be.chat_send(&c, "Very long one\n@sleep 7000\n@say ONE", &[]);
     // (what comes before its program is up is heard with the first words)
     let up = |w: &str| wait_until(20000, || prompts().iter().any(|p| p.contains(w))) && wait_until(700, || false);
-    up("Long one");
+    up("Very long one");
     let _ = be.chat_send(&c, "How far are you?\n@say ASKED\n@say Half of the beds are done.", &[]);
     let a = wait_until(20000, || asides(be, &c).len() == 1);
     let btw = be.aside(&c, "What is mint?\n@say A herb for tea.", None);
@@ -383,7 +420,7 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
         format!("{} {} {} {:?} {}", a, done, next, l2, p.chars().take(900).collect::<String>()),
     );
     t.check("on the side: /btw is never passed on", btw.is_ok() && b && l[1]["btw"] == json!(true) && !p.contains("A herb for tea.") && l2[1]["told"].is_null(), format!("{:?} {} {:?}", btw.err(), b, l2));
-    t.check("on the side: the chat shows the owner's own words and nothing that was put in front of them", said(be, &c) == ["Long one", "Next one"] && !hist(be, &c).join("\n").contains("Half of the beds"), format!("{:?}", hist(be, &c)));
+    t.check("on the side: the chat shows the owner's own words and nothing that was put in front of them", said(be, &c) == ["Very long one", "Next one"] && !hist(be, &c).join("\n").contains("Half of the beds"), format!("{:?}", hist(be, &c)));
     let n = prompts().len();
     let _ = be.chat_send(&c, "Last one\n@say THREE", &[]);
     let _ = wait_until(30000, || said(be, &c).len() == 3) && rests(be, &c);
@@ -393,8 +430,8 @@ fn beside(t: &mut T, be: &Backend, ev: &mut Ev, ab: &Path, dir: &Path) {
     // a message that changes the work: answered at once, then taken in by the one that works, together with that answer
     let meanwhile = || lines(&ab.join("claude.jsonl.prompts")).iter().filter(|p| p["meanwhile"] == json!(true)).map(|p| str_of(p, "prompt").to_string()).collect::<Vec<_>>();
     let k = meanwhile().len();
-    let _ = be.chat_send(&c, "Long two\n@sleep 7000\n@say FOUR", &[]);
-    up("Long two");
+    let _ = be.chat_send(&c, "Very long two\n@sleep 7000\n@say FOUR", &[]);
+    up("Very long two");
     let _ = be.chat_send(&c, "Make it blue\n@say CHANGE\n@say I will make it blue.", &[]);
     let a = wait_until(20000, || asides(be, &c).len() == 3);
     let done = rests(be, &c);

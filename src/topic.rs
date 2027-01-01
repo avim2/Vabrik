@@ -32,6 +32,9 @@ impl Shared {
         };
         // (a chat that works in a copy of its own: the new one begins in the folder itself)
         let at = copy.unwrap_or(cwd);
+        if self.chat_stays(&row) && !self.forced_local(Path::new(&at)) {
+            return Err("A folder that stays on this PC came up in this chat, so its words go into no other chat. Start a new chat for this.".into());
+        }
         let new = self.chat_new(row["project"].as_str(), Some(&at), Some(&r["model"]).filter(|m| m.is_object()), r["thinking"].as_str(), Freedom::of(&r))?;
         self.session_rename(&new, &one_line(what, 80));
         let f = crate::attach::take_chat(&self.cfg, &title, &text, self.forced_local(Path::new(&at)))?;

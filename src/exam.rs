@@ -78,9 +78,17 @@ fn room(cfg: &Config) -> PathBuf {
 pub fn is(cfg: &Config, rec: &Value) -> bool {
     Path::new(str_of(rec, "folder")).starts_with(room(cfg))
 }
+/// it broke off (a limit, the network), and nothing after it was right: that says nothing about the model
+fn cut(j: &Value) -> bool {
+    let last = if j["high"].is_object() { &j["high"] } else { &j["low"] };
+    j["low"]["right"] != json!(true) && last["right"] != json!(true) && last["broke"].is_string()
+}
 /// what a finished exam says about a model: [right with little thinking, right with either, of how many]
 pub fn sums(e: &Value) -> Option<[u64; 3]> {
-    let l = e["jobs"].as_array().filter(|l| !l.is_empty())?;
+    let l: Vec<&Value> = e["jobs"].as_array()?.iter().filter(|j| !cut(j)).collect();
+    if l.is_empty() {
+        return None;
+    }
     let right = |j: &Value, k: &str| j[k]["right"] == json!(true);
     let low = l.iter().filter(|j| right(j, "low")).count();
     Some([low as u64, (low + l.iter().filter(|j| !right(j, "low") && right(j, "high")).count()) as u64, l.len() as u64])
@@ -116,8 +124,12 @@ pub fn line(e: &Value) -> Option<String> {
 /// what was not right, and what it took
 pub fn more(e: &Value) -> String {
     let l = e["jobs"].as_array().cloned().unwrap_or_default();
-    let not: Vec<&str> = l.iter().filter(|j| j["low"]["right"] != json!(true) && j["high"]["right"] != json!(true)).map(|j| str_of(j, "title")).collect();
+    let not: Vec<&str> = l.iter().filter(|j| j["low"]["right"] != json!(true) && j["high"]["right"] != json!(true) && !cut(j)).map(|j| str_of(j, "title")).collect();
     let mut t = if not.is_empty() { String::new() } else { format!("Not right: {}. ", not.join(", ")) };
+    let broke: Vec<&str> = l.iter().filter(|j| cut(j)).map(|j| str_of(j, "title")).collect();
+    if !broke.is_empty() {
+        t.push_str(&format!("Broke off, so not counted: {}. ", broke.join(", ")));
+    }
     t.push_str(&format!("It took {}", minutes(e["ms"].as_u64().unwrap_or(0))));
     match e["week"].as_f64() {
         Some(w) if w < 1.0 => t.push_str(" and less than 1% of your week"),
@@ -220,8 +232,9 @@ impl Shared {
         write_json(&file(&self.cfg), &v).map_err(|e| e.to_string())
     }
     pub fn exam_stop(self: &Arc<Self>) -> Value {
-        let parent = str_of(&self.exam_now(), "parent").to_string();
         self.exam_say(|e| e["stop"] = json!(true));
+        // (when there is none yet, the exam sees the word itself as soon as it has one)
+        let parent = str_of(&self.exam_now(), "parent").to_string();
         if !parent.is_empty() {
             self.stop_subs_of(&parent);
         }
@@ -259,6 +272,9 @@ impl Shared {
         // (it reads, writes and runs in its folder without a card, and nothing beyond that: what would ask is declined below)
         crate::freedom::Freedom::Auto.put(&mut self.lock().index["chats"][&parent]);
         self.exam_say(|e| e["parent"] = json!(parent));
+        if self.exam_now()["stop"] == json!(true) {
+            self.stop_subs_of(&parent);
+        }
         let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watch = {
             let (me, over, pid) = (self.clone(), over.clone(), pid.clone());
@@ -434,6 +450,9 @@ mod tests {
         assert_eq!(line(&e).unwrap(), "1 of 3 right with little thinking (low), no more of them with much (high)");
         (e["efforts"], e["week"]) = (json!({"low": "", "high": null}), Value::Null);
         assert_eq!((line(&e).unwrap(), more(&e)), ("1 of 3 right".into(), "Not right: a long log, a game rule. It took 6 minutes.".into()));
+        // one that broke off says nothing about the model
+        e["jobs"][1]["high"]["broke"] = json!("The network was gone.");
+        assert_eq!((sums(&e), more(&e)), (Some([1, 1, 2]), "Not right: a game rule. Broke off, so not counted: a long log. It took 6 minutes.".into()));
         assert!(line(&json!({})).is_none() && sums(&json!({"jobs": []})).is_none());
     }
 }

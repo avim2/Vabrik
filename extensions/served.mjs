@@ -2,15 +2,15 @@
 // file, Vabrik's dialogs, the tools that Vabrik serves in place of the program's own, and the conversation as the window shows
 // it. The program itself gets no hands: whatever it does comes through callTool here, behind Vabrik's rules and cards, and
 // what a tool returns is scanned for secrets before it leaves.
-import { kill } from "./procs.mjs";
+import { kill, killAll } from "./procs.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, denied, gitAsk } from "./shared.mjs";
+import { makeLog, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, READS, EDITS, denied, gitAsk, soFar } from "./shared.mjs";
 import * as ft from "./filetools.mjs";
 import { makeSteer, LEAVE_MS } from "./steer.mjs";
 
-export { kill };
+export { kill, killAll };
 export const rd = (f) => { try { return f ? readFileSync(f, "utf8").trim() : ""; } catch { return ""; } };
 
 /// conf: what Vabrik gave the adapter. provider: "codex" | "devin". childEnv: the environment for the commands it runs.
@@ -51,7 +51,7 @@ function loadOrCreate() {
     writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: sid, timestamp: new Date().toISOString(), cwd: CWD, provider, model: conf.model }) + "\n");
   }
 }
-const record = (o) => { try { appendFileSync(file, JSON.stringify(o) + "\n"); } catch {} };
+const log = makeLog(out), record = (o) => log(file, o);
 function keep(m) {
   messages.push(m);
   record({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
@@ -74,7 +74,8 @@ async function sendCheck(kind, text, more) {
 // what the owner writes while a turn runs (steer.mjs)
 const steer = makeSteer({ out, to: provider, check: (j) => sendCheck("prompt", j.text, { files: j.scan }),
   show: (m) => { flush(); out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m }); } });
-const settled = () => { steer.close(); left.clear(); gone.clear(); out({ type: "agent_settled", aborted }); };
+let turn = 0; // counts the turns
+const settled = () => { turn++; steer.close(); left.clear(); gone.clear(); out({ type: "agent_settled", aborted }); };
 
 // ---------------------------------------------------------------- the tools
 const { policy, webAllowed, inside, real, judge } = makeRules(conf, CWD, STATE);
@@ -117,21 +118,27 @@ function unread() {
   return l.length ? "(Vabrik: " + l.join(", ") + " went on beside you while you answered the owner. Get what came of it with " + WAIT + " " + l[0] + ", then finish your work.)" : "";
 }
 const gone = new Map();
-let denyReads = [], stopTurn = null, unfit = null, running = new Set();
+let denyReads = [], stopTurn = null, unfit = null, running = Object.assign(new Set(), { left: new Set() });
+/// ends every command, also those that a command left running
+const stopAll = () => { for (const pid of [...running, ...running.left]) killAll(pid); running.clear(); running.left.clear(); };
 const content = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
 
 /// one of the file tools or bash: judged, asked about, done, and its result checked before it leaves
 async function fileTool(name, a, id) {
-  const raw = a?.path;
+  const raw = a?.path, at = turn;
+  // (a card can be answered after its turn has ended: nobody waits for that step any more)
+  const late = () => turn !== at || aborted ? content("Vabrik did not run this: its turn is over.", true) : null;
   if (EDITS.has(name) && (typeof raw !== "string" || !raw.trim())) return content("path is missing", true);
   if (name === "bash" && !String(a?.command ?? "").trim()) return content("command is missing", true);
   const w = name === "bash" ? waits(a.command) : null, on = w ? left.get(w) || gone.get(w) : null;
   if (w && !on) return content("There is no command " + w + " beside you.", true);
   let j = w ? {} : judge(name, raw, a?.command, denyReads);
   if (j.git && (await ask("select", "H1APPROVE:" + JSON.stringify(gitAsk(a?.command, CWD)), { options: ["Allow", "Deny"] })) === "Allow") j = judge(name, raw, a?.command, denyReads, true);
+  if (late()) return late();
   if (j.deny) return content(j.deny, true);
   if (j.ask) {
     const choice = await ask("select", "H1APPROVE:" + JSON.stringify({ id, tool: name, input: { ...a }, cwd: CWD, warn: j.warn }), { options: ["Allow", "Deny"] });
+    if (late()) return late();
     if (choice !== "Allow") return content(denied(choice), true);
     // the owner allowed this path: it must still lead to the same file (a folder may have been swapped for a link meanwhile)
     if (name !== "bash" && real(j.abs).toLowerCase() !== j.abs.toLowerCase()) return content("Blocked by Vabrik: that path now leads somewhere else.", true);
@@ -221,11 +228,24 @@ function showResult(id, name, text, isError, pics = []) {
 }
 function say(text, stopReason, errorMessage) {
   const m = assistant(text ? [{ type: "text", text }] : [], stopReason, errorMessage ? { errorMessage } : { [okKey]: true });
-  out({ type: "message_start", message: m }); keep(m); out({ type: "message_end", message: m });
+  // (its words go the way of every answer: what only stands in the last line is not shown while the chat is open)
+  out({ type: "message_start", message: { ...m, content: [] } });
+  if (text) out({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: text } });
+  keep(m); out({ type: "message_end", message: m });
 }
 
 
-return { steer, settled, unread, set behind(v) { behind = v; }, out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
+/// the maker's program no longer has this conversation, so a new one begins: what was said until now goes in front of the message, through
+/// the same check as everything that leaves
+async function anew(sent) {
+  const t = soFar(messages.slice(0, -1));
+  if (!t) return sent;
+  const ck = await sendCheck("prompt", t, {});
+  if (!ck.allow) throw new Error(ck.reason || "Vabrik blocked this send.");
+  return t + "\n\n---\n\n" + sent;
+}
+
+return { steer, settled, anew, stopAll, unread, set behind(v) { behind = v; }, out, reply, notify, loadOrCreate, record, keep, ask, sendCheck, waiting, policy, webAllowed, inside, real, server, TOKEN, running, messages, begin, delta, flush, say, CWD, STATE, WRITES, RUNS,
   get sid() { return sid; }, set sid(v) { sid = v; },
   get thread() { return thread; }, set thread(v) { thread = v; },
   get file() { return file; }, set file(v) { file = v; },

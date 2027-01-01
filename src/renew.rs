@@ -58,7 +58,7 @@ pub fn number(v: &str) -> Option<[u32; 3]> {
     let n: Vec<u32> = v.split('.').map(|x| (!x.is_empty() && x.len() < 7 && x.bytes().all(|b| b.is_ascii_digit())).then(|| x.parse().ok()).flatten()).collect::<Option<_>>()?;
     n.try_into().ok()
 }
-fn newer(a: &str, b: &str) -> bool {
+pub(crate) fn newer(a: &str, b: &str) -> bool {
     matches!((number(a), number(b)), (Some(a), Some(b)) if a > b)
 }
 pub(crate) fn unhex(t: &str) -> Option<Vec<u8>> {
@@ -194,7 +194,10 @@ fn hand_over(root: &Path, state: &Path, keys: &[String], mend: bool, wait: u64, 
         let _ = forget();
         return Err(format!("Vabrik {} is not newer than what is here.", l.version));
     }
-    put(state, |v| v["tried"] = json!(l.version))?;
+    put(state, |v| {
+        v["tried"] = json!(l.version);
+        drop_key(v, &["asked"]);
+    })?;
     crate::os::may_run(&home(state).join(FILE)).map_err(|e| format!("The update did not start: {}", e))?;
     let mut c = std::process::Command::new(home(state).join(FILE));
     c.current_dir(root).args(["--renew", "--wait", &wait.to_string(), "--dir"]).arg(root);
@@ -204,9 +207,27 @@ fn hand_over(root: &Path, state: &Path, keys: &[String], mend: bool, wait: u64, 
     }
     c.spawn().map(|_| ()).map_err(bad)
 }
+/// a setup that broke off while it exchanged the files, in words
+fn cut_off(version: &str) -> String {
+    format!("A setup of Vabrik {} was cut off before it was done. Vabrik {} runs now, but some of its files may be of the other version. Start the setup file again: it puts that right. Chats, models and settings stay.", version, VERSION)
+}
 /// the update file runs right now
 fn at_it(state: &Path) -> bool {
     crate::os::held(&home(state).join(FILE))
+}
+/// may the version that lies ready go in at this start? Some(true): it finishes what was cut off. `here`: the mark in the folder, `r`: what was looked up and
+/// fetched, `failed`: the last try left word
+fn goes_in(here: &Value, r: &Value, auto: bool, failed: bool) -> Option<bool> {
+    let v = str_of(&r["new"], "version");
+    if v.is_empty() || str_of(&r["bad"], "version") == v {
+        return None;
+    }
+    // (once: when that failed, the program opens and says why. A whole setup of another version that was cut off is not this file's to finish: this
+    // one then goes in the usual way, and puts the old files back first)
+    if here["updating"] == json!(true) && here["version"] == json!(v) && !failed {
+        return Some(true);
+    }
+    ((auto || r["asked"] == json!(v)) && here["done"] == json!(true) && r["ready"] == json!(true) && newer(v, VERSION) && r["tried"] != json!(v)).then_some(false)
 }
 /// before the window opens: a version that is ready goes in now. true: this program ends, and the update starts it again
 pub fn at_start(cfg: &Config, boxed: bool) -> bool {
@@ -218,13 +239,7 @@ pub fn at_start(cfg: &Config, boxed: bool) -> bool {
     // (an update that was cut off, by a power cut say, left a mix of two versions: the same file finishes it, whatever the switch says)
     let set = read_state(&state.join("updates").join("settings.json"), Value::is_object).unwrap_or(json!({}));
     let auto = set["check"] != json!(false) && set["autoOwn"] != json!(false);
-    let v = str_of(&r["new"], "version");
-    // (once: when that failed, the program opens and says why)
-    let mend = here["updating"] == json!(true) && !home(state).join("failed.json").is_file() && str_of(&r["bad"], "version") != v;
-    let ready = auto && here["done"] == json!(true) && r["ready"] == json!(true) && newer(v, VERSION) && r["tried"] != json!(v) && str_of(&r["bad"], "version") != v;
-    if !(mend || ready) {
-        return false;
-    }
+    let Some(mend) = goes_in(&here, &r, auto, home(state).join("failed.json").is_file()) else { return false };
     // a second start while Vabrik is open only shows that window; and while the update is at work, that opens Vabrik when it is done
     if crate::store::lock_state(state, 0).is_none() {
         return at_it(state);
@@ -239,7 +254,7 @@ pub fn is_up(cfg: &Config) {
         let _ = crate::store::write_json(&h.join("up.json"), &json!({"version": VERSION, "at": now_ms()}));
         let _ = std::fs::remove_file(h.join("go.json"));
         let _ = put(&cfg.state_dir, |v| {
-            drop_key(v, &["ready", "tried", "error"]);
+            drop_key(v, &["ready", "tried", "error", "asked"]);
             if go["version"] == json!(VERSION) {
                 drop_key(v, &["new", "bad"]);
                 v["done"] = json!({"version": VERSION, "from": go["from"], "at": now_ms()});
@@ -315,7 +330,11 @@ impl Shared {
             raw.extend_from_slice(b);
             raw.len() <= LIST_MAX
         })?;
-        let l = if there { Some(read_list(&raw, &keys)?) } else { None };
+        // (a release without the list for this system says nothing about what was fetched before)
+        if !there {
+            return Ok(());
+        }
+        let l = Some(read_list(&raw, &keys)?);
         let h = home(&self.cfg.state_dir);
         let Some(l) = l.filter(|l| newer(&l.version, VERSION)) else {
             // (nothing newer, so nothing is kept. An older one is never offered)
@@ -394,7 +413,14 @@ impl Shared {
         if let Some(w) = self.runs_busy() {
             return Err(w);
         }
-        hand_over(&self.cfg.llm_root, &self.cfg.state_dir, &self.renew_where().2, false, 90, false)
+        hand_over(&self.cfg.llm_root, &self.cfg.state_dir, &self.renew_where().2, false, 90, false)?;
+        // (a terminal that sees this one end would start one of its own, and the update would find Vabrik still open)
+        self.asks.soon.store(now_ms() + 120_000, Ordering::SeqCst);
+        Ok(())
+    }
+    /// the owner asked for this version by hand (`vabrik box update`), also where new ones do not go in by themselves
+    pub(crate) fn renew_asked(&self, version: &Value) {
+        self.renew_put(|v| v["asked"] = version.clone());
     }
     /// a newer version lies ready and may go in by itself
     pub fn renew_ready(&self) -> bool {
@@ -412,10 +438,19 @@ impl Shared {
                     drop_key(v, &["ready", "tried"]);
                     v["bad"] = json!({"version": f["version"], "why": f["why"], "at": f["at"]});
                 } else {
+                    // (the page says that it goes in at the next start, so it does. A PC without a screen would go on trying every ten minutes: there after the next look)
+                    if !self.asks.stay.load(Ordering::SeqCst) {
+                        drop_key(v, &["tried"]);
+                    }
                     v["error"] = f["why"].clone();
                 }
             });
             let _ = std::fs::remove_file(h.join("failed.json"));
+        }
+        // (the mark of an exchange that did not come to its end. A small update that was cut off is finished before the window opens: at_start)
+        let here = installed(&self.cfg.llm_root);
+        if here["updating"] == json!(true) && !self.cfg.test_mode {
+            crate::store::incident(&self.cfg.llm_root.join(install::INSTALLED), cut_off(str_of(&here, "version")));
         }
         // a setup by hand was quicker, or the file is gone
         let r = record(&self.cfg.state_dir);
@@ -463,6 +498,24 @@ mod tests {
     use super::*;
     fn list(v: &str) -> Value {
         json!({"program": "Vabrik", "version": v, "date": "2026-12-28", "says": ["One  thing", "Another"], "update": {"bytes": 5, "sha256": "ab".repeat(32)}})
+    }
+    #[test]
+    fn what_goes_in_at_a_start() {
+        let r = json!({"new": {"version": "999.1.0"}, "ready": true});
+        let with = |k: &str, v: Value| { let mut r = r.clone(); r[k] = v; r };
+        let here = json!({"done": true, "updating": false, "version": VERSION});
+        assert_eq!(goes_in(&here, &r, true, false), Some(false));
+        assert_eq!(goes_in(&here, &with("tried", json!("999.1.0")), true, false), None);
+        assert_eq!(goes_in(&here, &with("bad", json!({"version": "999.1.0"})), true, false), None);
+        // the switch is off: only the version that was asked for by hand
+        assert_eq!(goes_in(&here, &r, false, false), None);
+        assert_eq!(goes_in(&here, &with("asked", json!("999.1.0")), false, false), Some(false));
+        assert_eq!(goes_in(&here, &with("asked", json!("999.0.0")), false, false), None);
+        // cut off: the same version finishes itself, whatever the switch says; after a whole setup of another one the usual way stays open
+        let cut = |v: &str| json!({"done": true, "updating": true, "version": v});
+        assert_eq!((goes_in(&cut("999.1.0"), &r, false, false), goes_in(&cut("999.1.0"), &r, false, true)), (Some(true), None));
+        assert_eq!((goes_in(&cut("0.0.1"), &r, true, false), goes_in(&cut("0.0.1"), &r, false, false)), (Some(false), None));
+        assert_eq!(goes_in(&here, &json!({}), true, false), None);
     }
     #[test]
     fn versions_are_compared_as_numbers() {

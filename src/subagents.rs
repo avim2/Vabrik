@@ -146,7 +146,7 @@ impl Shared {
             return x;
         }
         let away = is_cloud_provider(str_of(&card, "provider"));
-        let own = json!({"name": ROLE, "model": crate::projects::mref_for(&card), "thinking": crate::cards::fit_level(Some(&card), str_of(&role, "thinking")), "permission": if change { may.as_str() } else { "read" },
+        let own = json!({"name": ROLE, "model": crate::projects::mref_for(&card), "account": role["account"], "thinking": crate::cards::fit_level(Some(&card), str_of(&role, "thinking")), "permission": if change { may.as_str() } else { "read" },
             "maxCopies": if away { AT_ONCE.0 } else { AT_ONCE.1 }, "job": format!("one piece of what the {} works on", str_of(&role, "name"))});
         let spec = |t: &String| SubSpec { pid: pid.into(), parent: parent.into(), role: own.clone(), task: t.clone(), files: vec![], kind: NAME.into(), call: str_of(p, "call").to_string(), via: Some(sub.into()), step: None,
             board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None, folder: Some(cwd.to_path_buf()), fresh: true, stops, passed: vec![], cloud: None, ..Default::default() };

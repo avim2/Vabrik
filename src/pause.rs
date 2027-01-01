@@ -10,7 +10,7 @@
 // chats get a message when the project goes on (runs.rs starts the workers again, which then wait here).
 use crate::core::{LiveKind, Shared};
 use crate::projects::{one_line, SubSpec};
-use crate::util::{js_string, now_ms, str_of};
+use crate::util::{dlog, js_string, now_ms, str_of};
 use crate::when::{near, When};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -61,15 +61,25 @@ fn stands(p: &Value, turn: u64) -> bool {
     let since = |k: &str| p[k].as_u64().is_some_and(|at| turn <= at);
     by_hand(p) && since("at") || since("held")
 }
-fn message() -> String {
-    format!("{} and goes on now)\n\nCarry on where you stopped. What your team was doing goes on by itself: look at the board before you hand out anything again.", MARK)
+/// `team`: is somebody of its team still there who goes on? (after a restart nobody is, where the owner does not want work to start again by itself)
+fn message(team: bool) -> String {
+    let t = if team { "What your team was doing goes on by itself: look at the board before you hand out anything again." } else { "Nobody of your team is at work now: look at the board for what is not finished before you hand out anything." };
+    format!("{} and goes on now)\n\nCarry on where you stopped. {}", MARK, t)
 }
 pub fn marked(text: &str) -> bool {
-    text.starts_with(MARK)
+    text.starts_with(MARK) || text.contains(&format!("\n{}", MARK))
 }
 /// a message without what stands in front of it
 pub fn said(text: &str) -> &str {
-    if marked(text) { text.split_once(")\n\n").map_or(text, |x| x.1) } else { text }
+    if text.starts_with(MARK) { text.split_once(")\n\n").map_or(text, |x| x.1) } else { text }
+}
+/// for a chat's line in a list, where "at work" would be wrong. `busy`: something of it still ends its step
+pub(crate) fn line(rec: &Value, busy: bool, now: u64) -> Value {
+    let p = &rec["paused"];
+    if busy || !by_hand(p) {
+        return Value::Null;
+    }
+    json!(p["until"].as_u64().map_or("Paused".to_string(), |t| format!("Paused, goes on {}", near(t, now))))
 }
 /// for the owner: since when, and until when
 pub fn say(rec: &Value, now: u64) -> String {
@@ -97,7 +107,16 @@ fn read(rest: &str, now: u64) -> Result<(bool, Option<u64>), String> {
         Some((&"for", r)) => format!("in {}", r.join(" ")),
         _ => w.join(" "),
     };
-    Ok((at_once, Some(moment(&t, now)?)))
+    // ("2 hours" is meant as "for 2 hours")
+    Ok((at_once, Some(moment(&t, now).or_else(|e| moment(&format!("in {}", t), now).map_err(|_| e))?)))
+}
+/// This chat was stopped in the middle by the pause, and is taken up again after it. The project may go on already: writing anything then would
+/// pause it once more. And one that was only to finish its step has been cut off now
+fn cut_off(r: &mut Value, sid: &str) {
+    if is(r) && let Some(l) = r["paused"]["go"].as_array_mut() {
+        l.retain(|x| x["sid"] != json!(sid));
+        l.push(json!({"sid": sid, "cut": true}));
+    }
 }
 /// one moment ahead, as somebody writes it
 pub fn moment(t: &str, now: u64) -> Result<u64, String> {
@@ -136,6 +155,21 @@ impl Shared {
             std::thread::sleep(Duration::from_millis(200));
         }
         true
+    }
+    /// waits `ms` for an answer; while the project is paused (or the PC sleeps) that time does not run
+    pub(crate) fn waited<T>(&self, pid: &str, rx: &std::sync::mpsc::Receiver<T>, ms: u64) -> Option<T> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        let mut left = ms;
+        while left > 0 {
+            let part = left.min(250);
+            match rx.recv_timeout(Duration::from_millis(part)) {
+                Ok(v) => return Some(v),
+                Err(Timeout) if self.project_paused(pid) => {}
+                Err(Timeout) => left -= part,
+                Err(_) => return None,
+            }
+        }
+        None
     }
     /// the answer to a tool call of the architect or the dispatcher waits as long as the project is paused. Only in a turn that began
     /// before: who talks to the architect meanwhile gets an answer (what it hands out waits by itself)
@@ -177,9 +211,7 @@ impl Shared {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     let _ = me.with_proj(&pid, |r| {
-                        if let Some(l) = r["paused"]["go"].as_array_mut().filter(|l| !l.iter().any(|x| x["sid"] == json!(sid))) {
-                            l.push(json!({"sid": sid, "cut": true}));
-                        }
+                        cut_off(r, &sid);
                         Ok(())
                     });
                 });
@@ -233,7 +265,8 @@ impl Shared {
             }
             let there = self.chat_row(&sid).is_some_and(|r| r["archived"] != json!(true));
             if cut && there {
-                if let Err(e) = self.chat_send(&sid, &message(), &[]) {
+                let team = self.lock().projects.recs.get(pid).and_then(|r| r["subs"].as_array()).into_iter().flatten().any(|s| str_of(s, "parent") == sid && matches!(str_of(s, "status"), "queued" | "working" | "waiting"));
+                if let Err(e) = self.chat_send(&sid, &message(team), &[]) {
                     self.emit(json!({"t": "notice", "sid": sid, "level": "error", "text": format!("The architect did not carry on: {}", one_line(&e, 200))}));
                 }
             } else {
@@ -277,11 +310,11 @@ impl Shared {
         if wt.is_object() {
             let path = Path::new(str_of(&wt, "path"));
             let g = |a: &[&str]| crate::chain::git(&self.cfg, a, path);
-            let _ = g(&["add", "-A", "--", ".", ":(exclude).agents/hooks.json"]);
-            if g(&["diff", "--cached", "--name-only"]).is_ok_and(|o| !o.is_empty()) {
-                let hooks = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
-                let msg = format!("Vabrik: {} ({}), paused: {}", str_of(&sp.role, "name"), id, one_line(&sp.task, 60));
-                let _ = g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hooks, "commit", "-q", "--no-verify", "-m", &msg]);
+            // (what its tests left behind is no part of it)
+            self.tests_tidy(&sp.pid, id, path);
+            match crate::saved::save(&self.cfg, path, str_of(&wt, "base"), &format!("Vabrik: {} ({}), paused: {}", str_of(&sp.role, "name"), id, one_line(&sp.task, 60)), true) {
+                Ok(l) => crate::saved::begun_too(self, &sp.pid, id, l),
+                Err(e) => dlog(&format!("pause: not all of {} is on its branch: {}", id, one_line(&e, 200))),
             }
             at = g(&["rev-parse", "HEAD"]).map(|o| json!(String::from_utf8_lossy(&o).trim())).unwrap_or(Value::Null);
         }
@@ -321,6 +354,16 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// a chat of a paused project says so in the lists, unless something of it still ends its step, or the project only waits for an answer
+    #[test]
+    fn a_held_chat_says_so_in_the_lists() {
+        let now = 1_798_700_000_000;
+        let p = |v: Value| json!({"paused": v});
+        assert_eq!(line(&p(json!({"at": now})), false, now), json!("Paused"));
+        assert!(line(&p(json!({"at": now, "until": now + 3_600_000})), false, now).as_str().is_some_and(|s| s.starts_with("Paused, goes on ")));
+        assert!(line(&p(json!({"at": now})), true, now).is_null() && line(&json!({}), false, now).is_null());
+        assert!(line(&p(json!({"at": now, "why": "checkin", "held": now})), false, now).is_null());
+    }
     use crate::util::local_time;
 
     #[test]
@@ -337,7 +380,8 @@ mod tests {
         for no in ["every day at 9", "every 30 minutes", "weekdays at 9", "every month on the 3rd", "after t-3", "soon"] {
             assert!(read(no, now).is_err(), "{no}");
         }
-        assert!(marked(&message()) && !marked("Carry on") && said(&message()).starts_with("Carry on where") && said("a (b)\n\nc") == "a (b)\n\nc");
+        assert!(message(true).contains("goes on by itself") && !message(false).contains("by itself"));
+        assert!(marked(&message(true)) && !marked("Carry on") && said(&message(false)).starts_with("Carry on where") && said("a (b)\n\nc") == "a (b)\n\nc");
     }
     /// somebody paused it, a step waits for an answer, or both: it goes on when neither is left
     #[test]
@@ -374,5 +418,38 @@ mod tests {
         assert_eq!(kept(&json!([s("b", true)]), &w(&["b"]), false), json!([s("b", false)]));
         // Vabrik was closed: all of them were cut off
         assert_eq!(kept(&json!([s("a", false), s("b", true)]), &[], true), json!([s("a", true), s("b", true)]));
+    }
+    /// "/pause 2 hours", as somebody writes it who is in a hurry
+    #[test]
+    fn a_length_without_for() {
+        let now = now_ms();
+        let t = |x: &str| read(x, now).unwrap().1.unwrap() / 60_000;
+        assert_eq!((t("2 hours"), t("30 minutes")), (t("for 2 hours"), t("for 30 minutes")));
+    }
+    /// while the project is paused the time of whoever is waited for does not run
+    #[test]
+    fn a_pause_uses_up_nobodys_time() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("waited");
+        let be = team(cfg, &repo);
+        be.with_proj(pid(), |r| { r["paused"] = json!({"at": now_ms(), "now": true}); Ok(()) }).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let says = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(900)); let _ = tx.send("two holes"); });
+        assert_eq!(be.waited(pid(), &rx, 300), Some("two holes"));
+        says.join().unwrap();
+        let _ = be.with_proj(pid(), |r| { r["paused"] = Value::Null; Ok(()) });
+        let (_tx, rx) = std::sync::mpsc::channel::<u8>();
+        assert_eq!(be.waited(pid(), &rx, 300), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_late_word_does_not_pause_it_once_more() {
+        let mut r = json!({"paused": null});
+        cut_off(&mut r, "a");
+        assert!(!is(&r) && r == json!({"paused": null}), "{}", r);
+        // "After this step", and then "Right away"
+        let mut r = json!({"paused": {"at": 1, "now": true, "go": [{"sid": "a", "cut": false}, {"sid": "b", "cut": false}]}});
+        cut_off(&mut r, "a");
+        assert_eq!(r["paused"]["go"], json!([{"sid": "b", "cut": false}, {"sid": "a", "cut": true}]));
     }
 }

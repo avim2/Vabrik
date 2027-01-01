@@ -182,13 +182,34 @@ def engine(U):
         z = os.path.join(U.LLM, "dl", "engine", os.path.basename(e["url"])); U.fetch(e["url"], z, e["sha"], e["size"], "the picture engine", asked=True); U.shutil.rmtree(d + ".new", ignore_errors=True)
         U.unpack(z, d + ".new")
         if not os.path.isfile(os.path.join(d + ".new", SERVER)): raise U.Fail("the picture engine's archive does not hold its program")
-        os.rename(d + ".new", d); os.remove(z)
+        U.put_there(d + ".new", d); os.remove(z)
     return e["dir"]
+
+
+def gone(U, f):
+    """its file is not there any more (deleted by hand, say): then it is fetched again. One of the owner's own cannot be"""
+    if not f.get("model") or os.path.isfile(U.absp(f["model"])): return
+    if not f.get("parts"): raise U.Fail("its file is no longer on this PC (%s)" % f["model"])
+    f.pop("model")
+
+
+def parts_go(U, i):
+    """the parts that were fetched for this model and that no other one needs go with it"""
+    st = U.st(); f = st["finds"][i]; root = os.path.normcase(os.path.realpath(os.path.join(U.MODELS, "picture-parts"))) + os.sep; norm = lambda p: os.path.normcase(os.path.realpath(p))
+    def of(x): return {norm(p): p for p in [U.absp(b) for b in (x.get("beside") or {}).values() if isinstance(b, str)] + [place(U, p) for p in x.get("needs") or [] if p.get("repo") and p.get("path")]}
+    keep = {norm(p) for p in files(U)} | {p for j, x in st["finds"].items() if j != i and x.get("status") not in ("dropped", "found", "listed", "ignored") for p in of(x)}
+    for k, p in of(f).items():
+        if not k.startswith(root) or k in keep: continue
+        for x in ("", ".part", ".done.json"):
+            if os.path.exists(p + x): os.remove(p + x)
+        try: os.rmdir(os.path.dirname(p))
+        except OSError: pass
+    f.pop("beside", None)
 
 
 def get(U, i):
     """the model's file (or where the owner's own lies)"""
-    f = U.st()["finds"][i]; f["status"] = "downloading"; f.setdefault("started", int(time.time() * 1000)); U.save()
+    f = U.st()["finds"][i]; gone(U, f); f["status"] = "downloading"; f.setdefault("started", int(time.time() * 1000)); U.save()
     if not f.get("model"):
         d = os.path.join(U.MODELS, U.slug(f["maker"] + "-" + f["name"])[:60]); p = f["parts"][0]; to = os.path.join(d, os.path.basename(p["path"])); f["dir"] = U.rel(d)
         U.fetch(U.HF + "/%s/resolve/main/%s" % (i, U.urllib.parse.quote(p["path"])), to, p["sha"], p["size"], os.path.basename(p["path"]), asked=True); f["model"] = U.rel(to); f["mine"] = True
@@ -225,13 +246,22 @@ def ask(port, key, path, body=None, wait=20):
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=wait) as x: return json.loads(x.read() or b"null")
 
 
+_PIN = {}
+def pinned(U):
+    """for a card: the setting that keeps this engine on the biggest graphics card. It runs by Vulkan, and Vulkan's numbers are the same for llama.cpp's engine
+    of that kind, which can be asked; where that is not here, nothing is set"""
+    v = U.engines_here("vulkan")
+    if v and v[0] not in _PIN: _PIN[v[0]] = U.pin(v[0]) or {}
+    return {"env": _PIN[v[0]]} if v and _PIN[v[0]] else {}
+
+
 def serve(U, build, more, work):
     """the engine for one trial, on this PC only and with a key of its own. work(ask, alive, why) is done while it runs; afterwards it and its key are gone"""
     port = int(os.environ.get("UPD_SD_PORT") or 8121) if U.TEST else 8121; key = os.urandom(16).hex(); lab = os.path.join(U.STATE, "pictures"); os.makedirs(lab, exist_ok=True); kf = os.path.join(lab, "trial.key")
     with open(kf, "w") as h: h.write(key)
     exe = json.loads(os.environ["UPD_SD_SERVER"]) if U.TEST and os.environ.get("UPD_SD_SERVER") else [os.path.join(U.LLM, build, SERVER)]
     args = ["--listen-ip", "127.0.0.1", "--listen-port", str(port), "--api-key-file", kf, "--autodl", "off", "--no-media-view", "--output-dir", lab]
-    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + more, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=U.LLM)
+    log = open(os.path.join(lab, "trial.log"), "wb"); t0 = time.time(); p = subprocess.Popen(exe + args + more, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=U.LLM, env=dict(os.environ, **pinned(U).get("env", {})))
     def why():
         log.flush()
         try: t = open(log.name, encoding="utf-8", errors="replace").read()[-6000:]
@@ -300,7 +330,7 @@ def card(U, i):
     f = U.st()["finds"][i]; fam = f["family"]; name, _, steps, cfg, few = FAMILIES[fam]; cid = name_for(U, f, "pic-"); mine = f["model"]
     dst = os.path.join(U.CARDS, cid + ".json"); old = U.rd(dst, {}); s = f["measured"]["picture_s"]; os.makedirs(U.CARDS, exist_ok=True)
     c = {"id": cid, "label": f["name"][:60], "description": "Makes pictures (%s). About %s each on this PC." % (name, "%d seconds" % max(1, round(s)) if s < 90 else "%d minutes" % round(s / 60)), "kind": KIND,
-        "server": {"port": (old.get("server") or {}).get("port") or port_for(U), "build": f["build"], "model": mine, "parts": f.get("beside") or {}, "args": f.get("args") or [], "whole": bool(f.get("whole"))},
+        "server": {"port": (old.get("server") or {}).get("port") or port_for(U), "build": f["build"], "model": mine, "parts": f.get("beside") or {}, "args": f.get("args") or [], "whole": bool(f.get("whole")), **pinned(U)},
         "api": {"modelId": cid, "contextWindow": 4096, "maxTokens": 1, "reasoning": False}, "guard": {"budgetChars": 4000}, "pictures": {"steps": steps, "cfg": cfg}, "measured": f["measured"]}
     if fam in SHAPES: c["pictures"]["shapes"] = SHAPES[fam]
     if few and fam.startswith("flux"): c["pictures"]["distilled"] = 3.5

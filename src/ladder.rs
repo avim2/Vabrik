@@ -217,7 +217,13 @@ impl Shared {
     }
     /// the model for this work in this place: of those that may answer there now
     pub(crate) fn chosen_for(&self, pid: Option<&str>, cwd: &Path, work: Work) -> Result<Choice, String> {
-        let cat = self.chat_catalogue();
+        let rec = pid.and_then(|p| self.lock().projects.recs.get(p).cloned()).unwrap_or_default();
+        self.chosen_as(pid, cwd, work, &self.account_of(&rec))
+    }
+    /// ... with this account of Claude's (accounts.rs)
+    fn chosen_as(&self, pid: Option<&str>, cwd: &Path, work: Work, acc: &str) -> Result<Choice, String> {
+        let mut cat = self.chat_catalogue();
+        cat["list"].as_array_mut().map(|l| crate::accounts::show_as(l, acc));
         let mut no = String::new();
         let rows: Vec<Value> = cat["list"]
             .as_array()
@@ -227,9 +233,9 @@ impl Shared {
             .filter(|r| self.may_answer(pid, cwd, r).map_err(|e| no = e).is_ok())
             .cloned()
             .collect();
-        let (records, plans) = (self.score_records(), self.plans_view());
+        let (records, plans) = (self.score_records(), crate::accounts::plans_as(self.plans_view(), acc));
         choose(work, &Around { rows: &rows, records: &records, used: &|r| Self::plan_used(&plans, r) })
-            .ok_or_else(|| if no.is_empty() { "There is no model yet that could answer here. Load one on the Models page, or sign in to Claude, Gemini or Codex.".into() } else { no })
+            .ok_or_else(|| if no.is_empty() { "There is no model yet that could answer here. Load one under Settings, Models on this PC, or sign in to Claude, Gemini or Codex.".into() } else { no })
     }
     /// is a model still to be chosen for this chat?
     pub(crate) fn chooses(&self, id: &str) -> bool {
@@ -240,7 +246,7 @@ impl Shared {
         let row = self.chat_row(id).ok_or("That chat is not there any more.")?;
         let (pid, cwd) = (row["project"].as_str().filter(|p| *p != crate::chats::PLAIN), Path::new(str_of(&row, "cwd")));
         let code = pid.is_some() || cwd != self.chats_folder();
-        let c = self.chosen_for(pid, cwd, work(text, files, code))?;
+        let c = self.chosen_as(pid, cwd, work(text, files, code), &self.account_of_chat(id))?;
         self.chat_put(id, |r| {
             r["model"] = c.model.clone();
             if !c.effort.is_empty() {

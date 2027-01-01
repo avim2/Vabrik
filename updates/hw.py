@@ -132,7 +132,10 @@ def engines(pc, llm=None):
         if not miss: out.append({"kind": "rocm", "why": "AMD's own way in. About as fast as Vulkan, or up to a quarter faster, depending on the model."})
         else: pc["later"] = [{"kind": "rocm", "name": KINDS["rocm"]["name"], "why": "It needs AMD's ROCm libraries, and this PC does not have all of them (missing: %s). Vulkan needs nothing more and is nearly as fast." % ", ".join(miss)}]
     if c: out.append({"kind": "vulkan", "why": "Works on any graphics card" + ({"cuda": ", but slower than NVIDIA's own, above all with models bigger than the card.", "rocm": ", and nearly as fast on this one."}[out[0]["kind"]] if out else ": the one for this card.")})
-    out.append({"kind": "cpu", "why": "Uses the processor and main memory only: slow, but always works." if c else "This PC has no graphics card with enough memory, so the processor does the work. Expect it to be slow."})
+    # (a real graphics card whose memory nobody can tell: mostly a fresh system without its maker's driver)
+    d = None if c else next((x for x in pc["cards"] if not x["gb"] and (x["vendor"] in ("nvidia", "amd") or x["vendor"] == "intel" and re.search(r"\barc\b", x["name"], re.I))), None)
+    if d: pc["note"] = "This PC has a graphics card (%s), but its memory cannot be read. Its driver is probably missing. Install the driver, then look again." % d["name"]
+    out.append({"kind": "cpu", "why": "Uses the processor and main memory only: slow, but always works." if c else "The graphics card cannot be used yet, so the processor does the work. Expect it to be slow." if d else "This PC has no graphics card with enough memory, so the processor does the work. Expect it to be slow."})
     for e in out: e["name"] = KINDS[e["kind"]]["name"]
     return out
 

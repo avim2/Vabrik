@@ -352,7 +352,7 @@ impl Shared {
         let g = |args: &[&str]| crate::chain::git(&self.cfg, args, &dir);
         g(&["init", "-q", "-b", "main"]).map_err(|e| format!("git init: {}", e))?;
         let _ = g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "add", "-A"]);
-        g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "commit", "-q", "--no-verify", "-m", "test pack"]).map_err(|e| format!("git commit: {}", e))?;
+        g(&["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "test pack"]).map_err(|e| format!("git commit: {}", e))?;
         let pname = basename(pack);
         let tp = self.project_create(&format!("test pack {} ({})", pname, run), &dir.to_string_lossy(), &rec["architect"], if rec["boundary"].is_object() { Some(&rec["boundary"]) } else { None })?;
         let tpid = str_of(&tp, "id").to_string();
@@ -396,7 +396,9 @@ impl Shared {
             Ok(results)
         })();
         // the scratch project goes (its worktrees with it); the run folder stays with results.json
-        if let Some(r) = self.lock().projects.recs.get(&tpid).cloned() {
+        // (taken out first: held any longer, the window stands still while git clears up)
+        let r = self.lock().projects.recs.get(&tpid).cloned();
+        if let Some(r) = r {
             for s in r["subs"].as_array().cloned().unwrap_or_default() {
                 if s["worktree"].is_object() {
                     let _ = g(&["worktree", "remove", "--force", str_of(&s["worktree"], "path")]);

@@ -21,14 +21,21 @@
    local models only: no cloud role, no other PC, no web, no connections of Pi's own (the program local agents run in). It is hidden on phones and controlling PCs until the owner shows it,
    and its pages open with scripts off. No file means no confidential folders; a file that cannot be read means every
    project is local-only. **Never delete, move or reset that file without putting it back.** The program does not name the folders.
+   A folder that holds such a folder counts as one itself (`forced_local`, `lookup::stays_here`): whoever may read a folder reads what lies in it.
+   So a project on a drive or a home folder with a confidential folder somewhere below it stays on this PC as a whole; one beside it does not.
+   A project whose folder is not in its place any more gets the new one from the owner in the window only, and this rule and its companies are looked at anew for that place.
+   The list is read again while Vabrik runs, each second and before anything is sent: a folder added there is closed from then on, and a list that is gone meanwhile
+   opens none (`util.rs LiveCfg`). An entry written by way of a link counts for the place where the folder really is, too; one that names nothing is told to the owner.
 2. **Before anything goes to a cloud model** it is scanned for secrets and recorded. A hit stops the send and asks the owner.
-   Every known kind of key is always a hit. A long random-looking word is one too, unless it is plainly something else (`harmless` in `src/egress.rs`):
+   Every known kind of key is always a hit, and so are a password in an address (`scheme://name:password@host`), after `Authorization`, in a line of a `.netrc` and
+   under such a name in JSON. A long random-looking word is one too, unless it is plainly something else (`harmless` in `src/egress.rs`):
    a checksum or a number of a thing where the word before it says so, a public key or certificate, a name made of words, the ticket in an address
    of GitHub's download store. "Allow in this chat" holds for the same words, the same maker and the same chat until Vabrik is closed; "Not a secret, in this
    project" holds longer and can be undone. What a maker's own program sent by itself is told once in a chat, and all of it is in the list.
    **Files of the working folder** (`folder_ask`): Claude, Codex and Devin read there without a card. So before each turn the folder is looked through. A file whose
    name says that it holds keys (`.env`, `*.pem`) is kept back; one with something like a key inside is asked about once, by its name, and the answer stays: kept back
-   or not a secret for the project, let read for the chat. The step and the model are told why a file is closed. In source code a word without quotes and a
+   or not a secret for the project, let read for the chat. The look has an end (very large texts, very many files); where it did not see all, the chat is told so once.
+   The step and the model are told why a file is closed. In source code a word without quotes and a
    text made of words are no hit (`scan_file`), except under the name of a password or a secret. On Auto+ nothing is kept back this way (28 Dec 2026: a
    friend's team could not read its own code there); the places that are closed by their names (`.env`, `keys\`, `*token*.txt`) stay closed. Test: part `EXT`.
    A role that remembers (`src/keeps.rs`) is told its earlier tasks through the same check. What a model declined is never among them, and to a model that is
@@ -62,13 +69,19 @@
    is sent, and the owner reads which file and what kind of thing, never the value. "Push anyway" is a second press, counts only for the commits that the
    question was about, and is recorded as such. A project whose folder must stay on this PC asks so before every
    push, with the place it would go to; a pull request of it is refused, and a phone cannot open it at all. A pull request holds only one finished piece of work, on a branch of its own made from what the host has. Automatic
-   ones need a sign-off and passing tests, stop at anything that looks like a secret or changes what the host runs by itself,
+   ones need a sign-off and passing tests, stop at anything that looks like a secret or changes what the host runs by itself (a file that git shows as no text is read
+   for that all the same when it is text in two bytes a letter, as PowerShell writes it, and one too large to be read stops it too),
    and never exist for a confidential or local-only project. Nothing is closed or force-pushed by the app, and merging is the owner's press or the last step of that switch. In a git project a model that writes works on its own branch in its own copy of the folder;
    the copy begins with what the folder holds then, committed or not (`src/asis.rs`), without files that hold keys by their name, and what is not committed goes to no other PC, no cloud and no pull request;
    in a folder without git, one writer at a time.
 5. **Never allowed automatically**, whatever rule the owner made: git and gh commands, network tools and addresses, deleting outside
    the role's own copy, any path outside its folder, the `.git` and `.agents` folders, and any card that carries a warning.
-   **Permissions** (`src/freedom.rs`) are the owner's choice for each chat, or for every chat that has none of its own. The list above is about rules and
+   **Permissions** (`src/freedom.rs`) are the owner's choice for each chat, for all chats of a project (`project_begins`, 31 Dec 2026: on the project's
+   Permissions page, at the PC, on a paired phone, or at a PC that is paired to control this one: rule 9), or for every chat that has none of its own; the nearest one counts, and a role has that of the chat that
+   sent it out. A project's mode is written by the owner's press alone: no tool of a model, no rule, playbook, template or settings file carries it, it is in the
+   project's log, and Auto+ takes two presses there too, half a second apart or more, also as "The same as every chat" where every chat has it. Where a chat could not have a mode (`no_auto`, `no_plus`) its project cannot either. Setting it takes back
+   what a chat of the project had of its own that goes further, as the choice for every chat does with chats and projects; that one is written before anything is taken back, so that no chat comes to the mode before, not
+   for a moment. A project that is set to stay on this PC has Auto in place of Auto+ from then on, also when it is opened up again. The list above is about rules and
    holds for Manual and Edits; what Auto and Auto+ let go is the owner's decision of 28 Dec 2026. Manual, where
    everything starts: every change and every command asks. Edits: changes to files inside the chat's folder go ahead.
    **Auto** does the everyday work of its folder by itself (`src/freecmd.rs`): commands, git that stays here (status, add, commit, branch, fetch, pull),
@@ -78,8 +91,18 @@
    model, hides what it does, or names a place or an address that cannot be told from its text; the card says which. A word that the command itself gives a
    plain value is read as that value (`literal`), and what stands in quotes for another language is read too (`carried`). A place is also read the way it
    is where a variable in it is nothing or a shell takes a \ away (`$x/c/Users`, `readings`), bash's own variables count only as they are written, in
-   capitals, and a program's name with a variable inside it or letters written as numbers for a shell to put in always ask. Words
-   that only start the command behind them (`nice`, `setsid`, `busybox`) are read past. A choice for every chat takes back
+   capitals, and a program's name with a variable inside it or letters written as numbers for a shell to put in always ask. What surely is
+   no place does not ask: a remark (`// so`), the keys and divisions of a script, the end of a line written as `\\n`, what a `grep` looks for, what a
+   `sed` puts in the place of something or begins and ends with, and what an echo writes that no other command takes over (`as_script`, `looked_for`, `is_swap`, `is_range`; test
+   `auto_knows_a_remark_and_a_pattern_from_a_place`, with the cases beside them that still ask). A shell
+   that gets its text from a pipe, from `<` or from `-s` always asks (`waits`), and so does a program that `sed` (`sed_does`), `awk`, `tar` or a
+   variable such as `PAGER` starts; the texts of `trap` and `alias`, each `-exec` of `find`, and what stands in the branches of a `case`, in a loop, a list or a
+   sum are read like any other command (`commands_in`). Brackets whose end cannot be told, or that lie deeper than six, count as a program that cannot be
+   told. Words that only start the command behind them (`nice`, `setsid`, `busybox`) are read past. A link in the folder that leads out of it is a place outside
+   (`by_link`); one that stays inside, or in a role's copy leads into the project, is not. What `npx`, `pnpm dlx` and the like start is judged like a program of
+   its own: what puts a project online, signs in or starts another model asks. An address with a variable or a command in it asks for every program that takes
+   one. Moving something out of the folder to where it is cleared away counts as deleting it (tests `a_link_is_followed_before_a_word_counts_as_inside`,
+   `other_words_for_what_asks_ask_too`). A choice for every chat takes back
    whatever a chat had of its own that goes further (`freedom_everywhere`). There is no Auto in a folder that is on another computer, or that holds Windows,
    the owner's own folders or Vabrik (`no_auto`). In a project that stays on this PC, Auto asks before anything that goes to the internet. Auto reads the
    command, not what the command runs: a model that may write a program and start it can do whatever that program does. It is trust in the model that
@@ -91,10 +114,13 @@
    before it counts. Certain is only a plain `cd <folder>` to a folder that is there, which nothing before it can have kept from running or taken away: not one
    in a loop, a pipe, a comment or in front of a single `&`, and none in a line that Git Bash and PowerShell read differently. Everywhere else the name is
    read from every folder it could mean, so doubt makes a card and never spares one (`src/stands.rs`; its tests hold each way round it that a review
-   found). A command that only looks, and hands what it saw to nothing else, is no change; naming Vabrik's own files still asks. A tool that looks but has a
+   found). A place counts in every spelling (`spelt_out`, `rules::kept`): with a variable or `~` in it (`${HOME}/a`, `$env:USERPROFILE\a`), after a bare
+   `cd`, cut by quotes (`"../pr""iv"`), behind a link, by its bare name, and with a `*`, which stands for every folder it fits (test
+   `a_place_that_stays_here_is_found_in_every_spelling`). What takes a whole folder along counts for what lies in it: `chmod`, `rsync --delete`,
+   `find -delete` and `git clean` like `rm`. A command that only looks, and hands what it saw to nothing else, is no change; naming Vabrik's own files still asks. A tool that looks but has a
    way to write counts as a change where that way is used: `sed 'w x'`, `sort --output=x`, `uniq a x`, and every arrow into a file (`>|`, `>&`, `&>`)
    (`slips` and `one_arrow` in `src/freedom.rs`; `a_look_that_writes_is_none`, `every_arrow_into_a_file_is_one`). The card says in plain words that Vabrik may become unstable and that the next update
-   undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed on the Updates page, and an
+   undoes the change, or that settings and chats can be lost; no rule answers it, and no voice. After a yes the change is listed under Settings, Updates and help, and an
    update keeps copies of the changed files. What an adapter refuses without a card stays refused, and there is no Auto+ where there is no Auto, nor in a
    folder or project that stays on this PC (`no_plus`). The check for secrets (rule 2) lets a send go there and tells the chat afterwards, once for each key.
 6. **Sign-ins:** the owner types passwords and codes, in the maker's own program. We never read, show, log or copy them.
@@ -115,7 +141,7 @@
    fetched by itself on a connection Windows calls metered, unless the owner switched that on (`set_up`, `paid` in `updates/updates.py`).
 8. **Code written by a model on trial** runs only in the container (`updates/jail.py`). No container, no run.
 9. **Between devices:** pairing with a one-time code, both keys pinned, encrypted end to end. Listening is off until switched
-   on and binds one chosen address. The relay sees only encrypted data. We never change the firewall; where a rule of it blocks Vabrik, My PCs says so and opens Windows' own list (`src/letin.rs`).
+   on and binds one chosen address. The relay sees only encrypted data. We never change the firewall; where a rule of it blocks Vabrik, Settings, Phone and PCs, says so and opens Windows' own list (`src/letin.rs`).
    **What a phone or a controlling PC may do** is a fixed list (`PHONE_OPS` in `src/phone.rs`; `src/phonefiles.rs`, `src/phonechats.rs`, `src/phonework.rs`, `src/phoneset.rs`, `src/phonevoice.rs`): see the projects
    that are shown to it, delete one of them (a question first that names what goes and what stays, `src/gone.rs`; a yes counts for that very question only, the project's folder is never
    touched, and no model has a way to it; test: part `GONE`), start and stop runs, start chats with or without a project, choose a chat's model, effort, subagents and "edit files without
@@ -127,6 +153,10 @@
    Since 26 Dec 2026 it also has the settings: colours, voice, research,
    updates, what models may do, the models of this PC and model mode, the notes on models, and of a project its name, roles, brief, memory, rules, policies, test command,
    repository, plans, playbooks and pages; and it can read what each helper was asked and reported, the scores, and the names of the other PCs. The PC describes those pages itself (`src/phoneset.rs`) and takes only what stands on them: a switch, a choice, words, a button.
+   Of a chat's folder a device gets no file that holds keys by its name and none of a folder in it that stays on this PC, and it hears the folder's name, not its place.
+   A private project that the owner showed on that device shows the steps of its chats there (what a tool was given and said; 31 Dec 2026); a hidden one shows nothing.
+   A question to the web that a model asked is seen only where the chat is that asked it. The log of what devices did here (`phone-log.jsonl`) is for this PC alone (tests: `a_phone_gets_no_keys_and_nothing_private_out_of_a_chats_folder`,
+   `what_a_phone_is_told_of_chats`).
    **What stays at the PC**: signing in, keys and codes, pairing and the network, folders and files by their place, showing a project on other
    devices, on which computers its work may run (a company comes in by the owner's word or one press: rule 52), runnable files, a send that the secrets check stopped, and giving a declined task to another role by hand (the list for declined tasks is among the settings, rule 3). A model can be added from a device by its web address only: files of this PC and their places are neither asked for nor shown there. A project whose
    material stays on this PC has no settings on a device, hidden or shown. The commands
@@ -152,6 +182,8 @@
    **The phone app itself** (`android/src/fit.rs`): the PC says in its first line which version belongs to it, and gives a paired device that one file, by its version and
    never by a path (`src/made.rs`; no other file that is of no chat can be asked for). It is saved like any other file and installed by the owner in Android's own
    window, which takes it over the old one only when both carry the same signature. The phone says its version to its PCs alone.
+   What is written there and not sent yet is kept in the app's own folder, for each PC by itself (`android/src/store.rs`), so that it is still there when Android ends
+   the app. It goes when it is sent, or with "Forget this PC".
    No other app on the phone can open anything of the phone app but its start, and only Google's own programs can hand it a push (the packer's test
    `other_apps_can_open_nothing_but_the_app_itself`); a tapped notice says only which one it was.
    **Notices through Google's push service**, the phone's side (`android/src/push.rs`, `google.rs`). Only when the owner has set up a Google project on
@@ -174,20 +206,21 @@
     **A chat without a project** has pages too (since 26 Dec 2026, `show_page`,
     `toolbox/show.rs`): made from its words or from a file in its own folder, under the same checks. They belong to that chat alone: no other
     chat changes them, a phone gets one only with the chat it may see, never one of a chat in a folder that stays on this PC, and they go when
-    the chat is deleted (`a_chat_without_a_project_has_its_own_pages`). The list of all of them (`pages.rs weaves`) tells another device only of
+    the chat is deleted (`a_chat_without_a_project_has_its_own_pages`). In a folder that does not stay here no page is made from a file of a folder that does
+    (`no_page_out_of_a_private_folder_and_the_copy_goes_to_the_chats_folder_of_now`). The list of all of them (`pages.rs weaves`) tells another device only of
     projects and chats it may see, and of none in a folder that stays on this PC (part `PHONE`, "the list of all weaves").
     **What can be tried** (`checkin.rs`) goes to a phone with its words and up to three pictures, which an architect names and which must lie in the project's own
     folder, wherever links lead. Another computer is not even asked whether it has one, and a part of the project that stays on this PC gives none. Of a
     folder that stays on this PC a phone hears only that there is something. A phone whose app is older than these cards gets none, since it would show it as
     a question that waits. What the person says about one goes to the architect as their message, never as the answer to something else that it asked.
     "Open it" is a person's press, at the PC or on the phone; no model can press it. It opens only a page (`.html`) that lies in the project's own folder, looked at
-    again at that moment: at the PC in the person's own browser, on the phone as one text (`src/onefile.rs`) in the closed reader of the weaves, without a way out.
+    again at that moment: at the PC in the person's own browser (of a project that stays on this PC in the closed window of its pages, with scripts off), on the phone as one text (`src/onefile.rs`) in the closed reader of the weaves, without a way out.
     What the page names outside of the folder, on the internet, or in a place for secrets is left out of that text. A program is never started by it
     (part `CHECKIN`, and the unit tests of `checkin.rs` and `pause.rs`).
 11. **The model of the Research page can only search and open web pages:** no files, no commands, no other tool. It opens only
     addresses that a search, an opened page or the owner's question gave it, never one on this PC or the home network, whatever a
     page tells it. The search services get the search words and nothing else from this PC; their keys lie in a file of their own and
-    are never shown again. With only the offline library switched on, nothing leaves the PC. A quote that is not on its page is not shown.
+    are never shown again, and no second copy of it is kept, so that a key taken away is gone. With only the offline library switched on, nothing leaves the PC. A quote that is not on its page is not shown.
     **The owner's AI subscription as a source** (`extensions/web-find.mjs`: Claude, Gemini or Codex, whichever the owner picks) is off
     until the owner switches it on, because it gets the whole question, and in a follow-up the earlier questions and answers of that
     chat. It runs on the owner's own sign-in in an empty folder, may search the web and nothing else (Claude by its flags, Gemini by the
@@ -226,6 +259,8 @@
     its reviews, all on this PC's models; a step's session gets them that way only, and cannot open the copies by itself. They go when the chain
     is deleted. **Files from a phone** or a controlling PC (rule 9) become such copies too, and the same rules hold for them.
 14. **Voice stays on this PC.** Speech is recognized and spoken here, sounds are named here (`src/voice/sounds.rs`), and no service is called.
+    What was said to a chat is kept as a recording only for as many days as the owner chose on the Voice page (`src/voice/keep.rs`): older ones are deleted
+    when Vabrik starts and every six hours, and all of a chat's go when the chat is deleted.
     **From the phone too** (since 26 Dec 2026, `src/phonevoice.rs`): what the owner says into it comes over its encrypted link, becomes words here and goes back as
     words; an answer goes there as sound. The recording is held in memory only and never written. Spoken words are a message, as if typed: **they answer no
     card unless the owner switched that on** (`src/voice/cards.rs`, off at first, their decision of 28 Dec 2026). Then a plain yes or no does, for one card that
@@ -241,7 +276,8 @@
       computer. The same words answer for a file outside that exists and one that does not (`only_files_of_the_chat_and_its_folder`).
       One function decides that (`toolbox/shut.rs`), for a file a model names, for the list of files that are searched for it, and for a new one:
       what cannot be opened is not found either (`what_vabrik_keeps_is_in_no_list`). A role that works in its own git copy, which lies in
-      Vabrik's state, has that copy and nothing beside it (`a_role_has_its_own_copy_and_no_other`; the folder of a run of a test pack stays closed, because
+      Vabrik's state, has that copy and nothing beside it, and the words of a document in it are kept nowhere when the project's own stays on this PC
+      (`a_copy_of_a_private_document_leaves_no_words`) (`a_role_has_its_own_copy_and_no_other`; the folder of a run of a test pack stays closed, because
       the known answer of each task, `check.cmd`, lies in it). What was opened is asked where it lies, and a file
       a model named stays open until the tool is done, so nobody can put another one in its place (`a_place_stays_what_it_was`).
     - **grep and find of a local model** (`extensions/search.ts`, `toolbox/part.rs`) stand under the same rules as its `read`: inside of the chat's folder
@@ -321,6 +357,10 @@
       model it goes through the check before a send like those; where the owner switched the tool off, nothing is told (self-test). A command in a fact is information: running it needs the same card as ever.
     - A picture is kept only in the chat's own file, beside it (rule 29), or in the records Claude Code and Codex keep of the conversation; deleting the chat deletes them
       all. The words taken from documents are kept by the file's content in `app\state\texts`, for a folder that stays on this PC nowhere, and go after a while.
+    - **What the makers' programs keep.** Claude Code, Codex and Devin write every conversation down once more, in the folders Vabrik gave them. These records go
+      with the chat when the owner deletes it, those of its subagents too (whose files here go as well), and with a deleted project those of its roles and helpers (`listen.rs forget`, `numbers_below`, `gone.rs`). They are found by the numbers in
+      Vabrik's own file of the chat, never read, and nothing else in those folders is touched (`a_deleted_chat_takes_the_makers_records_along`). Gemini's program keeps
+      its records in a place of its own, where Vabrik does not reach.
 16. **Notices through Google's push service** (`src/notices.rs`, `src/google.rs`) are off until the owner sets them up with two files from a Google project
     of their own. A notice goes over our own link first; only when the phone does not say within three seconds that it has it, or is not connected, does
     it go through Google. What Google carries is sealed (`odlink::seal`) with a key that only this PC and that one phone have, always of the same length,
@@ -373,7 +413,7 @@ that it leaves out before it exchanges a file (`fits` in `src/install.rs`); it t
 
 Removing Vabrik (`src/remove.rs`; Windows' list of apps starts `vabrik.exe --remove`) deletes only what is in the list of that file, inside its
 own folder. It goes through no link, refuses a folder that was not set up by the installer or holds source code, and keeps chats, models and
-sign-ins unless each was named. Files it does not know, and projects in `app\workspace`, stay. What the setup file brings must be in that list
+sign-ins (those of the browser for websites too) unless each was named. Files it does not know, and projects in `app\workspace`, stay. What the setup file brings must be in that list
 (`installer/make_test.py`). Tests use folders of their own and `--no-shortcut`: never the real Start menu, never the real list.
 
 Max mode (`src/maxmode.rs`) switches off what starts with Windows, the way Task Manager does it, and restarts. It is started by a press at the PC only: no
@@ -451,7 +491,7 @@ What does not hold: any other program that runs as this Windows account can ask 
     and is compared again right before it starts. Asked are github.com and its file servers, over https with the certificate checked; sent is a plain
     request without an account, a cookie or anything about the PC. Not on a metered connection, and not when the owner switched it off.
     The old program files stay until the new program has shown its window; if it ends before that they come back, and that version is not tried
-    again by itself (`by_itself` in `src/install.rs`). A copy that the setup file did not make is left alone.
+    again by itself (`by_itself` in `src/install.rs`). One that was held up by something that passes (another Vabrik still open, a full drive) is tried at the next start. A copy that the setup file did not make is left alone.
     Tests: part `RENEW` of `--selftest`, the unit tests of `renew.rs` and `an_update_by_itself_...` in `install.rs`.
 22. **On Linux** (`src/os/linux*.rs`) every rule here holds as on Windows; what enforces it there is the kernel instead of Windows:
     - *Paths.* Linux tells `Keys` and `keys` apart, Windows does not. What somebody MAY open is compared letter by letter (`inside`, `same_path`); what is
@@ -487,23 +527,25 @@ What does not hold: any other program that runs as this Windows account can ask 
 24. **Going back** (`src/points.rs`) writes and deletes files in the owner's folder, so only the owner starts it, in the window, on their phone or in
     the terminal; no model has a tool for it. What changes is named first, and it can be undone until the next message. The points are kept by a git
     of Vabrik's own in `state\points`: the owner's repository, its index and its hooks are never touched, and nothing outside the chat's folder
-    is written, through a link neither. A chat that stays on this PC shows its files' names on no phone.
+    is written, through a link neither. A chat that stays on this PC shows its files' names on no phone. A file that no point holds (too large, left out
+    by `.gitignore`, or put there by somebody else since) is neither deleted nor written over: it is named instead. What Undo needs is written down
+    before the first file is touched.
     Tests: the unit tests of `points.rs`; part `BACK` of `--selftest`.
 25. **The owner's own command** (`!`, `src/shorts.rs`) runs as the owner, in the chat's folder, without a card, so no model can bring one about: there
     is no tool for it, and what a model writes is never read for the sign. It comes from a person at the window, at the terminal version (which nothing
-    that Vabrik started can open) or on a paired phone; from a phone never in a folder that stays on this PC. The same holds for `@`, `$` and `#`: only
+    that Vabrik started can open) or on a paired phone; from a phone never in a folder that stays on this PC, nor with a place in one in the command (`a_command_from_a_phone_names_no_private_place`). The same holds for `@`, `$` and `#`: only
     what the owner sends is read for them. What a command said goes to the model with the owner's next message, and through the check for secrets like
     everything else. A likely next message (`src/suggest.rs`) only stands in grey in the empty box: Tab or a tap puts it there, nothing sends it but
     the owner, and one that begins with a sign or with `/` is thrown away. A company's model makes one only for a chat it answers itself.
-    A file of secrets is not offered by name on another device, and a chat of a folder that stays on this PC can be named only in a
-    chat of such a folder. A skill is words for the model and gives it no leave: every command it brings has its card as before.
+    A file of secrets is not offered by name on another device, and a chat of a folder that stays on this PC, or one in which such a folder came up, can be named only in a
+    chat of such a folder. From such a chat no `/topic` begins with a company's model. A skill is words for the model and gives it no leave: every command it brings has its card as before.
     Tests: part `BACK` of `--selftest`, "signs" and "next message"; the unit tests of `shorts.rs`, `skills.rs` and `suggest.rs`.
-26. **What every chat knows about the owner** (`src/toolbox/mind.rs`, the Notes page) is told as information, never as an order that changes what a model
+26. **What every chat knows about the owner** (`src/toolbox/mind.rs`; Settings, About you) is told as information, never as an order that changes what a model
     may do. A model adds to it only with the owner's own words of that chat as proof, and only about the owner; nothing a file, a page or another model
     said gets in. No key and no password is taken. What was noted in a folder that stays on this PC is kept apart and told only there; what the owner
     said to a model on this PC is not told to a company's. A chat with the tick "Don't remember this chat" is told nothing of it, adds nothing, and is
     found by no other chat. The owner reads, changes and deletes every line, and one switch stops models from adding. It goes through the same check as
-    all standing instructions before it leaves.
+    all standing instructions before it leaves. "Undo" under a line that took the place of another brings that one back.
     **Their taste** (`src/toolbox/taste.rs`) is a part of it and follows all of this. A line needs the owner's own words too; it may put them in other
     words, but not say the opposite. When a model of this PC reads for it, it gets the owner's words alone: no answer of a model, no page and no file,
     so none of them can plant a taste; nothing is started for it. The lines are told beside the chat, never in it, as a help and not as an order; the
@@ -522,7 +564,8 @@ What does not hold: any other program that runs as this Windows account can ask 
     Tests: part `BACK` of `--selftest`, "always here", "copy", "move", "folder" and "project".
 28. **A rule said in passing** (`src/toolbox/ruled.rs`, `project_rule`) is an order that every role is told unasked, so it comes from the owner alone: only
     in a chat the owner talks in, never from a role that another model briefs; only with a sentence of theirs in that chat, which Vabrik looks up itself; and
-    every telling word of the rule stands in that sentence. It holds no link and no secret and gives no permission. What was said to a model on this PC is
+    every telling word of the rule stands in that sentence. What Vabrik puts in front of a message (what a command or a hook printed, a skill, a note) and what it sends
+    itself are none of their words (`only_what_the_user_wrote_is_theirs`). It holds no link and no secret and gives no permission. What was said to a model on this PC is
     told to no company's model until the owner saves the line themselves. The chat shows it at once with Undo. Tests: part `TOOLS`, "Rules:".
 29. **Pictures a model looked at** (`src/seen.rs`) lie beside the chat in Vabrik's own folder, at most 150 MB for a chat, and go with it when it is deleted. A phone
     gets none from a chat in a folder that stays on this PC. Test: part `BACK`, "pictures".
@@ -565,7 +608,8 @@ What does not hold: any other program that runs as this Windows account can ask 
     card, whatever the mode, as `!` does (rule 25). So only the owner makes one, changes one or switches one on, and only at the PC: in the window, or in a terminal on it.
     No model has a tool for it; a paired phone sees them, with whatever looks like a key made unreadable, and may only switch one off. Nothing is ever taken from a folder by
     itself: hooks that lie there for Claude Code are listed, and one runs after "Use this one", as long as its text there is the one the owner saw. A hook for everywhere never
-    runs in a folder that stays on this PC, because it may send something out; such a folder needs one of its own. What a hook starts may have been written by a model (a test, a
+    runs in a folder that stays on this PC, because it may send something out; such a folder needs one of its own, and one of a folder above it does not count. A list of
+    hooks that cannot be read is told and never written over. What a hook starts may have been written by a model (a test, a
     script of the project), as with the project's test command: the page says so. A model gets what a hook printed only for the first message of a chat or where the owner ticked
     it, as a program's output behind bars, without what looks like a key, and at most three times in a row; that message is never taken for the owner's words.
     Test: part `BACK`, the checks that begin with "hooks:".
@@ -577,7 +621,8 @@ What does not hold: any other program that runs as this Windows account can ask 
       itself: they must be https and may not point into this PC or the home network. The way back is a door of this PC that is open for that
       one sign-in; an answer counts only with its `state` and the right issuer, and PKCE is insisted on (Microsoft's page does not say that it
       knows PKCE; Vabrik sends it there all the same).
-    - What a model sends there leaves this PC. So there is none in a folder or a project that stays on this PC, a project begins with none, and
+    - What a model sends there leaves this PC. So there is none in a folder or a project that stays on this PC, nor in a chat that works above such a folder or in which one came
+      up (asked once more after the last card; the same holds for rules 38 and 40), a project begins with none, and
       everything passes the check for secrets and stands in the records under the service's name. A yes to a key counts for that one service in
       that chat: another service, or the model's maker, is asked about anew.
     - A tool counts as reading only if the service says so and its name does not say otherwise (`delete`, `send`, `create` ...). A card asks:
@@ -592,8 +637,9 @@ What does not hold: any other program that runs as this Windows account can ask 
     - A skill allows nothing: a command or a change that it asks for goes the way of every other one, with its card.
     - Models find the owner's own and Vabrik's by themselves. Those that came with a folder may be written by other people: they are left out until the owner
       switches that on for this folder. Written with `$` and its name, any of them is the owner's word.
-    - A model saves one only after a card that shows all of it, in every mode but Auto+; the version before is kept, and Undo stands in the chat. It never changes one
-      that came with a folder or a plugin. What it reads beside `SKILL.md` lies inside that skill's folder and is text.
+    - A model saves one only after a card that shows all of it, in every mode but Auto+; the version before is kept, and Undo stands in the chat: it takes back
+      what that one call saved, and only while the skill still reads as it was saved then. A model never changes one that came with a folder or a plugin. What it reads beside `SKILL.md` lies inside that skill's folder and is text.
+      A `SKILL.md` of the folder that is a link out of it, or to a file of keys, is not read.
     - What goes to a company's model passes the check for secrets, as with every tool. A phone and a schedule can save none.
     Test: part `SKILLS`.
 36. **Plugins** (`src/plugins.rs`; the owner, 28 Dec 2026). Only the owner adds one, in the window, from a folder or a .zip on this PC; Vabrik fetches none.
@@ -603,7 +649,7 @@ What does not hold: any other program that runs as this Windows account can ask 
       counted while unpacking.
     - A connector that would start a program on this PC is shown and not used.
     Test: part `SKILLS`, the checks that begin with "plugins:", and the unit tests in `src/plugins.rs`.
-37. **"I don't write code"** (`src/nocode.rs`, `android/src/plain.rs`; the owner, 29 Dec 2026). One switch on the Notes page, off at first; `/nocode` for one chat. It
+37. **"I don't write code"** (`src/nocode.rs`, `android/src/plain.rs`; the owner, 29 Dec 2026). One switch under Settings, About you, off at first; `/nocode` for one chat. It
     widens two things, and its text names both: a chat works by itself, and in a project made out of one question (or on "Do everything", as before) work that the
     architect signed off goes into the project's folder and is committed there. Everything else holds as it did.
     - **"Works by itself"** (`src/alone.rs`). One mode in place of Manual, Edits and
@@ -625,7 +671,7 @@ What does not hold: any other program that runs as this Windows account can ask 
       secrets check and Vabrik's own files look as they do everywhere.
     - A project out of one question works with the model of the last chat and the company behind it, and no other.
     Test: part `NOCODE`, and the unit tests in `android/src/plain.rs` and `src/nocode.rs`.
-38. **"Use this PC"** (`src/screen`; "i agree with this approach"). A chat's model works in the programs on
+38. **"Use this PC"** (Settings, Permissions: "Programs on this PC"; `src/screen`; "i agree with this approach"). A chat's model works in the programs on
     this PC. Windows only, off at first; only the owner switches it on, in the window. A phone or a terminal sees it, stops it and switches it off.
     - For chats and architects, never for a role, a schedule's own run on another PC, or a chat whose folder stays on this PC. One chat at a time.
     - Manual and Edits ask before each call, with all its steps in words. Auto asks once per program and chat, and each time before something is sent, bought or
@@ -648,13 +694,14 @@ What does not hold: any other program that runs as this Windows account can ask 
     - Switched off, a run that is just starting is stopped as well, and Vabrik does not look after the runs that are there. They go on at the maker until they end; the
       page says so.
     - What leaves this PC is the text of a task, looked through for passwords and keys first; it stands in the list of what left before it goes. Files go only by the
-      owner's own push: a run starts when the folder is exactly what GitHub has. The offer of Claude's program to upload a folder is always refused.
+      owner's own push: a run starts when what git knows of the folder is exactly what GitHub has. New files that were never committed stay here: the owner reads their names
+      first and decides (for a worker of the team the chat names them). The offer of Claude's program to upload a folder is always refused.
     - Nothing of this PC is lent to a run: no connectors, no commands, no hooks (Git's own hooks of the project neither). Any question of Claude's program but "Trust
       this folder?" for the project itself ends it.
     - A new chat in the cloud says no to what cannot go along: files of this PC, "Don't remember this chat", subagents, a style.
     - Its chat is fetched into a copy of the project that belongs to Vabrik, never into the owner's folder. No project settings are read there and nothing is sent.
     - What it changed is handled like a worker's work: a copy and a branch of its own, merged and tested beside the folder, and into the folder only by Apply (or by
-      the project's own setting "Apply it automatically"; the chat's mode alone never does it, rule 54). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
+      the project's own setting "By itself"; the chat's mode alone never does it, rule 54). It is always marked as a cloud run's. A model marked always verify stays locked here too, and where nobody
       knows which Claude it was, one such mark on any Claude locks it.
     - A role of the team may have places there (`src/cloudwork.rs`). The owner gives them, a number for each role, and only while the switch is on; in "I don't write
       code" the switch gives one to each role that writes with Claude, and the warning says so. The architect then sends a task there by itself. Everything above
@@ -668,10 +715,13 @@ What does not hold: any other program that runs as this Windows account can ask 
     - For chats and architects, never for a role or a chat whose folder stays on this PC. One chat at a time, together with "Use this PC".
     - Manual and Edits ask before each call, with all its steps in words. Auto asks once per site and chat (a yes to a site covers what is below it: gist.github.com for
       github.com, never the other way round), and each time before something is sent, bought or deleted, also where Enter would do it or the page asks by itself.
-      Auto+ asks nothing.
+      Auto+ asks nothing. What such a button is called is one list for programs and websites (`screen/shut.rs`): whole phrases ("Confirm and pay", "Yes, delete it"), never a
+      word anywhere in a name. "Accept", "Agree" and "Confirm" are judged by what stands around them; for cookies they are free. F5 opens the address anew and
+      never sends a form a second time.
     - A yes is for the site it was given for: before each press and each key the page itself says where it is, and that is held against the site of the yes, not against
-      the tab, which may have moved on by itself. After a card the thing is looked at once more: if it is gone or called something else, nothing is pressed.
-    - Every press goes through one function (`run.rs press`): buttons, menus, entries of lists, switches, links. A button without a name is asked about as well.
+      the tab, which may have moved on by itself. Right before each press, and after a card, the thing is looked at once more: if it is gone, covered or called something else, nothing is pressed.
+    - Every press goes through one function (`run.rs press`): buttons, menus, entries of lists, switches, links. A button without a name is asked about as well,
+      also where Enter would press it (not in a search).
     - Closed in every mode: every address but http and https, an address with a name or password in it, sites that keep passwords, and the ports on which Vabrik itself
       listens, whatever name stands in front of them. A page that led there by a detour is not shown to the model, not even its title.
     - No model writes or types into a box for a password, a one-time code, a card or an account, and what stands in one is never told. Such a box is known by its kind,
@@ -703,9 +753,10 @@ What does not hold: any other program that runs as this Windows account can ask 
     - In a folder where Auto is not there (one that must stay on this PC, Windows' own folders, Vabrik's) nothing that was found runs: only the owner's own command does.
     - Packages a website needs are fetched only where the chat that sent the piece out would not be asked about it (Auto and above, and never in a project that stays on this
       PC). Elsewhere they are used if somebody has fetched them already.
-    - It runs with the clean environment (no keys, no sign-ins of Vabrik's), a time limit, and ends with Stop and with the app.
+      An own command that is a website's (npm, vitest and the like) gets them in the same way, and not in a folder of the line above.
+    - It runs with the clean environment (no keys, no sign-ins of Vabrik's), a time limit, and ends with Stop and with the app. What it started and left running ends with it.
     - It gives no right: what passes still goes to the judge, the queue and the owner's Apply. What was broken before a piece does not hold that piece up, and is said.
-    - What a run leaves behind in a worker's copy is removed from there and nowhere else, before the piece is written down.
+    - What a run leaves behind in a worker's copy is removed from there and nowhere else, before the piece is written down and before what failed goes back to the worker.
     The switch "Test by itself" is the owner's; no model has a tool for it. Tests: "tested: ..." in part `ARCH`, and the unit tests of both files.
 43. **The game kit for Godot** (`src/gamekit.rs`, `updates/gamekit.py`; the owner, 30 Dec 2026) is code of others that this PC fetches and models may then run.
     - It comes only after somebody pressed "Get it" in the window at this PC. No model, no phone and no other PC can order it; a phone can only switch on what is there.
@@ -741,6 +792,8 @@ What does not hold: any other program that runs as this Windows account can ask 
       and from the seventh change of a day on. In "Works by itself" and Auto+ such a command is refused and the architect hears why: it would run later in every mode, so
       the modes above Auto read it as Auto does. One with git in it, or with signs that Windows' own shell reads differently than Vabrik (' # ^ % and some \), never counts
       as read. A yes holds for what stood on the card: if the team, the companies or the choice changed meanwhile, nothing is done.
+    - The owner's own changes on the Team page are saved at once and have an Undo too (`team_back`): only the window calls it, every role that comes back is looked at as when it is
+      saved, it does nothing once anybody changed the team since, and it brings back whose a role was, so that Undo does not make the architect's roles the owner's.
     - Every change stands in the chat and on the Team page, with Undo, which never takes back what a person did after it. Only the lead of a project has the tool: no worker, no dispatcher, no subagent, no other PC.
       (Part `AUTO`, the unit tests of `autoteam.rs`.)
 46. **A model that Vabrik chooses itself** (`src/ladder.rs`, `src/stepup.rs`; the owner, 30 Dec 2026). "Vabrik chooses" picks one with a chat's first message; stepping up gives
@@ -814,16 +867,33 @@ What does not hold: any other program that runs as this Windows account can ask 
     that stays on this PC or a project hidden on other devices, a page only in the reader without a network and only with what lies in its own folder, no secret place.
     A dot of the timeline leads to its chat (`src/spot.rs`) by the same two questions: may this device see the project, may it see the chat. (Parts `ARCH` "judged: a page ...", `PHONE`.)
 
-54. **Finished work goes into the folder by itself in Auto+ and "Works by itself"** (`src/mqueue.rs` `way`, `mq_goes_in`).
+54. **Finished work goes into the folder by itself in Auto, Auto+ and "Works by itself"** (`src/mqueue.rs` `way`, `mq_goes_in`).
     Until then every finished branch waited for the owner's Apply unless a project was set otherwise, although the architect of such a chat may change the same files itself. What holds, in code:
-    - The mode of the chat that handed the work out decides, and only where the owner has chosen nothing. "I click Apply" and "Apply it automatically" (Work > Merge queue, or the project's
-      settings on the phone) hold in every mode.
+    - The mode of the chat that handed the work out decides, and only where the owner has chosen nothing. "When I press Apply" and "By itself" (the project's Settings page, at the PC and on
+      the phone) hold in every mode, and so does "By itself, with a commit", which a project made out of one wish has: there it is the architect's sign-off that lets a piece in.
     - It is the same way as before: merged onto the folder's state, its tests and the hidden checks passed, the judge's APPROVE where the team has a judge. A REJECT, a model marked always verify
       that nobody has reviewed, and failing checks keep it out.
-    - Not by itself: what a company's cloud made, a repair of a pull request, anything in a project that stays on this PC or in a folder without Auto+.
+    - Not by itself: what a company's cloud made, a repair of a pull request, anything in a project that stays on this PC, and nothing in Manual or Edits.
     - Nothing of the owner's is overwritten. A folder that changed since is taken as it is: the work is merged onto it and tested once more (three times at most), and where both changed the same
       lines it goes back to its task. The same now holds for a pressed Apply, which used to end in a refusal. A file that has the new content already counts as applied.
-    (Part `RULES`: "merge queue: nobody chose ...", "Apply: ...".)
+    - Rounds of improvement (`src/rounds.rs`) go only where work goes in like this. A round gives nobody a right they did not have, hands nothing on that somebody declined, and nothing of a project
+      that stays on this PC goes to a visitor. The owner's Stop, a pause and "Enough after this round" hold.
+    (Part `RULES`: "merge queue: nobody chose ...", "Apply: ..."; part `ROUNDS`.)
+55. **Several accounts of Claude's** (`src/accounts.rs`), all of them the person's own. Anthropic's own way: each account has a CLAUDE_CONFIG_DIR of its own. The first stays where it always was (`state/claude`), each other one is beside it
+    (`state/claude-<id>`, six letters or digits). What holds, in code:
+    - Rule 6 holds for each: the person signs in, in Claude's own program, by a press in the window. No sign-in is read, moved or copied. When a chat goes on with another account, the one file with
+      that conversation is copied to it by its name, and nothing else of the folder. The new folders are as closed to models, rules and cards as the first
+      (`the_folders_beside_the_first_are_as_closed_as_it_is`), and removing an account removes its own folder only.
+    - Work goes to no account that the person did not choose for it. The most special choice counts: the role's, the chat's, the project's, the one for new chats. An account that is signed out or gone
+      is said so, and no other one takes its place.
+    - "Go on with another account when a plan is used up" is off at first, and says that Anthropic's rules do not name it. On, only an account that is ticked for this project (for chats without a
+      project: in the list) steps in, only when Claude's program said that a limit of the plan is reached, only where that account's own numbers show room, and each at most once for a message. Never
+      after a refusal, a flagged message, a ban, a busy server, missing credits, a spending limit or a sign-in that ended (`only_a_plan_that_is_used_up_is_heard`): those stay with rule 3. The other
+      account gets what the first one had, so nothing leaves for another company, and the list of what was sent names the account.
+    - No model has a way to any of it: there is no tool, and a change of a project or a team by a model brings none (`no_model_has_a_way_to_it`). A phone can choose, switch and tick; it cannot add, name,
+      sign in or remove. An e-mail address is on no page, in no log and in no file of Vabrik's.
+    - A list that cannot be read (`accounts.json`) counts as "only the first", and is not written over.
+    (Part `ACCOUNTS`.)
 
 ## What needs no guarding
 

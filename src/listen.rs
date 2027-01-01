@@ -181,9 +181,6 @@ pub fn answer(ask: &Ask, name: &str, p: &Path, second: Option<(&str, &Path)>, se
     let hear = |name: &str, p: &Path, from: Option<f64>, to: Option<f64>, rows: usize| -> Result<Heard, String> {
         let from = from.unwrap_or(0.0);
         let kind = media::sound_kind(p).map_err(|e| format!("There is no sound in {} that this PC can read ({}).", name, e))?.ok_or_else(|| format!("There is no sound in {}.", name))?;
-        if kind.secs > 0.0 && from >= kind.secs {
-            return Err(format!("{} ends at {}, before from.", name, time(kind.secs, 0.1)));
-        }
         if to.is_some_and(|t| t <= from) {
             return Err("to must be later than from.".into());
         }
@@ -199,6 +196,10 @@ pub fn answer(ask: &Ask, name: &str, p: &Path, second: Option<(&str, &Path)>, se
         };
         let (wide, high) = if sees { sp::PIC } else { (0, 0) };
         let h = sp::hear(p, &Look { from, to, band, wide, high, rows }, stop)?.ok_or_else(|| format!("There is no sound in {}.", name))?;
+        // (how long it is was counted then: the length that a file names can be wrong)
+        if h.secs <= 0.0 && from >= h.what.secs {
+            return Err(format!("{} ends at {}, before from.", name, time(h.what.secs, 0.1)));
+        }
         if h.secs <= 0.0 { Err(format!("There is no sound in this part of {}.", name)) } else { Ok(h) }
     };
     let title = |mark: &str, name: &str, h: &Heard| {
@@ -338,7 +339,7 @@ fn told(name: &str, h: &Heard, whole: bool) -> String {
         1 => "one channel".to_string(),
         n => format!("{} channels", n),
     };
-    o.push_str(&format!("{}: {} long, {}, {} samples a second{}.\n", name, time(k.secs, 0.01), ch, group(k.sr as u64), if k.packed.is_empty() { String::new() } else { format!(", {}", k.packed) }));
+    o.push_str(&format!("{}: {} long, {}, {} samples a second{}.\n", name, time(k.secs.max(h.from + h.secs), 0.01), ch, group(k.sr as u64), if k.packed.is_empty() { String::new() } else { format!(", {}", k.packed) }));
     if !whole {
         o.push_str(&format!("This is about {}{}.\n", between(h.from, h.from + h.secs), h.band.map(|(a, b)| format!(", only the frequencies from {} to {}", hz(a), hz(b))).unwrap_or_default()));
     }
@@ -667,14 +668,20 @@ impl Shared {
 
 /// what the user wrote in this chat, without the files that went along
 pub(crate) fn users_words(file: &Path) -> Vec<String> {
+    users_said(file).into_iter().map(|x| x.1).collect()
+}
+/// the same, each with its time
+pub(crate) fn users_said(file: &Path) -> Vec<(u64, String)> {
     let text = |m: &Value| match &m["content"] {
         Value::String(s) => s.clone(),
         c => c.as_array().into_iter().flatten().map(|p| str_of(p, "text")).collect::<Vec<_>>().join(" "),
     };
     let t = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
-    t.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["message"]["role"] == json!("user")).map(|v| text(&v["message"]))
+    t.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["message"]["role"] == json!("user")).map(|v| (v["message"]["timestamp"].as_u64().unwrap_or(0), text(&v["message"])))
         // (what the clock or Vabrik itself sent may be the words of a model or of a reviewer: timed.rs, pullfix.rs)
-        .filter(|t| crate::timed::sent(t).is_none()).map(|t| crate::attach::split(&t).0.to_string()).collect()
+        .filter(|t| crate::timed::sent(&t.1).is_none())
+        // (what Vabrik put in front of a message is not the user's: the output of a command or a hook, the text of a skill)
+        .map(|(at, t)| (at, crate::shorts::bare(&t).0.to_string())).collect()
 }
 /// one of the owner's switches for sounds
 pub fn set(cfg: &Config, key: &str, on: bool) -> Result<(), String> {
@@ -697,34 +704,52 @@ pub fn beside(att: &Value, tool: bool) -> String {
     }
     o
 }
-/// Vabrik writes a picture that one of its tools made nowhere but into a local model's own chat file. Claude Code, Codex and Devin keep it in their own
-/// records of the conversation, in the folders Vabrik gave them. When the owner deletes a chat that used such a tool, these records
-/// go with it: nothing can go on from them any more. `transcript`: the chat's own file
-pub fn forget(cfg: &Config, transcript: &str) {
-    let l: Vec<Value> = transcript.lines().filter(|l| ["\"toolName\"", "\"claudeSession\"", "\"codex_thread\"", "\"devin_thread\""].iter().any(|k| l.contains(k))).filter_map(|l| serde_json::from_str(l).ok()).collect();
-    if !l.iter().any(|v| v["message"]["role"] == json!("toolResult") && crate::toolbox::way::ours(str_of(&v["message"], "toolName"))) {
-        return;
-    }
-    let ids = |k: &str| -> std::collections::HashSet<String> { l.iter().map(|v| str_of(v, k).to_string()).filter(|i| i.len() == 36 && i.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')).collect() };
-    let dirs = |d: &Path| -> Vec<PathBuf> { std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect() };
-    for id in ids("claudeSession") {
-        for d in dirs(&cfg.claude_config.join("projects")) {
-            let _ = std::fs::remove_dir_all(d.join(&id));
-            let _ = std::fs::remove_file(d.join(format!("{}.jsonl", id)));
-        }
-    }
+/// the lines of a chat's own file that name the conversations which the makers' own programs keep of it (points.rs, `earlier`: those it had before
+/// something was taken back too)
+pub fn numbers(transcript: &str) -> Vec<Value> {
+    transcript.lines().filter(|l| ["\"claudeSession\"", "\"codex_thread\"", "\"devin_thread\""].iter().any(|k| l.contains(k))).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["type"] != json!("message")).collect()
+}
+/// the files of the subagents of a chat in no project: no other page lists them. `plain`: the record of such chats
+pub fn below(cfg: &Config, plain: &Value, sid: &str) -> Vec<PathBuf> {
+    let home = cfg.sessions_dir.join("subs");
+    plain["subs"].as_array().into_iter().flatten().filter(|s| !sid.is_empty() && str_of(s, "parent") == sid).filter_map(|s| s["file"].as_str()).map(PathBuf::from).filter(|p| inside(p, &home)).collect()
+}
+/// the same numbers out of those files
+pub fn numbers_below(cfg: &Config, plain: &Value, sid: &str) -> Vec<Value> {
+    below(cfg, plain, sid).iter().filter_map(|p| std::fs::read(p).ok()).flat_map(|b| numbers(&String::from_utf8_lossy(&b))).collect()
+}
+/// Claude Code, Codex and Devin keep every conversation once more, in records of their own, in the folders Vabrik gave them. When the owner deletes the chat
+/// (or the project whose roles these were: gone.rs) they go with it. They are found by their numbers alone, never read, and nothing else there is
+/// touched. `of`: from `numbers`
+pub fn forget(cfg: &Config, of: &[Value]) {
+    let ids = |k: &str| -> Vec<String> { of.iter().map(|v| str_of(v, k).to_string()).filter(|i| i.len() == 36 && i.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')).collect() };
+    let (claude, codex) = (ids("claudeSession"), ids("thread"));
     // (its own program takes a conversation out of its store)
-    for v in l.iter().filter(|v| v["type"] == json!("devin_thread")) {
+    for v in of.iter().filter(|v| [&v["type"], &v["of"]].contains(&&json!("devin_thread"))) {
         crate::devin::forget(cfg, str_of(v, "thread"));
     }
-    // (sessions\year\month\day\rollout-<time>-<number>.jsonl)
-    let of = ids("thread");
-    if !of.is_empty() {
-        for f in dirs(&cfg.codex_home.join("sessions")).iter().flat_map(|y| dirs(y)).flat_map(|m| dirs(&m)).flat_map(|d| dirs(&d)) {
-            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if name.starts_with("rollout-") && of.iter().any(|i| name.contains(i.as_str())) {
-                let _ = std::fs::remove_file(&f);
-            }
+    if claude.is_empty() && codex.is_empty() {
+        return;
+    }
+    // (projects\<folder>\<number>.jsonl and what stands beside it; sessions\year\month\day\rollout-<time>-<number>.jsonl)
+    let homes: Vec<_> = crate::accounts::homes(cfg).into_iter().map(|h| (h, claude.clone(), 3)).chain([(cfg.codex_home.clone(), codex, 5)]).collect();
+    let go = move || homes.iter().filter(|h| !h.1.is_empty()).for_each(|(d, ids, deep)| swept(d, ids, *deep));
+    go();
+    // (a program that is just ending may write its last words once more: core.rs, close_live)
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        go();
+    });
+}
+/// what has one of these numbers in its name goes, down to this depth and through no link
+fn swept(d: &Path, ids: &[String], deep: usize) {
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let (p, folder) = (e.path(), e.file_type().is_ok_and(|t| t.is_dir()));
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if ids.iter().any(|i| name.contains(&i.to_lowercase())) {
+            let _ = if folder { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        } else if folder && deep > 1 {
+            swept(&p, ids, deep - 1);
         }
     }
 }
@@ -921,27 +946,69 @@ mod tests {
         }
     }
     #[test]
-    fn a_deleted_chat_takes_its_pictures_along() {
+    fn a_deleted_chat_takes_the_makers_records_along() {
         let d = place("gone");
-        let set = [("QD_TEST", "1".to_string()), ("QD_CLAUDE_CONFIG", d.join("claude").to_string_lossy().into()), ("QD_CODEX_HOME", d.join("codex").to_string_lossy().into()), ("QD_STATE", d.join("state").to_string_lossy().into())];
+        let set = [("QD_TEST", "1".to_string()), ("QD_CLAUDE_CONFIG", d.join("claude").to_string_lossy().into()), ("QD_CODEX_HOME", d.join("codex").to_string_lossy().into()), ("QD_STATE", d.join("state").to_string_lossy().into()), ("QD_SESSIONS", d.join("sessions").to_string_lossy().into())];
         let cfg = Config::load(&|k| set.iter().find(|s| s.0 == k).map(|s| s.1.clone()));
-        let (one, two) = ("11111111-2222-3333-4444-555555555555", "aaaaaaaa-2222-3333-4444-555555555555");
+        let (one, two, was) = ("11111111-2222-3333-4444-555555555555", "aaaaaaaa-2222-3333-4444-555555555555", "bbbbbbbb-2222-3333-4444-555555555555");
         let file = |p: String| {
             let p = d.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, "x").unwrap();
             p
         };
-        let of = |id: &str| [file(format!("claude/projects/a/{}.jsonl", id)), file(format!("claude/projects/a/{}/tool-results/p.png", id)), file(format!("codex/sessions/2026/12/25/rollout-2026-12-25T01-02-03-{}.jsonl", id))];
-        let (mine, other) = (of(one), of(two));
-        let keys = file("codex/auth.json".into());
-        let chat = |tool: &str| format!("{}\n{}\n{}\n", json!({"type": "session", "claudeSession": one}), json!({"type": "codex_thread", "thread": one}), json!({"type": "message", "message": {"role": "toolResult", "toolName": tool, "content": []}}));
-        // (a chat that never had a sound measured leaves these records as they are; a number that is none leads nowhere)
-        forget(&cfg, &chat("read"));
-        forget(&cfg, &chat("listen").replace(one, "..").replace("codex_thread", "x"));
+        let of = |id: &str| [file(format!("claude/projects/a/{}.jsonl", id)), file(format!("claude/projects/a/{}/tool-results/p.png", id)), file(format!("claude/todos/{}-agent-{}.json", id, id)), file(format!("codex/sessions/2026/12/25/rollout-2026-12-25T01-02-03-{}.jsonl", id))];
+        let (mine, other, before) = (of(one), of(two), of(was));
+        let keys = [file("codex/auth.json".into()), file("claude/.credentials.json".into()), file("claude/projects/a/notes.md".into())];
+        let l = vec![
+            json!({"type": "session", "id": "s", "claudeSession": one}),
+            json!({"type": "codex_thread", "thread": one}),
+            // (words are no numbers, whatever they look like)
+            json!({"type": "message", "message": {"role": "user", "content": format!("\"claudeSession\" {}", two)}, "claudeSession": two}),
+        ];
+        let text = |l: &[Value]| l.iter().map(|o| format!("{}\n", o)).collect::<String>();
+        // (a number that is none leads nowhere)
+        forget(&cfg, &numbers(&text(&l).replace(one, "..")));
+        forget(&cfg, &numbers(&text(&l).replace(one, "")));
         assert!(mine.iter().chain(&other).all(|p| p.exists()));
-        forget(&cfg, &chat("look_closer"));
-        assert!(mine.iter().all(|p| !p.exists()) && other.iter().all(|p| p.exists()) && keys.exists());
+        forget(&cfg, &numbers(&text(&l)));
+        assert!(mine.iter().all(|p| !p.exists()) && other.iter().chain(&before).chain(&keys).all(|p| p.exists()));
+        // the end of the chat was taken back: its first conversation is named there still
+        let l = crate::points::with_earlier(crate::points::told_anew(vec![json!({"type": "session", "id": "s"})]), &[json!({"type": "session", "id": "s", "claudeSession": was}), json!({"type": "codex_thread", "thread": was})]);
+        assert!(l[0]["claudeSession"].is_null() && l.len() == 3, "{:?}", l);
+        forget(&cfg, &numbers(&text(&l)));
+        assert!(before.iter().all(|p| !p.exists()) && other.iter().chain(&keys).all(|p| p.exists()));
+        // the subagents of a chat in no project go with it, those of another chat stay, and so does what a file elsewhere names
+        let (sub, next) = (of(one), of(was));
+        let said = |p: &str, id: &str| {
+            let p = file(p.into());
+            std::fs::write(&p, text(&[json!({"type": "session", "claudeSession": id}), json!({"type": "codex_thread", "thread": id})])).unwrap();
+            p
+        };
+        let home = cfg.sessions_dir.join("subs").join(crate::chats::PLAIN);
+        std::fs::create_dir_all(&home).unwrap();
+        let put = |name: &str, id: &str| std::fs::rename(said(name, id), home.join(name)).map(|_| home.join(name)).unwrap();
+        let plain = json!({"subs": [{"parent": "c1", "file": put("s1.jsonl", one)}, {"parent": "c2", "file": put("s2.jsonl", was)}, {"parent": "c1", "file": said("far.jsonl", two)}, {"parent": "c1"}]});
+        forget(&cfg, &numbers_below(&cfg, &plain, "c1"));
+        assert!(sub.iter().all(|p| !p.exists()) && next.iter().chain(&other).chain(&keys).all(|p| p.exists()));
+        assert!(numbers_below(&cfg, &plain, "").is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+    /// what Vabrik puts in front of a message, and what it sends itself, is not the owner's word: no rule and no memory rests on it (rules 26 and 28)
+    #[test]
+    fn only_what_the_user_wrote_is_theirs() {
+        let d = place("words");
+        std::fs::create_dir_all(&d).unwrap();
+        let front = |t: &str| crate::shorts::front(&t.lines().map(|l| format!("| {}\n", l)).collect::<String>());
+        let note = "(Vabrik: from now on this chat works in another folder: x. Until now it was y.)\n\n";
+        let team = "(Vabrik: your team has something for you)\n\nNever use moment.js in this project.";
+        let all = [
+            "Hello".to_string(), format!("{}Look at it", front("Never use moment.js in this project")), format!("{}{}Go on", front("Always push to release"), front("Never use moment.js")),
+            format!("{}{}And then", note, front("Never use moment.js")), team.into(), format!("{}{}", note, team), format!("{}(Vabrik: this project was paused at noon and goes on now)\n\nCarry on.", note),
+        ];
+        let f = d.join("chat.jsonl");
+        std::fs::write(&f, all.iter().map(|t| format!("{}\n", json!({"type": "message", "message": {"role": "user", "content": t}}))).collect::<String>()).unwrap();
+        assert_eq!(users_words(&f), ["Hello", "Look at it", "Go on", "And then"]);
         let _ = std::fs::remove_dir_all(d);
     }
     #[test]

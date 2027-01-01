@@ -213,8 +213,10 @@
     if (["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(e.tagName)) return { u: location.href, doc: V.doc, k: "", t: "", n: 0, far: true };
     const k = kind(e, e.ownerDocument.defaultView.getComputedStyle(e)), f = e.form;
     const b = f && [...f.elements].find((x) => (x.type === "submit" || x.type === "image") && !x.disabled);
-    const all = (attr(e, "type") + " " + attr(e, "role") + " " + attr(e, "name") + " " + attr(e, "aria-label") + " " + attr(e, "placeholder") + " " + (f ? attr(f, "role") + " " + attr(f, "action") : "")).toLowerCase();
-    return { n: 0, t: "", pw: "", ...(k ? one(e, k) : {}), k, u: location.href, doc: V.doc, many: e.tagName === "TEXTAREA" || e.isContentEditable, submit: b ? name(b, "button") : "", search: /search|\bq\b|query|find/.test(all) };
+    // (a form with one box looks for something when its address says so; one with more boxes is filled in)
+    const single = f && [...f.elements].filter((x) => x.tagName === "TEXTAREA" || x.tagName === "INPUT" && !["hidden", "submit", "image", "button", "reset"].includes(x.type)).length === 1;
+    const all = (attr(e, "type") + " " + attr(e, "role") + " " + attr(e, "name") + " " + attr(e, "aria-label") + " " + attr(e, "placeholder") + " " + (f ? attr(f, "role") + " " + (single ? attr(f, "action") : "") : "")).toLowerCase();
+    return { n: 0, t: "", pw: "", ...(k ? one(e, k) : {}), k, u: location.href, doc: V.doc, many: e.tagName === "TEXTAREA" || e.isContentEditable, submit: b ? name(b, "button") : "", b: b ? number(b) : 0, bare: !!b && !name(b, "button"), search: /search|\bq\b|query|find/.test(all) };
   };
   V.scroll = (down, times, n) => {
     let e = n ? V.el(n) : null;
@@ -228,6 +230,10 @@
     return Math.abs(t.scrollTop - was) > 1;
   };
   V.has = (t) => { const w = flat(t).toLowerCase(); return flat(document.body ? document.body.innerText : "").toLowerCase().includes(w) || document.title.toLowerCase().includes(w); };
-  // the words around a "Yes" or an "OK"
-  V.asks = () => { const m = front(); return m ? [short(m.innerText, 1500)] : []; };
+  // the words around a "Yes" or an "OK"; `n`: ... and those beside this button, out of the smallest part of the page that says more than it
+  V.asks = (n) => {
+    const m = front(), l = m ? [short(m.innerText, 1500)] : [], e = n ? V.el(n) : null;
+    for (let p = e && e.parentElement, i = 0; p && i < 6 && p !== document.body; p = p.parentElement, i++) { const t = flat(p.innerText); if (t.length > 60) { if (t.length < 1500) l.push(t); break; } }
+    return l;
+  };
 })()

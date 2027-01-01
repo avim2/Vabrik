@@ -132,10 +132,27 @@ impl<'a> Iterator for Steps<'a> {
     }
 }
 
-const SIGNS: [(&str, char); 58] = [
-    ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", ' '), ("copy", '\u{a9}'), ("reg", '\u{ae}'), ("trade", '\u{2122}'), ("euro", '\u{20ac}'), ("pound", '\u{a3}'), ("yen", '\u{a5}'), ("cent", '\u{a2}'), ("sect", '\u{a7}'), ("para", '\u{b6}'), ("deg", '\u{b0}'), ("plusmn", '\u{b1}'), ("times", '\u{d7}'), ("divide", '\u{f7}'), ("middot", '\u{b7}'), ("bull", '\u{2022}'), ("hellip", '\u{2026}'), ("ndash", '\u{2013}'), ("mdash", '\u{2014}'), ("lsquo", '\u{2018}'), ("rsquo", '\u{2019}'), ("sbquo", '\u{201a}'), ("ldquo", '\u{201c}'), ("rdquo", '\u{201d}'), ("bdquo", '\u{201e}'), ("laquo", '\u{ab}'), ("raquo", '\u{bb}'),
-    ("auml", '\u{e4}'), ("ouml", '\u{f6}'), ("uuml", '\u{fc}'), ("Auml", '\u{c4}'), ("Ouml", '\u{d6}'), ("Uuml", '\u{dc}'), ("szlig", '\u{df}'), ("eacute", '\u{e9}'), ("egrave", '\u{e8}'), ("ecirc", '\u{ea}'), ("agrave", '\u{e0}'), ("aacute", '\u{e1}'), ("acirc", '\u{e2}'), ("ccedil", '\u{e7}'), ("iacute", '\u{ed}'), ("icirc", '\u{ee}'), ("ocirc", '\u{f4}'), ("oacute", '\u{f3}'), ("ucirc", '\u{fb}'), ("uacute", '\u{fa}'), ("ugrave", '\u{f9}'), ("ntilde", '\u{f1}'), ("aring", '\u{e5}'), ("oslash", '\u{f8}'), ("aelig", '\u{e6}'), ("Eacute", '\u{c9}'),
+const SIGNS: [(&str, char); 107] = [
+    ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", ' '), ("trade", '\u{2122}'), ("euro", '\u{20ac}'), ("bull", '\u{2022}'),
+    ("hellip", '\u{2026}'), ("ndash", '\u{2013}'), ("mdash", '\u{2014}'), ("lsquo", '\u{2018}'), ("rsquo", '\u{2019}'), ("sbquo", '\u{201a}'), ("ldquo", '\u{201c}'),
+    ("rdquo", '\u{201d}'), ("bdquo", '\u{201e}'), ("thinsp", '\u{2009}'), ("ensp", '\u{2002}'), ("emsp", '\u{2003}'), ("zwnj", '\u{200c}'), ("zwj", '\u{200d}'),
+    ("lsaquo", '\u{2039}'), ("rsaquo", '\u{203a}'), ("dagger", '\u{2020}'), ("Dagger", '\u{2021}'), ("permil", '\u{2030}'), ("prime", '\u{2032}'), ("Prime", '\u{2033}'),
+    ("oline", '\u{203e}'), ("frasl", '\u{2044}'), ("minus", '\u{2212}'), ("lowast", '\u{2217}'), ("radic", '\u{221a}'), ("infin", '\u{221e}'), ("asymp", '\u{2248}'),
+    ("ne", '\u{2260}'), ("equiv", '\u{2261}'), ("le", '\u{2264}'), ("ge", '\u{2265}'), ("sum", '\u{2211}'), ("prod", '\u{220f}'), ("part", '\u{2202}'),
+    ("int", '\u{222b}'), ("cap", '\u{2229}'), ("cup", '\u{222a}'), ("sub", '\u{2282}'), ("sup", '\u{2283}'), ("isin", '\u{2208}'), ("larr", '\u{2190}'),
+    ("uarr", '\u{2191}'), ("rarr", '\u{2192}'), ("darr", '\u{2193}'), ("harr", '\u{2194}'), ("rArr", '\u{21d2}'), ("lArr", '\u{21d0}'), ("hArr", '\u{21d4}'),
+    ("spades", '\u{2660}'), ("clubs", '\u{2663}'), ("hearts", '\u{2665}'), ("diams", '\u{2666}'), ("OElig", '\u{152}'), ("oelig", '\u{153}'), ("Scaron", '\u{160}'),
+    ("scaron", '\u{161}'), ("Yuml", '\u{178}'), ("fnof", '\u{192}'), ("circ", '\u{2c6}'), ("tilde", '\u{2dc}'), ("Alpha", '\u{391}'), ("Beta", '\u{392}'),
+    ("Gamma", '\u{393}'), ("Delta", '\u{394}'), ("Epsilon", '\u{395}'), ("Theta", '\u{398}'), ("Lambda", '\u{39b}'), ("Pi", '\u{3a0}'), ("Sigma", '\u{3a3}'),
+    ("Phi", '\u{3a6}'), ("Psi", '\u{3a8}'), ("Omega", '\u{3a9}'), ("alpha", '\u{3b1}'), ("beta", '\u{3b2}'), ("gamma", '\u{3b3}'), ("delta", '\u{3b4}'),
+    ("epsilon", '\u{3b5}'), ("zeta", '\u{3b6}'), ("eta", '\u{3b7}'), ("theta", '\u{3b8}'), ("iota", '\u{3b9}'), ("kappa", '\u{3ba}'), ("lambda", '\u{3bb}'),
+    ("mu", '\u{3bc}'), ("nu", '\u{3bd}'), ("xi", '\u{3be}'), ("omicron", '\u{3bf}'), ("pi", '\u{3c0}'), ("rho", '\u{3c1}'), ("sigmaf", '\u{3c2}'), ("sigma", '\u{3c3}'),
+    ("tau", '\u{3c4}'), ("upsilon", '\u{3c5}'), ("phi", '\u{3c6}'), ("chi", '\u{3c7}'), ("psi", '\u{3c8}'), ("omega", '\u{3c9}'),
 ];
+/// the names of the letters and signs from 161 on, in their order
+const LATIN: &str = "iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest \
+    Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig \
+    agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml";
 /// a text as one reads it: &amp; and its like, and &#8364;. A name nobody knows stays as it is
 pub fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -148,7 +165,7 @@ pub fn plain(s: &str) -> String {
             let n = &r[1..e];
             let c = match n.strip_prefix('#') {
                 Some(d) => d.strip_prefix(['x', 'X']).map(|h| u32::from_str_radix(h, 16)).unwrap_or_else(|| d.parse()).ok().and_then(char::from_u32).filter(|c| !c.is_control() || *c == '\n' || *c == '\t'),
-                None => SIGNS.iter().find(|x| x.0 == n).map(|x| x.1),
+                None => SIGNS.iter().find(|x| x.0 == n).map(|x| x.1).or_else(|| LATIN.split(' ').position(|x| x == n).and_then(|i| char::from_u32(0xa1 + i as u32))),
             };
             c.map(|c| (c, e + 1))
         });
@@ -397,6 +414,11 @@ mod tests {
     use super::*;
     fn words(t: &str) -> String {
         steps(t).filter_map(|s| match s { Step::Text(x) => Some(plain(x)), Step::Raw(x) => Some(x.into()), _ => None }).collect()
+    }
+    #[test]
+    fn the_signs_have_their_names() {
+        assert_eq!(LATIN.split(' ').count(), 95);
+        assert_eq!(plain("&iexcl;&frac12;&Agrave;&times;&szlig;&yuml;&Scaron;&minus;&alpha;&nope;"), "\u{a1}\u{bd}\u{c0}\u{d7}\u{df}\u{ff}\u{160}\u{2212}\u{3b1}&nope;");
     }
     #[test]
     fn what_a_file_defines_for_itself_is_not_followed() {

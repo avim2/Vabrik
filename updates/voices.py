@@ -1,4 +1,4 @@
-"""The voices this PC can have: the small one that comes with Vabrik, more natural ones that need a graphics card, and a model that makes
+"""The voices this PC can have: the small one, more natural ones that need a graphics card, and a model that makes
 a new voice from a description; and beside them the small model that gives sounds their names (src\\voice\\sounds.rs). Called by updates.py
 (`voices`, `voices-get`, `voices-stop`, `voices-drop`), which owns the state and the downloads. The list names every file with its SHA-256;
 nothing is fetched but what the owner asked for."""
@@ -34,7 +34,7 @@ CED = "/mispeech/ced-base/resolve/db3e14a8db4c21b56b165261c39649741a900e7f/"    
 DROP = ("sounds",)
 # id, name, what it is, graphics card it wants (GB; 0: none), programs, files (where it goes, address, SHA-256, size)
 PACKS = [
-    ("small", "Small voice (Kokoro)", "Comes with Vabrik. Runs on the processor of any PC. Licence Apache 2.0.", 0, [ORT], [
+    ("small", "Small voice (Kokoro)", "Runs on the processor of any PC. Licence Apache 2.0.", 0, [ORT], [
         ("voice/models/model.onnx", "/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model.onnx", "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb", 325532232),
         ("voice/models/config.json", "/hexgrad/Kokoro-82M/resolve/main/config.json", "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f", 2351),
         ("voice/models/us_gold.json", "https://raw.githubusercontent.com/hexgrad/misaki/main/misaki/data/us_gold.json", "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f", 3000469),

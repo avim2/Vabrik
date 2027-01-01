@@ -209,6 +209,13 @@ impl Shared {
     pub fn checkin_open(&self, pid: &str) -> Result<Value, String> {
         let (root, f) = self.checkin_page(pid)?;
         let p = root.join(f.replace('/', std::path::MAIN_SEPARATOR_STR));
+        // (a project that stays on this PC: in the window without a network and with scripts off, as all its pages open. The browser would let the page out)
+        if self.forced_local(&root) {
+            let (html, _) = self.checkin_one(pid, true)?;
+            let f = crate::pages::to_open(&self.cfg, pid, PLAY);
+            std::fs::create_dir_all(f.parent().unwrap_or(&f)).and_then(|_| std::fs::write(&f, html)).map_err(|e| e.to_string())?;
+            return Ok(json!({"ok": true, "args": crate::pagewin::open(&self.cfg, &f)?}));
+        }
         if self.cfg.test_mode {
             return self.made_note("open", &p);
         }
@@ -218,13 +225,17 @@ impl Shared {
     }
     /// ... and for a phone: the page with its parts, as the reader there takes it
     pub(crate) fn checkin_whole(&self, pid: &str) -> Result<(String, String), String> {
+        self.checkin_one(pid, false)
+    }
+    /// `here`: for the closed window of this PC, where a project that stays here opens without its scripts
+    fn checkin_one(&self, pid: &str, here: bool) -> Result<(String, String), String> {
         let (root, f) = self.checkin_page(pid)?;
         let own = realpath(&root).map_err(|e| e.to_string())?;
         let shut = self.forced_local(&own);
         let may = |x: &Path| x.strip_prefix(&own).is_ok_and(|r| !crate::egress::secret_place(r)) && (shut || !self.forced_local(x));
-        let (html, _) = crate::onefile::whole(&root, &f, &may)?;
+        let (html, out) = crate::onefile::whole(&root, &f, &may)?;
         let name = self.lock().projects.recs.get(pid).map(|r| str_of(r, "name").to_string()).unwrap_or_default();
-        Ok((crate::pages::wrapped(&name, &name, &html, false), name))
+        Ok((crate::onefile::lacking(crate::pages::wrapped(&name, &name, &html, here && shut), &out), name))
     }
     /// "Good" is only noted. Everything else goes to the architect as the owner's message, and has reached it before a team that rested
     /// for the answer goes on. `rev`: which words the answer is about, as the card gave it. A newer step stays to be tried

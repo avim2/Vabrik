@@ -1,6 +1,7 @@
 // Two things side by side: two chats, or a chat and its project's board, or any page. The work area has two halves; one of them is written in
 // (it has the message box, the keys and the panels), the other shows what it shows and goes on. A click into the other one changes that; both
 // stay where they are. (item 17 of the queue: "could be really useful for project views too")
+use super::draftui::Draft;
 use super::projui::Tab;
 use super::uitest::{self, probe, probe_at};
 use super::{theme::*, App};
@@ -42,9 +43,29 @@ pub struct Beside {
     tell: bool,
 }
 
+impl Beside {
+    pub(super) fn cur(&self) -> &Option<String> {
+        &self.view.cur
+    }
+    pub(super) fn att(&self) -> &super::attachui::AttUi {
+        &self.view.att
+    }
+    /// what it showed is gone
+    pub(super) fn leave(&mut self) {
+        self.view.cur = None;
+    }
+    /// what stands in its message box (draftui.rs)
+    pub(super) fn take(&mut self) -> Draft {
+        Draft { msg: std::mem::take(&mut self.view.msg), att: std::mem::take(&mut self.view.att) }
+    }
+    pub(super) fn put(&mut self, d: Draft) {
+        (self.view.msg, self.view.att) = (d.msg, d.att);
+    }
+}
+
 impl App {
     /// what is open changes places with what waits in the other half
-    fn beside_swap(&mut self) {
+    pub(super) fn beside_swap(&mut self) {
         let Some(b) = self.beside.as_mut() else { return };
         let v = &mut b.view;
         std::mem::swap(&mut v.cur, &mut self.cur);
@@ -56,6 +77,13 @@ impl App {
         for (a, b) in v.pages.iter_mut().zip([&mut self.pj.upd.open, &mut self.pj.nodes.open, &mut self.pj.res.open, &mut self.desk.inbox]) {
             std::mem::swap(a, b);
         }
+    }
+    /// ... for as long as `f` takes: what is asked about both halves
+    pub(super) fn beside_too(&mut self, f: impl Fn(&mut App)) {
+        f(self);
+        self.beside_swap();
+        f(self);
+        self.beside_swap();
     }
     /// is the other half on the screen?
     pub(super) fn beside_shown(&self, width: f32) -> bool {
@@ -140,8 +168,14 @@ impl App {
     }
     /// one view again: the half that is written in stays
     pub(super) fn beside_close(&mut self) {
-        self.beside = None;
+        self.beside_end();
         self.focus_msg = self.composer_shown();
+    }
+    /// (what was written in the half that goes waits in its chat)
+    fn beside_end(&mut self) {
+        let Some(mut b) = self.beside.take() else { return };
+        let (place, d) = (b.cur().clone(), b.take());
+        self.draft_home(&place, d);
     }
     /// `/beside`: with part of a name that chat or project; without one the project of this chat, else a second start page
     pub(super) fn beside_word(&mut self, rest: &str) -> Result<(), String> {
@@ -172,7 +206,7 @@ impl App {
             return "For you".into();
         }
         if upd || pcs || res {
-            return if pcs { "My PCs and phones" } else if res { "Research" } else { "Vabrik" }.into();
+            return if res && !upd { "Research".into() } else { self.set_title() };
         }
         let chain = self.cur.as_deref().and_then(|c| self.chains.get(c)).map(crate::chain::chain_title);
         self.cur_row().map(|r| str_of(r, "title").to_string()).or(chain).or_else(|| self.proj_title().map(|t| t.0)).filter(|t| !t.is_empty()).unwrap_or_else(|| "New chat".into())
@@ -236,7 +270,7 @@ impl App {
     /// the half that is only looked at
     fn rest(&mut self, ui: &mut Ui) {
         // (a chat whose reading was pushed aside by another one's)
-        if let Some(id) = self.cur_session().filter(|id| self.opening.is_none() && !self.convs.contains_key(id) && self.cur_row().is_some()) {
+        if let Some(id) = self.cur_session().filter(|id| self.opening.is_none() && !self.convs.contains_key(id) && !self.unread.contains_key(id) && self.cur_row().is_some()) {
             self.select(&id);
         }
         let mut close = false;
@@ -274,7 +308,7 @@ impl App {
         if close {
             // it is swapped in just now: the other half is what stays
             self.beside_swap();
-            self.beside = None;
+            self.beside_end();
             // (halves() swaps once more, which does nothing without the other half)
         }
     }

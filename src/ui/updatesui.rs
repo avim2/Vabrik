@@ -2,6 +2,7 @@
 // the new models found on Hugging Face with their tests, what may happen by itself, and what changed with Undo.
 use super::projui::POp;
 use super::theme::*;
+use super::settingsui::lines;
 use super::uitest::probe;
 use super::{App, Op};
 use crate::util::{ago, str_of};
@@ -28,6 +29,8 @@ pub struct UpdUi {
     pub(super) exam: Value,
     pub(super) exam_sure: Option<String>,
     pub(super) exam_all: bool,
+    /// all of "What changed"
+    long: bool,
 }
 
 pub enum UOp {
@@ -117,6 +120,19 @@ fn row_with(ui: &mut egui::Ui, r: &Row, mut add: impl FnMut(&mut egui::Ui, bool)
 pub(super) fn list(v: &Value) -> &[Value] {
     v.as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
+/// the models on this PC: the file's key, what the program knows of it, what the updater knows, and its name
+pub(super) fn local_rows(v: &Value) -> Vec<(String, Value, Value, String)> {
+    let local = list(&v["local"]);
+    let mine = v["mine"].as_object();
+    // (a file the updater looks after and no model in the list uses yet comes last)
+    let rest = mine.into_iter().flatten().filter(|(k, _)| !local.iter().any(|m| str_of(m, "file") == k.as_str())).map(|(k, m)| (k.clone(), Value::Null, m.clone()));
+    let all = local.iter().map(|m| (str_of(m, "file").to_string(), m.clone(), v["mine"][str_of(m, "file")].clone())).chain(rest);
+    all.map(|(k, here, m)| {
+        let name = if here.is_object() { str_of(&here, "name").to_string() } else { k.rsplit(['\\', '/']).next().unwrap_or(&k).to_string() };
+        (k, here, m, name)
+    })
+    .collect()
+}
 fn act(ui: &mut egui::Ui, on: bool, key: &str, t: &str) -> bool {
     let b = button(ui, on, t);
     probe(&format!("updact:{}", key), &b);
@@ -128,9 +144,13 @@ fn any_of(v: &Value, new: bool, st: &[&str]) -> usize {
     w(&v["engine"]) as usize + each("moreEngines") + each("clis") + each("mine") + if new { list(&v["finds"]).iter().filter(|x| w(x)).count() } else { 0 }
 }
 
+/// what may be updated by itself
+const WHAT: [(&str, &str); 9] = [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code, Codex and Pi"), ("autoMine", "My model files"), ("autoTune", "Faster settings"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also models under the maker's own licence"), ("onMetered", "Also on metered internet")];
+
 impl App {
     pub(super) fn updates_open(&mut self) {
         self.pj.upd.open = true;
+        (self.set.page, self.set.model, self.set.list) = (None, None, false);
         self.pj.setup.open = false;
         self.pj.own.open = false;
         self.pj.svc.open = false;
@@ -148,6 +168,8 @@ impl App {
         self.desk.inbox = false;
         self.pj.upd.own = self.be.renew_view();
         self.pj.upd.exam_sure = None;
+        // ("Yes, delete" is not left standing for the next look)
+        self.pj.upd.dropping = None;
         self.exams_load();
         self.updates_load();
     }
@@ -221,41 +243,162 @@ impl App {
         }
     }
 
-    pub(super) fn updates_page(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(GAP);
-        intro(ui, "Updates the engine, the makers' programs and your models, and tests new models for you.", "Everything is downloaded with its publisher's checksum. A new engine or model file is tried on this PC against the one you use, with the same questions, and replaces it only if it is at least as good; what it replaced is kept, so Undo brings it back. New models from Hugging Face are measured and put through the test suite; they join your list only when you add them. Uncensored and attack-tuned builds are never listed or fetched.");
-        self.renew_card(ui);
-        ui.add_space(GAP);
+    /// what the updater said, or why there is nothing to show yet
+    fn updates_seen(&mut self, ui: &mut egui::Ui) -> Option<Value> {
         let Some(v) = self.pj.upd.view.clone() else {
             muted(ui, "Loading...", 12.0);
-            return;
+            return None;
         };
         if v["missing"] == json!(true) {
-            notice(ui, "error", None, "The updater did not answer. Its file, updates\\updates.py, belongs in the Vabrik folder.", &[]);
-            // (an exam needs none of it)
+            notice(ui, "error", None, &crate::updates::no_view(&v), &[]);
             ui.add_space(GAP);
-            self.exams_part(ui);
-            return;
+            return None;
         }
         if let Some(m) = self.pj.upd.msg.clone().or_else(|| v["error"].as_str().map(String::from)) {
             let r = ui.scope(|ui| notice(ui, "error", None, &m, &[])).response;
             probe("updmsg", &r);
+            ui.add_space(GAP);
         }
-        self.updates_now(ui, &v);
+        Some(v)
+    }
+    /// Settings, Updates and help
+    pub(super) fn updates_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        self.updates_mine(ui, &v);
+        intro(ui, "Keeps Vabrik, its engine, the makers' programs and your models current, and says where to find help.", "Everything is downloaded with its publisher's checksum. A new engine or model file is tried on this PC and compared with what you use before it takes over, and the one from before is kept, so Undo can bring it back. The Claude, Codex, Gemini and Pi programs come from their own makers.");
+        self.renew_card(ui);
         ui.add_space(GAP);
-        self.updates_local(ui, &v);
+        let v = self.updates_seen(ui);
+        if let Some(v) = &v {
+            self.updates_now(ui, v);
+            ui.add_space(GAP);
+            self.updates_check(ui, &v["settings"]);
+        }
+        self.help_part(ui);
+        if let Some(v) = &v {
+            self.updates_history(ui, v);
+        }
+        if self.more(ui, "updates", "what may update, downloads, engine and programs, bring chats over, another PC, terminal") {
+            if let Some(v) = &v {
+                self.updates_prefs(ui, &v["settings"], false);
+                self.updates_mine(ui, v);
+                ui.add_space(GAP);
+            }
+            section(ui, "Chats you have elsewhere", "Chats from Claude Code, Codex, OpenCode or Pi on this PC can go on here, with any model. They are copied.");
+            ui.add_space(TIGHT);
+            let b = button(ui, true, "Bring chats over");
+            probe("bringbtn", &b);
+            if b.clicked() {
+                self.bring_open();
+            }
+            self.move_section(ui);
+            self.setup_terminal(ui);
+        }
+    }
+    /// the tutorial, the shortcuts, and whether Windows says something
+    fn help_part(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Help");
+        ui.add_space(TIGHT);
+        let told = self.notices_on();
+        lines(ui, |ui, l| {
+            if l.go(ui, "tourbtn", "Tutorial", "A guided tour with an example project. Nothing in it costs anything.", "") {
+                self.tour_map();
+            }
+            if l.go(ui, "keysbtn", "Shortcuts", "What the keys do.", "") {
+                self.slash.keys = true;
+            }
+            let name = crate::os::says("Windows notifications", "Desktop notifications");
+            if l.switch(ui, "notices:pc", name, "On: you are told when something needs your answer, an answer is finished or a model stopped, while another window is in front.\nOff: only Vabrik itself shows it.", true, told) {
+                self.notices_put(!told);
+            }
+        });
+    }
+    /// Settings, Models on this PC
+    pub(super) fn models_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
-        self.engines_section(ui, &v["engines"]);
-        self.kit_part(ui);
-        self.updates_finds(ui, &v);
+        if self.set.model.is_some() {
+            return self.model_page(ui);
+        }
+        intro(ui, "The models that run on this PC, free of charge and without the internet.", "A model takes room on the drive, and room on the graphics card while it is loaded. It is loaded by itself when a chat needs it.");
+        self.loaded_part(ui);
+        let v = self.updates_seen(ui);
+        if let Some(v) = &v {
+            self.updates_local(ui, v);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let b = button(ui, true, "Add a model");
+            probe("ownbtn", &b);
+            if b.on_hover_text("With a link from Hugging Face, or a file on this PC").clicked() {
+                self.own_open();
+            }
+            let b = button(ui, true, "What suits this PC?");
+            probe("setupbtn", &b);
+            if b.on_hover_text("What this PC has, and the models that fit it").clicked() {
+                self.setup_open();
+            }
+        });
+        if self.more(ui, "models", if crate::maxmode::HERE { "new models to try, exams, engine, max mode" } else { "new models to try, exams, engine" }) {
+            if let Some(v) = &v {
+                self.updates_finds(ui, v);
+                ui.add_space(WIDE);
+            }
+            // (an exam needs none of the updater)
+            self.exams_part(ui);
+            ui.add_space(WIDE);
+            if let Some(v) = &v {
+                self.engines_section(ui, &v["engines"]);
+            }
+            if crate::maxmode::HERE {
+                let on = self.max.on;
+                if lines(ui, |ui, l| l.go(ui, "maxbtn", "Max mode", "Restarts the PC with only Vabrik and what it needs, so models get all of its memory. One press brings everything back.", if on { "On" } else { "" })) {
+                    self.max_open();
+                }
+            }
+        }
+    }
+    /// what is loaded now, and room for more of it
+    fn loaded_part(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Loaded now");
+        ui.add_space(TIGHT);
+        let m = self.model.clone();
+        let (phase, id) = (str_of(&m, "phase"), str_of(&m, "cardId"));
+        let label = self.cards.iter().find(|c| str_of(c, "id") == id).map(|c| str_of(c, "label").to_string()).filter(|l| !l.is_empty()).unwrap_or_else(|| "A model".into());
+        let busy = self.model_busy;
+        lines(ui, |ui, l| {
+            match phase {
+                "running" | "ready" | "loading" | "starting" => {
+                    let under = if matches!(phase, "loading" | "starting") {
+                        "It is being loaded".to_string()
+                    } else {
+                        m["tps"].as_f64().filter(|t| *t > 0.0).map(|t| format!("{:.0} tokens a second", t)).unwrap_or_else(|| "Ready to answer".into())
+                    };
+                    if l.act(ui, "set:stop", &label, &under, !busy, "Stop") {
+                        self.stop_model();
+                    }
+                }
+                "crashed" => _ = l.line(ui, "set:crashed", &format!("{} stopped with an error", label), "It is loaded again when a chat needs it.", 0.0, false, |_| ()),
+                _ => _ = l.line(ui, "set:none", "No model", "One is loaded by itself as soon as a chat needs it.", 0.0, false, |_| ()),
+            }
+            if self.be.mode_has() {
+                let going = m["switching"].as_bool();
+                let on = going.unwrap_or(m["modeOn"] == json!(true));
+                let bad = str_of(&m, "switchError");
+                let under = match going {
+                    Some(true) => "Making room...",
+                    Some(false) => "Giving the room back...",
+                    None if self.mode_look => "Checking what is running...",
+                    None if !bad.is_empty() => bad,
+                    None => "On: stops Linux and its containers, so models get the whole graphics card.\nOff: starts them again.",
+                };
+                if l.switch(ui, "set:mode", "Model mode", under, going.is_none() && !self.mode_look, on) {
+                    self.mode_press(!on, None);
+                }
+            }
+        });
+        if phase == "crashed" {
+            self.crash_box(ui);
+            ui.add_space(GAP);
+        }
         ui.add_space(GAP);
-        self.exams_part(ui);
-        ui.add_space(GAP);
-        self.updates_prefs(ui, &v["settings"]);
-        self.updates_history(ui, &v);
-        ui.add_space(WIDE);
     }
 
     /// Vabrik itself: which version this is, and a newer one
@@ -300,7 +443,7 @@ impl App {
                         } else if ready {
                             format!("{} is ready and installs the next time Vabrik starts", new)
                         } else if back {
-                            format!("{} did not start on this PC, so {} was restored", new, version)
+                            format!("{} could not be installed, so {} runs", new, version)
                         } else if !new.is_empty() {
                             format!("{} is out", new)
                         } else if o["installed"] != json!(true) {
@@ -391,11 +534,6 @@ impl App {
                     if b.clicked() {
                         self.updates_go(&["check"], false, "Checking for updates".into());
                     }
-                    let b = button(ui, true, "Set up this PC");
-                    probe("setupbtn", &b);
-                    if b.on_hover_text("What this PC has, its engine, and models that fit it").clicked() {
-                        self.setup_open();
-                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let n = any_of(v, false, &["available", "waiting", "downloaded", "testing", "by-hand"]);
                         let at = v["checked"].as_object().and_then(|c| c.values().filter_map(Value::as_u64).max());
@@ -425,7 +563,7 @@ impl App {
     fn updates_mine(&mut self, ui: &mut egui::Ui, v: &Value) {
         section(ui, "What you use", "The llama.cpp build that runs your local models, and the programs behind Claude, Codex, Gemini and Pi.");
         ui.add_space(TIGHT);
-        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
+        let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
         // the kind this PC uses, and any other kind the owner picked for a model (engineui.rs)
         let mut engines = vec![("engine".to_string(), "llama.cpp engine".to_string(), &v["engine"])];
         engines.extend(v["moreEngines"].as_object().into_iter().flatten().map(|(k, e)| (format!("engine:{}", k), format!("llama.cpp engine, {}", str_of(e, "name")), e)));
@@ -454,9 +592,18 @@ impl App {
                 }
             });
         }
-        for m in list(&v["newModels"]) {
+    }
+    /// Settings, Accounts: models that a maker brought out since
+    pub(super) fn new_from_makers(&mut self, ui: &mut egui::Ui) {
+        let v = self.pj.upd.view.as_ref().map(|v| v["newModels"].clone()).unwrap_or_default();
+        if list(&v).is_empty() {
+            return;
+        }
+        section(ui, "New from these companies", "They stand in their maker's list in the model menu already. A favorite stands on top of it. No role changes by itself.");
+        ui.add_space(TIGHT);
+        for m in list(&v) {
             let (p, id, on) = (str_of(m, "provider").to_string(), str_of(m, "id").to_string(), str_of(m, "status") == "added");
-            let note = "A newer model. It stands in its maker's list in the model menu already; here you make it a favorite. No role changes by itself. An exam, further down, shows what it is good at.".to_string();
+            let note = String::new();
             row(ui, &Row { key: id.clone(), name: str_of(m, "label"), note, why: "", status: if on { "added" } else { "found" } }, |ui| {
                 if act(ui, !self.pj.upd.busy, &id, if on { "Take off" } else { "Make a favorite" }) {
                     let (p, id) = (p.clone(), id.clone());
@@ -579,86 +726,113 @@ impl App {
 
     /// the models that lie on this PC: what each one takes of the drive, what uses it, and Delete (away.rs)
     fn updates_local(&mut self, ui: &mut egui::Ui, v: &Value) {
-        section(ui, "Models on this PC", "Every model file here and the room it takes. Delete takes the model out of your list and deletes its files, after asking once more. A part that another model needs stays.");
-        ui.add_space(TIGHT);
-        if let Some((t, full)) = crate::away::space(v) {
-            let r = ui.horizontal(|ui| {
-                let (at, _) = ui.allocate_exact_size(egui::vec2(180.0, 8.0), egui::Sense::hover());
-                ui.painter().rect_filled(at, SMALL, BG3());
-                let full = egui::Rect::from_min_size(at.min, egui::vec2(at.width() * full as f32, at.height()));
-                ui.painter().rect_filled(full, SMALL, if v["freeGb"].as_f64().unwrap_or(0.0) < 30.0 { BAD() } else { ACCENT() });
-                ui.label(RichText::new(t).font(sans(13.5)).color(TEXT()));
-            });
-            probe("upd:space", &r.response);
-            ui.add_space(TIGHT);
-        }
-        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
-        let local = list(&v["local"]);
-        // (a file the updater looks after and no model in the list uses yet comes last)
-        let rest: Vec<(&String, &Value)> = v["mine"].as_object().into_iter().flatten().filter(|(k, _)| !local.iter().any(|m| str_of(m, "file") == k.as_str())).collect();
-        let none = Value::Null;
-        let all = local.iter().map(|m| (str_of(m, "file").to_string(), m, &v["mine"][str_of(m, "file")])).chain(rest.into_iter().map(|(k, m)| (k.clone(), &none, m)));
-        for (k, here, m) in all {
-            let k = &k;
-            let st = str_of(m, "status");
-            let file = k.rsplit(['\\', '/']).next().unwrap_or(k);
-            let name = if here.is_object() { str_of(here, "name").to_string() } else { file.to_string() };
-            let e = &m["eyes"];
-            let sight = match str_of(e, "status") {
-                "have" => ". It sees pictures",
-                "none" => ". It cannot see pictures: its publisher offers no picture part",
-                _ => "",
-            };
-            let key = str_of(here, "key").to_string();
-            let note = [str_of(here, "say").to_string(), if name == file { sight.trim_start_matches(". ").to_string() } else { format!("{}{}", file, sight) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-            row_with(ui, &Row { key: k.clone(), name: &name, note, why: str_of(m, "why"), status: st }, |ui, below| {
-                if below {
-                    self.updates_sets(ui, here);
-                    return;
-                }
-                if here.is_object() {
-                    let sure = self.pj.upd.dropping.as_deref() == Some(key.as_str());
-                    let (t, yes) = crate::away::words(here);
-                    let b = if sure { danger(ui, idle, &yes) } else { button(ui, idle, t) };
-                    probe(&format!("updaway:{}", key), &b);
-                    if b.clicked() {
-                        self.pj.upd.dropping = if sure { None } else { Some(key.clone()) };
-                        if sure {
-                            let key = key.clone();
-                            self.updates_act(move |be| be.model_away(&key).map(|_| Value::Null));
-                        }
-                    }
-                    if sure {
-                        let b = button(ui, idle, "Keep it");
-                        probe(&format!("updkeep:{}", key), &b);
-                        if b.clicked() {
-                            self.pj.upd.dropping = None;
-                        }
-                    }
-                    ui.label(RichText::new(crate::away::gb(here["size"].as_u64().unwrap_or(0))).font(sans(13.5)).color(TEXT()));
-                }
-                if st == "available" {
-                    if act(ui, idle, k, "Download") {
-                        self.updates_go(&["download", k], false, format!("Downloading {}", file));
-                    }
-                } else if matches!(st, "downloaded" | "testing") && act(ui, idle, k, "Test now") {
-                    self.updates_go(&["trial", k], true, format!("Testing {}", file));
-                }
-            });
-            // the small file that lets this model see pictures (updates\eyes.py)
-            let es = str_of(e, "status");
-            if matches!(es, "available" | "downloaded" | "testing" | "failed" | "ignored") {
-                let (key, en) = (format!("eyes:{}", k), format!("Picture part of {}", name));
-                let note = format!("{}. With it, this model sees the pictures you attach", gb(&e["size"]));
-                row(ui, &Row { key: key.clone(), name: &en, note, why: str_of(e, "why"), status: es }, |ui| {
-                    let here = e["file"].is_string();
-                    if !here && act(ui, idle, &key, if es == "failed" { "Try again" } else { "Download" }) {
-                        self.updates_go(&["download", &key], false, format!("Downloading the picture part of {}", name));
-                    } else if here && act(ui, idle, &key, if es == "failed" { "Test again" } else { "Test now" }) {
-                        self.updates_go(&["trial", &key], true, format!("Testing the picture part of {}", name));
-                    }
+        ui.horizontal(|ui| {
+            section(ui, "Your models", "Every model file here and the room it takes. Press one to delete it, to make it faster or to change its settings. A part that another model needs stays.");
+            if let Some((t, full)) = crate::away::space(v) {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (at, _) = ui.allocate_exact_size(egui::vec2(120.0_f32.min(ui.available_width() * 0.3), 8.0), egui::Sense::hover());
+                    ui.painter().rect_filled(at, SMALL, BG3());
+                    let full = egui::Rect::from_min_size(at.min, egui::vec2(at.width() * full as f32, at.height()));
+                    ui.painter().rect_filled(full, SMALL, if v["freeGb"].as_f64().unwrap_or(0.0) < 30.0 { BAD() } else { ACCENT() });
+                    let r = ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(MUTED())).truncate());
+                    probe("upd:space", &r);
                 });
             }
+        });
+        ui.add_space(TIGHT);
+        let all = local_rows(v);
+        if all.is_empty() {
+            muted(ui, "None yet. \"What suits this PC?\" finds one that runs well here.", 13.0);
+            ui.add_space(GAP);
+            let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
+            self.small_line(ui, v, idle);
+            return;
+        }
+        lines(ui, |ui, l| {
+            for (k, here, m, name) in &all {
+                let (st, es) = (str_of(m, "status"), str_of(&m["eyes"], "status"));
+                // (what waits for the owner stands in the list: a newer file, or its picture part)
+                let waits = [st, es].into_iter().find(|s| matches!(*s, "available" | "downloaded" | "testing" | "failed" | "downloading" | "paused"));
+                let size = here["size"].as_u64().map(crate::away::gb).unwrap_or_default();
+                let says = waits.map(|s| state_of(s).0).map_or(size.clone(), |w| if size.is_empty() { w.to_string() } else { format!("{}, {}", w, size) });
+                if l.go(ui, &format!("model:{}", k), name, &crate::away::brief(here), &says) {
+                    self.set.model = Some((k.clone(), name.clone()));
+                }
+            }
+        });
+    }
+    /// one model with everything about it
+    fn model_page(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self.updates_seen(ui) else { return };
+        let Some((k, _)) = self.set.model.clone() else { return };
+        let all = local_rows(&v);
+        let Some((k, here, m, _)) = all.iter().find(|x| x.0 == k) else {
+            // (it was deleted)
+            self.set.model = None;
+            return;
+        };
+        self.model_whole(ui, k, here, m);
+    }
+    fn model_whole(&mut self, ui: &mut egui::Ui, k: &str, here: &Value, m: &Value) {
+        let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
+        let st = str_of(m, "status");
+        let file = k.rsplit(['\\', '/']).next().unwrap_or(k);
+        let name = if here.is_object() { str_of(here, "name").to_string() } else { file.to_string() };
+        let e = &m["eyes"];
+        let sight = match str_of(e, "status") {
+            "have" => ". It sees pictures",
+            "none" => ". It cannot see pictures: its publisher offers no picture part",
+            _ => "",
+        };
+        let key = str_of(here, "key").to_string();
+        let note = [str_of(here, "say").to_string(), if name == file { sight.trim_start_matches(". ").to_string() } else { format!("{}{}", file, sight) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        row_with(ui, &Row { key: k.to_string(), name: &name, note, why: str_of(m, "why"), status: st }, |ui, below| {
+            if below {
+                self.updates_sets(ui, here);
+                return;
+            }
+            if here.is_object() {
+                let sure = self.pj.upd.dropping.as_deref() == Some(key.as_str());
+                let (t, yes) = crate::away::words(here);
+                let b = if sure { danger(ui, idle, &yes) } else { button(ui, idle, t) };
+                probe(&format!("updaway:{}", key), &b);
+                if b.clicked() {
+                    self.pj.upd.dropping = if sure { None } else { Some(key.clone()) };
+                    if sure {
+                        let key = key.clone();
+                        self.updates_act(move |be| be.model_away(&key).map(|_| Value::Null));
+                    }
+                }
+                if sure {
+                    let b = button(ui, idle, "Keep it");
+                    probe(&format!("updkeep:{}", key), &b);
+                    if b.clicked() {
+                        self.pj.upd.dropping = None;
+                    }
+                }
+                ui.label(RichText::new(crate::away::gb(here["size"].as_u64().unwrap_or(0))).font(sans(13.5)).color(TEXT()));
+            }
+            if st == "available" {
+                if act(ui, idle, k, "Download") {
+                    self.updates_go(&["download", k], false, format!("Downloading {}", file));
+                }
+            } else if matches!(st, "downloaded" | "testing") && act(ui, idle, k, "Test now") {
+                self.updates_go(&["trial", k], true, format!("Testing {}", file));
+            }
+        });
+        // the small file that lets this model see pictures (updates\eyes.py)
+        let es = str_of(e, "status");
+        if matches!(es, "available" | "downloaded" | "testing" | "failed" | "ignored") {
+            let (key, en) = (format!("eyes:{}", k), format!("Picture part of {}", name));
+            let note = format!("{}. With it, this model sees the pictures you attach", gb(&e["size"]));
+            row(ui, &Row { key: key.clone(), name: &en, note, why: str_of(e, "why"), status: es }, |ui| {
+                let here = e["file"].is_string();
+                if !here && act(ui, idle, &key, if es == "failed" { "Try again" } else { "Download" }) {
+                    self.updates_go(&["download", &key], false, format!("Downloading the picture part of {}", name));
+                } else if here && act(ui, idle, &key, if es == "failed" { "Test again" } else { "Test now" }) {
+                    self.updates_go(&["trial", &key], true, format!("Testing the picture part of {}", name));
+                }
+            });
         }
     }
 
@@ -674,7 +848,7 @@ impl App {
         if shown.is_empty() {
             muted(ui, "Nothing worth a try right now.", 12.5);
         }
-        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
+        let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
         for f in shown {
             let (id, st, name) = (str_of(f, "id").to_string(), str_of(f, "status"), str_of(f, "name"));
             let mut parts = vec![str_of(f, "maker").to_string()];
@@ -765,70 +939,86 @@ impl App {
         }
     }
 
-    fn updates_prefs(&mut self, ui: &mut egui::Ui, s: &Value) {
-        section(ui, "By itself", "What Vabrik may update by itself. You can also start each of these yourself above.");
+    /// whether anything happens by itself, and whatever of the rest somebody changed
+    fn updates_check(&mut self, ui: &mut egui::Ui, s: &Value) {
+        let on = s["check"] == json!(true);
+        if lines(ui, |ui, l| l.switch(ui, "updset:check", "Keep things current", "On: once a day it looks for updates, downloads them and tests them while you are away.\nOff: nothing is checked, downloaded or tested unless you start it here.", true, on)) {
+            self.updates_pref("check", json!(!on));
+        }
+        self.updates_prefs(ui, s, true);
         ui.add_space(GAP);
+    }
+    fn updates_pref(&mut self, k: &'static str, x: Value) {
+        // shown at once; the saved answer follows
+        if let Some(v) = self.pj.upd.view.as_mut() {
+            v["settings"][k] = x.clone();
+        }
+        self.updates_act(move |be| be.updates_set(k, &x));
+    }
+    /// what may happen by itself. `top`: only what is not as it came, which stands in sight; else only the rest
+    fn updates_prefs(&mut self, ui: &mut egui::Ui, s: &Value, top: bool) {
+        let came = crate::updates::usual();
+        let mut here = |key: &'static str, keys: &[&str]| self.set_up(key, keys.iter().any(|k| s[*k] != came[*k])) == top;
+        let (what, when, load) = (here("upd:what", &WHAT.map(|x| x.0)), here("upd:when", &["when"]), here("upd:load", &["monthlyGb", "maxFileGb"]));
         let on = s["check"] == json!(true);
         let mut set: Option<(&'static str, Value)> = None;
-        setting(ui, "Keep things current", "Looks once a day.", "Off: nothing is checked, downloaded or tested unless you start it on this page.", |ui| {
-            let r = toggle(ui, on, "Check, download and test by itself");
-            probe("updset:check", &r);
-            if r.clicked() {
-                set = Some(("check", json!(!on)));
-            }
-        });
-        setting(ui, "What it may update", "Never while something uses it.", crate::os::says("The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that is set as metered it downloads nothing by itself, unless you switch that on."), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (k, t) in [("autoOwn", "Vabrik itself"), ("autoEngine", "Engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "My model files"), ("autoTune", "Faster settings"), ("autoNew", "Try new models"), ("pictures", "Picture parts"), ("anyLicence", "Also models under the maker's own licence"), ("onMetered", "Also on metered internet")] {
-                    let is = s[k] == json!(true);
-                    let on = on && (k != "anyLicence" || s["autoNew"] == json!(true));
-                    // (a switched-off group does not break the line by itself)
-                    let w = ui.painter().layout_no_wrap(t.to_string(), din(13.0), TEXT()).size().x + 26.0;
-                    if ui.available_size_before_wrap().x < w {
-                        ui.end_row();
-                    }
-                    let r = ui.add_enabled_ui(on, |ui| toggle(ui, is, t)).inner;
-                    probe(&format!("updset:{}", k), &r);
-                    if on && r.clicked() {
-                        set = Some((k, json!(!is)));
-                    }
-                }
-            });
-        });
-        setting(ui, "When to test", "A test needs the whole graphics card.", "A test stops at once when you start a model, and goes on later where it was. It also waits while anything else, such as a game, uses the card.", |ui| {
-            ui.horizontal(|ui| {
-                seg(ui, |ui| {
-                    for (w, t) in [("away", "When I'm away"), ("always", "Whenever the card is free"), ("ask", "Only when I say so")] {
-                        let r = seg_btn(ui, str_of(s, "when") == w, t, None);
-                        probe(&format!("updwhen:{}", w), &r);
-                        if r.clicked() {
-                            set = Some(("when", json!(w)));
+        if !top {
+            ui.add_space(GAP);
+        }
+        if what {
+            setting(ui, "What it may update", "Never while something uses it.", crate::os::says("The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that Windows calls metered it downloads nothing by itself, unless you switch that on.", "The engine and model files are tested against what you use before they replace it. A picture part is the small file that lets a model see pictures; it comes with a new model, and for the models you have. A command line is replaced once its version has been out for two days, never while a role is using it. When the first number of a version changes, it waits for you. On an internet connection that is set as metered it downloads nothing by itself, unless you switch that on."), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (k, t) in WHAT {
+                        let is = s[k] == json!(true);
+                        let on = on && (k != "anyLicence" || s["autoNew"] == json!(true));
+                        // (a switched-off group does not break the line by itself)
+                        let w = ui.painter().layout_no_wrap(t.to_string(), din(13.0), TEXT()).size().x + 26.0;
+                        if ui.available_size_before_wrap().x < w {
+                            ui.end_row();
+                        }
+                        let r = ui.add_enabled_ui(on, |ui| toggle(ui, is, t)).inner;
+                        probe(&format!("updset:{}", k), &r);
+                        if on && r.clicked() {
+                            set = Some((k, json!(!is)));
                         }
                     }
                 });
             });
-        });
-        setting(ui, "Downloads", "One new model a week.", "New models are fetched by themselves only from known publishers, and only under a common open licence unless you switch the others on above. 50 GB of the disk always stays free.", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (k, label, opts) in [("monthlyGb", "At most, per month", [50u64, 100, 150, 300, 600]), ("maxFileGb", "Largest model", [15, 20, 30, 45, 60])] {
-                    let cur = s[k].as_u64().unwrap_or(0);
-                    muted(ui, label, 12.5);
-                    combo(("upd", k)).selected_text(format!("{} GB", cur)).width(84.0).show_ui(ui, |ui| {
-                        for o in opts {
-                            if ui.selectable_label(cur == o, format!("{} GB", o)).clicked() {
-                                set = Some((k, json!(o)));
+        }
+        if when {
+            setting(ui, "When to test", "A test needs the whole graphics card.", "A test stops at once when you start a model, and goes on later where it was. It also waits while anything else, such as a game, uses the card.", |ui| {
+                ui.horizontal(|ui| {
+                    seg(ui, |ui| {
+                        for (w, t) in [("away", "When I'm away"), ("always", "Whenever the card is free"), ("ask", "Only when I say so")] {
+                            let r = seg_btn(ui, str_of(s, "when") == w, t, None);
+                            probe(&format!("updwhen:{}", w), &r);
+                            if r.clicked() {
+                                set = Some(("when", json!(w)));
                             }
                         }
                     });
-                }
+                });
             });
-        });
+        }
+        if load {
+            setting(ui, "Downloads", "One new model a week.", "New models are fetched by themselves only from known publishers, and only under a common open licence unless you switch the others on above. 50 GB of the disk always stays free.", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (k, label, opts) in [("monthlyGb", "At most, per month", [50u64, 100, 150, 300, 600]), ("maxFileGb", "Largest model", [15, 20, 30, 45, 60])] {
+                        let cur = s[k].as_u64().unwrap_or(0);
+                        muted(ui, label, 12.5);
+                        combo(("upd", k)).selected_text(format!("{} GB", cur)).width(84.0).show_ui(ui, |ui| {
+                            for o in opts {
+                                if ui.selectable_label(cur == o, format!("{} GB", o)).clicked() {
+                                    set = Some((k, json!(o)));
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        }
         if let Some((k, x)) = set {
-            // shown at once; the saved answer follows
-            if let Some(v) = self.pj.upd.view.as_mut() {
-                v["settings"][k] = x.clone();
-            }
-            self.updates_act(move |be| be.updates_set(k, &x));
+            self.updates_pref(k, x);
         }
     }
 
@@ -836,8 +1026,8 @@ impl App {
         section(ui, "What changed", "Everything Vabrik updated, tested or could not do. Undo puts the version from before back.");
         ui.add_space(TIGHT);
         muted(ui, format!("{:.0} GB downloaded in the last 30 days, {} GB free on the disk.", v["monthGb"].as_f64().unwrap_or(0.0), v["freeGb"]), 12.5);
-        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
-        for (i, x) in list(&v["history"]).iter().rev().take(20).enumerate() {
+        let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
+        for (i, x) in list(&v["history"]).iter().rev().take(if self.pj.upd.long { 40 } else { 4 }).enumerate() {
             ui.add_space(TIGHT);
             ui.horizontal_top(|ui| {
                 let w = ui.available_width();
@@ -851,7 +1041,7 @@ impl App {
                 });
                 if x["undone"] == json!(true) {
                     muted(ui, "undone", 12.5);
-                } else if x["kind"].is_string() {
+                } else if crate::updates::undoes(x) {
                     let b = button(ui, idle, "Undo");
                     probe(&format!("updundo:{}", i), &b);
                     if b.clicked() {
@@ -859,6 +1049,14 @@ impl App {
                     }
                 }
             });
+        }
+        if list(&v["history"]).len() > 4 {
+            ui.add_space(TIGHT);
+            let l = tlink(ui, if self.pj.upd.long { "Show less" } else { "Show all of it" });
+            probe("updlong", &l);
+            if l.clicked() {
+                self.pj.upd.long = !self.pj.upd.long;
+            }
         }
     }
 }

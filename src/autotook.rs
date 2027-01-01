@@ -72,7 +72,8 @@ impl Shared {
     pub(crate) fn took_now(self: &Arc<Self>, pid: &str) {
         let gauge = |r: &Value| r["auto"]["gauge"].as_object().filter(|g| !g.is_empty()).map(|g| (g.clone(), Aim::of(r)));
         let Some((g, aim)) = self.lock().projects.recs.get(pid).and_then(gauge) else { return };
-        let view = self.took_view(60_000);
+        let rec = self.lock().projects.recs.get(pid).cloned().unwrap_or_default();
+        let view = crate::accounts::plans_as(self.took_view(60_000), &self.account_of(&rec));
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = self.took_list();
         for (m, from) in &g {

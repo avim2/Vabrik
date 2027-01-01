@@ -1,4 +1,4 @@
-// UI test stages of voice chat (voiceui.rs), after the node stages: the Voice settings window (turn voice on, devices,
+// UI test stages of voice chat (voiceui.rs), after the node stages: the Voice page of Settings (turn voice on, devices,
 // speed, pitch, effects), hold-to-talk on the mic button with a fixture microphone (speech made by our own Desk voice),
 // the spoken message's mark, the reply read aloud (null speaker) with the speaking chip, barge-in in hands-free mode
 // stopping the reply with a note in the conversation, "allow" refused while a card waits (the card stays unanswered),
@@ -126,7 +126,7 @@ impl App {
                 Some(stage + 1)
             }
             2 => {
-                wait!(probe_rect("voice:enable").is_some(), 5.0, "UI: the Voice settings window opens");
+                wait!(ut_still("voice:enable"), 8.0, "UI: the plus leads to the Voice page of Settings");
                 settle!(10);
                 self.ut_click("voice:enable", PointerButton::Primary);
                 Some(stage + 1)
@@ -135,14 +135,22 @@ impl App {
                 wait!(self.vc.settings.enabled && self.vc.engine.is_some(), 5.0, "UI: Voice chat on starts the voice engine");
                 wait!(self.vc.ready || self.vc.error.is_some(), 20.0, "UI: the voice is ready at once");
                 let own = self.vc.load_ms;
-                self.ut_check("UI: Voice ready, with neither Whisper nor the small voice in memory; settings saved", self.vc.ready && own == (None, None) && self.be.cfg.state_dir.join(crate::os::rel(r"voice\settings.json")).is_file(), format!("{:?}", self.vc.error));
-                self.ut_check(
-                    "UI: the settings window has the mic, speaker and voice pickers and the test line; the robot's own controls only for the robot",
-                    probe_rect("voice:effects").is_none() && ["voice:micpick", "voice:spkpick", "voice:which", "voice:test"].iter().all(|k| probe_rect(k).is_some()) && self.vc.settings.mode == Mode::PushToTalk,
-                    String::new(),
-                );
+                if self.vt("page").is_empty() {
+                    self.ut_check("UI: Voice ready, with neither Whisper nor the small voice in memory; settings saved", self.vc.ready && own == (None, None) && self.be.cfg.state_dir.join(crate::os::rel(r"voice\settings.json")).is_file(), format!("{:?}", self.vc.error));
+                }
                 settle!(30);
-                self.ut_shoot("voice-settings.png");
+                if self.vt("page").is_empty() {
+                    self.ut_check(
+                        "UI: the Voice page has the voice picker and the test line; the robot's own controls only for the robot",
+                        probe_rect("voice:effects").is_none() && ["voice:which", "voice:test"].iter().all(|k| probe_rect(k).is_some()) && self.vc.settings.mode == Mode::PushToTalk,
+                        String::new(),
+                    );
+                    self.ut_shoot("voice-settings.png");
+                    self.set_vt("page", "1");
+                }
+                // (further down, under "More options")
+                wait!(ut_still("voice:micpick") && probe_rect("voice:spkpick").is_some(), 30.0, "UI: the Voice page has the pickers for microphone and speaker");
+                self.ut_check("UI: the Voice page has the pickers for microphone and speaker", true, String::new());
                 Some(stage + 1)
             }
             4 => {
@@ -342,7 +350,7 @@ impl App {
                     return Some(stage);
                 }
                 self.ut_check("UI: picking a voice style takes effect", self.vc.settings.style == crate::voice::Style::Clear, String::new());
-                self.vc.open = false;
+                self.set_close();
                 // keep each turn's audio for 1 day (ordinary folder), to see that a private folder still keeps none
                 self.vc.settings.keep_audio_days = 1;
                 Some(stage + 1)
@@ -631,7 +639,7 @@ impl App {
                 wait!(!self.vt_speaking() && !self.sending, 30.0, "UI: (voice) the private session's reply ends");
                 settle!(20);
                 // voice off: the engine stops (no microphone), kept audio is pruned
-                self.vc.open = true;
+                self.set_open("voice");
                 Some(stage + 1)
             }
             24 => {
@@ -646,7 +654,7 @@ impl App {
                 let left = std::fs::read_dir(self.be.cfg.state_dir.join("voice")).map(|r| r.filter_map(|e| e.ok()).filter(|e| e.path().is_dir() && e.file_name() != "own").count()).unwrap_or(0);
                 let own = crate::voice::voices::mine(&self.be.cfg.state_dir.join("voice"));
                 self.ut_check("UI: voice off with keep 0 days removes kept turn audio, and leaves the owner's own voices", left == 0 && own.len() == 1 && own[0].wav.is_file(), format!("{} folders left, own {:?}", left, own));
-                self.vc.open = false;
+                self.set_close();
                 Some(END_STAGE)
             }
             _ => Some(END_STAGE),

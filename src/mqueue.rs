@@ -15,7 +15,6 @@ use crate::util::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 pub const MODES: [&str; 2] = ["click", "auto"];
@@ -44,7 +43,13 @@ pub fn way(rec: &Value) -> Way {
     }
 }
 /// what "as the chat's mode has it" means, in the window and on a phone
-pub const AS_CHAT: &str = "In Auto+ and \"Works by itself\" it goes into the folder by itself, once its tests and the judge are through. In the other modes it waits for you.";
+pub const AS_CHAT: &str = "In Auto, Auto+ and \"Works by itself\" it goes into the folder by itself, once its tests and the judge are through. In Manual and Edits it waits for you.";
+/// does it go in with a commit of its own, once it is signed off? (pullfix.rs, `finish_here`)
+pub fn commits(rec: &Value) -> bool {
+    rec["pullConf"]["here"] == json!(true)
+}
+/// what that means
+pub const COMMITS: &str = "Every piece goes into your folder and is committed, once the architect signed it off and its tests pass.";
 /// how the note of finished work begins that could not go in by itself
 const STAYS: &str = "not applied automatically: ";
 /// so often a piece is tested anew because the folder changed under it
@@ -67,54 +72,22 @@ pub fn recover_record(r: &mut Value) -> bool {
                 it["note"] = json!("re-queued: the app was closed while it was being tested");
                 ch = true;
             }
+            // (a repair that was on its way to its pull request when the app closed: nobody knows whether it arrived, so it goes again)
+            if it["pull"].is_string() && it["state"] == json!("ready") && it["pullTried"] == json!(true) && it["pullNote"].is_null() {
+                it["pullTried"] = json!(false);
+                ch = true;
+            }
         }
     }
     ch
 }
 
-fn git_env(cfg: &Config, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<String, String> {
-    let mut cmd = Command::new(&cfg.git);
-    cmd.arg("-c").arg("core.quotepath=off").args(args).current_dir(cwd).stdin(Stdio::null());
-    apply_clean_env(&mut cmd, cfg);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    hidden(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(400).collect());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// the folder's working tree as a commit on top of HEAD (temporary index; nothing in the folder changes)
+/// the folder as it is, committed or not, as a commit (asis.rs: what is too large or holds keys stays out, and nothing in the folder changes)
 pub fn snapshot(cfg: &Config, folder: &Path, tag: &str) -> Result<String, String> {
-    let dir = cfg.state_dir.join("mq");
-    let _ = std::fs::create_dir_all(&dir);
-    let idx = dir.join(format!("idx-{}", rand_hex(5)));
-    let ix = idx.to_string_lossy().into_owned();
-    let env = [("GIT_INDEX_FILE", ix.as_str())];
-    let r = (|| {
-        git_env(cfg, &["read-tree", "HEAD"], folder, &env)?;
-        git_env(cfg, &["add", "-A", "--", ".", ":(exclude).agents/hooks.json"], folder, &env)?;
-        let tree = git_env(cfg, &["write-tree"], folder, &env)?;
-        let head_tree = git_env(cfg, &["rev-parse", "HEAD^{tree}"], folder, &[])?;
-        let c = if tree == head_tree {
-            git_env(cfg, &["rev-parse", "HEAD"], folder, &[])?
-        } else {
-            git_env(
-                cfg,
-                &["commit-tree", &tree, "-p", "HEAD", "-m", "Vabrik merge queue: the folder's applied state"],
-                folder,
-                &[("GIT_AUTHOR_NAME", "Vabrik"), ("GIT_AUTHOR_EMAIL", "vabrik@localhost"), ("GIT_COMMITTER_NAME", "Vabrik"), ("GIT_COMMITTER_EMAIL", "vabrik@localhost")],
-            )?
-        };
-        // a ref keeps the snapshot from garbage collection while the item lives
-        git_env(cfg, &["update-ref", &format!("refs/opendesk/queue/{}", tag), &c], folder, &[])?;
-        Ok(c)
-    })();
-    let _ = std::fs::remove_file(&idx);
-    r
+    let c = crate::asis::as_is(cfg, folder)?.commit;
+    // a ref keeps the snapshot from garbage collection while the item lives
+    git(cfg, &["update-ref", &format!("refs/opendesk/queue/{}", tag), &c], folder)?;
+    Ok(c)
 }
 
 fn item_mut<'a>(r: &'a mut Value, qid: &str) -> Option<&'a mut Value> {
@@ -168,13 +141,8 @@ impl Shared {
         // a repair of a pull request is not about the folder: it is tested where its copy began, on that branch (pullfix.rs)
         let pull = self.lock().projects.recs.get(pid).and_then(|r| r["board"].as_array()?.iter().find(|t| t["id"] == sub["board"]).map(|t| t["pull"].clone())).unwrap_or_default();
         let s = if pull.is_string() { Ok(str_of(&sub["worktree"], "base").to_string()) } else { snapshot(&self.cfg, &folder, &qid) };
-        let s = match s {
-            Ok(s) => s,
-            Err(e) => {
-                dlog(&format!("merge queue: no snapshot for {}: {}", sid, e));
-                return None;
-            }
-        };
+        // (where that fails it is tried again at its turn, and then the item says why: mq_process)
+        let s = s.map_or_else(|e| { dlog(&format!("merge queue: no snapshot for {}: {}", sid, e)); Value::Null }, |s| json!(s));
         let item = json!({"id": qid, "n": qn, "sub": sid, "task": sub["board"], "role": sub["role"], "modelLabel": sub["modelLabel"], "branch": sub["worktree"]["branch"],
             "state": "queued", "applied_state": s, "queued": now_ms(), "started": null, "ended": null, "tests": null, "holdout": null, "reason": null, "note": null, "pull": pull});
         let _ = self.with_proj(pid, |r| {
@@ -183,10 +151,7 @@ impl Shared {
             }
             let a = r["queue"]["items"].as_array_mut().unwrap();
             a.push(item.clone());
-            let n = a.len();
-            if n > KEEP_ITEMS {
-                a.drain(..n - KEEP_ITEMS);
-            }
+            crate::projects::keep_last(a, KEEP_ITEMS, |i| matches!(str_of(i, "state"), "applied" | "discarded" | "pushed"));
             Ok(())
         });
         self.emit_projects();
@@ -206,7 +171,7 @@ impl Shared {
             Way::AsChat if own => false,
             Way::Itself => true,
             Way::Click => false,
-            Way::AsChat => s["cloudRun"].is_null() && s["inCloud"] != json!(true) && self.free_here(pid, str_of(s, "parent")) >= crate::freedom::Freedom::Alone,
+            Way::AsChat => s["cloudRun"].is_null() && s["inCloud"] != json!(true) && self.free_here(pid, str_of(s, "parent")) >= crate::freedom::Freedom::Auto,
         }
     }
     /// the folder changed after this one was tested: it is merged and tested once more on what the folder holds now. `want`: the owner has
@@ -337,20 +302,25 @@ impl Shared {
         // the branch's own changes (from the commit its worktree was made from) go onto the applied state, three-way:
         // snapshots are siblings on HEAD, so a plain merge would see a retry's base as unrelated
         let sub_base = rec["subs"].as_array().and_then(|a| a.iter().find(|s| s["id"] == json!(sub)).map(|s| str_of(&s["worktree"], "base").to_string())).unwrap_or_default();
+        let mut there = false;
         let m: Result<(), String> = if sub_base.is_empty() {
-            git(&self.cfg, &["-c", "core.autocrlf=false", "-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "merge", "--no-ff", "--no-edit", "-q", &branch], &path).map(|_| ())
+            git(&self.cfg, &["-c", "core.autocrlf=false", "-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "-c", &hp, "merge", "--no-ff", "--no-edit", "-q", &branch], &path).map(|_| ())
         } else {
             (|| {
-                let patch = git(&self.cfg, &["diff", "--binary", "--full-index", &sub_base, &branch], &path)?;
-                if patch.is_empty() {
+                let pf = self.cfg.state_dir.join("worktrees").join(pid).join(format!("{}.patch", qid));
+                if !crate::saved::patch(&self.cfg, &[&sub_base, &branch], &path, &pf)? {
+                    let _ = std::fs::remove_file(&pf);
                     return Ok(());
                 }
-                let pf = self.cfg.state_dir.join("worktrees").join(pid).join(format!("{}.patch", qid));
-                std::fs::write(&pf, &patch).map_err(|e| e.to_string())?;
                 let r = git(&self.cfg, &["-c", "core.autocrlf=false", "apply", "--3way", "--index", "--whitespace=nowarn", &pf.to_string_lossy()], &path);
                 let _ = std::fs::remove_file(&pf);
                 r?;
-                git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", &format!("merge queue {}: {}", qid, branch)], &path).map(|_| ())
+                // (the folder has this already: there is nothing to write down, and nothing went wrong)
+                if git(&self.cfg, &["diff", "--cached", "--name-only"], &path)?.is_empty() {
+                    there = it["pull"].is_null();
+                    return if there { Ok(()) } else { Err("the pull request has this change already".into()) };
+                }
+                git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "-c", &hp, "commit", "-q", "--no-verify", "-m", &format!("merge queue {}: {}", qid, branch)], &path).map(|_| ())
             })()
         };
         if let Err(e) = m {
@@ -364,16 +334,32 @@ impl Shared {
             let why = if files.is_empty() { format!("the merge failed: {}", one_line_q(&e)) } else { format!("merge conflict with the folder's current state in {}", files) };
             return self.mq_bounce(pid, qid, &why, true);
         }
+        if there {
+            self.mq_drop_work(&folder, &path);
+            self.sub_mark_applied(pid, &sub, &json!({"at": now_ms(), "files": []}));
+            let _ = git(&self.cfg, &["update-ref", "-d", &format!("refs/opendesk/queue/{}", qid)], &folder);
+            self.mq_set(pid, qid, |i| {
+                (i["state"], i["want"], i["work"]) = (json!("applied"), Value::Null, Value::Null);
+                (i["appliedAt"], i["ended"], i["appliedBy"]) = (json!(now_ms()), json!(now_ms()), json!("vabrik (auto)"));
+                i["note"] = json!("The folder has this already.");
+            });
+            return;
+        }
         self.mq_set(pid, qid, |i| i["state"] = json!("testing"));
         // the project's tests, with the same runner as run_tests
         // (the owner's command, or the one that was found; not again on files it has seen: tested.rs)
         if let Some(res) = self.merged_tests(pid, &sub, &path) {
+            // (the app closes: that says nothing about the work, and it is tested when the app is open again: recover_record)
+            if res["stopped"] == json!(true) {
+                return self.mq_drop_work(&folder, &path);
+            }
             let pass = res["pass"] == json!(true);
             let summary = json!({"pass": pass, "exit": res["exit"], "ms": res["ms"], "timedOut": res["timedOut"], "before": res["before"], "output": crate::testrun::cap_output(str_of(&res, "output")).chars().take(4000).collect::<String>()});
             self.mq_set(pid, qid, |i| i["tests"] = summary);
             if !pass {
                 self.mq_drop_work(&folder, &path);
-                return self.mq_bounce(pid, qid, &format!("the project's tests failed on the merged result (exit {})", res["exit"]), true);
+                let how = if res["timedOut"] == json!(true) { "did not end in time".to_string() } else { format!("failed on the merged result (exit {})", res["exit"].as_i64().map_or("none".into(), |c| c.to_string())) };
+                return self.mq_bounce(pid, qid, &format!("the project's tests {}", how), true);
             }
         }
         // hidden checks on the merged result
@@ -402,12 +388,14 @@ impl Shared {
                 }
             }
         }
+        // (what was signed off before it was sent back is done again: what is to happen with signed-off work goes on)
+        self.mq_task_back(pid, qid, true);
         self.mq_set(pid, qid, |i| {
             i["state"] = json!("ready");
             i["ended"] = json!(now_ms());
         });
         let fix = it["pull"].is_string();
-        self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Merge queue: {} ({}) is green and ready{}.", qid, sub, if fix { " for its pull request" } else { " to apply" })}));
+        self.emit(json!({"t": "notice", "sid": null, "level": "info", "text": format!("Finished work has passed and is ready{} ({}).", if fix { " for its pull request" } else { " to apply" }, qid)}));
         let want = self.mq_item(pid, qid).is_some_and(|i| i["want"] == json!(true));
         let piece = self.find_sub(&sub).map(|x| x.1).unwrap_or_default();
         if !fix && (want || self.mq_goes_in(pid, &piece)) {
@@ -460,6 +448,21 @@ impl Shared {
         }
     }
 
+    /// It had been sent back once, and fits now: its task waits for nothing any more. `signed`: only one that was signed off by then
+    fn mq_task_back(&self, pid: &str, qid: &str, signed: bool) {
+        let Some(tid) = self.mq_item(pid, qid).and_then(|i| i["task"].as_str().map(String::from)) else { return };
+        let _ = self.with_proj(pid, |r| {
+            let sent_back = format!("merge queue {} bounced", qid);
+            if let Some(t) = crate::board::task_mut(r, &tid).filter(|t| t["status"] == json!("blocked") && t["history"].as_array().is_some_and(|h| h.iter().rev().take(2).any(|h| h.to_string().contains(&sent_back)))) {
+                match (t["signoff"].is_object(), signed) {
+                    (true, _) => crate::board::set_status(t, "done", "vabrik", "it fits the folder now, and was signed off"),
+                    (false, true) => {}
+                    (false, false) => crate::board::set_status(t, "review", "vabrik", "it fits the folder now and went in"),
+                }
+            }
+            Ok(())
+        });
+    }
     fn mq_drop_work(&self, folder: &Path, path: &Path) {
         let _ = git(&self.cfg, &["worktree", "remove", "--force", &path.to_string_lossy()], folder);
         let _ = std::fs::remove_dir_all(path);
@@ -471,7 +474,7 @@ impl Shared {
         let it = self.mq_item(pid, qid).unwrap_or(json!({}));
         let tid = it["task"].as_str().map(String::from);
         let base = str_of(&it, "applied_state").to_string();
-        let mut bounces = 0;
+        let (mut bounces, mut was_done) = (0, false);
         if let Some(tid) = &tid {
             let _ = self.with_proj(pid, |r| {
                 if let Some(t) = crate::board::task_mut(r, tid) {
@@ -482,7 +485,8 @@ impl Shared {
                     if !base.is_empty() {
                         t["queueBase"] = json!(base);
                     }
-                    if !matches!(str_of(t, "status"), "done" | "refused") {
+                    was_done = t["status"] == json!("done");
+                    if t["status"] != json!("refused") {
                         crate::board::set_status(t, "blocked", "vabrik", &format!("merge queue {} bounced: {}", qid, why));
                     }
                 }
@@ -509,6 +513,16 @@ impl Shared {
                 i["escalation"] = json!(e);
             }
         });
+        // (the architect has read the report and called it done, or its turn is over: without a word nobody would go on. Whoever pressed Apply is
+        // told there, and may only have a file of their own in the way)
+        if was_done || it["want"] != json!(true) && !crate::queue::at_work(&self.lock(), &parent) {
+            let next = match (&tid, bounces >= BOUNCES_TO_ARCHITECT) {
+                (Some(t), false) => format!("Its task {} is blocked. To have it fitted in, delegate to the {} with board_id \"{}\": it begins with what the folder holds now.", t, str_of(&it, "role"), t),
+                (Some(t), true) => format!("Its task {} is blocked, and that was the {}. time. Plan it anew, or give the {} other instructions.", t, bounces, str_of(&it, "role")),
+                _ => String::new(),
+            };
+            self.team_news(pid, &parent, &format!("The work of {} did not go into the folder ({}): {}. {}", str_of(&it, "sub"), qid, why, next));
+        }
         self.emit(json!({"t": "notice", "sid": parent, "level": "warn", "text": format!("Merge queue: {} ({}) {}: {}", qid, str_of(&it, "sub"), if tid.is_some() { "bounced back to its task" } else { "does not go into the folder" }, why)}));
     }
 
@@ -551,16 +565,7 @@ impl Shared {
             i["appliedBy"] = json!(by2);
             (i["want"], i["note"]) = (Value::Null, Value::Null);
         });
-        // (it had been sent back once, and fits now: its task waits for nothing any more)
-        if let Some(tid) = it["task"].as_str() {
-            let _ = self.with_proj(pid, |r| {
-                let sent_back = format!("merge queue {} bounced", qid);
-                if let Some(t) = crate::board::task_mut(r, tid).filter(|t| t["status"] == json!("blocked") && t["history"].as_array().and_then(|h| h.last()).is_some_and(|h| h.to_string().contains(&sent_back))) {
-                    crate::board::set_status(t, "review", "vabrik", "it fits the folder now and went in");
-                }
-                Ok(())
-            });
-        }
+        self.mq_task_back(pid, qid, false);
         // the other green items were merged onto a state that is no longer the folder's: back into the queue
         let others: Vec<(String, String)> = self.lock().projects.recs.get(pid).and_then(|r| r["queue"]["items"].as_array().map(|a| a.iter().filter(|i| i["state"] == json!("ready") && i["pull"].is_null()).map(|i| (str_of(i, "id").to_string(), str_of(i, "work").to_string())).collect())).unwrap_or_default();
         for (o, w) in others {
@@ -615,7 +620,7 @@ impl Shared {
             "bounced" => Err(format!("{}this work was sent back ({}): {}", crate::chain::REFUSED, qid, str_of(&it, "reason"))),
             "applied" => Err(format!("This work was already applied ({}).", local_datetime_string(it["appliedAt"].as_u64().unwrap_or(0)))),
             "discarded" => return None,
-            st if ACTIVE.contains(&st) => Err(format!("The merge queue is still testing this work ({}); try again in a moment.", qid)),
+            st if ACTIVE.contains(&st) => Err(format!("This work is still being tested ({}). Try again in a moment.", qid)),
             st => Err(format!("Queue item {} is {}.", qid, st)),
         })
     }
@@ -637,6 +642,24 @@ impl Shared {
         // switching to auto applies what is already green
         self.mq_auto_next(pid);
         self.project_get(pid)
+    }
+
+    /// how finished work goes in, as one choice of the owner's, on every device: with a commit of its own (only where there is no
+    /// repository host), or as `project_queue_mode` has it
+    pub fn project_way(self: &Arc<Self>, pid: &str, to: &str) -> Result<Value, String> {
+        if to == "commit" {
+            // (with a host the same word would mean that pull requests are merged by themselves: that is chosen under its own name)
+            let folder = self.lock().projects.recs.get(pid).map(|r| PathBuf::from(str_of(r, "folder"))).unwrap_or_default();
+            if self.pull_remote(&folder).is_some() {
+                return Err("This folder has a repository host: choose there what happens by itself.".into());
+            }
+            self.pulls_level_set(pid, "all", true)?;
+            return self.project_queue_mode(pid, "chat");
+        }
+        if self.lock().projects.recs.get(pid).is_some_and(commits) {
+            self.pulls_level_set(pid, "press", true)?;
+        }
+        self.project_queue_mode(pid, to)
     }
 
     /// what is green and needs nobody any more goes in where the owner has set that
@@ -691,6 +714,8 @@ impl Shared {
             i["holdout"] = Value::Null;
             i["tests"] = Value::Null;
         });
+        // (something was put right that is in no file of the project: what failed before is run again)
+        crate::tested::forget_failed();
         self.mq_kick(pid);
         self.project_get(pid)
     }
@@ -698,4 +723,63 @@ impl Shared {
 
 fn one_line_q(s: &str) -> String {
     crate::projects::one_line(s, 300)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::saved::tests::*;
+
+    fn send(be: &crate::core::Backend, sub: &str) -> Value {
+        let s = be.find_sub(sub).unwrap().1;
+        be.mq_enqueue(pid(), &s).unwrap();
+        let q = str_of(&be.mq_item_for_sub(pid(), sub).unwrap(), "id").to_string();
+        assert!(until(|| be.mq_item(pid(), &q).is_some_and(|i| !matches!(str_of(&i, "state"), "queued" | "merging" | "testing"))), "{:?}", be.mq_item(pid(), &q));
+        be.mq_item(pid(), &q).unwrap()
+    }
+    /// a folder with a repository begun inside it (no commit yet), and work that is in the folder already
+    #[test]
+    fn work_goes_through_the_queue_whatever_lies_in_the_folder() {
+        let (cfg, d, repo) = place("queue");
+        let be = team(cfg, &repo);
+        std::fs::create_dir_all(repo.join("inner")).unwrap();
+        std::fs::write(repo.join("inner").join("x.txt"), "x\n").unwrap();
+        git(&be.cfg, &["init", "-q"], &repo.join("inner")).unwrap();
+        worker(&be, &repo, "sub-1", &[("b.txt", "b\n")]);
+        let i = send(&be, "sub-1");
+        assert_eq!(i["state"], json!("ready"), "{}", i);
+        // somebody did the very same by hand
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        worker(&be, &repo, "sub-2", &[("a.txt", "two\n")]);
+        let i = send(&be, "sub-2");
+        assert!(i["state"] == json!("applied") && str_of(&i, "note").contains("already"), "{}", i);
+        assert!(be.find_sub("sub-2").unwrap().1["applied"].is_object());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// signed off, and then it did not fit: the board says so, and it is done again once it fits
+    #[test]
+    fn signed_off_work_that_does_not_fit_is_not_done() {
+        let (cfg, d, repo) = place("bounce");
+        let be = team(cfg, &repo);
+        be.with_proj(pid(), |r| { r["board"] = json!([{"id": "t-1", "title": "Two", "status": "done", "signoff": {"at": 1}, "history": [], "subs": ["sub-1"]}]); Ok(()) }).unwrap();
+        worker(&be, &repo, "sub-1", &[("a.txt", "two\n")]);
+        be.sub_update(pid(), "sub-1", |s| s["board"] = json!("t-1"));
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        let i = send(&be, "sub-1");
+        assert_eq!((&i["state"], &rec(&be)["board"][0]["status"]), (&json!("bounced"), &json!("blocked")), "{}", i);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        be.mq_requeue(pid(), str_of(&i, "id")).unwrap();
+        assert!(until(|| be.mq_item(pid(), str_of(&i, "id")).unwrap()["state"] == json!("ready")));
+        assert_eq!(rec(&be)["board"][0]["status"], json!("done"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_repair_that_was_on_its_way_goes_again() {
+        let it = |note: Value| json!({"queue": {"items": [{"id": "q-1", "state": "ready", "pull": "pr-1", "pullTried": true, "pullNote": note}]}});
+        let mut r = it(Value::Null);
+        assert!(recover_record(&mut r) && r["queue"]["items"][0]["pullTried"] == json!(false));
+        // (one that was refused said why, and waits for the owner)
+        let mut r = it(json!("Nothing was pushed"));
+        assert!(!recover_record(&mut r) && r["queue"]["items"][0]["pullTried"] == json!(true));
+    }
 }

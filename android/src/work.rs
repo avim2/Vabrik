@@ -154,11 +154,16 @@ impl PhoneApp {
             });
         }
         for x in list(&w["pulls"]) {
-            let (r, resp) = row(ui, 62.0, BG2());
+            // (one whose page the PC does not know leads nowhere, and does not look as if it did)
+            let there = !s(&x, "url").is_empty();
+            let (r, resp) = if there { row(ui, 62.0, BG2()) } else { ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover()) };
             let p = ui.painter();
+            if !there {
+                p.rect_filled(r, BOX, BG2());
+            }
             rich::line(p, s(&x, "title"), strong(15.5), TEXT(), r.width() - 32.0).paint(p, r.min + vec2(16.0, 10.0));
             rich::line(p, &format!("Pull request, {}", s(&x, "state")), sans(13.5), MUTED(), r.width() - 32.0).paint(p, r.min + vec2(16.0, 34.0));
-            if resp.clicked() && !s(&x, "url").is_empty() {
+            if there && resp.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(s(&x, "url")));
             }
         }
@@ -275,6 +280,9 @@ impl PhoneApp {
             heading(ui, "Their models");
         }
         let mut l = vec![("".to_string(), "Architect".to_string(), t["architect"].clone())];
+        if t["dispatcher"].is_object() {
+            l.push(("dispatcher".into(), "Dispatcher".into(), t["dispatcher"].clone()));
+        }
         for r in list(&t["roles"]) {
             l.push((s(&r, "role").into(), capital(s(&r, "role")), r));
         }
@@ -311,8 +319,15 @@ impl PhoneApp {
         let Some(v) = self.plans.get(id).cloned() else {
             return self.loading(ui, &format!("plan:{}", id));
         };
-        let st = s(&v, "state");
-        let live = matches!(st, "planning" | "running" | "working" | "queued" | "checking");
+        // (what can be done with it now says the PC)
+        let can: Vec<String> = list(&v["can"]).iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        let has = |w: &str| can.iter().any(|x| x == w);
+        let live = has("stop");
+        let up = matches!(self.conn, Conn::Up { .. });
+        if live && up && self.now() - self.set_asked >= 2.0 {
+            self.set_asked = self.now();
+            self.net.call(&format!("plan:{}", id), "plan", json!({"id": id}));
+        }
         if !s(&v, "text").is_empty() {
             rich::Text::new(s(&v, "text"), sans(16.0), PRE_TEXT()).show(ui, s(&v, "text"));
             ui.add_space(GAP);
@@ -352,6 +367,8 @@ impl PhoneApp {
         if live {
             chat::alive(ui, if steps.is_empty() { "Making the plan" } else { "At work" });
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        } else if !s(&v, "say").is_empty() {
+            muted(ui, capital(s(&v, "say")), 14.5);
         }
         if !s(&v, "result").is_empty() {
             ui.add_space(GAP);
@@ -360,15 +377,10 @@ impl PhoneApp {
         ui.add_space(GAP);
         let key = format!("plan@{}", id);
         let busy = self.busy.contains(&key);
-        let l: &[(&str, &str, bool)] = match st {
-            "ready" | "planned" => &[("run", "Do it", true), ("again", "Plan it again", false)],
-            "done" | "finished" => &[("apply", "Apply", true), ("again", "Do it again", false)],
-            "failed" | "stopped" => &[("run", "Go on", true), ("again", "Plan it again", false)],
-            _ if live => &[("stop", "Stop", false)],
-            _ => &[],
-        };
+        let begun = !matches!(s(&v, "state"), "plan_ready" | "planning");
+        let l = [("run", if begun { "Go on" } else { "Do it" }, true), ("apply", "Apply", true), ("again", "Plan it again", false), ("stop", "Stop", false)];
         buttons(ui, |ui| {
-            for (go, t, main) in l {
+            for (go, t, main) in l.iter().filter(|x| has(x.0)) {
                 let hit = if *main { primary(ui, !busy, t).clicked() } else { fit(ui, !busy, Button::new(RichText::new(*t).font(strong(15.0)))).clicked() };
                 if hit && !busy {
                     self.act(&key, "plan_do", json!({"id": id, "do": go}));

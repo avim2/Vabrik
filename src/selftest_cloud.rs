@@ -50,10 +50,13 @@ pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let _ = std::fs::write(dir.join("plants.txt"), "tomato, shade\n");
     let changed = run(task);
     g(&["checkout", "-q", "--", "plants.txt"]);
+    let _ = std::fs::write(dir.join("new.txt"), "x\n");
+    let left = run(task);
+    let _ = std::fs::remove_file(dir.join("new.txt"));
     let key = run(&format!("Sign in with {} and look", ["ghp", "_", &"aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"[..36]].concat()));
     t.check(
         "cloud: off until it is switched on; then only a folder that is exactly what GitHub has, and no key in the task: otherwise nothing starts",
-        no(off, "is off for this project") && on.is_ok() && no(bare_folder, "not a git repository") && no(nowhere, "Put this project on GitHub") && no(unpushed, "not on GitHub yet") && no(changed, "not committed") && no(key.clone(), "password or a key") && calls().is_empty(),
+        no(off, "is off for this project") && on.is_ok() && no(bare_folder, "not a git repository") && no(nowhere, "Put this project on GitHub") && no(unpushed, "not on GitHub yet") && no(changed, "not committed") && left.is_ok_and(|v| str_of(&v, "ask").contains("not on GitHub, so Claude does not have them there: new.txt.")) && no(key.clone(), "password or a key") && calls().is_empty(),
         format!("{:?} {:?} {}", on, key, calls().len()),
     );
 
@@ -124,6 +127,9 @@ pub fn cloud_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let how = || rec_stands(&rec());
     // (a file of the folder is not committed: the work goes beside it)
     let _ = std::fs::write(dir.join("notes.txt"), "mine\n");
+    let had = rec()["cloud"]["runs"].clone();
+    let asks = run("Read my notes").unwrap_or_default();
+    t.check("cloud: a new file that is not on GitHub is named before anything starts", str_of(&asks, "ask").contains("notes.txt") && rec()["cloud"]["runs"] == had, asks.to_string());
     work(json!({"plants.txt": "tomato, sun\nbasil, sun\n", "beds/one.txt": "basil\n"}));
     let _ = be.cloud_say(&pid, &id, "go on");
     let first = be.cloud_look(&pid, &id);

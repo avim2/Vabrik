@@ -34,7 +34,7 @@ def kind_of(d):
 def parse(text):
     """what the owner pasted: ("file", path) or ("page", repo, file or None, the label of a file or None)"""
     t = (text or "").strip().strip("\"'").strip(); t = re.sub(r"^(?:ollama\s+(?:run|pull)|llama-(?:cli|server)\s+-hf)\s+", "", t, flags=re.I)
-    if re.match(r"^(?:[a-z]:[\\/]|\\\\)", t, re.I): return "file", t
+    if re.match(r"^(?:[a-z]:[\\/]|\\\\)", t, re.I) or os.name != "nt" and os.path.isabs(t): return "file", t
     m = PAGE.match(t)
     if m: return "page", m.group(1), urllib.parse.unquote(m.group(2)) if (m.group(2) or "").lower().endswith((".gguf", ".safetensors")) else None, m.group(3)
     m = NAME.fullmatch(t)
@@ -179,6 +179,7 @@ def look_file(U, path):
     if "mmproj" in base.lower(): raise U.Fail("this is the part that lets a model see pictures. Choose the model's own file; the part beside it is found by itself")
     l = pieces(p)
     if not l: raise U.Fail("this model comes in several files, and not all of them are in the folder")
+    p = l[0]; base = os.path.basename(p)                # (whichever piece was chosen: the engine wants the first)
     try: facts, n = header(l[0])
     except (OSError, ValueError, struct.error) as e: raise U.Fail("this file cannot be used: %s" % (e if isinstance(e, ValueError) else "it could not be read"))
     arch = str(facts.get("general.architecture") or "")
@@ -208,7 +209,9 @@ def loose(U):
             if n.lower().endswith(".safetensors") and p.lower() not in used and os.path.basename(os.path.dirname(os.path.dirname(p))) != "picture-parts":
                 try: whole = recipes.names_it(U, n) or pictures.by_parts(pictures.tensors(p), n)[0]
                 except (OSError, ValueError): whole = ""
-                if whole: out.append({"path": p, "name": n[:-12], "size": os.path.getsize(p), "key": away.key(U, p)})
+                if whole:
+                    try: out.append({"path": p, "name": n[:-12], "size": os.path.getsize(p), "key": away.key(U, p)})
+                    except OSError: pass
                 continue
             if not n.lower().endswith(".gguf") or films.part(n) or recipes.high(n) or os.path.basename(os.path.dirname(os.path.dirname(p))) == "picture-parts" or "mmproj" in n.lower() or m and m.group(1) != "00001" or p.lower() in used: continue
             try: out.append({"path": p, "name": n[:-5], "size": sum(os.path.getsize(x) for x in pieces(p) or [p]), "key": away.key(U, p)})

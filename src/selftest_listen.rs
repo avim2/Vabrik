@@ -240,14 +240,11 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str) 
             claude = sid;
         }
     }
-    // a folder that holds one that stays on this PC: a company's model may work in it, and gets nothing from the part that stays
+    // a folder that holds one that stays on this PC stays here itself: no company's model gets in
     let p = be.project_create("Mixed", &ab.join("mixed").to_string_lossy(), &json!({"provider": "claude", "id": "claude-opus-5-5"}), Some(&all));
-    let sid = p.as_ref().ok().and_then(|p| be.project_session_new(&id(p)).ok()).map(|s| id(&s)).unwrap_or_default();
-    let (_, evs) = turn(be, ev, &sid, "@call listen {\"file\":\"open.wav\"}\n@call listen {\"file\":\"programs/p1/kept.wav\"}", 60000);
-    let s = said(&evs, &sid);
-    t.check("Listen: a company's model gets nothing from a folder that stays on this PC, even inside its own", s.contains("open.wav: 0:04.00 long") && s.contains("[listen error] This folder stays on this PC.") && !s.contains("kept.wav: "), format!("{:?} {}", p.as_ref().err(), s));
+    t.check("Listen: a company's model gets nothing from a folder that stays on this PC, nor from one that holds it", p.as_ref().is_err_and(|e| e.contains("no company's model can work in this project")), format!("{:?}", p));
 
-    memory(t, be, ev, cfg, ab, me, (&sid, &p.as_ref().map(&id).unwrap_or_default()), &all);
+    memory(t, be, ev, cfg, ab, me, &all);
 
     // ================================================================ C. what goes with the chat
     // (Claude Code keeps the pictures of tools in and beside its own record of the conversation)
@@ -270,10 +267,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str) 
     let (beside, left): (Vec<String>, Vec<String>) = left.into_iter().partition(|f| f.to_lowercase().starts_with(&seen));
     t.check("Listen: it wrote no picture into a folder, and those kept beside a chat went with the deleted one", left.is_empty() && !beside.is_empty() && !crate::seen::dir(&cfg.state_dir, &claude).exists(), format!("{:?} {:?}", left, beside));
 }
-/// the memory for sounds (learned.rs): models write down what they worked out and find it again, by the tool alone. `mixed`: a
-/// chat of a company's model whose folder holds one that stays on this PC, and its project
-#[allow(clippy::too_many_arguments)]
-fn memory(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, (mixed, its): (&str, &str), all: &Value) {
+/// the memory for sounds (learned.rs): models write down what they worked out and find it again, by the tool alone
+fn memory(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, all: &Value) {
     use crate::learned;
     let id = |v: &Value| str_of(v, "id").to_string();
     let ws = ab.join("ws");
@@ -376,9 +371,6 @@ fn memory(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &st
         let (s, _) = ask(json!({"action": "search", "id": id(&e)}));
         t.check(&format!("Learned sounds: {} gets nothing that was learned in a folder that stays, not by its number either", prov), s.contains("There is no entry") && !s.contains("secret"), &s);
     }
-    let _ = turn(be, ev, mixed, "@call listen {\"file\":\"again.wav\"}\n@call known_sounds {\"action\":\"search\"}", 60000);
-    let s = handed(its);
-    t.check("Learned sounds: nor does a company's model whose folder holds that one", s.contains("the relay board") && !s.contains("secret"), &s);
 
     // ---- the owner's switch, and a chat that is deleted
     let _ = learned::switch(cfg, false);

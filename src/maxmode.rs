@@ -90,6 +90,20 @@ pub struct Record {
     pub after: Option<(u64, u64)>,
     /// names of what was closed
     pub closed: Vec<String>,
+    /// the start of Windows (when) after which that was done last
+    #[serde(default)]
+    pub boot: u64,
+}
+impl Record {
+    /// is there something to close and to measure now? What starts for everybody comes up again after each start of Windows
+    fn due(&self, boot: u64, now: u64) -> bool {
+        self.after.is_none() || now.saturating_sub(boot) < SOON && self.boot.abs_diff(boot) > 60_000
+    }
+}
+/// so long after its start Windows is still bringing up what starts with it, in ms
+const SOON: u64 = 15 * 60 * 1000;
+fn boot() -> u64 {
+    now_ms().saturating_sub(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() })
 }
 
 // ---------------------------------------------------------------- where it looks. A test has a branch of the registry and folders of its own
@@ -255,6 +269,8 @@ ConvertTo-Json @{tasks=$t;links=$l;open=$o;real=($null -eq $r -or $r.sValue -eq 
 const TASKS: &str = r#"
 $a=$env:OD_ARG|ConvertFrom-Json; $bad=@()
 foreach($x in $a.tasks){ $i=$x.LastIndexOf('\'); $p=$x.Substring(0,$i+1); $n=$x.Substring($i+1)
+ # (a task that is gone, with the program it was of, has nothing to be switched on again)
+ if($a.on -and -not (Get-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction SilentlyContinue)){continue}
  try{ if($a.on){Enable-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop|Out-Null}else{Disable-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop|Out-Null} }catch{ $bad+=$x } }
 ConvertTo-Json @{done=$true;bad=$bad} -Compress
 "#;
@@ -480,8 +496,8 @@ impl Place {
                 Ok(r)
             }
             Err(e) => {
-                let back = self.leave().err().map(|b| format!(" {}", b)).unwrap_or_default();
-                Err(format!("Windows did not take the change: {}. Everything is as it was.{}", e.trim_end_matches('.'), back))
+                let back = self.leave().err().unwrap_or_else(|| "Everything is as it was.".into());
+                Err(format!("Windows did not take the change: {}. {}", e.trim_end_matches('.'), back))
             }
         }
     }
@@ -541,8 +557,7 @@ impl Place {
         if self.test() {
             return self.state.join("max-test-started").exists();
         }
-        let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
-        now_ms().saturating_sub(up) > r.at
+        boot() > r.at
     }
     /// Windows starts again. A program with something unsaved may still say so: nothing is forced
     pub fn restart(&self) -> Result<(), String> {
@@ -560,12 +575,16 @@ impl Place {
         } else {
             // (only what came up with signing in: started hours later, Vabrik finds programs that the owner opened)
             let first = std::env::args().any(|a| a == "--max");
-            if first || unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } < 15 * 60 * 1000 {
-                r.closed = close(&r.close, r.extras);
+            if first || now_ms().saturating_sub(boot()) < SOON {
+                for n in close(&r.close, r.extras) {
+                    if !r.closed.contains(&n) { r.closed.push(n) }
+                }
             }
+            r.boot = boot();
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
-        r.after = Some(in_use());
+        // (measured once: how much the switch itself brought)
+        r.after = r.after.or_else(|| Some(in_use()));
         // (the owner may have gone back meanwhile)
         if self.record().is_some_and(|n| n.at == r.at) {
             let _ = self.write(&r);
@@ -779,8 +798,14 @@ impl crate::core::Shared {
 /// `--normal`: everything back without a window of Vabrik's; also what taking Vabrik off does first. `dir`: Vabrik's folder
 pub fn normal(dir: &Path) -> Result<bool, String> {
     let p = Place { base: String::new(), state: dir.join(crate::os::rel(r"app\state")), exe: std::env::current_exe().unwrap_or_default(), home: dir.into() };
-    let was = p.record().is_some();
-    p.leave().map(|_| was)
+    let was = p.record();
+    p.leave()?;
+    // (model mode was switched on for it, and goes off with it, as in max_leave)
+    let cfg = Config::from_env();
+    if was.as_ref().is_some_and(|r| r.mode) && crate::util::same_path(&cfg.llm_root, dir) && cfg.mode_script().is_some() && cfg.mode_on() {
+        let _ = crate::mode::run(&cfg, &["off"], 240_000);
+    }
+    Ok(was.is_some())
 }
 /// is there such a mode on this system?
 pub const HERE: bool = cfg!(windows);
@@ -793,7 +818,7 @@ pub fn start_again(how: &str) {
 /// Vabrik is up. After the restart into max mode there is still something to close and to measure
 pub fn settle_later(cfg: &Config, done: impl FnOnce() + Send + 'static) {
     let p = Place::new(cfg);
-    if !p.record().is_some_and(|r| r.after.is_none() && p.started_since(&r)) {
+    if !p.record().is_some_and(|r| if p.test() { r.after.is_none() } else { r.due(boot(), now_ms()) } && p.started_since(&r)) {
         return;
     }
     std::thread::spawn(move || {
@@ -812,6 +837,17 @@ mod tests {
         std::fs::create_dir_all(state.join("startup")).unwrap();
         std::fs::create_dir_all(state.join("startup-all")).unwrap();
         Place { base: format!(r"Software\VabrikTest\{}\", rand_hex(6)), exe: r"C:\Vabrik\desk\vabrik.exe".into(), home: state.clone(), state }
+    }
+    #[test]
+    fn what_starts_for_everybody_is_closed_after_each_start() {
+        let m = 60_000;
+        let new = Record { at: 1, ..Default::default() };
+        let done = Record { after: Some((1, 1)), boot: 100 * m, ..Default::default() };
+        assert!(new.due(100 * m, 900 * m) && !done.due(100 * m + 900, 105 * m), "once after one start");
+        assert!(done.due(500 * m, 502 * m) && !done.due(500 * m, 530 * m), "again after the next, but not hours later");
+        // (one that was written before this was known)
+        let old = json!({"at": 1, "was": [], "close": [], "extras": false, "screens": [], "mode": false, "before": [0, 0], "after": [1, 1], "closed": []});
+        assert_eq!(serde_json::from_value::<Record>(old).unwrap().boot, 0);
     }
     fn sz(s: &str) -> Vec<u8> {
         wide(s).iter().flat_map(|c| c.to_le_bytes()).collect()

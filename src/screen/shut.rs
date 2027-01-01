@@ -63,6 +63,8 @@ pub enum Last {
     Sends,
     Buys,
     Deletes,
+    /// "Accept", "Agree", "Confirm", and nothing around it says to what
+    Agrees,
     /// a button without a name
     Unknown,
 }
@@ -71,13 +73,14 @@ impl Last {
         match self {
             Last::Sends => "This sends or publishes something.",
             Last::Buys => "This may spend money.",
-            Last::Deletes => "This deletes something.",
+            Last::Deletes => "This deletes or ends something.",
+            Last::Agrees => "This agrees to or confirms something.",
             Last::Unknown => "This button has no name, so Vabrik cannot tell what it does.",
         }
     }
 }
-const SENDS: [&str; 24] = [
-    "send", "send now", "submit", "publish", "post", "reply", "reply all", "share", "tweet", "upload", "forward", "invite", "schedule send", "send message", "send invitation", "apply now", "sign", "confirm", "accept", "agree", "senden", "absenden",
+const SENDS: [&str; 21] = [
+    "send", "send now", "submit", "publish", "post", "reply", "reply all", "share", "tweet", "upload", "forward", "invite", "schedule send", "send message", "send invitation", "apply now", "sign", "senden", "absenden",
     "veröffentlichen", "teilen",
 ];
 const BUYS: [&str; 24] = [
@@ -88,9 +91,55 @@ const DELETES: [&str; 20] = [
     "delete", "delete permanently", "remove", "erase", "empty recycle bin", "empty trash", "format", "uninstall", "reset", "discard", "don't save", "clear all", "move to trash", "move to recycle bin", "wipe", "delete all", "deinstallieren", "löschen", "entfernen",
     "papierkorb leeren",
 ];
+/// what does it by two words: a word for doing it at the beginning, and what is done behind it ("Complete your purchase", "Cancel subscription")
+const PAIRS: [(&[&str], &[&str], Last); 3] = [
+    (&["complete", "confirm", "make", "submit", "authorize", "authorise", "approve", "finish", "finalize", "finalise", "place", "send"], &["purchase", "order", "payment", "checkout", "booking", "reservation", "transfer", "donation", "money"], Last::Buys),
+    (&["close", "deactivate", "terminate", "cancel"], &["account"], Last::Deletes),
+    (&["cancel", "end", "stop"], &["subscription", "membership", "order", "plan", "booking", "reservation"], Last::Deletes),
+];
+/// ... and what is always called the same, in English and German
+const PHRASES: [(&str, Last); 41] = [
+    ("start subscription", Last::Buys), ("renew subscription", Last::Buys), ("renew now", Last::Buys), ("upgrade now", Last::Buys), ("transfer now", Last::Buys), ("transfer money", Last::Buys), ("transfer funds", Last::Buys),
+    ("jetzt bezahlen", Last::Buys), ("jetzt bestellen", Last::Buys), ("jetzt buchen", Last::Buys), ("bestellung abschicken", Last::Buys), ("bestellung aufgeben", Last::Buys), ("bestellung abschließen", Last::Buys), ("kauf abschließen", Last::Buys),
+    ("kauf bestätigen", Last::Buys), ("zahlung bestätigen", Last::Buys), ("zahlung abschließen", Last::Buys), ("überweisen", Last::Buys), ("jetzt überweisen", Last::Buys), ("geld senden", Last::Buys),
+    ("konto löschen", Last::Deletes), ("konto schließen", Last::Deletes), ("account löschen", Last::Deletes), ("alles löschen", Last::Deletes), ("alle löschen", Last::Deletes), ("datei löschen", Last::Deletes), ("ordner löschen", Last::Deletes),
+    ("abo kündigen", Last::Deletes), ("abonnement kündigen", Last::Deletes), ("mitgliedschaft kündigen", Last::Deletes), ("vertrag kündigen", Last::Deletes), ("jetzt kündigen", Last::Deletes), ("bestellung stornieren", Last::Deletes),
+    ("nachricht senden", Last::Sends), ("jetzt senden", Last::Sends), ("jetzt absenden", Last::Sends), ("antwort senden", Last::Sends), ("anfrage senden", Last::Sends), ("abschicken", Last::Sends), ("jetzt abschicken", Last::Sends), ("jetzt veröffentlichen", Last::Sends),
+];
+/// a name of several words that says it without beginning with it. Ordinary labels that hold such a word ("Show deleted", "Payment settings", "Don't delete") are none
+fn phrase(n: &str) -> Option<Last> {
+    let w: Vec<&str> = n.split_whitespace().filter(|w| !["your", "my", "the", "this", "a", "an", "all"].contains(w)).collect();
+    if w.is_empty() || w.len() > 6 || ["don't", "do", "not", "never", "undo", "show", "hide", "view", "how", "nicht"].contains(&w[0]) {
+        return None;
+    }
+    let ends = |l: &[&str]| w.len() > 2 && l.contains(&w[w.len() - 1]) && ["and", "+"].contains(&w[w.len() - 2]);
+    let whole = w.join(" ");
+    if ends(&["pay", "buy", "order", "purchase", "subscribe"]) || w.iter().any(|x| ["kostenpflichtig", "zahlungspflichtig"].contains(x)) || whole == "confirm pay" {
+        return Some(Last::Buys);
+    }
+    if w[0] == "permanently" || ["endgültig", "dauerhaft", "unwiderruflich"].contains(&w[0]) {
+        return Some(Last::Deletes);
+    }
+    let two = || PAIRS.iter().find(|p| w.len() < 5 && p.0.contains(&w[0]) && w.get(1).is_some_and(|x| p.1.contains(x))).map(|p| p.2);
+    PHRASES.iter().find(|p| p.0 == whole).map(|p| p.1).or_else(two).or_else(|| ends(&["send", "submit", "publish", "post"]).then_some(Last::Sends))
+}
+/// a name as it is compared: small letters, without the mark for a key, and a blank between two words. "Yes, delete it" says what "Delete it" says:
+/// (did a yes stand in front of it, the rest)
+fn plainly(name: &str) -> (bool, String) {
+    let n = name.to_lowercase().replace('&', " ").replace('\u{2019}', "'").split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = ["yes", "ja"].iter().find_map(|y| n.strip_prefix(y)).filter(|r| r.starts_with([',', '.', ':', ' ', '-', '\u{2013}', '\u{2014}'])).map(|r| r.trim_start_matches(|c: char| !c.is_alphanumeric()));
+    match rest.filter(|r| !r.is_empty() && *r != "to all") {
+        Some(r) => (true, r.to_string()),
+        None => (false, n),
+    }
+}
+/// "Accept", "Agree" and "Confirm" say as little as "OK", but on their own they are asked about, unless it is only about cookies
+pub fn agrees(name: &str) -> bool {
+    ["accept", "agree", "confirm"].contains(&plainly(name).1.trim_end_matches(['.', '!']))
+}
 pub fn last(name: &str) -> Option<Last> {
     // ("Send (Ctrl+Enter)", "Pay $12.99", "&Delete", "Delete...")
-    let mut n = name.to_lowercase().replace('&', "").replace('\u{2019}', "'");
+    let mut n = plainly(&name.replace('&', "")).1;
     if let Some(i) = n.find(['(', '\t']) {
         n.truncate(i);
     }
@@ -108,24 +157,29 @@ pub fn last(name: &str) -> Option<Last> {
     if is(&DELETES) || begins(&["delete", "erase", "remove", "uninstall", "wipe", "discard", "empty", "löschen"]) {
         return Some(Last::Deletes);
     }
-    None
+    // ("Confirm & pay": the sign stands for a word there)
+    phrase(&n).or_else(|| phrase(&bare)).or_else(|| phrase(&plainly(&name.replace(" & ", " and ")).1))
 }
 /// "Yes" and "OK" say nothing by themselves: what the window asks does
 pub fn answer<'a>(name: &str, words: impl Iterator<Item = &'a str>) -> Option<Last> {
-    let n = name.to_lowercase().replace('&', "");
-    if !["yes", "ok", "okay", "continue", "proceed", "yes to all", "next", "finish", "ja", "weiter", "oui", "s\u{ed}"].contains(&n.trim()) {
+    let (yes, n) = plainly(&name.replace('&', ""));
+    let agrees = agrees(name);
+    if !yes && !agrees && !["yes", "ok", "okay", "continue", "proceed", "yes to all", "next", "finish", "ja", "weiter", "oui", "s\u{ed}"].contains(&n.trim()) {
         return None;
     }
-    let mut r = None;
+    let mut r = agrees.then_some(Last::Agrees);
     for w in words {
         let w = w.to_lowercase();
         let has = |l: &[&str]| l.iter().any(|x| w.contains(x));
+        if agrees && has(&["cookie"]) {
+            return None;
+        }
         if has(&["payment", "purchase", "will be charged", "place the order", "bezahlen"]) {
             return Some(Last::Buys);
         }
         if has(&["delete", "permanently", "erase", "recycle bin", "overwrite", "replace it", "already exists", "cannot be undone", "can't be undone", "uninstall", "l\u{f6}schen"]) {
             r = Some(Last::Deletes);
-        } else if r.is_none() && has(&["send", "publish", "submit", "senden"]) {
+        } else if matches!(r, None | Some(Last::Agrees)) && has(&["send", "publish", "submit", "senden"]) {
             r = Some(Last::Sends);
         }
     }
@@ -210,6 +264,14 @@ mod tests {
             ("Postal code", None),
             ("Payment terms.docx", None),
             ("OK", None),
+            // (what stands on shops and accounts)
+            ("Confirm and pay", Some(Last::Buys)), ("Confirm & Pay", Some(Last::Buys)), ("Agree and pay $5", Some(Last::Buys)), ("Complete purchase", Some(Last::Buys)), ("Complete your purchase", Some(Last::Buys)), ("Confirm order", Some(Last::Buys)),
+            ("Confirm payment", Some(Last::Buys)), ("Make payment", Some(Last::Buys)), ("Transfer now", Some(Last::Buys)), ("Jetzt bezahlen", Some(Last::Buys)), ("Kostenpflichtig bestellen", Some(Last::Buys)), ("Jetzt kostenpflichtig bestellen", Some(Last::Buys)), ("Bestellung abschicken", Some(Last::Buys)),
+            ("Yes, delete it", Some(Last::Deletes)), ("Yes \u{2013} delete", Some(Last::Deletes)), ("Permanently delete", Some(Last::Deletes)), ("Close account", Some(Last::Deletes)), ("Delete my account", Some(Last::Deletes)), ("Cancel subscription", Some(Last::Deletes)),
+            ("Endgültig löschen", Some(Last::Deletes)), ("Konto löschen", Some(Last::Deletes)), ("Abo kündigen", Some(Last::Deletes)), ("Yes, send", Some(Last::Sends)), ("Nachricht senden", Some(Last::Sends)), ("Save and publish", Some(Last::Sends)),
+            // (and ordinary labels with such a word in them)
+            ("Show deleted", None), ("Payment settings", None), ("Don't delete", None), ("Do not send", None), ("Payment methods", None), ("Order", Some(Last::Buys)), ("Cancel", None), ("Close", None), ("Confirm e-mail address", None), ("Complete profile", None),
+            ("View order", None), ("Yes, I am sure", None), ("Yesterday", None), ("No, keep it", None), ("Make a copy", None), ("Finish setup", None), ("End of page", None), ("Stop", None), ("Gelöschte anzeigen", None), ("Zahlungsarten", None), ("Copy and paste", None),
         ] {
             assert_eq!(last(n), want, "{}", n);
         }
@@ -223,6 +285,11 @@ mod tests {
         assert_eq!(a("Yes", "Send without a subject?"), Some(Last::Sends));
         assert_eq!(a("OK", "The file was saved."), None);
         assert_eq!(a("No", "Delete this file?"), None);
+        assert_eq!(a("Yes, I'm sure", "Delete this repository? This cannot be undone."), Some(Last::Deletes));
+        // (a notice about cookies is no contract; anything else is asked about, and nobody says that it sends something)
+        for n in ["Accept", "Agree", "Confirm"] {
+            assert_eq!((a(n, "We use cookies and send data to our partners."), a(n, "You were made an offer"), a(n, "Your card will be charged")), (None, Some(Last::Agrees), Some(Last::Buys)), "{}", n);
+        }
         for (t, want) in [("Buy this for $20?", Some(Last::Buys)), ("Remove this item?", Some(Last::Deletes)), ("Share it with everybody?", Some(Last::Sends)), ("Do you like cookies?", None), ("Your changes will be lost", Some(Last::Deletes))] {
             assert_eq!(question(t), want, "{}", t);
         }

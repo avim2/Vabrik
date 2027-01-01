@@ -36,11 +36,13 @@ mod os;
 mod os;
 
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use os::open;
@@ -56,6 +58,7 @@ vabrik chats                 the newest chats
 vabrik cards                 what waits for your yes
 vabrik yes 1, vabrik no 1    answers the first of them
 vabrik team, vabrik board    who does what in a project (--project <name>)
+vabrik --version             which version this is
 
 In this terminal you can begin with --chat <id>, --project <name>, -m <model>,
 --mode <mode> and --effort <level>. ? shows the keys.
@@ -93,11 +96,39 @@ fn place() -> Option<Place> {
     let state = named("QD_STATE").or_else(|| root.map(|r| r.join("app").join("state")))?;
     Some(Place { app, state })
 }
+/// an update changes Vabrik's files right now. (One that was cut off long ago is finished by the next start)
+fn updating(app: &Path) -> bool {
+    let Some(f) = app.ancestors().nth(2).map(|r| r.join("installed.json")) else { return false };
+    let new = std::fs::metadata(&f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(600)));
+    new && std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["updating"] == json!(true))
+}
 /// the running Vabrik; where there is none, one without a window is started
 fn reach(p: &Place, note: &dyn Fn(&str)) -> Result<File, String> {
     let name = askname::pipe_name(&p.state);
+    let waits = |s: u64, on: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(s);
+        loop {
+            match open(&name) {
+                Ok(f) => return Some(f),
+                Err(_) if Instant::now() > end || !on() => return None,
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    };
     if let Ok(f) = open(&name) {
         return Ok(f);
+    }
+    // (an old one that is started now would hold on to the files that are being changed)
+    if updating(&p.app) {
+        note("Vabrik is being updated. This goes on when that is done.");
+        if let Some(f) = waits(180, &|| updating(&p.app)) {
+            return Ok(f);
+        }
+    }
+    // where it runs all the time it is systemd's to start: one of this terminal's own would take its place, and end with the terminal
+    if cfg!(unix) && boxunit::file().and_then(|f| f.1).is_some_and(|t| boxunit::runs(&t, &p.app)) {
+        let _ = Command::new("systemctl").args(["--user", "start", boxunit::UNIT]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        return waits(30, &|| true).ok_or_else(|| "Vabrik runs all the time on this PC, but does not answer now. \"vabrik box\" says more.".into());
     }
     note("Vabrik is not open, so it is started without its window.");
     // (no window of its own, and it outlives this terminal)
@@ -109,10 +140,16 @@ fn reach(p: &Place, note: &dyn Fn(&str)) -> Result<File, String> {
             return Ok(f);
         }
         if let Ok(Some(c)) = ch.try_wait() {
-            // (another terminal may have been quicker)
-            std::thread::sleep(Duration::from_millis(300));
-            return open(&name).map_err(|_| match c.code() {
-                Some(3) => "Vabrik is open, but it is an older one that cannot be asked from a terminal. Close it and start it again.".into(),
+            // (another terminal may have been quicker, or the open one is only just starting, or closing)
+            let till = Instant::now() + if c.code() == Some(3) { Duration::from_secs(8) } else { Duration::from_millis(300) };
+            while Instant::now() < till {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Ok(f) = open(&name) {
+                    return Ok(f);
+                }
+            }
+            return Err(match c.code() {
+                Some(3) => "Vabrik is open but does not answer. Try again in a moment; if it stays so, close Vabrik and start it again.".into(),
                 _ => "Vabrik ended right after it was started.".into(),
             });
         }
@@ -134,6 +171,13 @@ fn answer(f: File) -> Result<Value, String> {
     let v: Value = serde_json::from_str(&l).map_err(|_| "Vabrik gave no answer.".to_string())?;
     if v["ok"] == json!(true) { Ok(v) } else { Err(text(&v, "error")) }
 }
+/// printed; whoever read it (`| head`) may be gone by now, and that is no accident
+pub(crate) fn put(t: &str) {
+    let mut o = std::io::stdout().lock();
+    if o.write_all(t.as_bytes()).and_then(|_| o.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
 fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
@@ -153,17 +197,19 @@ pub(crate) fn stop() -> ! {
     std::process::exit(130)
 }
 
-/// what was piped in. A pipe in which nothing comes is not waited for long
-fn piped() -> Option<String> {
+/// this much may be piped in
+const PIPED: usize = 3 << 20;
+/// what was piped in. A pipe in which nothing comes is not waited for long. Half of it is worse than nothing: then it is an error
+fn piped(quiet: bool) -> Result<Option<String>, String> {
     if std::io::stdin().is_terminal() {
-        return None;
+        return Ok(None);
     }
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut b, mut one) = (vec![], [0u8; 65536]);
         let mut i = std::io::stdin();
         while let Ok(n) = i.read(&mut one) {
-            if n == 0 || b.len() > 3 << 20 {
+            if n == 0 || b.len() > PIPED {
                 break;
             }
             b.extend(&one[..n]);
@@ -175,26 +221,102 @@ fn piped() -> Option<String> {
     loop {
         match rx.recv_timeout(wait) {
             Ok(None) => wait = Duration::from_secs(120),
+            Ok(Some(b)) if b.len() > PIPED => return Err("What is piped in is larger than 3 MB, so nothing was asked. Save it as a file and name that in your question.".into()),
             Ok(Some(b)) => {
                 let t = String::from_utf8_lossy(&b).trim().to_string();
-                return (!t.is_empty()).then_some(t);
+                return Ok((!t.is_empty()).then_some(t));
             }
-            Err(_) => return None,
+            Err(_) if wait > Duration::from_secs(2) => return Err("What is piped in stopped in the middle for two minutes, so nothing was asked.".into()),
+            Err(_) => {
+                if !quiet {
+                    eprintln!("Nothing came through the pipe, so the question goes without it.");
+                }
+                return Ok(None);
+            }
         }
     }
 }
-/// the answer to a question of the model, from the person at this terminal: numbers, words, or nothing ("you decide")
-fn question(q: &Value) -> Option<Value> {
+/// what Vabrik says, and what the person at this terminal types (never what was piped in), side by side: a card that waits here can be
+/// answered on another device meanwhile
+struct Hears {
+    rx: Receiver<Value>,
+    /// what came while a card was open
+    held: VecDeque<Value>,
+    keys: Option<Receiver<Option<String>>>,
+}
+enum Said {
+    Line(String),
+    /// nobody is at this terminal
+    Nobody,
+    /// it was answered on another device, or its turn is over
+    Elsewhere,
+}
+impl Hears {
+    fn new(f: File) -> Hears {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(f).lines() {
+                let Some(v) = l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { return };
+                if tx.send(v).is_err() {
+                    return;
+                }
+            }
+        });
+        Hears { rx, held: VecDeque::new(), keys: None }
+    }
+    fn next(&mut self) -> Option<Value> {
+        self.held.pop_front().or_else(|| self.rx.recv().ok())
+    }
+    /// one line, as the answer to the card `id`, under these last words
+    fn line(&mut self, id: &Value, ask: &str) -> Said {
+        // (who still reads for an earlier card reads for this one)
+        if self.keys.as_ref().is_none_or(|k| !matches!(k.try_recv(), Err(TryRecvError::Empty))) {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let mut l = String::new();
+                let n = File::open(os::KEYS).ok().and_then(|f| BufReader::new(f).read_line(&mut l).ok());
+                let _ = tx.send(n.filter(|n| *n > 0).map(|_| l));
+            });
+            self.keys = Some(rx);
+        }
+        // (typed before this stood there: no answer to it)
+        os::forget_keys();
+        eprint!("{}", ask);
+        loop {
+            match self.keys.as_ref().unwrap().recv_timeout(Duration::from_millis(100)) {
+                Ok(Some(l)) => return Said::Line(l),
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return Said::Nobody,
+            }
+            loop {
+                let v = match self.rx.try_recv() {
+                    Ok(v) => v,
+                    Err(TryRecvError::Empty) => break,
+                    Err(_) => json!({"t": "gone"}),
+                };
+                let t = text(&v, "t");
+                let over = matches!(t.as_str(), "end" | "gone") || t == "card_done" && v["id"] == *id;
+                if t != "gone" {
+                    self.held.push_back(v);
+                }
+                if over {
+                    os::end_line();
+                    eprintln!("\nThat was answered on another device, or the model does not wait for it any more.");
+                    return Said::Elsewhere;
+                }
+            }
+        }
+    }
+}
+/// the question of a model on this terminal; its last words, behind which the answer is typed
+fn question(q: &Value) -> String {
     eprintln!("\n{}", safe(&text(q, "question")));
     let l = q["choices"].as_array().cloned().unwrap_or_default();
     for (i, c) in l.iter().enumerate() {
         let n = text(c, "note");
         eprintln!("  {}  {}{}", i + 1, safe(&text(c, "label")), if n.is_empty() { String::new() } else { format!("  ({})", safe(&n)) });
     }
-    eprint!("{}, your own words, or only Enter to leave it to the model: ", if q["several"] == json!(true) { "Numbers" } else { "A number" });
-    let mut t = String::new();
-    BufReader::new(File::open(os::KEYS).ok()?).read_line(&mut t).ok().filter(|n| *n > 0)?;
-    Some(picked(&t, l.len(), q["several"] == json!(true)))
+    format!("{}, your own words, or only Enter to leave it to the model: ", if q["several"] == json!(true) { "Numbers" } else { "A number" })
 }
 /// "2", "1 3" or "1, 3" are choices; everything else is words
 fn picked(t: &str, n: usize, several: bool) -> Value {
@@ -204,14 +326,8 @@ fn picked(t: &str, n: usize, several: bool) -> Value {
         _ => json!({"picks": [], "words": t.trim()}),
     }
 }
-/// yes or no, from the person at this terminal (never from what was piped in)
-fn yes() -> Option<bool> {
-    let mut l = String::new();
-    BufReader::new(File::open(os::KEYS).ok()?).read_line(&mut l).ok().filter(|n| *n > 0)?;
-    match l.trim().to_lowercase().as_str() {
-        "y" | "yes" | "j" | "ja" => Some(true),
-        _ => Some(false),
-    }
+fn yes(l: &str) -> bool {
+    matches!(l.trim().to_lowercase().as_str(), "y" | "yes" | "j" | "ja")
 }
 
 struct Ask {
@@ -270,7 +386,11 @@ fn parse(args: &[String]) -> Ask {
         a.req["folder"] = json!(f.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{}", r)).or_else(|| f.strip_prefix(r"\\?\").map(String::from)).unwrap_or(f));
     }
     let mut t = words.join(" ").trim().to_string();
-    if let Some(p) = piped() {
+    let p = piped(a.quiet).unwrap_or_else(|e| {
+        eprintln!("{}", e);
+        std::process::exit(2)
+    });
+    if let Some(p) = p {
         t = if t.is_empty() { p } else { format!("{}\n\n{}", t, p) };
     }
     if t.is_empty() && files.is_empty() {
@@ -316,8 +436,8 @@ fn ask(p: &Place, args: &[String]) -> i32 {
     let live = !a.json && std::io::stdout().is_terminal();
     let person = std::io::stderr().is_terminal() && !a.json;
     let (mut ticket, mut refused, mut fresh, mut shown) = (String::new(), false, true, false);
-    for l in BufReader::new(f).lines() {
-        let Some(v) = l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { break };
+    let mut hears = Hears::new(f);
+    while let Some(v) = hears.next() {
         let t = text(&v, "t");
         if a.json && t != "alive" {
             let mut v = v.clone();
@@ -352,16 +472,25 @@ fn ask(p: &Place, args: &[String]) -> i32 {
             "note" => note(&text(&v, "text")),
             "card" => {
                 let what = safe(&format!("{} {}", text(&v, "tool"), text(&v, "what")));
+                if v["window"] == json!(true) && !person && !a.wait {
+                    refused = true;
+                    eprintln!("Not sent, because something in it looks secret and nobody is here to look at it.");
+                    if let Err(e) = once(&name, &json!({"op": "answer", "ticket": ticket, "id": v["id"], "allow": false})) {
+                        note(&e);
+                    }
+                    continue;
+                }
                 if v["window"] == json!(true) {
                     eprintln!("Something in what would be sent looks secret. Answer that in Vabrik's window, where you see it.");
                     continue;
                 }
                 // (a question of the model: a number, or words of one's own; nobody here means no answer, and it goes on)
                 if v["ask"].is_object() && !(a.wait && !person) {
-                    let said = if person { question(&v["ask"]) } else { None };
+                    let said = if person { hears.line(&v["id"], &question(&v["ask"])) } else { Said::Nobody };
                     let r = match said {
-                        Some(x) => json!({"op": "answer", "ticket": ticket, "id": v["id"], "a": x}),
-                        None => json!({"op": "answer", "ticket": ticket, "id": v["id"], "allow": false}),
+                        Said::Elsewhere => continue,
+                        Said::Line(l) => json!({"op": "answer", "ticket": ticket, "id": v["id"], "a": picked(&l, v["ask"]["choices"].as_array().map_or(0, Vec::len), v["ask"]["several"] == json!(true))}),
+                        Said::Nobody => json!({"op": "answer", "ticket": ticket, "id": v["id"], "allow": false}),
                     };
                     if let Err(e) = once(&name, &r) {
                         note(&e);
@@ -375,12 +504,16 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                 let say = if person {
                     eprintln!("It wants to: {}", what);
                     v["warn"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).for_each(|w| eprintln!("Look closely: {}", safe(w)));
+                    tui::changed(&v["input"]).iter().for_each(|l| eprintln!("{}", safe(l)));
                     // (it would change Vabrik itself: what that means, in full)
                     if v["own"].is_object() {
                         eprintln!("\n  {}\n  {}\n", text(&v["own"], "title"), text(&v["own"], "text"));
                     }
-                    eprint!("Allow it? (y/n) ");
-                    yes()
+                    match hears.line(&v["id"], "Allow it? (y/n) ") {
+                        Said::Line(l) => Some(yes(&l)),
+                        Said::Nobody => None,
+                        Said::Elsewhere => continue,
+                    }
                 } else {
                     None
                 };
@@ -399,11 +532,11 @@ fn ask(p: &Place, args: &[String]) -> i32 {
                     if !a.json {
                         eprintln!("{}", safe(&text(&v, "error")));
                     }
-                    return 1;
+                    return if refused { 3 } else { 1 };
                 }
                 if !a.json && !(live && shown) {
                     let t = text(&v, "answer");
-                    println!("{}", if live { safe(&t) } else { t });
+                    put(&format!("{}\n", if live { safe(&t) } else { t }));
                 }
                 return if refused { 3 } else { 0 };
             }
@@ -420,9 +553,9 @@ fn list(p: &Place, what: &str) -> i32 {
             for r in v[what].as_array().into_iter().flatten() {
                 if what == "models" {
                     let n = text(r, "note");
-                    println!("{:<44} {:<12} {}", text(r, "name"), text(r, "group"), if r["now"] == json!(true) { "loaded" } else { &n });
+                    put(&format!("{:<44} {:<12} {}\n", safe(&text(r, "name")), safe(&text(r, "group")), if r["now"] == json!(true) { "loaded".into() } else { safe(&n) }));
                 } else {
-                    println!("{}  {}", text(r, "id"), safe(&text(r, "title")));
+                    put(&format!("{}  {}\n", text(r, "id"), safe(&text(r, "title"))));
                 }
             }
             0
@@ -439,7 +572,7 @@ fn window(p: &Place) -> bool {
     os::apart(Command::new(&p.app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), true).spawn().is_ok()
 }
 pub(crate) fn open_window() -> bool {
-    place().is_some_and(|p| window(&p))
+    !os::no_screen() && place().is_some_and(|p| window(&p))
 }
 /// the folder one stands in, unless it holds everything of a person or of Windows
 fn here() -> Option<PathBuf> {
@@ -506,6 +639,10 @@ fn main() {
         }
         return;
     }
+    if matches!(first, "version" | "--version" | "-V") {
+        println!("vabrik {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let Some(p) = place() else {
         eprintln!("Vabrik is not where this program expects it (desk/{} beside its folder bin).", os::PROGRAM);
         std::process::exit(1);
@@ -513,6 +650,10 @@ fn main() {
     let code = match first {
         // (a double-click, or a script that has no screen to give: the window, as ever)
         "" if std::env::var_os("QD_SCREEN").is_none() && (os::alone() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal()) => i32::from(!window(&p)),
+        "open" if os::no_screen() => {
+            eprintln!("There is no screen here for Vabrik's window. \"vabrik\" alone shows it in this terminal.");
+            1
+        }
         "open" => i32::from(!window(&p)),
         "ask" => ask(&p, &args[1..]),
         "models" | "chats" => list(&p, first),
@@ -528,6 +669,12 @@ fn main() {
 #[cfg(test)]
 mod question_tests {
     use super::*;
+    /// (it is told as Vabrik's own version)
+    #[test]
+    fn the_version_is_the_programs() {
+        let app = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
+        assert!(app.contains(&format!("\nversion = \"{}\"", env!("CARGO_PKG_VERSION"))));
+    }
     #[test]
     fn numbers_are_choices_and_the_rest_is_words() {
         assert_eq!(picked("2\n", 3, false), json!({"picks": [1], "words": ""}));

@@ -63,6 +63,10 @@ impl App {
     pub(super) fn on_cloud(&mut self, pid: &str, what: &str, r: Result<Value, String>) {
         self.pj.busy.remove(pid);
         match r {
+            Ok(v) if v["ask"].is_string() => {
+                let what = super::Sure::Cloud { pid: pid.into(), task: str_of(&v, "task").into(), model: str_of(&v, "model").into() };
+                self.confirm = Some(super::Confirm::Sure { text: str_of(&v, "ask").into(), yes: "Run without them".into(), what });
+            }
             Ok(_) => {
                 self.cloudui.task.retain(|k, _| what != "run" || k != pid);
                 if what == "look" {
@@ -86,6 +90,11 @@ impl App {
         self.pj.busy.insert(pid.into());
         self.cloudui.note.remove(pid);
         self.op(Op::Proj(POp::Cloud { pid: pid.into(), what }), move |be| f(be.clone()));
+    }
+    /// yes: it runs there without the files that are only here
+    pub(super) fn cloud_without(&mut self, pid: &str, task: String, model: String) {
+        let p2 = pid.to_string();
+        self.cloud_do(pid, "run".into(), move |be| be.cloud_run_without(&p2, &task, &model));
     }
     /// a task from the box of a new chat
     pub(super) fn cloud_send(&mut self, pid: &str, task: String, model: String) {
@@ -117,7 +126,7 @@ impl App {
             }
             muted(ui, "Claude works on a task on its maker's computers, also while this PC is off. The work comes back as a branch on GitHub, and waits here until you apply it.", 12.5);
             if local {
-                muted(ui, "This project does not allow Claude's models. You can change that under \"Where work may run\" on the project's Team page.", 12.5);
+                muted(ui, "This project does not allow Claude's models. You can change that under Permissions, \"Where may its text go?\".", 12.5);
                 return;
             }
             if !on {

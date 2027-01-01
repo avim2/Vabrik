@@ -555,8 +555,10 @@ impl Window {
     fn mouse(&mut self, t: &Value, how: How) -> Result<(), String> {
         let (b, n) = match how { How::Right => ("right", 1), How::Once => ("left", 1), How::Double => ("left", 2) };
         self.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": t["x"], "y": t["y"]}))?;
-        // (what moved away under the mouse, or another page that came: seen before the press)
-        let t = self.again(t)?;
+        // (what moved away under the mouse, became something else or lies under something by now, or another page that came: seen before the press)
+        let v = self.again(t)?;
+        let t = named_as(t, v)?;
+        free(&t)?;
         for c in 1..=n {
             for kind in ["mousePressed", "mouseReleased"] {
                 match self.call("Input.dispatchMouseEvent", json!({"type": kind, "x": t["x"], "y": t["y"], "button": b, "clickCount": c})) {
@@ -579,9 +581,7 @@ impl Window {
         if name.is_empty() {
             return Ok(["button", "menu"].contains(&k).then_some(Last::Unknown));
         }
-        let words = self.js("V.asks()")?;
-        let words: Vec<&str> = words.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let w = shut::last(name).or_else(|| shut::answer(name, words.into_iter()));
+        let w = self.means(name, &t["n"])?;
         let l: Vec<String> = name.split_whitespace().map(|w| w.to_lowercase()).collect();
         Ok(w.filter(|w| match k {
             // ("Order history" and "Send us your feedback today" lead somewhere)
@@ -590,6 +590,14 @@ impl Window {
             "item" => *w != Last::Sends && !(l[0] == "order" && l.len() > 1),
             _ => true,
         }))
+    }
+    /// what a button of this name does. "Yes" and "Accept" say nothing by themselves: what the page asks does, and for "Accept" what stands beside it
+    fn means(&mut self, name: &str, n: &Value) -> Result<Option<Last>, String> {
+        if let Some(w) = shut::last(name) {
+            return Ok(Some(w));
+        }
+        let words = self.js(&format!("V.asks({})", if shut::agrees(name) && n.is_u64() { n.clone() } else { json!(0) }))?;
+        Ok(shut::answer(name, words.as_array().into_iter().flatten().filter_map(Value::as_str)))
     }
     /// the one way to a press. What is grey, covered or for the person is not pressed; what sends, buys or deletes has its yes; and after a
     /// card everything is looked at once more
@@ -910,8 +918,11 @@ impl Window {
                 for c in l {
                     if c.alt && c.key == "left" || c.key == "f5" {
                         if c.key == "f5" {
-                            self.tab()?.world = None;
-                            self.call("Page.reload", json!({}))?;
+                            // (its address is opened anew. A reload would send again what was sent to get this page: an order, twice)
+                            let t = self.tab()?;
+                            t.world = None;
+                            let u = t.url.split('#').next().unwrap_or("").to_string();
+                            self.call("Page.navigate", json!({"url": u}))?;
                         } else {
                             self.back(o)?;
                         }
@@ -971,10 +982,11 @@ impl Window {
         }
         let named = |h: &Value| format!("Press \"{}\"", str_of(h, "t"));
         let ask = match c.key.as_str() {
-            // (Enter in a form presses its button; it sends what a chat's box holds; in a search it only searches)
+            // (Enter in a form presses its button; it sends what a chat's box holds; in a search it only searches, but a button that buys is no search)
             "enter" if ["box", "tick", "choice", "list"].contains(&k.as_str()) => {
                 let to = str_of(&h, "submit");
-                let why = shut::last(to).or(if k == "box" && has(&h, "many") && !c.shift { Some(Last::Sends) } else { None }).filter(|_| !has(&h, "search"));
+                let (search, many) = (has(&h, "search"), k == "box" && has(&h, "many"));
+                let why = self.means(to, &h["b"])?.filter(|_| !(search && to.eq_ignore_ascii_case("submit"))).or(if search { None } else if many && !c.shift { Some(Last::Sends) } else if !many && has(&h, "bare") { Some(Last::Unknown) } else { None });
                 why.map(|w| (w, if to.is_empty() { format!("Press Enter in \"{}\"", str_of(&h, "t")) } else { format!("Press \"{}\"", to) }))
             }
             "enter" | "space" if !["box", ""].contains(&k.as_str()) => self.why(&h)?.map(|w| (w, named(&h))),

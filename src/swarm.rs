@@ -70,7 +70,8 @@ pub(crate) enum Full {
 }
 
 impl Shared {
-    fn plan_now(self: &Arc<Self>, model: &Value) -> Plan {
+    fn plan_now(self: &Arc<Self>, pid: &str, parent: &str, role: &Value) -> Plan {
+        let model = &role["model"];
         let (maker, id) = mref_of(model);
         if !crate::plans::MAKERS.contains(&maker.as_str()) {
             return Plan::Unknown;
@@ -78,14 +79,16 @@ impl Shared {
         let label = self.labels().get(&crate::notes::mkey(model)).cloned().unwrap_or(id);
         // (a test looks at what it wrote itself)
         let v = if self.cfg.test_mode { self.plans_view() } else { self.plans_look(60_000) };
+        // (of the account that this work uses: accounts.rs)
+        let v = crate::accounts::plans_as(v, &self.account_of_role(pid, parent, role));
         v["list"].as_array().and_then(|l| l.iter().find(|m| str_of(m, "maker") == maker)).map_or(Plan::Unknown, |m| plan_of(m, &label, now_ms()))
     }
     /// why a copy of a big round does not start any more. The number is the project's own, as it is now: it may be changed in the middle
-    pub(crate) fn swarm_full(self: &Arc<Self>, pid: &str, role: &Value) -> Option<Full> {
+    pub(crate) fn swarm_full(self: &Arc<Self>, pid: &str, parent: &str, role: &Value) -> Option<Full> {
         role["stopAt"].as_u64()?;
         let stop = self.lock().projects.recs.get(pid).map(stop_of).unwrap_or(STOP);
         let name = provider_name(&mref_of(&role["model"]).0);
-        match self.plan_now(&role["model"]) {
+        match self.plan_now(pid, parent, role) {
             Plan::Week(w) if w >= stop as f64 => Some(Full::Yes(format!("{:.0}% of this week's {} limit is used, and this round stops at {}%.", w.floor(), name, stop))),
             Plan::Week(_) => None,
             Plan::Out(t) => Some(Full::Yes(format!("The {} limit of {} is used up.", t, name))),
@@ -105,7 +108,7 @@ impl Shared {
         if role["big"] != json!(true) {
             return;
         }
-        if self.plan_now(&role["model"]) != Plan::Unknown {
+        if self.plan_now(str_of(rec, "id"), "", role) != Plan::Unknown {
             role["stopAt"] = json!(stop_of(rec));
             return;
         }
@@ -130,7 +133,7 @@ impl Shared {
         if str_of(role, "permission") != "read" && !(self.git_top(&dir) && crate::chain::git(&self.cfg, &["rev-parse", "--verify", "HEAD"], &dir).is_ok()) {
             return keep("Only one copy at a time can change files in a folder that is not a git repository.");
         }
-        let (week, other) = match self.plan_now(&role["model"]) {
+        let (week, other) = match self.plan_now(pid, sid, role) {
             Plan::Week(w) => (Some(w), None),
             Plan::Out(t) => (None, Some(t)),
             Plan::Unknown => (None, None),

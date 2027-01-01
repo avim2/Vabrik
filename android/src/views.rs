@@ -140,7 +140,7 @@ impl PhoneApp {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("Paired with {}", p.name)).font(display(21.0)).color(TEXT()));
-                muted(ui, "One look to be safe: is this the key the PC shows on its My PCs page, under \"This PC\"?", 15.0);
+                muted(ui, "One look to be safe: is this the key the PC shows in Settings, Phone and PCs, under \"This PC\"?", 15.0);
                 ui.add_space(TIGHT);
                 heading(ui, "The PC's key");
                 code_text(ui, &p.fp(), TEXT());
@@ -154,6 +154,10 @@ impl PhoneApp {
                     }
                     if fit(ui, true, danger_b("They differ: forget it")).clicked() {
                         self.compare = None;
+                        // (another PC may have been opened since, by the tap on a notice of it)
+                        if self.pc.as_ref().is_none_or(|x| x.public != p.public) {
+                            self.open_pc(Some(p.clone()));
+                        }
                         self.forget();
                     }
                 });
@@ -170,9 +174,9 @@ impl PhoneApp {
         muted(
             ui,
             if self.pair_relay {
-                "On the PC, open My PCs and show a code for \"A phone or controlling PC\". Type your relay's address and that code here."
+                "On the PC, open Settings, Phone and PCs, and show a code for \"A phone or controlling PC\". Type your relay's address and that code here."
             } else {
-                "On the PC, open My PCs, press Listen, and show a code for \"A phone or controlling PC\". Type the address and the code you see there."
+                "On the PC, open Settings, Phone and PCs, press Listen, and show a code for \"A phone or controlling PC\". Type the address and the code you see there."
             },
             15.0,
         );
@@ -255,12 +259,11 @@ impl PhoneApp {
 
     // ---------------------------------------------------------------- what waits for the owner
     pub(super) fn needs_page(&mut self, ui: &mut Ui) {
-        let Some(n) = self.needs.clone() else {
-            self.loading(ui, "needs");
-            return;
-        };
+        if self.needs.is_none() {
+            return self.loading(ui, "needs");
+        }
         let (cards, escs) = self.waiting_list();
-        if cards.is_empty() && escs.is_empty() && self.tries().is_empty() {
+        if !self.for_owner() {
             ui.add_space(ui.clip_rect().height() * 0.24);
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
@@ -280,8 +283,13 @@ impl PhoneApp {
             ui.add_space(TIGHT);
         }
         self.tries_list(ui);
-        if let Some(h) = n["hidden"].as_u64().filter(|h| *h > 0) {
-            muted(ui, format!("{} more in projects hidden here: answer on the PC (or turn on \"Show on my other devices\" there).", h), 13.5);
+        self.hidden_line(ui);
+    }
+    /// what waits in projects that are only shown on the PC: that there is something
+    pub(super) fn hidden_line(&self, ui: &mut Ui) {
+        if let Some(h) = self.needs.as_ref().and_then(|n| n["hidden"].as_u64()).filter(|h| *h > 0) {
+            let more = if self.needs_count() > 0 || !self.tries().is_empty() { "more" } else if h == 1 { "waits" } else { "wait" };
+            muted(ui, format!("{} {} in projects hidden here: answer on the PC (or turn on \"Show on my other devices\" there).", h, more), 13.5);
         }
     }
     pub(super) fn card_view(&mut self, ui: &mut Ui, c: &Value) {
@@ -521,7 +529,7 @@ impl PhoneApp {
             return;
         }
         // where the work stands, as one bar
-        let states = ["done", "running", "review", "blocked", "failed", "refused", "queued", "planned"];
+        let states = ["done", "running", "review", "blocked", "failed", "refused", "queued", "planned", "stopped"];
         let count = |st: &str| b["counts"][st].as_u64().unwrap_or(0);
         let total: u64 = states.iter().map(|x| count(x)).sum::<u64>().max(1);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
@@ -535,16 +543,17 @@ impl PhoneApp {
             }
         }
         // what is at work comes first, what is done last; a press on a state shows only that one
-        const ORDER: [&str; 8] = ["running", "review", "blocked", "failed", "refused", "queued", "planned", "done"];
+        const ORDER: [&str; 9] = ["running", "review", "blocked", "failed", "refused", "queued", "planned", "stopped", "done"];
         let here: Vec<&str> = ORDER.into_iter().filter(|st| tasks.iter().any(|t| s(t, "status") == *st)).collect();
-        if self.board_only.as_deref().is_some_and(|x| !here.contains(&x)) {
+        // (of this project: another one's board begins with all of its tasks)
+        if self.board_only.as_ref().is_some_and(|(p, x)| p != pid || !here.contains(&x.as_str())) {
             self.board_only = None;
         }
         ui.add_space(TIGHT);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
             for st in &here {
-                let on = self.board_only.as_deref() == Some(*st);
+                let on = self.board_only.as_ref().is_some_and(|x| x.1 == *st);
                 let g = galley(ui.painter(), &format!("{} {}", count(st).max(1), st), strong(14.0), TEXT(), 160.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 38.0, 36.0), Sense::click());
                 let c = status_color(st);
@@ -553,12 +562,12 @@ impl PhoneApp {
                 ui.painter().galley(pos2(r.left() + 25.0, r.center().y - g.size().y / 2.0), g, TEXT());
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Only {}", st)));
                 if resp.clicked() {
-                    self.board_only = (!on).then(|| st.to_string());
+                    self.board_only = (!on).then(|| (pid.to_string(), st.to_string()));
                 }
             }
         });
         ui.add_space(TIGHT);
-        let only = self.board_only.clone();
+        let only = self.board_only.clone().map(|x| x.1);
         let mut l: Vec<&Value> = tasks.iter().filter(|t| only.as_deref().is_none_or(|x| s(t, "status") == x)).collect();
         l.sort_by_key(|t| ORDER.iter().position(|x| *x == s(t, "status")).unwrap_or(ORDER.len()));
         let mut head = "";
@@ -913,6 +922,9 @@ impl PhoneApp {
                 ui.add_space(TIGHT);
                 ui.add(egui::Label::new(RichText::new(t).font(sans(15.5)).color(TEXT())).wrap());
             });
+            if self.stranger && matches!(self.conn, Conn::Down(_)) {
+                muted(ui, chat::STRANGER, 14.0);
+            }
             ui.add_space(HAIR);
             buttons(ui, |ui| {
                 if fit(ui, true, Button::new(RichText::new("Reconnect").font(strong(15.0)))).clicked() {
@@ -925,10 +937,11 @@ impl PhoneApp {
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
                 if fit(ui, true, danger_b(if sure { "Tap again to forget" } else { "Forget this PC" })).clicked() {
-                    if sure {
+                    // (a double tap is one tap: it only asks)
+                    if self.forget_at.is_some_and(|t| sure && now - t >= settings::TWICE) {
                         self.forget_at = None;
                         self.forget();
-                    } else {
+                    } else if !sure {
                         self.forget_at = Some(now);
                     }
                 }
@@ -937,7 +950,7 @@ impl PhoneApp {
                     self.go(Screen::Pair);
                 }
             });
-            muted(ui, format!("Lost this {}? Press Remove for it on the PC (My PCs, Devices that control this desk): that cuts its link and refuses its key.", self.plat.this()), 13.5);
+            muted(ui, format!("Lost this {}? Press Remove for it on the PC (Settings, Phone and PCs): that cuts its link and refuses its key.", self.plat.this()), 13.5);
         });
         self.fit_card(ui);
         self.notices_card(ui);
@@ -951,8 +964,12 @@ impl PhoneApp {
             let id = egui::Id::unique("addr-field");
             self.plat.text_field(ui, id, &mut self.addr_edit, Kind::Address, |ui, t| ui.add_sized([w, 46.0], field("192.168.1.20:47610", t, mono(15.5)).id(id)));
             if button(ui, self.addr_edit.trim() != p.addr && !self.addr_edit.trim().is_empty(), "Use").clicked() {
+                if !self.addr_edit.contains(':') {
+                    self.addr_edit = format!("{}:{}", self.addr_edit.trim(), odlink::DEFAULT_PORT);
+                }
                 self.store.set_addr(self.addr_edit.trim());
-                self.pc = self.store.pc();
+                (self.pc, self.pcs) = (self.store.pc(), self.store.pcs());
+                self.unanswered();
                 self.net.send(Cmd::Use(self.pc.clone()));
             }
         });
@@ -963,7 +980,7 @@ impl PhoneApp {
                 muted(ui, format!("Through your relay {} (key {}).", r.addr, r.fp()), 14.0);
             }
             None => {
-                muted(ui, "Only on your network for now. Set up your relay on the PC (My PCs, Your relay) and this device learns it the next time it connects.", 14.0);
+                muted(ui, "Only on your network for now. Set up your relay on the PC (Settings, Phone and PCs, Your relay) and this device learns it the next time it connects.", 14.0);
             }
         }
         ui.add_space(GAP);
@@ -974,7 +991,7 @@ impl PhoneApp {
         code_text(ui, &odlink::fingerprint(&self.keys.public), PRE_TEXT());
         ui.add_space(GAP);
         heading(ui, &format!("What this {} may do", self.plat.this()));
-        muted(ui, "Read your projects, chats, pages, changes, the board and the timeline. Chat, send files, choose models, choose how much a chat asks, start and stop work. Answer what waits for you, take over finished work or throw it away (that is asked twice), commit, push and make pull requests. Make projects and delete chats. Change settings: colours, models and model mode, updates, and a project's team, rules, policies and memory.", 14.0);
+        muted(ui, "Read your projects, chats, weaves, changes, the board and the timeline. Chat, send files, choose models, choose how much a chat asks, start and stop work. Answer what waits for you, take over finished work or throw it away (that is asked twice), commit, push and make pull requests. Make projects and delete chats. Change settings: colours, models and model mode, updates, and a project's team, rules, policies and memory.", 14.0);
         muted(ui, format!("Whoever holds it unlocked can do the same. Folders, sign-ins, keys and pairing stay on the PC, and it writes down everything this {} does there.", self.plat.this()), 14.0);
     }
 }

@@ -481,7 +481,12 @@ pub fn form(t: &Tree, of: &dyn Fn(&Option<String>, (usize, usize)) -> Option<Str
             (None, None) => None,
             _ => Some("ratio".into()),
         },
-        Tree::Two("+" | "-", a, b) => form(a, of).or_else(|| form(b, of)),
+        Tree::Two(op @ ("+" | "-"), a, b) => {
+            let (a, b) = (form(a, of), form(b, of));
+            // (from one day to another is a number of days)
+            let day = |f: &Option<String>| f.as_ref().is_some_and(|f| f.contains("yy") && !money(f));
+            if *op == "-" && day(&a) && day(&b) { Some(String::new()) } else { a.or(b) }
+        }
         Tree::Two(..) => None,
         Tree::Call(n, l) => match n.as_str() {
             "SUM" | "AVERAGE" | "MIN" | "MAX" | "MEDIAN" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ABS" | "IFERROR" => l.iter().find_map(|x| form(x, of)),
@@ -1018,6 +1023,12 @@ mod tests {
         let b = Book::new(&l, &|| false);
         // (from the top, as the file is written)
         assert_eq!((0..5000).map(|r| b.at(0, r, 0, 0)).last().unwrap(), Some(Val::Num(5000.0)));
+    }
+    #[test]
+    fn days_between_two_dates_are_no_date() {
+        let of = |_: &Option<String>, p: (usize, usize)| Some(["yyyy\\-mm\\-dd", "dd\\.mm\\.yyyy", ""][p.1].to_string());
+        let f = |t: &str| form(&read(t).unwrap(), &of);
+        assert_eq!((f("B2-A2"), f("A2+C2"), f("A2-C2")), (Some(String::new()), Some("yyyy\\-mm\\-dd".into()), Some("yyyy\\-mm\\-dd".into())));
     }
     #[test]
     fn a_formula_is_written_as_the_file_wants_it() {

@@ -152,6 +152,11 @@ pub(crate) fn one(l: &[String]) -> (u8, String) {
     let has = |f: &str| rest.contains(&f);
     let plain: Vec<&str> = rest.iter().copied().filter(|w| !w.starts_with('-') && !w.contains('>') && !w.is_empty()).collect();
     let sub = plain.first().copied().unwrap_or("");
+    // which version it is, and nothing else. (With more words behind it the version is one of those: "cargo install x --version 1.2")
+    let short = matches!(rest, ["-v" | "-V"]) && matches!(prog.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "npx" | "cargo" | "rustc" | "go" | "gradle" | "gradlew" | "mvn" | "make" | "cmake" | "gcc" | "g++" | "clang" | "clang++" | "tsc" | "eslint" | "docker" | "pip" | "pip3" | "uv" | "ruby" | "php");
+    if short || rest == ["version"] || plain.len() < 2 && has("--version") {
+        return (1, format!("Check the version of {}", prog));
+    }
     // a thing with its name, when it is one and has a short one
     let thing = |l: &[&str], many: &str| match l {
         [x] if !name(x).contains(['*', '$', '`', '(', '{']) && name(x).chars().count() <= 28 => name(x).to_string(),
@@ -170,6 +175,8 @@ pub(crate) fn one(l: &[String]) -> (u8, String) {
     match prog.as_str() {
         "cd" | "pushd" | "popd" | "set" | "export" | "source" | "." | "echo" | "printf" | "true" | "chcp" | "for" | "if" | "while" | "done" | "fi" | "test" | "[" => say(0, ""),
         "npm" | "pnpm" | "yarn" | "bun" => match sub {
+            // (nothing behind its name: only yarn installs then)
+            "" if prog != "yarn" || has("--help") || has("-h") => say(1, "Look at the packages"),
             "install" | "i" | "ci" | "add" | "" => (4, format!("Install {}", thing(plain.get(1..).unwrap_or(&[]), "the packages"))),
             "uninstall" | "remove" | "rm" => (6, format!("Remove {}", thing(plain.get(1..).unwrap_or(&[]), "packages"))),
             "publish" => say(5, "Publish the package"),
@@ -193,6 +200,8 @@ pub(crate) fn one(l: &[String]) -> (u8, String) {
             "publish" => say(5, "Publish the package"),
             "add" | "install" | "get" | "restore" => say(4, "Install the packages"),
             "new" | "init" => say(4, "Create a project"),
+            // (a makefile has names of its own)
+            "tree" | "metadata" | "env" | "list" | "search" | "info" if !matches!(prog.as_str(), "make" | "nmake" | "ninja" | "just") => say(1, "Look at the project"),
             _ => build(),
         },
         "rustc" | "gcc" | "g++" | "clang" | "clang++" | "cl" | "javac" | "tsc" => build(),
@@ -246,7 +255,9 @@ pub(crate) fn one(l: &[String]) -> (u8, String) {
         "chmod" | "chown" | "attrib" | "icacls" => say(4, "Change the file permissions"),
         "curl" | "wget" | "invoke-webrequest" | "iwr" | "aria2c" => {
             let into = rest.iter().position(|w| matches!(*w, "-o" | "--output" | "-OutFile")).and_then(|n| rest.get(n + 1)).copied();
-            let sends = rest.iter().any(|w| matches!(*w, "-d" | "--data" | "-F" | "--form" | "-T" | "--upload-file" | "--json") || w.starts_with("--data"));
+            // (what it asks of the other side: anything but looking changes something there)
+            let way = rest.iter().position(|w| matches!(*w, "-X" | "--request" | "-Method")).and_then(|n| rest.get(n + 1)).copied().or_else(|| rest.iter().find_map(|w| w.strip_prefix("-X").or(w.strip_prefix("--request="))).filter(|w| !w.is_empty())).unwrap_or("GET");
+            let sends = !matches!(way.to_ascii_uppercase().as_str(), "GET" | "HEAD") || rest.iter().any(|w| matches!(*w, "-d" | "--data" | "-F" | "--form" | "-T" | "--upload-file" | "--json") || w.starts_with("--data"));
             let link = plain.iter().find(|w| w.contains("://")).copied().unwrap_or("");
             match (sends, into) {
                 (true, _) => say(5, "Send a web request"),
@@ -332,6 +343,21 @@ mod tests {
             ("wget https://a.example/files/a.zip", "Download a.zip"),
             ("curl -s https://a.example/health", "Open a web address"),
             ("curl -d @a.json https://a.example/in", "Send a web request"),
+            ("curl -X DELETE https://a.example/in/7", "Send a web request"),
+            ("curl -XPOST https://a.example/in", "Send a web request"),
+            ("curl -X GET https://a.example/in", "Open a web address"),
+            ("npm --version", "Check the version of npm"),
+            ("node -v && npm -v", "Check the version of node"),
+            ("cargo --version", "Check the version of cargo"),
+            ("pytest --version", "Check the version of pytest"),
+            ("go version", "Check the version of go"),
+            ("pytest -v", "Run the tests"),
+            ("cargo install ripgrep --version 14.1", "Install the packages"),
+            ("npm version patch", "Run version"),
+            ("npm", "Look at the packages"),
+            ("yarn", "Install the packages"),
+            ("go env", "Look at the project"),
+            ("cargo tree", "Look at the project"),
             ("PORT=3000 node server.js", "Run server.js"),
             ("\"C:/Program Files/Tool/tool.exe\" --go", "Run tool.exe"),
             ("sleep 5; tasklist", "Wait"),

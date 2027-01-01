@@ -22,6 +22,8 @@ struct Form {
     role: Option<String>,
     missed: bool,
     week: bool,
+    /// Save was pressed, and the answer is on its way
+    saving: bool,
 }
 #[derive(Default)]
 pub struct TimedUi {
@@ -104,11 +106,17 @@ impl App {
             Ok(v) => {
                 self.timed.error.clear();
                 self.timed.due = true;
+                // (not a form that was opened since)
                 if v["shut"] == json!(true) {
-                    self.timed.form = None;
+                    self.timed.form.take_if(|f| f.saving);
                 }
             }
-            Err(e) => (self.timed.error, self.timed.due) = (e, true),
+            Err(e) => {
+                (self.timed.error, self.timed.due) = (e, true);
+                if let Some(f) = &mut self.timed.form {
+                    f.saving = false;
+                }
+            }
         }
     }
     fn timed_do(&mut self, f: impl FnOnce(&crate::core::Backend) -> Result<(), String> + Send + 'static) {
@@ -394,7 +402,7 @@ impl App {
             });
             let to = f.to.get(f.pick).map(|t| t.1.clone()).unwrap_or_default();
             if let Some(p) = to["pid"].as_str() {
-                let roles: Vec<String> = self.pj.projects.iter().find(|x| str_of(x, "id") == p).and_then(|x| x["roles"].as_array()).into_iter().flatten().map(|r| str_of(r, "name").to_string()).collect();
+                let roles: Vec<String> = self.pj.projects.iter().find(|x| str_of(x, "id") == p).and_then(|x| x["roster"].as_array()).into_iter().flatten().map(|r| str_of(r, "name").to_string()).collect();
                 if !roles.is_empty() {
                     ui.add_space(TIGHT);
                     label(ui, "Who does it");
@@ -416,7 +424,7 @@ impl App {
         tick(ui, true, &mut f.missed, "If the PC was off at that time, do it when Vabrik is open again");
         tick(ui, true, &mut f.week, &format!("Leave it out when {}% of the week's limit of a subscription is used", WEEK));
         ui.add_space(GAP);
-        let ready = !f.task.trim().is_empty() && (matches!(read, Some(Ok(_))) || read.is_none() && f.id.is_some());
+        let ready = !f.saving && !f.task.trim().is_empty() && (matches!(read, Some(Ok(_))) || read.is_none() && f.id.is_some());
         let (mut save, mut leave) = (false, false);
         ui.horizontal(|ui| {
             let b = primary(ui, ready, "Save");
@@ -427,6 +435,7 @@ impl App {
             leave = b.clicked();
         });
         if save {
+            f.saving = true;
             let g = f.clone();
             self.op(Op::Timed, move |be| {
                 let week = if g.week { json!(WEEK) } else { Value::Null };

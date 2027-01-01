@@ -43,7 +43,6 @@ pub fn kept(ui: &mut Ui, rc: &mut Rc, tool: &str, (rule, text, id): (bool, Strin
 
 #[derive(Default)]
 pub struct RuledUi {
-    pid: String,
     list: Vec<Value>,
     looked: Option<f64>,
     edit: Option<(String, String)>,
@@ -56,10 +55,8 @@ impl App {
         section(ui, "Project rules", "Every role follows these. Say \"never use X in this project\" in the project's chat and the model adds the rule for you, or write one here.");
         ui.add_space(TIGHT);
         let now = ui.input(|i| i.time);
-        let u = &mut self.pj.ruled;
-        if u.pid != pid {
-            *u = RuledUi { pid: pid.into(), ..Default::default() };
-        }
+        // (one for each project: two of them can stand side by side)
+        let u = self.pj.ruled.entry(pid.into()).or_default();
         if u.looked.is_none_or(|t| now - t > 3.0) {
             // (a small file)
             (u.list, u.looked) = (ruled::list(&self.be.cfg, pid), Some(now));
@@ -121,7 +118,6 @@ impl App {
         });
         if let Some((id, text)) = act {
             let r = self.be.project_rule_set(pid, id.as_deref(), text.as_deref());
-            let u = &mut self.pj.ruled;
             u.looked = None;
             u.error = r.as_ref().err().cloned().unwrap_or_default();
             if r.is_ok() {
@@ -131,8 +127,8 @@ impl App {
                 }
             }
         }
-        if !self.pj.ruled.error.is_empty() {
-            ui.label(RichText::new(self.pj.ruled.error.clone()).font(sans(12.0)).color(BAD()));
+        if !u.error.is_empty() {
+            ui.label(RichText::new(u.error.clone()).font(sans(12.0)).color(BAD()));
         }
         ui.add_space(PAD);
     }

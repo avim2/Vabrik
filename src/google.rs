@@ -57,6 +57,25 @@ fn post(way: Way, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<
 // ---------------------------------------------------------------- the key
 pub use crate::os::{Key, lock_up, unlock};
 
+/// a file of keys that is locked for this account (paid services, connected ones, sign-ins for programs). None there: none. One that is there and does
+/// not open is an error, so that nobody writes a new one over the keys in it
+pub fn keys_in(f: &std::path::Path) -> Result<serde_json::Map<String, Value>, String> {
+    let b = match std::fs::read(f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        b => b.ok(),
+    };
+    b.and_then(|b| unlock(&b)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).ok_or_else(|| format!("The file with the saved keys cannot be opened, so nothing was changed. If it came from another PC or account, delete it and enter the keys again: {}", f.display()))
+}
+/// ... written whole or not at all: half a file would lose all of them
+pub fn keys_to(f: &std::path::Path, m: &serde_json::Map<String, Value>, not_kept: &str) -> Result<(), String> {
+    if m.is_empty() {
+        return if f.exists() { std::fs::remove_file(f).map_err(|e| e.to_string()) } else { Ok(()) };
+    }
+    let b = lock_up(json!(m).to_string().as_bytes()).ok_or(not_kept)?;
+    let t = f.with_extension("new");
+    std::fs::create_dir_all(f.parent().unwrap_or(f)).and_then(|_| std::fs::write(&t, b)).and_then(|_| std::fs::rename(&t, f)).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------- the two requests
 /// who sends: the address of the sender at Google, the number of its key, and the key
 pub struct Sender {
@@ -223,6 +242,16 @@ mod tests {
 
     #[test]
     fn what_is_locked_up_opens_again_and_shows_nothing() {
+        // (a file of them: one that does not open is not taken for an empty one)
+        let f = std::env::temp_dir().join(format!("od-keys-{}.dat", rand_hex(6)));
+        assert!(keys_in(&f).unwrap().is_empty());
+        let m = json!({"a": "one", "b": "two"}).as_object().unwrap().clone();
+        keys_to(&f, &m, "").unwrap();
+        assert!(keys_in(&f).unwrap() == m && !f.with_extension("new").exists());
+        std::fs::write(&f, b"half of a file").unwrap();
+        assert!(keys_in(&f).unwrap_err().contains("cannot be opened"));
+        keys_to(&f, &Default::default(), "").unwrap();
+        assert!(!f.exists());
         let l = lock_up(b"a private thing").unwrap();
         assert!(unlock(&l).unwrap() == b"a private thing" && !l.windows(7).any(|w| w == b"private") && unlock(&l[..l.len() - 1]).is_none() && unlock(b"").is_none());
     }

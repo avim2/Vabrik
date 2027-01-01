@@ -622,15 +622,20 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     let (one, _) = give(be, ev, "@write mode-1.txt one");
     std::thread::sleep(Duration::from_millis(600));
     let held = q_item(be, &pid, &one)["state"] == json!("ready") && !repo.join("mode-1.txt").exists();
-    let on = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
+    // (Edits is no mode for it either)
+    let _ = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Edits));
+    std::thread::sleep(Duration::from_millis(900));
+    let held = held && !repo.join("mode-1.txt").exists();
+    let on = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Auto));
     let went = soon("mode-1.txt");
     let (two, said) = give(be, ev, "@write mode-2.txt two");
     let by_itself = crate::selftest::wait_until(15000, || q_item(be, &pid, &two)["state"] == json!("applied")) && repo.join("mode-2.txt").is_file();
     t.check(
-        "merge queue: nobody chose how work goes in: in Manual it waits; the switch to Auto+ lets in what is ready, and from then on it goes in by itself",
+        "merge queue: nobody chose how work goes in: in Manual and Edits it waits; the switch to Auto lets in what is ready, and from then on it goes in by itself",
         held && on.is_ok() && went && by_itself && str_of(&q_item(be, &pid, &two), "appliedBy").contains("auto") && said.contains("by themselves") && said.contains("by itself if they pass"),
         format!("{} {:?} {} {} {} | {}", held, on.err(), went, by_itself, q_item(be, &pid, &two), said),
     );
+    let _ = be.chat_set(&sid, None, None, Some(crate::freedom::Freedom::Plus));
     // what a worker tries out for itself lies in a corner of its copy that is no part of the work
     let (own, _) = give(be, ev, "@write .scratch/try.js 1\n@write mode-4.txt four");
     let s = sub_by(be, &pid, &own);
@@ -675,7 +680,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
     std::fs::write(&lines, now().replace("drei", "three")).ok();
     let then = be.sub_apply(&c);
     let tk = task(be, &pid, str_of(&sub_by(be, &pid, &c), "board"));
-    t.check("Apply: what was sent back goes in once the folder has room for it, and its task waits no longer", then.is_ok() && now().contains("THREE") && tk["status"] == json!("review"), format!("{:?} {} {}", then, now(), tk["status"]));
+    t.check("Apply: what was sent back goes in once the folder has room for it, and its task waits no longer", then.is_ok() && now().contains("THREE") && tk["status"] == json!("review"), format!("{:?} {} {} {}", then, now(), tk["status"], tk["history"]));
     let _ = std::fs::remove_file(&lines);
     pulls(t, be, ev, cfg, repo, fb, &pid, &sid);
 
@@ -797,6 +802,50 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
         ap.as_ref().map(|v| v["log"].as_array().map(|a| a.iter().any(|e| e["key"] == json!("openRunnable") && e["scope"] == json!("app"))).unwrap_or(false)).unwrap_or(false) && eff == json!(true),
         format!("{:?} {}", ap.map(|v| v["log"].clone()), eff),
     );
+    // the mode a project's chats begin with (freedom.rs, project_begins)
+    {
+        use crate::freedom::Freedom;
+        let of = |kind: Option<&LiveKind>, id: &str| be.freedom_of(&be.lock(), kind, id);
+        let role = LiveKind::Sub { pid: pid.clone(), sub: "sub-x".into(), parent: sid.clone() };
+        let other = LiveKind::Plain;
+        let free = |f: Freedom| be.chat_set(&sid, None, None, Some(f)).map(|_| of(None, &sid)).unwrap_or_default();
+        let _ = be.freedom_everywhere(Freedom::Manual);
+        be.chat_put(&sid, |r| r.as_object_mut().map(|o| ["free", "auto", "plus"].map(|k| o.remove(k))).map_or((), |_| ()));
+        let was = [of(None, &sid), of(Some(&role), "")];
+        let set = be.project_begins(&pid, Some(Freedom::Auto));
+        let now = [of(None, &sid), of(Some(&role), ""), of(Some(&other), "")];
+        let row = be.list_sessions().into_iter().find(|r| str_of(r, "id") == sid).unwrap_or_default();
+        t.check(
+            "a project's own mode: its chats and their roles begin with it, others do not, and the list and the log say so",
+            was == [Freedom::Manual; 2] && now == [Freedom::Auto, Freedom::Auto, Freedom::Manual] && row["free"] == json!("auto") && set.as_ref().is_ok_and(|p| p["begins"] == json!("auto"))
+                && be.policies_view(Some(&pid))["log"].as_array().is_some_and(|l| l.iter().any(|e| e["key"] == json!("begins") && e["to"] == json!("auto") && e["by"] == json!("owner"))),
+            format!("{:?} {:?} {} {:?}", was, now, row["free"], set.map(|p| p["begins"].clone())),
+        );
+        let strict = free(Freedom::Manual);
+        let kept = be.project_begins(&pid, Some(Freedom::Edits)).map(|_| of(None, &sid)).unwrap_or(Freedom::Plus);
+        let loose = free(Freedom::Plus);
+        let back = be.project_begins(&pid, Some(Freedom::Edits)).map(|_| of(None, &sid)).unwrap_or_default();
+        t.check("a project's own mode: a chat that asks more keeps its own, one that goes further comes back", (strict, kept, loose, back) == (Freedom::Manual, Freedom::Manual, Freedom::Plus, Freedom::Edits), format!("{:?} {:?} {:?} {:?}", strict, kept, loose, back));
+        // "Works by itself" after a project's Auto+ takes that away for the chat
+        let plus = be.project_begins(&pid, Some(Freedom::Plus)).map(|_| of(None, &sid)).unwrap_or_default();
+        let itself = free(Freedom::Alone);
+        // no model reaches it: no tool has it, and what the page of a project saves does not carry it
+        let tool = be.run_tool(&pid, &sid, &json!({"tool": "project_begins", "mode": "auto+"}));
+        let _ = be.project_begins(&pid, None);
+        let patch = be.project_update(&pid, &json!({"begins": {"free": "auto", "plus": true}}));
+        let raw = be.lock().projects.recs[&pid]["begins"].clone();
+        t.check("a project's own mode: only the owner's press writes it", plus == Freedom::Plus && itself == Freedom::Auto && tool["isError"] == json!(true) && patch.is_ok() && raw.is_null(), format!("{:?} {:?} {} {}", plus, itself, tool, raw));
+        // "The same as every chat" takes back too, and so does keeping the project on this PC, for good
+        let _ = be.project_begins(&pid, Some(Freedom::Plus));
+        let own = free(Freedom::Plus);
+        let same = be.project_begins(&pid, None).map(|_| of(None, &sid)).unwrap_or(Freedom::Plus);
+        t.check("a project's own mode: back to that of every chat, no chat of it keeps going further", own == Freedom::Plus && same == Freedom::Manual, format!("{:?} {:?}", own, same));
+        let _ = be.project_begins(&pid, Some(Freedom::Auto));
+        let _ = be.freedom_everywhere(Freedom::Edits);
+        let gone = be.lock().projects.recs[&pid]["begins"].is_null();
+        let _ = be.freedom_everywhere(Freedom::Manual);
+        t.check("a project's own mode: a stricter choice for every chat takes it back", gone && of(None, &sid) == Freedom::Manual, format!("{} {:?}", gone, of(None, &sid)));
+    }
     // locked on forced local-only (private-folder) projects
     let fp = forced_root.join("prog1");
     let lp = be.project_create("Private", &fp.to_string_lossy(), &json!({"provider": "local", "id": "fake-endpoint"}), None);
@@ -822,6 +871,9 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, repo2: &
             && set_web.as_ref().err().map(|e| e.contains("set to stay on this PC")).unwrap_or(false) && set_net.is_err() && set_pass.is_err() && set_git.is_ok() && !net_forced && web_forced.web == "off" && web_forced.library && lv["cloudRolesLocked"] == json!(true),
         format!("{} {:?} {:?} {}", lv, set_web.err(), set_net.err(), net_forced),
     );
+    let (more, all) = (be.project_begins(&lpid, Some(crate::freedom::Freedom::Auto)), be.project_begins(&lpid, Some(crate::freedom::Freedom::Plus)));
+    let less = be.project_begins(&lpid, Some(crate::freedom::Freedom::Edits));
+    t.check("a project's own mode: a private folder gets neither Auto nor Auto+, with the reason", more.is_err() && all.is_err() && less.is_ok(), format!("{:?} {:?} {:?}", more.err(), all.err(), less.err()));
     let _ = be.project_delete(&lpid);
 
     // ================================================================ F3. Reassign (owner only)

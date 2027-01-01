@@ -2,12 +2,13 @@
 // and one command. They only do the work: whether a call is allowed is decided before (shared.mjs `judge`, the approval
 // card), and `skip(path)` keeps withheld files, .git and credential files out of every listing and search. A search never
 // follows a link, so it cannot leave its folder.
+import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, existsSync } from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
-import { kill } from "./procs.mjs";
+import { WIN, group, killAll } from "./procs.mjs";
 
 const MAX_TEXT = 100_000, MAX_LINES = 2000, MAX_LINE = 2000, MAX_FILE = 20 * 1024 * 1024, MAX_HITS = 200, MAX_FOUND = 1000, MAX_WALK = 200_000;
 const HEAVY = new Set(["node_modules", ".git", "__pycache__", ".venv", "target"]);
@@ -44,8 +45,12 @@ export function edit(abs, a) {
   const b = readFileSync(abs);
   if (binary(b)) return bad("That is not a text file.");
   const s = b.toString("utf8");
+  // (written back as UTF-8, every letter of another encoding in it would be lost)
+  if (!Buffer.from(s, "utf8").equals(b)) return bad("That file is not UTF-8, so edit would damage its letters. Change it with a command that keeps its encoding.");
   // a file with Windows line ends, quoted with plain ones: matched and written with its own
   if (!s.includes(old) && s.includes("\r\n") && !old.includes("\r")) { old = old.replace(/\n/g, "\r\n"); neu = neu.replace(/\r?\n/g, "\r\n"); }
+  // (and so does a new text that takes the place of one line)
+  else if (!/(^|[^\r])\n/.test(old) && 2 * s.split("\r\n").length > s.split("\n").length) neu = neu.replace(/\r?\n/g, "\r\n");
   const n = s.split(old).length - 1;
   if (!n) return bad("old_string was not found in the file. Read it again and quote it exactly.");
   if (n > 1 && a.replace_all !== true) return bad("old_string appears " + n + " times. Quote more of the text around it, or set replace_all.");
@@ -61,14 +66,19 @@ export function write(abs, a) {
   return { text: (was ? "Replaced " : "Created ") + abs + " (" + Buffer.byteLength(a.content) + " bytes)" };
 }
 
-/// one command, its whole process tree ended at the time limit; `running` holds the ids for a stop from outside
+/// one command, its whole process tree ended at the time limit; `running` holds the ids for a stop from outside, and `running.left` those
+/// of what a command left running on purpose (`npm start &`): that goes on until Stop, or until the chat's program ends
 export function run(command, o) {
   const limit = Math.min(600, Math.max(1, Number(o.seconds) || 120));
   return new Promise((done) => {
-    const opt = { cwd: o.cwd, env: o.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] };
+    const opt = { cwd: o.cwd, env: o.env, windowsHide: true, detached: !WIN, stdio: ["ignore", "pipe", "pipe"] };
     const p = o.bash ? spawn(o.bash, ["-c", command], opt) : spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "\"" + command + "\""], { ...opt, windowsVerbatimArguments: true });
     let head = "", tail = "", cut = 0, late = false, over = false;
+    // (the shell is done, but what it left running holds its output open: a moment for the last words, and no longer)
+    let rest = null, till = 0, gone = null;
+    const drain = () => { clearTimeout(rest); rest = setTimeout(() => { p.stdout.destroy(); p.stderr.destroy(); end(gone); }, Math.max(0, Math.min(300, till - Date.now()))); };
     const eat = (d) => {
+      if (till) drain();
       let t = d.toString("utf8");
       if (head.length < MAX_TEXT / 5) { const k = t.slice(0, MAX_TEXT / 5 - head.length); head += k; t = t.slice(k.length); }
       tail += t;
@@ -76,15 +86,18 @@ export function run(command, o) {
     };
     const end = (code, e) => {
       if (over) return; over = true;
-      clearTimeout(timer); o.running?.delete(p.pid);
+      clearTimeout(timer); clearTimeout(rest); o.running?.delete(p.pid);
+      if (p.pid && !late && group(p.pid)) o.running?.left?.add(p.pid);
       const text = head + (cut ? "\n(" + cut + " characters left out)\n" : "") + tail;
       if (e) return done(bad("The command did not start: " + e));
       done({ text: (late ? "Stopped after " + limit + " seconds.\n" : "Exit code " + code + "\n") + (text.trim() ? text : "(no output)"), isError: late || code !== 0 });
     };
-    const timer = setTimeout(() => { late = true; kill(p.pid); }, limit * 1000);
+    const timer = setTimeout(() => { late = true; killAll(p.pid); }, limit * 1000);
     if (p.pid) o.running?.add(p.pid);
-    p.stdout.on("data", eat); p.stderr.on("data", eat);
+    // (a letter that falls between two pieces stays whole)
+    p.stdout.setEncoding("utf8").on("data", eat); p.stderr.setEncoding("utf8").on("data", eat);
     p.on("error", (e) => end(null, e)); p.on("close", (c) => end(c));
+    p.on("exit", (c) => { gone = c; till = Date.now() + 2000; drain(); });
   });
 }
 
@@ -130,10 +143,11 @@ async function work(q) {
   const re = q.kind === "grep" ? new RegExp(q.pattern, q.ignoreCase ? "i" : "") : null;
   const grep = (f) => {
     let b; try { if (statSync(f).size > MAX_FILE) { large++; return; } b = readFileSync(f); } catch { shut++; return; }
-    const wide = b[0] === 0xff && b[1] === 0xfe; // (UTF-16, as Windows PowerShell writes it)
+    // (UTF-16, as Windows PowerShell writes it, and the other way round. What is no UTF-8 is an older file of Windows)
+    const wide = b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "";
     if (!wide && binary(b)) return;
     looked++;
-    const ls = b.toString(wide ? "utf16le" : "utf8").replace(/^\ufeff/, "").split("\n");
+    const ls = new TextDecoder(wide || (isUtf8(b) ? "utf-8" : "windows-1252")).decode(b).replace(/^\ufeff/, "").split(/\r?\n/);
     for (let i = 0; i < ls.length; i++) {
       const l = ls[i].slice(0, MAX_LINE), m = re.exec(l);
       if (!m) { long += ls[i].length > MAX_LINE ? 1 : 0; continue; }

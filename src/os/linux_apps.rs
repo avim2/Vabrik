@@ -36,6 +36,9 @@ pub fn list(root: Root, dir: &Path, _bytes: u64) -> Result<(), String> {
         return Err(bad(&"the folder's name has a line break in it"));
     }
     let f = file(root, dir).ok_or_else(|| bad(&"this account has no folder of its own"))?;
+    // (the entry's picture is the window's; without it the entry has none, and that is no reason to leave the entry out)
+    let icon = crate::ui::look::window_icon(0);
+    let _ = crate::media::save_png(&crate::media::Pix { w: icon.width, h: icon.height, rgba: icon.rgba }, &dir.join("desk/vabrik.png"));
     let t = format!(
         "[Desktop Entry]\nType=Application\nName=Vabrik\nComment=Models at work on this PC\nExec={}\nIcon={}\nPath={}\nTerminal=false\nCategories=Development;\nX-Vabrik-Folder={}\nActions=remove;\n\n[Desktop Action remove]\nName=Remove Vabrik\nExec={} --remove\n",
         word(&dir.join(DESK_EXE)),
@@ -50,11 +53,19 @@ pub fn list(root: Root, dir: &Path, _bytes: u64) -> Result<(), String> {
 pub fn relist(root: Root, dir: &Path, _version: &str) -> Result<(), String> {
     if file(root, dir).is_some_and(|f| f.is_file()) { list(root, dir, 0) } else { Ok(()) }
 }
+/// do both ways lead to the same folder? (a home folder may be a link to another drive)
+pub fn same_place(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
 /// the folders in which Vabrik is, as the entries say
 pub fn listed(root: Root) -> Vec<PathBuf> {
+    entries(root).into_iter().map(|e| e.1).collect()
+}
+/// each entry, and the folder it is for
+fn entries(root: Root) -> Vec<(PathBuf, PathBuf)> {
     let Some(d) = folder(root) else { return vec![] };
     let ours = |e: &std::fs::DirEntry| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("vabrik-") && n.ends_with(".desktop") };
-    std::fs::read_dir(d).into_iter().flatten().flatten().filter(ours).filter_map(|e| std::fs::read_to_string(e.path()).ok()?.lines().find_map(|l| l.strip_prefix("X-Vabrik-Folder=").map(PathBuf::from))).collect()
+    std::fs::read_dir(d).into_iter().flatten().flatten().filter(ours).filter_map(|e| Some((e.path(), std::fs::read_to_string(e.path()).ok()?.lines().find_map(|l| l.strip_prefix("X-Vabrik-Folder=").map(PathBuf::from))?))).collect()
 }
 /// the word `vabrik` in terminals: a second name for the program in that folder
 pub fn own_word(at: &Path, dir: &Path) -> Result<(), String> {
@@ -62,10 +73,8 @@ pub fn own_word(at: &Path, dir: &Path) -> Result<(), String> {
 }
 /// what a removed Vabrik takes out of this desktop; what could not be done
 pub fn forget(dir: &Path) -> Vec<Result<(), String>> {
-    let entry = match file(REAL, dir) {
-        Some(f) if f.is_file() => std::fs::remove_file(&f).map_err(|e| format!("The menu entry {} could not be deleted: {}", f.display(), e)),
-        _ => Ok(()),
-    };
+    let l = entries(REAL).into_iter().filter(|e| same_place(&e.1, dir)).map(|e| e.0);
+    let entry = l.map(|f| std::fs::remove_file(&f).map_err(|e| format!("The menu entry {} could not be deleted: {}", f.display(), e))).fold(Ok(()), |a, b| a.and(b));
     let link = match super::home().map(|h| h.join(".local/bin/vabrik")) {
         Some(l) => crate::onpath::put(&l, dir, false),
         None => Ok(()),

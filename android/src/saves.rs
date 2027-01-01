@@ -37,12 +37,14 @@ struct Way {
     lost: bool,
     tries: u32,
 }
-type Done = (u64, String, Result<String, String>);
+/// (which one, its key, the PC it is from, where it lies)
+type Done = (u64, String, String, Result<String, String>);
+/// what lies on this phone: where, its name, when it came, and from which PC ("": from before that was written down)
+type Kept = (String, String, u64, String);
 pub struct Saves {
     dir: PathBuf,
     going: BTreeMap<String, Way>,
-    /// what lies on this phone: where, its name, and when it came
-    here: BTreeMap<String, (String, String, u64)>,
+    here: BTreeMap<String, Kept>,
     run: u64,
     done: Arc<Mutex<Vec<Done>>>,
     /// the open PC gives files
@@ -50,9 +52,10 @@ pub struct Saves {
     /// a film that was pressed: it plays when it is here, if its chat is still in sight
     pub then: Option<String>,
 }
-/// "<chat>|<made or file>|<number>"
-pub fn key(sid: &str, made: bool, id: &str) -> String {
-    format!("{}|{}|{}", sid, if made { "made" } else { "file" }, id)
+/// "<chat>|<made or file>|<number>", and of a file that was made its time: made again under its name it is not here yet
+pub fn key(sid: &str, made: bool, f: &Att) -> String {
+    let k = format!("{}|{}|{}", sid, if made { "made" } else { "file" }, f.id);
+    if made && f.when > 0 { format!("{}|{}", k, f.when) } else { k }
 }
 
 impl Saves {
@@ -63,7 +66,7 @@ impl Saves {
         let mut here = BTreeMap::new();
         let v: Value = std::fs::read(data.join("saves.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for (k, x) in v.as_object().into_iter().flatten() {
-            here.insert(k.clone(), (s(x, "at").to_string(), s(x, "name").to_string(), x["when"].as_u64().unwrap_or(0)));
+            here.insert(k.clone(), (s(x, "at").to_string(), s(x, "name").to_string(), x["when"].as_u64().unwrap_or(0), s(x, "pc").to_string()));
         }
         Saves { dir, going: Default::default(), here, run: 0, done: Default::default(), known: false, then: None }
     }
@@ -72,7 +75,7 @@ impl Saves {
             let Some(k) = self.here.iter().min_by_key(|(_, x)| x.2).map(|x| x.0.clone()) else { break };
             self.here.remove(&k);
         }
-        let v: serde_json::Map<String, Value> = self.here.iter().map(|(k, (at, name, when))| (k.clone(), json!({"at": at, "name": name, "when": when}))).collect();
+        let v: serde_json::Map<String, Value> = self.here.iter().map(|(k, (at, name, when, pc))| (k.clone(), json!({"at": at, "name": name, "when": when, "pc": pc}))).collect();
         let f = self.dir.with_file_name("saves.json");
         let tmp = f.with_extension("tmp");
         if std::fs::write(&tmp, Value::Object(v).to_string()).is_ok() {
@@ -97,9 +100,9 @@ impl Saves {
         }
         self.known = false;
     }
-    /// a PC is forgotten: so is what came from one. (The files stay where they are)
-    pub fn forget(&mut self) {
-        self.here.clear();
+    /// a PC is forgotten: so is what came from it. (The files stay where they are). `last`: there is no other PC
+    pub fn forget(&mut self, pc: &str, last: bool) {
+        self.here.retain(|_, x| x.3 != pc && !(last && x.3.is_empty()));
         self.write();
     }
     #[cfg(not(target_os = "android"))]
@@ -110,7 +113,7 @@ impl Saves {
         match x {
             Some(Save::Going { got, of, waits }) => _ = self.going.insert(key.into(), way(got, of, waits, std::fs::File::open(std::env::current_exe().unwrap_or_default()).ok())),
             Some(Save::Last) => _ = self.going.insert(key.into(), way(1, 1, false, None)),
-            Some(Save::Here) => _ = self.here.insert(key.into(), ("shown".into(), "x".into(), 0)),
+            Some(Save::Here) => _ = self.here.insert(key.into(), ("shown".into(), "x".into(), 0, String::new())),
             None => {}
         }
     }
@@ -136,7 +139,7 @@ pub fn safe_name(n: &str) -> String {
 impl PhoneApp {
     /// the owner wants this file here
     pub(super) fn save(&mut self, sid: &str, made: bool, f: &Att) {
-        let k = key(sid, made, &f.id);
+        let k = key(sid, made, f);
         if self.saves.going.contains_key(&k) {
             return;
         }
@@ -161,7 +164,7 @@ impl PhoneApp {
     fn save_ask(&self, k: &str) {
         let Some(w) = self.saves.going.get(k) else { return };
         let l: Vec<&str> = k.split('|').collect();
-        let [sid, what, id] = l[..] else { return };
+        let [sid, what, id, ..] = l[..] else { return };
         self.net.call(&format!("save:{}:{}", w.run, k), "file", json!({"sid": sid, what: id, "at": w.got}));
     }
     pub(super) fn save_stop(&mut self, k: &str) {
@@ -220,11 +223,11 @@ impl PhoneApp {
         // whole. (The thread has the file closed)
         w.file = None;
         let (plat, part, name, run, k) = (self.plat.clone(), w.part.clone(), w.name.clone(), w.run, k.to_string());
-        let (done, ctx) = (self.saves.done.clone(), self.ctx.clone());
+        let (done, ctx, pc) = (self.saves.done.clone(), self.ctx.clone(), self.pc_id());
         std::thread::spawn(move || {
             let r = plat.keep(&part, &name);
             let _ = std::fs::remove_file(&part);
-            done.lock().unwrap_or_else(|e| e.into_inner()).push((run, k, r));
+            done.lock().unwrap_or_else(|e| e.into_inner()).push((run, k, pc, r));
             ctx.request_repaint();
         });
     }
@@ -236,7 +239,7 @@ impl PhoneApp {
     /// what the threads have put away since the last picture
     pub(super) fn saves_tick(&mut self) {
         let l = std::mem::take(&mut *self.saves.done.lock().unwrap_or_else(|e| e.into_inner()));
-        for (run, k, r) in l {
+        for (run, k, pc, r) in l {
             // (it lies there also when another PC was opened meanwhile)
             let name = self.saves.going.get(&k).filter(|w| w.run == run).map(|w| w.name.clone());
             if name.is_some() {
@@ -244,7 +247,7 @@ impl PhoneApp {
             }
             match r {
                 Ok(at) => {
-                    self.saves.here.insert(k.clone(), (at, name.unwrap_or_default(), now_ms()));
+                    self.saves.here.insert(k.clone(), (at, name.unwrap_or_default(), now_ms(), pc));
                     self.saves.write();
                     self.toast("Saved in Downloads", true);
                     if self.saves.then.take_if(|t| *t == k).is_some() && matches!(&self.screen, Screen::Session(s) if k.starts_with(&format!("{}|", s))) {
@@ -266,7 +269,7 @@ impl PhoneApp {
     }
     /// open or share what lies on this phone
     pub(super) fn saved_open(&mut self, k: &str, share: bool) {
-        let Some((at, name, _)) = self.saves.here.get(k).cloned() else { return };
+        let Some((at, name, ..)) = self.saves.here.get(k).cloned() else { return };
         let r = if share { self.plat.kept_share(&at, &name) } else { self.plat.kept_open(&at, &name) };
         if let Err(e) = r {
             if e == platform::GONE {
@@ -297,7 +300,7 @@ impl PhoneApp {
     }
     /// a file as a card: its name, how large it is, and what brings it here, opens it and shares it
     pub(super) fn file_card(&mut self, ui: &mut Ui, sid: &str, made: bool, f: &Att, w: f32) {
-        let k = key(sid, made, &f.id);
+        let k = key(sid, made, f);
         let st = self.saves.state(&k);
         let p = ui.painter().clone();
         // a web page opens in the app's own reader, with all that belongs to it: nothing has to be saved for that
@@ -383,7 +386,7 @@ impl PhoneApp {
     }
     /// a touch on a file: it is fetched, the fetching is stopped, or what is here opens
     pub(super) fn file_press(&mut self, sid: &str, made: bool, f: &Att) {
-        let k = key(sid, made, &f.id);
+        let k = key(sid, made, f);
         match self.saves.state(&k) {
             None => self.save(sid, made, f),
             Some(Save::Here) => self.saved_open(&k, false),
@@ -392,7 +395,7 @@ impl PhoneApp {
     }
     /// under a picture as large as the screen: save it, or open and share the saved one
     pub(super) fn photo_row(&mut self, ui: &mut Ui, at: egui::Pos2, sid: &str, made: bool, f: &Att) {
-        let k = key(sid, made, &f.id);
+        let k = key(sid, made, f);
         let st = self.saves.state(&k);
         let word = match &st {
             None => "Save".to_string(),

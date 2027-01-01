@@ -31,7 +31,7 @@ pub const FORMAT: &str = "vabrik-settings";
 pub const OLD_FORMAT: &str = "open-desk-settings";
 pub const VERSION: u64 = 1;
 const STEM: &str = "Vabrik settings";
-const ABOUT: &str = "Vabrik settings, to load on another PC (Setup page, Move to another PC). It holds no passwords, keys, sign-ins, projects, chats or folders, and nothing in it can run a command.";
+const ABOUT: &str = "Vabrik settings, to load on another PC (Settings, Updates and help, Move to another PC). It holds no passwords, keys, sign-ins, projects, chats or folders, and nothing in it can run a command.";
 const MAX_FILE: u64 = 2 << 20;
 const MAX_ITEMS: usize = 100;
 const KEYS: [&str; 10] = ["format", "version", "about", "saved", "look", "updates", "voice", "templates", "playbooks", "models"];
@@ -228,7 +228,7 @@ fn roster_in(v: &Value, what: &str, left: &mut Left) -> Checked<Vec<Value>> {
         };
         if perm == "run" {
             perm = "write";
-            left.add(format!("{}: \"{}\" comes without the right to run commands. Give it on the project's Team tab.", what, name));
+            left.add(format!("{}: \"{}\" comes without the right to run commands. Give it on the project's Team page.", what, name));
         }
         left.others(r, &ROLE, &format!("{}, role \"{}\": ", what, name));
         out.push(crate::keeps::with(r, json!({"name": name, "model": model_in(&r["model"])?, "maxCopies": copies, "permission": perm, "thinking": level(r)?, "job": one_line(&text(r, "job", 300)?, 300)})));
@@ -293,7 +293,7 @@ fn playbook_in(v: &Value, left: &mut Left) -> Checked<Value> {
         Value::Null => {}
         Value::String(s) if s == "click" => {}
         Value::String(s) if s == "auto" => left.add(format!("{}: finished work waits for your click here, whatever it was before.", what)),
-        _ => return Err("its merge queue is not readable".into()),
+        _ => return Err("its finished work is not readable".into()),
     }
     let p = json!({
         "name": name, "description": one_line(&text(v, "description", 600)?, 600), "architect": model_in(&v["architect"])?,
@@ -630,7 +630,7 @@ fn updates_words(u: &Value) -> String {
     if let Some(on) = u["check"].as_bool() {
         l.push(if on { "looks for updates by itself".to_string() } else { "does nothing by itself".into() });
     }
-    let what: Vec<&str> = [("autoEngine", "the engine"), ("autoCli", "Claude Code and Pi"), ("autoMine", "model files"), ("autoTune", "faster settings for models"), ("autoNew", "new models to try"), ("pictures", "the picture parts of models")].into_iter().filter(|(k, _)| u[*k] == json!(true)).map(|x| x.1).collect();
+    let what: Vec<&str> = [("autoEngine", "the engine"), ("autoCli", "Claude Code, Codex and Pi"), ("autoMine", "model files"), ("autoTune", "faster settings for models"), ("autoNew", "new models to try"), ("pictures", "the picture parts of models")].into_iter().filter(|(k, _)| u[*k] == json!(true)).map(|x| x.1).collect();
     if !what.is_empty() {
         l.push(format!("may fetch {}", what.join(", ")));
     }

@@ -6,7 +6,7 @@
 use crate::rules::{prog, within};
 use crate::projects::one_line;
 use crate::util::{inside, off_pc, same_path};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// where the command runs
 pub struct Here<'a> {
@@ -45,9 +45,20 @@ pub fn says(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
         "gh" => gh(rest, h),
         "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" => fetch(p, raw, h),
         "ssh" | "scp" | "sftp" | "ftp" | "telnet" | "nc" | "ncat" | "netcat" | "bitsadmin" | "start-bitstransfer" | "nslookup" => Ask(format!("it works with another computer or device ({})", p)),
-        "ping" | "tracert" if !h.locked || rest.iter().any(|w| loopback(w)) => Go,
+        "ping" | "tracert" | "host" | "dig" | "resolve-dnsname" | "test-connection" | "test-netconnection" | "tnc" if raw.iter().any(|w| w.contains(['$', '`', '(', '+'])) || h.low.contains("$(") || h.low.contains('`') => {
+            ask("it asks for an address that cannot be told from its text")
+        }
+        "ping" | "tracert" | "host" | "dig" | "resolve-dnsname" | "test-connection" | "test-netconnection" | "tnc" if !h.locked || rest.iter().any(|w| loopback(w)) => Go,
+        "host" | "dig" | "resolve-dnsname" | "test-connection" | "test-netconnection" | "tnc" => ask(NET),
+        "mv" | "move" | "move-item" | "mi" if !h.copy && rest.iter().filter(|w| !w.starts_with('-')).skip(1).any(|w| w.split(['/', '\\']).next() == Some(SCRATCH)) && !rest.iter().find(|w| !w.starts_with('-')).is_some_and(|w| w.starts_with(SCRATCH)) => {
+            ask("it moves something out of the folder, to where it is cleared away")
+        }
+        "tar" if rest.iter().any(|w| w == "--remove-files") => ask("it deletes what it packs (tar)"),
         "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri" | "rimraf" | "shred" | "format" | "cipher" => deletes(p, rest, raw, h),
         "taskkill" | "tskill" | "stop-process" | "spps" | "pkill" | "killall" => ends(p, rest, h),
+        "fuser" if raw.iter().any(|w| w == "--kill" || w.starts_with('-') && !w.starts_with("--") && w.contains('k')) => ask("it ends or starts programs (fuser)"),
+        "make" | "gmake" | "nmake" | "mingw32-make" | "ninja" if rest.iter().any(|w| matches!(w.as_str(), "install" | "uninstall")) && !rest.iter().any(|w| ["destdir=", "prefix="].iter().any(|x| w.starts_with(x))) => Ask(format!("it installs something for more than this folder ({} install)", p)),
+        "code" | "code-insiders" | "codium" | "cursor" if rest.iter().any(|w| w.starts_with("--install-extension") || w.starts_with("--uninstall-extension")) => Ask(format!("it installs something for more than this folder ({})", p)),
         "start" | "start-process" | "saps" | "ii" | "invoke-item" => starts(rest, h),
         "xdg-open" | "gio" => starts(raw, h),
         "adb" => adb(rest),
@@ -63,6 +74,7 @@ pub fn says(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
         "python" | "python3" | "py" => match rest.iter().take(4).position(|w| w == "-m").and_then(|i| Some((rest.get(i + 1)?, &rest[i + 2..], raw.get(i + 2..)?))) {
             Some((m, rest, raw)) if m == "pip" => packages("pip", rest, raw, h),
             Some((m, ..)) if m == "twine" => ask("it publishes something (twine)"),
+            _ if rest.first().is_some_and(|w| w == "setup.py") && rest.get(1).is_some_and(|w| w == "install") && !rest.iter().any(|w| w.starts_with("--prefix") || w.starts_with("--root")) => ask("it installs something for more than this folder (setup.py install)"),
             _ => Pass,
         },
         "make" | "gmake" | "nmake" | "mingw32-make" | "just" | "task" | "rake" | "ant" | "gulp" | "grunt" | "nx" | "turbo" | "mvn" | "mvnw" if rest.iter().any(|w| !w.starts_with('-') && ["deploy", "publish", "upload"].iter().any(|x| w.contains(x))) => {
@@ -118,6 +130,15 @@ fn git(rest: &[String], raw: &[String], h: &Here) -> Says {
     if h.locked && matches!(sub, "fetch" | "pull" | "clone" | "ls-remote" | "submodule") {
         return ask(NET);
     }
+    // (an address can carry the words of a file along, and may be a computer of the house)
+    if matches!(sub, "fetch" | "pull" | "clone" | "ls-remote" | "submodule") {
+        if r.iter().any(|w| w.contains(['$', '`'])) {
+            return ask("it fetches from an address that cannot be told from its text");
+        }
+        if r.iter().any(|w| w.contains("://") && !w.starts_with("file:") && near(w) && !loopback(w)) {
+            return ask("it works with another computer in your network");
+        }
+    }
     let lost = |on: bool| if on { Ask(format!("{} (git {})", LOSES, sub)) } else { Go };
     // options that hand git another program to run
     let runs = has(&["--exec", "--upload-pack", "--receive-pack", "--open-files-in-pager", "--extcmd", "--config", "--template", "--remote"])
@@ -128,7 +149,8 @@ fn git(rest: &[String], raw: &[String], h: &Here) -> Says {
     match sub {
         "push" | "send-email" | "request-pull" | "svn" => Ask(format!("it sends work out (git {})", sub)),
         "reset" => lost(has(&["--hard", "--merge", "--keep"])),
-        "clean" => if short(&['n']) || has(&["--dry-run"]) { Go } else { ask("it deletes files that git does not keep (git clean)") },
+        // (-enode_modules is a name to leave out, and its n no "only show")
+        "clean" => if r.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w[1..].split('e').next().is_some_and(|w| w.contains('n'))) || has(&["--dry-run"]) { Go } else { ask("it deletes files that git does not keep (git clean)") },
         // (a name may be a branch or a file: a file that is there would be put back to how it was)
         "checkout" => lost(has(&["--", ".", "--force", "--ours", "--theirs"]) || short(&['f', 'B']) || r.iter().any(|w| !w.starts_with('-') && !off_pc(Path::new(w)) && (!h.sure || h.at.join(w).exists()))),
         "restore" => lost(!(has(&["--staged"]) || short(&['S'])) || has(&["--worktree"]) || short(&['W'])),
@@ -149,6 +171,7 @@ fn git(rest: &[String], raw: &[String], h: &Here) -> Says {
             let plain = harmless(key);
             if (reads && !has(&["--unset", "--unset-all", "--edit"]) && !short(&['e'])) || (plain && !has(&["--global", "--system"])) { Go } else { ask("it changes git's settings (git config)") }
         }
+        "hash-object" if !short(&['w']) => Go,
         s if GIT.contains(&s) => Go,
         s => Ask(format!("Auto does not know what it does (git {})", one_line(s, 24))),
     }
@@ -306,6 +329,8 @@ const PUBLISH: [&str; 20] = [
 const FETCHES: [&str; 28] = [
     "install", "i", "ci", "add", "update", "up", "upgrade", "outdated", "audit", "view", "info", "search", "create", "init", "exec", "dlx", "x", "download", "get", "mod", "fetch", "restore", "sync", "pub", "lock", "pip", "require", "show",
 ];
+/// programs that put a project online, by the name of their package
+pub const ONLINE: [&str; 17] = ["vercel", "wrangler", "netlify", "netlify-cli", "firebase", "firebase-tools", "gh-pages", "surge", "serverless", "sls", "cdk", "flyctl", "fly", "railway", "ngrok", "localtunnel", "lt"];
 fn packages(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
     if !["npm", "npx", "pnpm", "yarn", "bun", "bunx", "uvx", "uv", "pip", "pip3", "cargo", "go", "dotnet", "mvn", "mvnw", "deno", "flutter", "dart", "bundle", "poetry", "composer"].contains(&p) {
         return Pass;
@@ -313,6 +338,25 @@ fn packages(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
     let said: Vec<&str> = rest.iter().map(String::as_str).filter(|w| !w.starts_with(['-', '+'])).collect();
     let sub = said.first().copied().unwrap_or("");
     let second = said.get(1).copied().unwrap_or("");
+    // (npx, dlx, exec: the package is the program, and what stands behind it are its words)
+    let at = match (p, sub) {
+        ("npx" | "bunx" | "uvx", _) => Some(0),
+        ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") => Some(1),
+        _ => None,
+    };
+    if let Some(i) = at && let Some(name) = said.get(i) {
+        let bare = name.strip_prefix('@').and_then(|n| n.split_once('/')).map_or(*name, |x| x.1);
+        let bare = bare.split('@').next().unwrap_or(bare);
+        if name.contains("claude-code") || name.contains("openai/codex") || name.contains("gemini-cli") {
+            return Ask(format!("it starts another model ({})", one_line(name, 40)));
+        }
+        if ONLINE.contains(&bare) && !matches!(said.get(i + 1), Some(&"dev" | &"build" | &"init" | &"types" | &"check" | &"emulators:start" | &"serve")) || said[i + 1..].iter().any(|w| PUBLISH[..9].contains(w) || matches!(*w, "deploy" | "publish" | "upload") || w.contains("deploy")) || bare == "gh-pages" {
+            return Ask(format!("it publishes something or signs in ({} {})", p, one_line(name, 40)));
+        }
+        if name.starts_with("supabase") && said[i + 1..].contains(&"push") {
+            return Ask(format!("it changes a database that others use ({} {})", p, name));
+        }
+    }
     let whole = |w: &str| Ask(format!("it installs something for more than this folder ({} {})", p, w));
     match (p, sub) {
         // (a build into a folder, whatever its name says)
@@ -331,6 +375,13 @@ fn packages(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
     }
     if rest.iter().any(|w| matches!(w.as_str(), "-g" | "--global" | "--location=global")) && !matches!(p, "cargo" | "go" | "pip" | "pip3") {
         return whole("-g");
+    }
+    // (plain pip stays free: whether it stands in the project's own environment cannot be told from its text)
+    if matches!(p, "pip" | "pip3") && rest.iter().any(|w| matches!(w.as_str(), "--user" | "--break-system-packages")) {
+        return whole("--user");
+    }
+    if said.contains(&"prisma") && (said.contains(&"reset") || rest.iter().any(|w| w == "--force-reset")) {
+        return Ask(format!("it may change a database ({} prisma)", p));
     }
     let fetches = matches!(p, "npx" | "bunx" | "uvx") || FETCHES.contains(&sub);
     if fetches && h.locked {
@@ -370,7 +421,7 @@ fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
         if w.contains('>') {
             i += w.ends_with('>') as usize;
         } else if w.starts_with('-') {
-            deep |= w == "--recursive" || w.starts_with("-rec") || (w.len() <= 6 && w[1..].chars().all(|c| "rfivd".contains(c)) && w.contains('r'));
+            deep |= (w.len() > 2 && "--recursive".starts_with(w)) || w.starts_with("-rec") || (w.len() <= 6 && w[1..].chars().all(|c| "rfivd".contains(c)) && w.contains('r'));
             i += ["-erroraction", "-ea", "-warningaction", "-include", "-exclude", "-filter"].contains(&w) as usize;
         } else if cfg!(windows) && w.starts_with('/') && w.len() <= 3 && p != "rm" {
             deep |= w == "/s";
@@ -384,10 +435,13 @@ fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
             to.extend(own.split(',').filter(|x| !x.is_empty()));
         }
     }
-    if to.is_empty() || to.iter().any(|t| t.contains(['$', '`', '%', '~', '|']) || off_pc(Path::new(t))) {
+    // (`xargs -I{} rm {}`: what comes through the pipe)
+    if to.is_empty() || to.iter().any(|t| t.contains(['$', '`', '%', '~', '|']) || t.contains("{}") || off_pc(Path::new(t))) {
         return ask(UNTOLD);
     }
-    if h.copy && to.iter().all(|t| !t.contains("..") && !Path::new(t).is_absolute() && !t.starts_with(['/', '\\'])) {
+    // (a role's own copy: whatever it names there, also by its whole place, but not the copy itself)
+    let whole = |t: &str| Path::new(t).is_absolute().then(|| PathBuf::from(t)).or_else(|| crate::freedom::place(t, h.at).ok().flatten()).is_some_and(|p| within(&p, h.own) && inside(&p, h.own) && !same_path(&p, h.own));
+    if h.copy && to.iter().all(|t| !t.contains("..") && (whole(t) || (!Path::new(t).is_absolute() && !t.starts_with(['/', '\\']) && within(&h.at.join(t), h.own)))) {
         return Go;
     }
     for t in to {
@@ -405,7 +459,10 @@ fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
         // (a shell takes a \ away: sr\c is src)
         let folder = there.is_dir() || (t.contains('\\') && h.at.join(t.replace('\\', "")).is_dir());
         if !(scratch || again) && (many || (deep && (!h.sure || folder))) {
-            let name = one_line(&t.replace(SCRATCH, "Temp"), 40);
+            // (of a long place the end says which one it is)
+            let t = t.replace(SCRATCH, "Temp");
+            let n = t.chars().count();
+            let name = one_line(&if n > 40 { format!("...{}", t.chars().skip(n - 37).collect::<String>()) } else { t.clone() }, 40);
             return Ask(if many { format!("it deletes many files at once ({})", name) } else { format!("it deletes a whole folder ({})", name) });
         }
     }
@@ -414,18 +471,32 @@ fn deletes(p: &str, rest: &[String], raw: &[String], h: &Here) -> Says {
 
 /// `find` deletes too, and runs a command for each file: what a build made may go, by its name
 fn finds(rest: &[String], raw: &[String], h: &Here) -> Says {
-    let exec = rest.iter().position(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "--exec" | "--exec-batch"));
-    let then = exec.and_then(|i| rest.get(i + 1)).map(|w| prog(w)).unwrap_or("");
-    let del = matches!(then, "rm" | "rmdir" | "del" | "unlink");
+    let runs: Vec<usize> = (0..rest.len()).filter(|i| matches!(rest[*i].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "--exec" | "--exec-batch") && *i + 1 < rest.len()).collect();
+    // (each of them goes to its `;` or `+`; `-exec env rm` is rm as well)
+    let runs: Vec<(&str, &[String], &[String])> = runs.into_iter().map(|i| {
+        let end = rest[i + 1..].iter().position(|w| matches!(w.as_str(), ";" | "+")).map_or(rest.len(), |n| i + 1 + n);
+        let (p, r) = crate::freedom::called(&rest[i + 1..end]).unwrap_or((prog(&rest[i + 1]), &rest[(i + 2).min(end)..end]));
+        (p, r, &raw[end - r.len()..end])
+    }).collect();
+    let rm = |p: &str| matches!(p, "rm" | "rmdir" | "del" | "unlink");
+    let del = runs.iter().any(|r| rm(r.0));
     if rest.iter().any(|w| w == "-delete") || del {
         let names: Vec<&str> = rest.iter().zip(rest.iter().skip(1)).filter(|(a, _)| matches!(a.as_str(), "-name" | "-iname")).map(|x| x.1.as_str()).collect();
         let made = |n: &&str| AGAIN.contains(n) || n.strip_prefix("*.").is_some_and(|e| LEFT.contains(&e));
-        return if !names.is_empty() && names.iter().all(made) && !rest.iter().any(|w| matches!(w.as_str(), "-not" | "!" | "-o" | "-or")) { Go } else { ask("it deletes many files at once (find)") };
+        // (`-exec rm -rf src {} +`: one that the names do not speak of)
+        let more = runs.iter().any(|r| rm(r.0) && r.1.iter().any(|w| !w.starts_with('-') && w != "{}"));
+        let others = runs.iter().any(|r| !rm(r.0) && !matches!(says(r.0, r.1, r.2, h), Go));
+        return if !more && !others && !names.is_empty() && names.iter().all(made) && !rest.iter().any(|w| matches!(w.as_str(), "-not" | "!" | "-o" | "-or")) { Go } else { ask("it deletes many files at once (find)") };
     }
-    match exec {
-        Some(i) if !then.is_empty() => says(then, &rest[i + 2..], &raw[i + 2..], h),
-        _ => Pass,
+    let mut go = !runs.is_empty();
+    for (p, rest, raw) in runs {
+        match says(p, rest, raw, h) {
+            Ask(w) => return Ask(w),
+            Go => {}
+            Pass => go = false,
+        }
     }
+    if go { Go } else { Pass }
 }
 
 // ---------------------------------------------------------------- programs, devices

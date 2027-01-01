@@ -211,6 +211,17 @@ pub fn told(rec: &Value) -> String {
     format!("Tests run by themselves: Vabrik runs the project's tests on each finished piece of code, sends the worker what fails (up to {} times), and tests it again with everything else before it goes into the folder. {} You get the result with the report, so order no test runs, no testing role and no extra round for it; never ask the owner about tests. run_tests is there for when you want to know in between (sub or task: that copy). Tests stay quick: no waiting, no network, no window, nothing tested twice. sign_off is refused for a task whose tests fail, unless you give untested_reason, which the owner sees.\n", ROUNDS, has)
 }
 
+/// what failed is not known any more: the next time it is run again
+pub fn forget_failed() {
+    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        k.retain(|_, r| r["pass"] == json!(true));
+    }
+}
+/// does this command need the packages of a website? (one that the owner wrote: what was found says so itself)
+fn by_node(cmd: &str) -> bool {
+    cmd.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| matches!(w.to_ascii_lowercase().as_str(), "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" | "vitest" | "jest" | "playwright" | "tsc" | "vite" | "eslint"))
+}
+
 impl Shared {
     fn kept(&self, key: &str) -> Option<Value> {
         KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(key).cloned()
@@ -291,7 +302,17 @@ impl Shared {
         let rec = self.lock().projects.recs.get(pid).cloned()?;
         let have = conf(&rec);
         if let Some(c) = have.as_ref().filter(|c| !c.found) {
-            return Some((c.clone(), self.once(&c.cmd, at, c.secs, env, key, stop)));
+            let mut c = c.clone();
+            // (a new copy has no packages, and without them every piece would fail)
+            if by_node(&c.cmd) && self.may_find(&rec) {
+                c.setup = find(at).parts.iter().filter_map(|p| p.setup.clone()).collect();
+            }
+            let why = self.ready(pid, chat, at, &c.setup, like, stop).err();
+            let mut r = self.once(&c.cmd, at, c.secs, env, key, stop);
+            if let Some(w) = why.filter(|_| r["pass"] != json!(true)) {
+                r["output"] = json!(format!("({})\n{}", w, str_of(&r, "output")));
+            }
+            return Some((c, r));
         }
         if !self.may_find(&rec) {
             // (the page says so, or it would look as if there were none)
@@ -358,10 +379,13 @@ impl Shared {
         run["ms"] = json!(got.iter().map(|g| g.2["ms"].as_u64().unwrap_or(0)).sum::<u64>());
         run["output"] = json!(crate::testrun::cap_output(&got.iter().map(|g| str_of(&g.2, "output")).collect::<Vec<_>>().join("\n")));
         let from: Vec<&str> = got.iter().map(|g| g.0.from.as_str()).collect();
-        let t = json!({"cmd": cmd, "timeoutS": FOUND_S, "setAt": now_ms(), "by": "found", "from": from, "mark": mark, "setup": setup});
+        let mut t = json!({"cmd": cmd, "timeoutS": FOUND_S, "setAt": now_ms(), "by": "found", "from": from, "mark": mark, "setup": setup});
         let _ = self.with_proj(pid, |r| {
             // (the owner may have set one in the meantime)
             if r["tests"].is_null() || found(r) {
+                if let Some(s) = r["tests"]["timeoutS"].as_u64() {
+                    t["timeoutS"] = json!(s);
+                }
                 r["tests"] = t;
                 r["testsLook"] = Value::Null;
             }
@@ -470,6 +494,8 @@ impl Shared {
         if state != "fail" || same || round >= self.test_rounds(sp) || (run["timedOut"] == json!(true) && round > 0) {
             return None;
         }
+        // (what this run left behind goes now: the worker may write a file of that very name itself, and that one is its work)
+        self.tests_tidy(&sp.pid, id, cwd);
         let how = if run["timedOut"] == json!(true) { format!("they did not end within {} s, so something in them waits or runs forever", c.secs) } else { format!("they fail ({})", secs(&run["ms"])) };
         Some(format!("Vabrik ran this project's tests on your files (`{}`): {}. The first thing that went wrong:\n```\n{}\n```\nPut the cause right in your folder. A test is changed only where the test itself is wrong, and then you say so. Vabrik runs them again by itself when you are done. Reply with what it was and what you changed.", c.cmd, how, what))
     }
@@ -512,7 +538,7 @@ impl Shared {
         // (what others wrote is built once for the whole project, not once for each piece)
         let env = if found(&rec) || rec["tests"].is_null() { vec![("CARGO_TARGET_DIR".to_string(), self.cfg.state_dir.join("worktrees").join(pid).join("_built").to_string_lossy().into_owned())] } else { vec![] };
         let (c, mut run) = self.tests_on(pid, &chat, at, key.as_ref(), &like, &env, &|| self.quitting.load(std::sync::atomic::Ordering::SeqCst))?;
-        if c.found && run["pass"] != json!(true) && run["timedOut"] != json!(true) {
+        if run["pass"] != json!(true) && run["timedOut"] != json!(true) && run["stopped"] != json!(true) {
             let state = self.mq_item_for_sub(pid, sub).map(|i| str_of(&i, "applied_state").to_string()).unwrap_or_default();
             if !state.is_empty() && !self.new_failures(pid, &chat, &folder, &state, &c, &failures(str_of(&run, "output")), &like, &|| false) {
                 run["pass"] = json!(true);
@@ -581,5 +607,41 @@ mod tests {
         assert!(told_worker(&own, true).contains("`python check.py`") && told(&own).contains("`python check.py`"));
         let off = json!({"testing": "off", "tests": {"cmd": "python check.py"}});
         assert!(told_worker(&off, true).contains("Run it with your run_tests tool") && told(&off).starts_with("Tests: run_tests runs"));
+    }
+    #[test]
+    fn an_own_command_of_a_website_gets_its_packages() {
+        for c in ["npm test", "npx vitest run", "cd web && pnpm run check", "node --test"] {
+            assert!(by_node(c), "{}", c);
+        }
+        for c in ["cargo test", "python -m pytest -q", "make nodes", "go test ./..."] {
+            assert!(!by_node(c), "{}", c);
+        }
+    }
+    #[test]
+    fn what_failed_is_run_again_when_somebody_asks_for_it() {
+        *KEPT.lock().unwrap() = Some([("good", true), ("bad", false)].into_iter().map(|(k, p)| (k.to_string(), json!({"pass": p}))).collect());
+        forget_failed();
+        let k = KEPT.lock().unwrap();
+        assert!(k.as_ref().unwrap().contains_key("good") && !k.as_ref().unwrap().contains_key("bad"));
+    }
+    /// A run leaves a file, and what fails goes back to the worker, which then writes a file of that very name: that one is its work
+    #[test]
+    fn what_a_run_left_goes_before_the_worker_goes_on() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("made");
+        let be = team(cfg, &repo);
+        let at = worker(&be, &repo, "sub-1", &[("a.rs", "fn main() {}\n")]);
+        be.with_proj(pid(), |r| {
+            r["testing"] = Value::Null;
+            r["tests"] = json!({"cmd": if cfg!(windows) { "echo x> report.txt & if exist a.rs exit 1" } else { "echo x > report.txt; test ! -e a.rs" }, "timeoutS": 60, "by": "owner"});
+            Ok(())
+        }).unwrap();
+        let sp = SubSpec { pid: pid().into(), parent: "chat-1".into(), role: json!({"name": "coder"}), ..Default::default() };
+        let back = be.piece_tests(&sp, "sub-1", &at, 0, &|| false);
+        assert!(back.is_some_and(|t| t.contains("they fail")) && !at.join("report.txt").exists());
+        std::fs::write(at.join("report.txt"), "mine\n").unwrap();
+        be.tests_tidy(pid(), "sub-1", &at);
+        assert!(at.join("report.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

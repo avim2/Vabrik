@@ -126,7 +126,7 @@ pub const ALL: &[Cmd] = &[
         ),
         false,
     ),
-    c("notes", &["me"], "", "Open the Notes page (about you, notes on models, skills)", There, false),
+    c("notes", &["me"], "", "Open what models know about you", There, false),
     c("remember", &[], "<what>", "Save a fact about you that every chat is told", Here, false),
     c("style", &["tone"], "[name]", "Choose how this chat answers (short, plain words, teaching ...)", Here, true),
     c("offrecord", &["incognito"], "", "Keep this chat out of memory, or allow it again", Here, true),
@@ -142,11 +142,12 @@ pub const ALL: &[Cmd] = &[
     c("timeline", &[], "", "Open the project's timeline (who did what, and when)", There, false),
     c("research", &[], "[question]", "Search the web and answer with sources", There, false),
     c("search", &[], "[words]", "Search all chats", There, false),
+    c("settings", &["options", "preferences"], "[what to find]", "Open the settings, or find one: /settings zoom", There, false),
     c("models", &[], "", "Open the models on this PC", There, false),
     c("voice", &["talk"], "", "Open the voice settings", There, false),
     c("look", &["theme", "colours", "colors"], "", "Open the look settings (colours, light or dark, size)", There, false),
     c("phone", &["pcs"], "", "Open your PCs and phones, and connect new ones", There, false),
-    c("updates", &[], "", "Open updates and new models", There, false),
+    c("updates", &[], "", "Open updates and help", There, false),
     c("schedule", &["schedules", "remind"], "[time: task]", "Have a task done later or regularly, or show what is planned", Here, false),
     c("pause", &[], "[now] [until time]", "Pause this project. The team finishes its step, or stops now", Here, false),
     c("resume", &["unpause"], "", "Let this paused project go on where it stopped", Here, false),
@@ -159,7 +160,8 @@ pub const ALL: &[Cmd] = &[
     c("news", &["changelog", "whatsnew"], "", "Show what is new in this version", There, false),
     c("bring", &["import"], "", "Bring chats over from Claude Code, Codex, OpenCode or Pi", There, false),
     c("max", &["heavy"], "", "Restart into max mode (almost nothing but Vabrik runs), or back", There, false),
-    c("login", &["setup", "doctor"], "", "Set up models on this PC and sign in to accounts", There, false),
+    c("login", &["accounts"], "", "Sign in to Claude, Codex, Gemini or Devin, or add a paid service", There, false),
+    c("setup", &["doctor"], "", "Find the models that suit this PC, and set them up", There, false),
     c("skill", &[], "[what]", "Save how this was done as a skill, for any model", Here, true),
     c("save", &[], "<name> <words>", "Save a message as your own command", Here, false),
     c("forget", &[], "<name>", "Delete one of your own commands", Here, false),
@@ -474,7 +476,7 @@ impl Shared {
         let row = self.chat_row(id).filter(|r| r["research"] != json!(true)).ok_or("This chat cannot be copied.")?;
         let l = crate::chats::lines(Path::new(str_of(&row, "file")));
         // (a tool that still runs has no result: the copy ends before that answer)
-        let mut keep: Vec<&Value> = l.iter().filter(|o| !matches!(str_of(o, "type"), "session" | "claude_started" | "codex_thread" | "devin_thread" | "made_room")).collect();
+        let mut keep: Vec<&Value> = l.iter().filter(|o| !matches!(str_of(o, "type"), "session" | "claude_started" | "codex_thread" | "devin_thread" | "gemini_conversation" | "made_room" | "earlier")).collect();
         if let Some(i) = keep.iter().rposition(|o| o["type"] == json!("message") && o["message"]["role"] == json!("assistant")) {
             let asked: Vec<&Value> = keep[i]["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == json!("toolCall")).map(|b| &b["id"]).collect();
             if asked.iter().any(|a| !keep[i..].iter().any(|o| o["message"]["toolCallId"] == **a)) {

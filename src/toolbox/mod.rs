@@ -339,7 +339,54 @@ pub fn all() -> Vec<&'static Tool> {
 }
 
 /// folders that hold no work of the owner: what a build made, what a package manager fetched
-const MADE: [&str; 14] = ["node_modules", "target", "dist", "build", "out", "bin", "obj", "vendor", "venv", "__pycache__", "coverage", "packages", "Pods", "DerivedData"];
+const MADE: [&str; 11] = ["node_modules", "target", "dist", "build", "out", "obj", "venv", "__pycache__", "coverage", "Pods", "DerivedData"];
+/// a place as a model names it, from the chat's folder on: the whole path of a folder in it counts too
+pub(super) fn from_here(given: &str, cwd: &Path) -> String {
+    let (g, c) = (given.replace('/', "\\"), cwd.to_string_lossy().replace('/', "\\"));
+    let c = c.trim_end_matches('\\');
+    match g.get(..c.len()) {
+        Some(a) if !c.is_empty() && a.to_lowercase() == c.to_lowercase() && (g.len() == c.len() || g[c.len()..].starts_with('\\')) => g[c.len()..].trim_start_matches('\\').to_string(),
+        _ => g,
+    }
+}
+
+/// is this folder in `dir` one of them? "bin" and "packages" are only as .NET fills them, and "vendor" where Go and PHP put what they fetched:
+/// elsewhere they hold scripts and the parts of a larger project
+fn made(dir: &Path, name: &str) -> bool {
+    let fetched = |e: std::fs::DirEntry| e.path().join(format!("{}.nupkg", e.file_name().to_string_lossy())).is_file();
+    match name.to_lowercase().as_str() {
+        "bin" => dir.join("obj").is_dir(),
+        "packages" => std::fs::read_dir(dir.join(name)).is_ok_and(|l| l.flatten().take(5).any(fetched)),
+        "vendor" => ["go.mod", "composer.json"].iter().any(|f| dir.join(f).is_file()),
+        _ => MADE.iter().any(|m| m.eq_ignore_ascii_case(name)),
+    }
+}
+/// for an answer that found nothing: which folders like that are here, as the work may lie in one of them ("" = none)
+pub(super) fn passed_over(here: &Here) -> String {
+    let mut at = vec![String::new()];
+    for f in here.seen {
+        // (only through folders with files the model may read, so that no closed one is named)
+        if let Some((d, _)) = f.name.split_once(['/', '\\']) {
+            if at.len() < 60 && !at.iter().any(|x| x == d) {
+                at.push(d.into());
+            }
+        }
+    }
+    let mut l: Vec<String> = vec![];
+    for d in at {
+        let p = here.cwd.join(&d);
+        for e in std::fs::read_dir(&p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if made(&p, &n) && !["node_modules", "venv", "__pycache__", "pods", "deriveddata", "obj"].contains(&n.to_lowercase().as_str()) {
+                l.push(Path::new(&d).join(n).to_string_lossy().into_owned());
+            }
+        }
+    }
+    l.sort();
+    let more = l.len().saturating_sub(8);
+    l.truncate(8);
+    if l.is_empty() { String::new() } else { format!("Not looked into, as a build or a package manager makes these: {}{}. If the work lies there, read it by its name.\n", l.join(", "), if more > 0 { format!(" and {} more", more) } else { String::new() }) }
+}
 
 /// the files in a chat's folder that its model may read: nothing that is closed to it (shut.rs), nothing behind a link, no hidden folder,
 /// nothing a build made. At most `most`, the files nearest to the folder itself first; each with its place as it really is
@@ -361,7 +408,7 @@ pub fn files(root: &Path, most: usize, shut: &Shut, stop: &dyn Fn() -> bool) -> 
                     continue;
                 }
                 if k.is_dir() {
-                    if !name.starts_with('.') && !MADE.iter().any(|m| m.eq_ignore_ascii_case(&name)) {
+                    if !name.starts_with('.') && !made(&d, &name) {
                         next.push(p);
                     }
                 } else if k.is_file() && out.len() < most {
@@ -404,6 +451,28 @@ mod tests {
         let l: Vec<String> = files(&d, 100, &shut, &|| false).into_iter().map(|f| f.name).collect();
         assert_eq!(l, ["a.txt", "sub/b.rs", "sub/deep/c.md"].map(crate::os::native));
         assert_eq!(files(&d, 1, &shut, &|| false).len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    /// many projects have their own code in "packages": it is left out only as .NET fills it, and what is left out is named
+    #[test]
+    fn packages_are_work_unless_something_fetched_them() {
+        let d = test_dir("packages");
+        for f in ["packages/api/a.js", "vendor/v.js", "sub/b.js", "build/c.js", "sub/out/d.js", "node_modules/e.js"] {
+            let p = d.join(crate::os::native(f));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "function parseInvoice() {}\n").unwrap();
+        }
+        let c = docs::sample::cfg(&d.join("app"));
+        let seen = || in_folder(&c, &d, |h| (h.seen.iter().map(|f| f.name.replace('\\', "/")).filter(|n| n.ends_with(".js")).collect::<Vec<_>>(), passed_over(h).replace('\\', "/")));
+        let (l, t) = seen();
+        assert_eq!(l, ["sub/b.js", "vendor/v.js", "packages/api/a.js"]);
+        assert!(t.contains(": build, sub/out. If") && !t.contains("node_modules"), "{}", t);
+        std::fs::create_dir_all(d.join("packages").join("Json.1.0")).unwrap();
+        for f in ["packages/Json.1.0/Json.1.0.nupkg", "go.mod"] {
+            std::fs::write(d.join(crate::os::native(f)), "x").unwrap();
+        }
+        let (l, t) = seen();
+        assert!(l == ["sub/b.js"] && t.contains(": build, packages, sub/out, vendor. If"), "{:?} {}", l, t);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

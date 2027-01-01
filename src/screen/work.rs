@@ -191,7 +191,7 @@ impl Owner for Asker {
         if super::browser(&w.exe) {
             return Err("In a browser the person signs in, or the browser does it with what it saved for the page. Ask them.".into());
         }
-        self.be.screen_key_of(&w.path).ok_or_else(|| format!("No sign-in is saved for {}. The person can save one under More, Use this PC. Never ask them for the password.", n))
+        self.be.screen_key_of(&w.path).ok_or_else(|| format!("No sign-in is saved for {}. The person can save one under Settings, Permissions, Websites and programs. Never ask them for the password.", n))
     }
     fn now(&self, step: &str, w: &Win) {
         if let Some(b) = self.be.screen.at.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {

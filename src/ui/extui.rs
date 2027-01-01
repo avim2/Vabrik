@@ -148,24 +148,13 @@ impl App {
         let pid = str_of(p, "id").to_string();
         intro(ui, "Every send to a cloud model, checked for secrets before it leaves.", "Every send to Claude (Claude Code CLI), Gemini (Antigravity CLI), Codex (Codex CLI), Devin (Devin CLI) or a paid service is checked before it leaves: a provider you switched off gets nothing, and a possible secret (API key, token, private key, .env-style secret, high-entropy string, a file named like a secret) stops the send until you decide. Each entry shows the files it carried with their SHA-256; the text stays on this PC.");
         ui.add_space(TIGHT);
-        // the per-provider switch
-        let busy = self.pj.busy.contains(&pid);
-        let r = ui.horizontal_wrapped(|ui| {
-            for (prov, name, short) in [("claude", "Claude (Anthropic)", "Claude"), ("gemini", "Gemini (Google)", "Gemini"), ("codex", "Codex (OpenAI)", "Codex"), ("devin", "Devin (Cognition)", "Devin"), ("service", "Paid services", "paid services")] {
-                let off = p["egressOff"][prov] == json!(true);
-                chip(ui, &format!("{}: {}", name, if off { "OFF" } else { "on" }), Some(if off { BAD() } else { OK() }));
-                let b = if off { primary(ui, !busy, &format!("Switch {} on", short)) } else { danger(ui, !busy, &format!("Cut {} now", short)) };
-                let b = b.on_hover_text(if off { "New turns may start again." } else { "Stops this project's running turns on this provider at once and refuses every send until you switch it back on." });
-                probe(&format!("egress:switch:{}", prov), &b);
-                if b.clicked() {
-                    self.pj.busy.insert(pid.clone());
-                    let (p2, pr) = (pid.clone(), prov.to_string());
-                    self.op(Op::Proj(POp::Ext(XOp::Act { pid: pid.clone() })), move |be| be.project_provider_switch(&p2, &pr, !off));
-                }
-                ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            let b = button(ui, true, "Stop sending").on_hover_text("On the Permissions page: which companies may see this project, and a button that stops one at once");
+            probe("egress:permits", &b);
+            if b.clicked() {
+                self.open_tab(&pid, super::projui::Tab::Rules);
             }
         });
-        probe("egress:switches", &r.response);
         ui.add_space(TIGHT);
         // instruction files the CLIs may load by themselves
         if !self.pj.ext.info.contains_key(&pid) {
@@ -200,7 +189,7 @@ impl App {
                     ui.label(RichText::new(format!("Gemini: {}", str_of(v, "gemini"))).font(sans(12.0)).color(WARN()));
                     ui.label(RichText::new(format!("Codex: {}", str_of(v, "codex"))).font(sans(12.0)).color(if v["allowed"] == json!(true) { WARN() } else { OK() }));
                     ui.label(RichText::new(format!("Devin: {}", str_of(v, "devin"))).font(sans(12.0)).color(if v["allowed"] == json!(true) { WARN() } else { OK() }));
-                    muted(ui, "Policy: \"Cloud CLIs may load project instruction files\" (Policies tab), off by default.", 11.0);
+                    muted(ui, "Whether they may is set under Permissions, More options. It is off at first.", 12.0);
                 }
             }
         });
@@ -391,7 +380,7 @@ impl App {
     // ---------------------------------------------------------------- Score tab
     pub(super) fn score_tab(&mut self, ui: &mut egui::Ui, p: &Value) {
         let pid = str_of(p, "id").to_string();
-        intro(ui, "How each model really did, one record per finished task.", "One record per finished task: the model and role, the task's kind, the tests, the hidden checks, the review verdict, whether the architect accepted it, time, tokens and cost. A pass is accepted work that no check said was wrong. Suggestions in the roster come from here; you always pick.");
+        intro(ui, "How each model really did, one record per finished task.", "One record per finished task: the model and role, the task's kind, the tests, the hidden checks, the review verdict, whether the architect accepted it, time, tokens and cost. A pass is accepted work that no check said was wrong. What the Team page suggests for a role comes from here; you always pick.");
         ui.add_space(TIGHT);
         ui.horizontal(|ui| {
             seg(ui, |ui| for (all, label, key) in [(false, "This project", "score:mine"), (true, "All projects", "score:all")] {
@@ -406,7 +395,7 @@ impl App {
         let table = crate::score::table(&self.pj.ext.records, scope);
         ui.add_space(TIGHT);
         if table.is_empty() {
-            muted(ui, "No finished tasks yet. A test pack (Team tab) fills this quickly.", 12.0);
+            muted(ui, "No finished tasks yet. A test pack (Team page, More options) fills this quickly.", 12.0);
         }
         let r = ui.scope(|ui| {
             if table.is_empty() {
@@ -531,38 +520,45 @@ impl App {
             self.op(Op::Proj(POp::Ext(XOp::Runs)), |be| Ok(be.runs_view()));
         }
         let s = self.pj.ext.runs["settings"].clone();
-        heading(ui, "Long runs, in every project");
-        let r = card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let row = |ui: &mut egui::Ui, key: &str, label: &str, tip: &str| {
+        section(ui, "While you are away", "For work that takes long, in every project. After you were away, a summary says what got done, what waits for you and what failed.");
+        ui.add_space(TIGHT);
+        let top = ui.cursor().min;
+        let w = ui.available_width();
+        let mut set: Option<(&'static str, Value)> = None;
+        let rv = self.pj.ext.runs.clone();
+        super::settingsui::lines(ui, |ui, l| {
+            for (key, name, under) in [
+                ("resumeOnOpen", "Go on after a restart", "On: work that was cut off when Vabrik closed starts again from what was last saved. Half-written files are kept aside and never used.\nOff: it waits for you."),
+                ("pauseOnSleep", crate::os::says("Pause while Windows sleeps", "Pause while the PC sleeps"), "On: nothing new starts while the PC sleeps, and the work goes on when it wakes.\nOff: work that the sleep cuts off ends with an error."),
+                ("keepAwake", "Keep the PC awake while models work", "On: the PC does not go to sleep while work is going on. The screen may still turn off.\nOff: it sleeps when it always does."),
+            ] {
                 let on = s[key] == json!(true);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    let c = switch(ui, true, on, label);
-                    probe(&format!("runs:{}", key), &c);
-                    if c.clicked() {
-                        let k = key.to_string();
-                        self.op(Op::Proj(POp::Ext(XOp::Runs)), move |be| be.runs_set(&k, &json!(!on)));
-                    }
-                    ui.label(RichText::new(label).font(sans(13.0)).color(TEXT()));
-                    about(ui, tip);
-                });
-            };
-            row(ui, "resumeOnOpen", "Resume on open", "Work the app was closed on starts again from its branch's last commit; half-written files are kept as a patch, never applied.");
-            row(ui, "pauseOnSleep", crate::os::says("Pause when Windows sleeps, continue on wake", "Pause when the PC sleeps, continue on wake"), "No new model swap or sub-agent start while the PC sleeps; on wake the run continues and work cut by the sleep starts again.");
-            row(ui, "keepAwake", "Keep the PC awake while a run is active", crate::os::says("Asks Windows not to sleep (SetThreadExecutionState) only while work is queued or running; the display may still turn off.", "Asks the system not to sleep only while work is queued or running; the display may still turn off."));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Away after {} min without input (morning summary)", s["awayMinutes"].as_u64().unwrap_or(20))).font(sans(12.0)).color(MUTED()));
+                if l.switch(ui, &format!("runs:{}", key), name, under, s.is_object(), on) {
+                    set = Some((key, json!(!on)));
+                }
+            }
+            let mut n = s["awayMinutes"].as_u64().unwrap_or(20);
+            let was = n;
+            l.line(ui, "", "You count as away after", "So long without a key or the mouse.", 80.0, false, |ui| {
+                let r = ui.add_enabled(s.is_object(), egui::DragValue::new(&mut n).range(1..=600).suffix(" min"));
+                probe("runs:awayMinutes", &r);
+                // (while it is dragged it is not saved at every step)
+                if n != was && !r.dragged() {
+                    set = Some(("awayMinutes", json!(n)));
+                }
             });
-            let rv = &self.pj.ext.runs;
-            if rv["paused"] == json!(true) {
-                ui.label(RichText::new(format!("Paused: {}", str_of(rv, "reason"))).font(sans(12.0)).color(WARN()));
-            }
-            if rv["keepAwakeOn"] == json!(true) {
-                ui.label(RichText::new("Keeping the PC awake (a run is active).").font(sans(12.0)).color(OK()));
-            }
         });
-        probe("runs:section", &r.response);
+        if let Some((k, x)) = set {
+            self.pj.ext.runs["settings"][k] = x.clone();
+            self.op(Op::Proj(POp::Ext(XOp::Runs)), move |be| be.runs_set(k, &x));
+        }
+        if rv["paused"] == json!(true) {
+            ui.label(RichText::new(format!("Paused: {}", str_of(&rv, "reason"))).font(sans(12.5)).color(WARN()));
+        }
+        if rv["keepAwakeOn"] == json!(true) {
+            muted(ui, "The PC is kept awake now: models are at work.", 12.5);
+        }
+        super::uitest::probe_at("runs:section", egui::Rect::from_min_max(top, egui::pos2(top.x + w, ui.cursor().top())));
     }
 
     /// away / back from the window's focus and input (the backend snapshots and summarises)
@@ -638,7 +634,7 @@ impl App {
             self.select(&id);
             if let Some(t) = task {
                 self.pj.tab = Tab::Board;
-                self.pj.board_sel = Some(t);
+                self.board_open(&id, t);
             }
         }
         if dismiss {

@@ -79,7 +79,7 @@ fn read(p: &Path) -> Vec<Value> {
 /// change a file of the memory; an error leaves it as it was
 fn change<T>(p: &Path, folder: Option<&Path>, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
     let new = || {
-        json!({"about": "What models on this PC worked out about sounds. Vabrik writes this file; the Voice window shows it. The long texts are fingerprints.",
+        json!({"about": "What models on this PC worked out about sounds. Vabrik writes this file; the Voice page of the Settings shows it. The long texts are fingerprints.",
             "folder": folder.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), "next": 1, "entries": []})
     };
     change_in(p, new, "The memory for sounds", f)
@@ -88,7 +88,7 @@ fn change<T>(p: &Path, folder: Option<&Path>, f: impl FnOnce(&mut Value) -> Resu
 pub(crate) fn change_in<T>(p: &Path, new: impl FnOnce() -> Value, what: &str, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut v = crate::store::read_state(p, shape_ok).unwrap_or_else(new);
+    let mut v = crate::store::read_to_change(p, shape_ok)?.unwrap_or_else(new);
     let r = f(&mut v)?;
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -394,7 +394,7 @@ fn numbers(h: &Heard) -> String {
 /// write down what was learned about a stretch of a recording
 pub fn learn(cfg: &Config, who: &Who, p: &Value, s: &Stretch, stop: &dyn Fn() -> bool) -> Result<String, String> {
     if !on(cfg) {
-        return Err("Writing down sounds is switched off in the Voice window.".into());
+        return Err("Writing down sounds is switched off under Settings, Voice.".into());
     }
     if let Some(why) = &who.place.shut {
         return Err(why.clone());
@@ -548,7 +548,7 @@ fn find(cfg: &Config, who: &Who, id: &str) -> Result<(PathBuf, Value), String> {
 /// an entry this chat may change: one of its own file
 fn own_entry(cfg: &Config, who: &Who, id: &str) -> Result<(PathBuf, Value), String> {
     if !on(cfg) {
-        return Err("Writing down sounds is switched off in the Voice window.".into());
+        return Err("Writing down sounds is switched off under Settings, Voice.".into());
     }
     if let Some(why) = &who.place.shut {
         return Err(why.clone());
@@ -666,7 +666,7 @@ pub fn doubt(cfg: &Config, who: &Who, p: &Value) -> Result<String, String> {
 }
 /// two entries are the same thing: the second goes into the first, which backs up neither
 pub fn merge(cfg: &Config, who: &Who, p: &Value) -> Result<String, String> {
-    let both: Vec<&str> = str_of(p, "id").split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    let both: Vec<&str> = str_of(p, "id").split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|t| t.contains(|c: char| c.is_ascii_alphanumeric())).collect();
     let (id, id2) = match both[..] {
         [a, b] if a != b => (a, b),
         _ => return Err("To merge, give two entries as id, the one to keep first, like s12 s14.".into()),
@@ -841,6 +841,20 @@ mod tests {
     }
     fn louder(x: &[f32], k: f32) -> Vec<f32> {
         x.iter().map(|x| x * k).collect()
+    }
+
+    /// what belongs to a folder has a number with a line in it ("f3-1")
+    #[test]
+    fn two_sounds_of_a_folder_become_one() {
+        let k = desk();
+        let w = who("a", Some(k.d.join("kept/one")));
+        let (p, q) = (k.save("m1.wav", &machine(50.0, 0.5, 1, 8.0)), k.save("m2.wav", &machine(50.0, 0.5, 2, 8.0)));
+        k.learn(&w, &p, json!({})).unwrap();
+        k.learn(&w, &q, json!({"id": "new", "name": "the pump in the cellar"})).unwrap();
+        let ids: Vec<String> = list(&k.cfg).iter().map(|e| str_of(e, "id").to_string()).collect();
+        assert!(ids.len() == 2 && ids.iter().all(|i| i.contains('-')), "{:?}", ids);
+        merge(&k.cfg, &w, &json!({"id": ids.join(", "), "evidence": "file", "why": "both notes speak of the same machine"})).unwrap();
+        assert_eq!(list(&k.cfg).len(), 1);
     }
 
     /// learn one machine, know it again quieter, later and with noise, and take nothing else for it

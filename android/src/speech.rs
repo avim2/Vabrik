@@ -73,6 +73,8 @@ pub(super) struct Aloud {
 pub(super) struct Speech {
     /// what the box is doing instead of taking letters: for which place
     pub(super) ear: Option<(String, Ear)>,
+    /// what was said into other boxes and is not in words yet, by the PC and the place (`other`)
+    kept: HashMap<String, Said>,
     pub(super) aloud: Option<Aloud>,
     n: u64,
     pub(super) speaker: Speaker,
@@ -125,6 +127,43 @@ impl PhoneApp {
         self.speech.aloud = None;
         self.speech.speaker.hush();
     }
+    /// the box of a place of this PC
+    fn other(&self, place: &str) -> String {
+        format!("{}|{}", self.pc.as_ref().map(|p| odlink::node_id_of(&p.public)).unwrap_or_default(), place)
+    }
+    /// the box that is open now has what was said into it; what was said into another one waits there
+    fn ear_here(&mut self, place: &str) {
+        if self.speech.ear.as_ref().is_some_and(|e| e.0 != place) {
+            self.mic_left();
+            if let Some((p, Ear::Sent(x))) = self.speech.ear.take() {
+                let k = self.other(&p);
+                self.speech.kept.insert(k, x);
+            }
+        }
+        if self.speech.ear.is_none() && !self.speech.kept.is_empty() {
+            let k = self.other(place);
+            self.speech.ear = self.speech.kept.remove(&k).map(|x| (place.to_string(), Ear::Sent(x)));
+        }
+    }
+    /// its page was left while the microphone was on: it goes off, and what was said goes into the box it was said for
+    fn mic_left(&mut self) {
+        match &self.speech.ear {
+            Some((_, Ear::On(m, _))) if m.tape().pcm.len() < RATE / 2 => self.speech.ear = None,
+            Some((_, Ear::On(..))) => self.mic_done(false),
+            _ => {}
+        }
+    }
+    /// another PC is opened: the microphone goes off, and what the one before did not write down yet waits until that one is open again
+    pub(super) fn speech_away(&mut self) {
+        self.hush();
+        self.mic_left();
+        self.ear_here("");
+        let mine = self.other("");
+        for (_, x) in self.speech.kept.iter_mut().filter(|(k, _)| k.starts_with(&mine)) {
+            (x.from, x.wait, x.go) = (0, false, false);
+            x.why.get_or_insert_with(|| "It did not get to the PC.".into());
+        }
+    }
     /// the recording is over
     pub(super) fn mic_done(&mut self, go: bool) {
         let Some((place, Ear::On(m, l))) = self.speech.ear.take() else { return };
@@ -139,7 +178,7 @@ impl PhoneApp {
         let from = if l.off { 0 } else { l.asked.map_or(l.sent, |a| a.1) };
         self.speech.ear = Some((place, Ear::Sent(Said { n, data: Arc::new(data), go, why: None, from, words: l.words, wait })));
         if !wait {
-            self.said_send();
+            self.said_send(n);
         }
     }
     /// while it is still being said: what is new goes to the PC, and its words come back
@@ -175,19 +214,39 @@ impl PhoneApp {
                     None => l.off = true,
                 }
             }
-            Some((_, Ear::Sent(x))) if x.wait && x.n.to_string() == n => {
-                x.wait = false;
-                match words {
-                    Some(w) => x.words = w,
-                    None => x.from = 0,
+            _ => {
+                if let Some((_, x)) = self.said_of(n).filter(|x| x.1.wait) {
+                    x.wait = false;
+                    match words {
+                        Some(w) => x.words = w,
+                        None => x.from = 0,
+                    }
+                    let n = x.n;
+                    self.said_send(n);
                 }
-                self.said_send();
             }
-            _ => {}
         }
     }
-    fn said_send(&mut self) {
-        if let Some((place, Ear::Sent(s))) = self.speech.ear.as_mut() {
+    /// what was said, by its number: in the box that is open, or in another one of this PC. And where
+    fn said_of(&mut self, n: &str) -> Option<(String, &mut Said)> {
+        let mine = self.other("");
+        let ear = match self.speech.ear.as_mut() {
+            Some((p, Ear::Sent(x))) => Some((p.clone(), x)),
+            _ => None,
+        };
+        let kept = self.speech.kept.iter_mut().filter_map(|(k, x)| Some((k.strip_prefix(&mine)?.to_string(), x)));
+        ear.into_iter().chain(kept).find(|(_, x)| x.n.to_string() == n)
+    }
+    fn said_send(&mut self, n: u64) {
+        let Some((place, _)) = self.said_of(&n.to_string()) else { return };
+        // (`ear` or `kept`: found once more, so that the link can be used beside it)
+        let k = self.other(&place);
+        let Speech { ear, kept, .. } = &mut self.speech;
+        let s = match ear {
+            Some((_, Ear::Sent(x))) if x.n == n => Some(x),
+            _ => kept.get_mut(&k),
+        };
+        if let Some(s) = s {
             s.why = None;
             // (which chat it was said into, when it goes there at once: a card that waits in it may be meant)
             let sid = place.strip_prefix("sid:").filter(|_| s.go).map(String::from);
@@ -199,10 +258,7 @@ impl PhoneApp {
         if let Some(n) = key.strip_prefix("look-") {
             return self.on_look(n, r);
         }
-        let Some((place, Ear::Sent(said))) = self.speech.ear.as_mut() else { return };
-        if said.n.to_string() != key {
-            return;
-        }
+        let Some((place, said)) = self.said_of(key) else { return };
         let v = match r {
             Ok(v) => v,
             // (it is kept: whoever said much does not say it again)
@@ -212,8 +268,11 @@ impl PhoneApp {
                 return;
             }
         };
-        let (place, go) = (std::mem::take(place), said.go);
-        self.speech.ear = None;
+        let go = said.go;
+        let k = self.other(&place);
+        if self.speech.kept.remove(&k).is_none() {
+            self.speech.ear = None;
+        }
         // (it answered a card, or was meant to)
         if !s(&v, "card").is_empty() {
             return self.toast(s(&v, "card").to_string(), matches!(s(&v, "card"), "Allowed." | "Denied."));
@@ -290,6 +349,10 @@ impl PhoneApp {
         if gone {
             self.hush();
         }
+        // (the microphone is on for the box that is in sight, and for no other)
+        if self.speech.ear.as_ref().is_some_and(|e| matches!(e.1, Ear::On(..)) && self.place_now().as_deref() != Some(e.0.as_str())) {
+            self.mic_left();
+        }
         self.look_tick();
         let ended = match &self.speech.ear {
             Some((_, Ear::On(m, _))) => m.tape().over.clone(),
@@ -328,7 +391,8 @@ impl PhoneApp {
 
     /// the box while the owner speaks. False: it takes letters
     pub(super) fn speech_box(&mut self, ui: &mut Ui, place: &str) -> bool {
-        let (mut off, mut done, mut again) = (false, None, false);
+        let (mut off, mut done, mut again) = (false, None, None);
+        self.ear_here(place);
         let old = self.drafts.get(place).cloned().unwrap_or_default();
         if let Some((_, Ear::On(m, l))) = self.speech.ear.as_mut().filter(|e| e.0 == place) {
             if let Some(t) = l.held.filter(|_| !ui.input(|i| i.pointer.any_down())) {
@@ -351,7 +415,8 @@ impl PhoneApp {
         };
         let text = joined(&[&old, words]);
         let g = (!text.is_empty()).then(|| rich::block(ui.painter(), &text, sans(17.0), TEXT(), w - 2.0 * GAP));
-        let up = g.as_ref().map_or(0.0, |g| g.size().y.min(120.0) + GAP);
+        // (its keys stay over the keyboard on a phone that lies on its side)
+        let up = g.as_ref().map_or(0.0, |g| g.size().y.min((self.room - 130.0).clamp(24.0, 120.0)) + GAP);
         let (r, _) = ui.allocate_exact_size(vec2(w, 96.0 + up), Sense::hover());
         if let Some(g) = g {
             // (long ones: the end of them)
@@ -395,7 +460,7 @@ impl PhoneApp {
             }
             Ear::Sent(s) => {
                 if s.why.is_some() && put(ui, r.right() - 20.0, Ic::Up, false, true, "Try again") {
-                    again = true;
+                    again = Some(s.n);
                 }
                 let (say, col) = match &s.why {
                     Some(w) => (w.clone(), BAD()),
@@ -413,8 +478,8 @@ impl PhoneApp {
             self.speech.ear = None;
         } else if let Some(go) = done {
             self.mic_done(go);
-        } else if again {
-            self.said_send();
+        } else if let Some(n) = again {
+            self.said_send(n);
         }
         true
     }

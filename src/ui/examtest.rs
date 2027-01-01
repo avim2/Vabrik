@@ -42,7 +42,7 @@ impl App {
                 }
                 self.pages_away();
                 self.pj.upd.exam_all = true;
-                self.updates_open();
+                self.set_open("models");
                 next
             }
             1 => {

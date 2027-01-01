@@ -83,6 +83,11 @@ impl App {
     }
     pub(super) fn on_place(&mut self, sid: &str, op: PlaceOp, r: Result<Value, String>) {
         if self.folderp.sid != sid {
+            // (another chat is open by now: what did not work there is said all the same)
+            if let (PlaceOp::Done(_), Err(e)) = (&op, &r) {
+                let name = self.sessions.iter().find(|r| str_of(r, "id") == sid).map(|r| str_of(r, "title").to_string()).unwrap_or_default();
+                self.alert = Some(format!("In \"{}\": {}", name, e));
+            }
             return;
         }
         let p = &mut self.folderp;
@@ -236,6 +241,10 @@ impl App {
                             let l = ui.add(egui::Label::new(RichText::new(t).font(sans(13.0)).color(if good { OK() } else { BAD() })).wrap());
                             probe("place:said", &l);
                         }
+                        if let Some(t) = v["lost"].as_str() {
+                            self.place_lost(ui, t, v["copy"].is_object());
+                            return;
+                        }
                         if v["shared"] != json!(true) {
                             self.place_copy(ui, &v);
                             self.place_git(ui, &v["git"], v["copy"].is_object());
@@ -271,7 +280,7 @@ impl App {
                 if b.on_hover_text("Move this chat to another folder. The model still knows what was said").clicked() {
                     self.folderp.moving = !self.folderp.moving;
                 }
-                if v["shared"] != json!(true) {
+                if v["shared"] != json!(true) && v["lost"].is_null() {
                     let p = v["project"]["name"].as_str();
                     let b = button(ui, idle, &p.map_or("Make this a project".into(), |_| "Move into the project".to_string()));
                     probe("place:project", &b);
@@ -308,6 +317,20 @@ impl App {
             let r = super::pickui::row(ui, super::pickui::Row { icon: Some(ic::CLOCK), name: &basename(f), enabled: idle, ..Default::default() }, 0.0);
             if r.on_hover_text(f).clicked() && idle {
                 self.place_move(f.clone());
+            }
+        }
+    }
+    /// the folder is gone: what can still be done (another folder is chosen above)
+    fn place_lost(&mut self, ui: &mut Ui, t: &str, copy: bool) {
+        ui.add_space(GAP);
+        let l = ui.add(egui::Label::new(RichText::new(t).font(sans(13.5)).color(TEXT())).wrap());
+        probe("place:lost", &l);
+        if copy {
+            ui.add_space(TIGHT);
+            let b = button(ui, !self.folderp.busy, "Keep the copy");
+            probe("place:keep", &b);
+            if b.on_hover_text("The copy becomes a folder of its own, and this chat goes on in it").clicked() {
+                self.place_do("copy", |be, s| be.chat_copy_keep(s));
             }
         }
     }
@@ -363,7 +386,7 @@ impl App {
         let idle = !self.folderp.busy;
         if g["isRepo"] != json!(true) {
             head(ui, "Git");
-            muted(ui, "This folder has no git yet. Ask the model to set it up.", 13.0);
+            muted(ui, crate::place::no_git(g), 13.0);
             return;
         }
         head(ui, &format!("Git, branch {}", g["branch"].as_str().unwrap_or("?")));

@@ -2,7 +2,10 @@
 # Sign in the Claude Code that Vabrik uses. Its settings and sign-in live in state/claude, apart from any other copy of Claude.
 # Anthropic's own program does it: it opens the sign-in in your browser. Vabrik reads nothing of it.
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-export CLAUDE_CONFIG_DIR="$here/state/claude"
+# (one more account: Vabrik names its folder, claude- and six letters or digits. Any other word is not taken)
+who="${1:-claude}"
+[[ "$who" =~ ^claude(-[0-9a-f]{6})?$ ]] || exit 1
+export CLAUDE_CONFIG_DIR="$here/state/$who"
 export PATH="$here/runtime/node/bin:$PATH"
 # (Vabrik updates this copy itself, on its Updates page)
 export DISABLE_AUTOUPDATER=1

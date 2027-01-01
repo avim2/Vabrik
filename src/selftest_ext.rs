@@ -510,7 +510,7 @@ fn part1(t: &mut T, be: &Backend, ev: &mut Ev, repo: &Path, fb: &Path, state: &m
     let ls = last_sub(be, &pid, "coder");
     t.check(
         "egress: while Claude is off, a new Claude role gets nothing (refused before the CLI starts)",
-        cards.is_empty() && ls["status"] != json!("done") && !prompts_have(fb, "after the switch") && (str_of(&r, "text").contains("switched off") || str_of(&ls, "error").contains("switched off")),
+        cards.is_empty() && ls["status"] != json!("done") && !prompts_have(fb, "after the switch") && (str_of(&r, "text").contains("is stopped") || str_of(&ls, "error").contains("is stopped")),
         format!("{} {} | {}", str_of(&ls, "status"), str_of(&ls, "error"), str_of(&r, "text").chars().take(160).collect::<String>()),
     );
     let _ = be.project_provider_switch(&pid, "claude", false);
@@ -685,6 +685,29 @@ fn part2(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, llm: &Path, repo: &
     let (order, swaps) = crate::sched::simulate("model-x", &["model-y", "model-x", "model-y", "model-x"], true);
     let (_, swaps0) = crate::sched::simulate("model-x", &["model-y", "model-x", "model-y", "model-x"], false);
     t.check("batching (model): x running, queue y x y x: batched = x x y y with 1 swap, first-come = 4 swaps", order == ["model-x", "model-x", "model-y", "model-y"] && swaps == 1 && swaps0 == 4, format!("{:?} {} {}", order, swaps, swaps0));
+    // chosen by hand and wanted by a chat in the same moment
+    for (a, b) in [("model-x", "model-x"), ("model-x", "model-y"), ("model-y", "model-x")] {
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let l: Vec<_> = [a, b].map(|m| {
+            let (be, gate) = (be.clone(), gate.clone());
+            std::thread::spawn(move || {
+                gate.wait();
+                be.start_model(m).map(|v| v["cardId"].clone())
+            })
+        }).into_iter().map(|h| h.join().unwrap_or(Err("panic".into()))).collect();
+        let good = l.iter().filter(|r| r.is_ok()).count();
+        let one = be.lock().model.card_id.clone().unwrap_or_default();
+        let up = [8131u16, 8132].map(super::port);
+        let _ = wait_for(15000, || be.model_view()["phase"] == json!("ready"));
+        let open = up.iter().filter(|p| std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{}", p).parse().unwrap(), Duration::from_millis(300)).is_ok()).count();
+        t.check(
+            &format!("two starts at once ({} and {}): one server, and the same model asked for twice is no mistake", a, b),
+            open == 1 && if a == b { good == 2 } else { good == 1 && l.iter().any(|r| r == &Ok(json!(one))) && l.iter().any(|r| r.as_ref().is_err_and(|e| e.contains("already running"))) },
+            format!("{:?} {} open {} {}", l, one, open, be.model_view()["phase"]),
+        );
+        be.stop_model();
+        let _ = wait_for(10000, || { let c = be.lock(); !c.running() && c.model.pid.is_none() });
+    }
     let l1 = be.sched_acquire("model-x", "ext-1");
     t.check("(setup) the first local stand-in card runs", l1.is_ok(), format!("{:?}", l1.as_ref().err()));
     let b1 = be.clone();

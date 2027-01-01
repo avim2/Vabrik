@@ -9,6 +9,8 @@ pub struct Did {
     pub tool: String,
     /// the file, command or question, short
     pub on: String,
+    /// where the file lies, if it is one: three of one name in three folders are three
+    pub path: String,
     /// what a command does, in a few words ("Install the packages"): the model's own, or worked out from the command (doing.rs)
     pub says: String,
     pub failed: bool,
@@ -20,7 +22,7 @@ pub struct Did {
 impl Did {
     /// a call as it was made
     pub fn of(tool: &str, args: &Value) -> Did {
-        Did { tool: tool.into(), on: on(tool, args), says: if kind(tool) == Kind::Run { doing::says(args) } else { String::new() }, ..Did::default() }
+        Did { tool: tool.into(), on: on(tool, args), path: place(tool, args), says: if kind(tool) == Kind::Run { doing::says(args) } else { String::new() }, ..Did::default() }
     }
 }
 
@@ -69,7 +71,7 @@ fn kind(tool: &str) -> Kind {
         "research" | "websearch" | "webfetch" | "web_search" | "web_fetch" | "google_web_search" => Kind::Web,
         "publish_page" | "show_page" => Kind::Page,
         "board_list" | "board_get" | "board_add" | "board_update" | "decision_log" | "propose_brief" | "contract_set" | "propose_rule" | "todowrite" | "todo_write" => Kind::Board,
-        "delegate" | "fan_out" | "team_plan" | "team_wait" | "dispatch" | "ask" | "answer" | "escalate" | "sign_off" | "task" | "agent" | "order_holdout" | "holdout_accept" | "holdout_hint" => Kind::Ask,
+        "delegate" | "fan_out" | "team_plan" | "team_wait" | "stop_work" | "dispatch" | "ask" | "answer" | "escalate" | "sign_off" | "task" | "agent" | "order_holdout" | "holdout_accept" | "holdout_hint" => Kind::Ask,
         "ask_owner" => Kind::You,
         "listen" => Kind::Hear,
         "known_sounds" => Kind::Sounds,
@@ -147,6 +149,16 @@ pub fn on(tool: &str, args: &Value) -> String {
     short(&t.unwrap_or_default(), if kind(tool) == Kind::You { 600 } else { 160 })
 }
 
+/// where the file lies that a tool was used on, in one way of writing it
+fn place(tool: &str, args: &Value) -> String {
+    let ks: &[&str] = match kind(tool) {
+        Kind::Read | Kind::Change | Kind::Make => &["path", "file_path", "filePath", "absolute_path", "TargetFile", "AbsolutePath", "notebook_path"],
+        Kind::Doc | Kind::Closer | Kind::Titles => &["file"],
+        _ => return String::new(),
+    };
+    let p = ks.iter().find_map(|k| args.get(*k).and_then(Value::as_str)).unwrap_or("").replace('\\', "/");
+    p.trim_start_matches("./").trim_end_matches('/').to_string()
+}
 /// is this the tool that asks the owner? (some programs put a name in front of it)
 pub fn asks(tool: &str) -> bool {
     kind(tool) == Kind::You
@@ -179,10 +191,17 @@ pub fn at(on: &str, now: &str) -> String {
 /// the words for `n` times one kind of thing; `now`: it is happening
 fn words(k: Kind, l: &[&Did], now: bool) -> String {
     let n = l.len();
-    // the same file read twice is one file
-    let mut names: Vec<&str> = l.iter().map(|d| d.on.as_str()).filter(|t| !t.is_empty()).collect();
-    names.sort_unstable();
-    names.dedup();
+    // the same file read twice is one file, however its place was written ("src/a.js" is the end of "D:/shop/src/a.js")
+    let same = |a: &str, b: &str| a == b || a.strip_suffix(b).or(b.strip_suffix(a)).is_some_and(|x| x.ends_with('/'));
+    let mut all: Vec<&&Did> = l.iter().filter(|d| !d.on.is_empty()).collect();
+    all.sort_by_key(|d| (d.on.as_str(), std::cmp::Reverse(d.path.len())));
+    let mut one: Vec<&&Did> = vec![];
+    for d in all {
+        if !one.iter().any(|x| x.on == d.on && same(&x.path, &d.path)) {
+            one.push(d);
+        }
+    }
+    let names: Vec<&str> = one.iter().map(|d| d.on.as_str()).collect();
     let files = |did: &str, doing: &str| {
         let v = if now { doing } else { did };
         match names.len() {
@@ -454,6 +473,9 @@ mod tests {
         assert_eq!(say(&l, false), "Read 2 files, ran the tests");
         assert_eq!(say(&l, true), "Running the tests");
         assert_eq!(say(&l[..2], false), "Read cart.html");
+        // (one name in three folders; and one file, by its whole place and by the end of it)
+        assert_eq!(say(&["a/index.html", "b/index.html", "D:\\shop\\index.html"].map(|p| did("edit", json!({"path": p}))), false), "Changed 3 files");
+        assert_eq!(say(&["shop/index.html", "./index.html", "D:\\shop\\index.html"].map(|p| did("edit", json!({"path": p}))), false), "Changed index.html");
         assert_eq!(say(&l[..1], false), "Thought about it");
         assert_eq!(say_up_to(&l, false, 1), "Ran the tests and more");
         assert_eq!(say(&l[..1], true), "Thinking");

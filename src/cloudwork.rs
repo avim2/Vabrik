@@ -37,6 +37,11 @@ pub fn rules(rec: &Value) -> &'static str {
     }
     "The cloud: a role with places there can do a task on its maker's computers (cloud: true in delegate or fan_out), while this PC does something else; decide that yourself for each task. Only for work that needs nothing of this PC: no program here, no file outside the project, no screen, no graphics card. It sees the project as it is on GitHub, not what is applied here and not committed yet, and its report takes some minutes longer. What builds on other work of this round stays here. When the cloud cannot take a task, the answer says why: give it to the same role without cloud then.\n"
 }
+/// has it said nothing for too long? Silence counts only where somebody has listened: the PC may have been off all night
+fn silent(r: &Value, now: u64) -> bool {
+    let last = ["at", "changed"].iter().filter_map(|k| r[*k].as_u64()).chain(r["said"].as_array().into_iter().flatten().filter_map(|s| s["at"].as_u64())).max().unwrap_or(0);
+    r["looked"].as_u64().is_some_and(|t| t.saturating_sub(last) > QUIET && now.saturating_sub(t) < QUIET) && r["fails"].as_u64().unwrap_or(0) == 0
+}
 
 impl Shared {
     /// can the cloud take a task for this role now? Why not, in words that the architect can act on
@@ -61,6 +66,9 @@ impl Shared {
         let b = crate::projects::brief(str_of(rec, "name"), role, &task, &sp.files, &sp.kind, str_of(&sp.role, "permission"), None);
         let end = "\nWhen done, reply with your report.";
         let block = crate::board::contract_block(&sp.done, sp.contract.as_ref());
+        // (its report says it, and the architect can have it added)
+        let new = self.cloud_new(Path::new(str_of(rec, "folder"))).len();
+        let task_new = if new == 0 { String::new() } else { format!("\n\n{} of the project {} not in git yet, so you do not have {}. If your task needs one of them, say so in your report.", if new == 1 { "1 new file".into() } else { format!("{} new files", new) }, if new == 1 { "is" } else { "are" }, if new == 1 { "it" } else { "them" }) };
         let b = b.replacen(end, &format!("{}{}", block, end), 1);
         let job = one_line(str_of(&sp.role, "job"), 300);
         format!(
@@ -68,21 +76,26 @@ impl Shared {
             role,
             if job.is_empty() { String::new() } else { format!(" (your job: {})", job.trim_end_matches('.')) },
             b
-        )
+        ) + &task_new
     }
     /// one task done there, from sending it to its work in a copy here. `run`: a run that was sent before a restart, else ""
     pub(crate) fn cloud_worker(self: &Arc<Self>, sp: &SubSpec, id: &str, run: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
         let (rec, dir) = self.pull_rec(&sp.pid)?;
         let run = if run.is_empty() {
             self.cloud_takes(&rec, &sp.role)?;
-            let r = self.cloud_send(&sp.pid, &self.cloud_brief(&rec, sp), str_of(&sp.role["model"], "id"), Some((id, str_of(&sp.role, "name"), &sp.task)))?;
+            // (from here on it may have begun there: closed in the middle, it is not sent a second time by itself)
+            self.sub_update(&sp.pid, id, |s| s["sending"] = json!(true));
+            let r = self.cloud_send(&sp.pid, &self.cloud_brief(&rec, sp), str_of(&sp.role["model"], "id"), Some((id, str_of(&sp.role, "name"), &sp.task)), true)?;
+            if let Some(l) = self.cloud_lacks(&dir) {
+                self.emit(json!({"t": "notice", "sid": sp.parent, "level": "warn", "text": format!("The {} in the cloud does not have the new files of your folder that are not on GitHub: {}.", str_of(&sp.role, "name"), l)}));
+            }
             str_of(&r, "id").to_string()
         } else {
             self.cloud_mark(&sp.pid, run, |r| r["sub"] = json!(id))?;
             run.to_string()
         };
         self.sub_update(&sp.pid, id, |s| {
-            s["cloudRun"] = json!(run);
+            (s["cloudRun"], s["sending"]) = (json!(run), Value::Null);
             s["status"] = json!("working");
             s["started"] = json!(now_ms());
         });
@@ -133,6 +146,14 @@ impl Shared {
         }
         Ok(if refused { "refused".into() } else { "done".into() })
     }
+    /// The worker is over and brought nothing here, while the run may still be at work there: what it does later comes by itself, like the work
+    /// of a run that the owner began. (After a Stop it stays there: the owner did not want it)
+    pub(crate) fn cloud_left(self: &Arc<Self>, pid: &str, id: &str, r: &Result<String, String>) {
+        let run = self.lock().projects.recs.get(pid).and_then(|x| x["cloud"]["runs"].as_array()?.iter().find(|r| r["sub"] == json!(id) && r["piece"].is_null()).map(|r| str_of(r, "id").to_string()));
+        if let Some(run) = run.filter(|_| r.as_deref() != Ok("stopped")) {
+            let _ = self.cloud_mark(pid, &run, |r| r["sub"] = Value::Null);
+        }
+    }
     /// waits until the run has answered: its record then. None: stopped here
     fn cloud_rests(self: &Arc<Self>, pid: &str, run: &str, stop: &dyn Fn() -> bool) -> Result<Option<Value>, String> {
         loop {
@@ -150,8 +171,7 @@ impl Shared {
             if r["fails"].as_u64().unwrap_or(0) >= FAILS {
                 return Err(format!("It could not be looked after in the cloud: {} {}", str_of(&r, "why"), GOES_ON));
             }
-            let last = ["at", "changed"].iter().filter_map(|k| r[*k].as_u64()).chain(r["said"].as_array().into_iter().flatten().filter_map(|s| s["at"].as_u64())).max().unwrap_or(0);
-            if now_ms().saturating_sub(last) > QUIET {
+            if silent(&r, now_ms()) {
                 return Err(format!("It has said nothing for {} hours. {}", QUIET / 3_600_000, GOES_ON));
             }
             if self.cfg.test_mode || crate::cloud::due(&r, now_ms()) {
@@ -181,5 +201,29 @@ mod tests {
         let rec = |on: bool, n: u64| json!({"cloud": {"on": on}, "roster": [{"name": "coder", "model": {"provider": "claude", "id": "m"}, "permission": "write", "inCloud": n}]});
         assert!(rules(&rec(true, 1)).contains("cloud: true"));
         assert!(rules(&rec(false, 1)).is_empty() && rules(&rec(true, 0)).is_empty());
+    }
+    /// a night without a look is no silence
+    #[test]
+    fn silence_counts_only_where_somebody_listened() {
+        let t = 1_000 * QUIET;
+        assert!(!silent(&json!({"at": t}), t + 3 * QUIET) && !silent(&json!({"at": t, "looked": t + 60_000}), t + 3 * QUIET));
+        assert!(!silent(&json!({"at": t, "looked": t + 3 * QUIET, "fails": 2}), t + 3 * QUIET));
+        assert!(silent(&json!({"at": t, "looked": t + 3 * QUIET}), t + 3 * QUIET + 5_000));
+        assert!(!silent(&json!({"at": t, "changed": t + 2 * QUIET, "looked": t + 3 * QUIET - 1}), t + 3 * QUIET));
+    }
+    /// its worker gave up while the run is still at work there: what comes later is the project's all the same. After a Stop it is not
+    #[test]
+    fn a_run_whose_worker_gave_up_is_not_lost() {
+        use crate::saved::tests::*;
+        let (cfg, d, repo) = place("gave-up");
+        let be = team(cfg, &repo);
+        let run = |id: &str, sub: &str, piece: Value| json!({"id": id, "sub": sub, "piece": piece});
+        be.with_proj(pid(), |r| { r["cloud"] = json!({"on": true, "runs": [run("a", "sub-1", Value::Null), run("b", "sub-2", Value::Null), run("c", "sub-3", json!({"tip": "x"}))]}); Ok(()) }).unwrap();
+        be.cloud_left(pid(), "sub-1", &Err("It could not be looked after".into()));
+        be.cloud_left(pid(), "sub-2", &Ok("stopped".into()));
+        be.cloud_left(pid(), "sub-3", &Ok("done".into()));
+        let r = rec(&be)["cloud"]["runs"].clone();
+        assert_eq!((&r[0]["sub"], &r[1]["sub"], &r[2]["sub"]), (&Value::Null, &json!("sub-2"), &json!("sub-3")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

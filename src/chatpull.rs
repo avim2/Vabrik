@@ -488,7 +488,7 @@ impl Shared {
         }
         let l = self.cp_changed(&d)?;
         if !sure {
-            return Ok(json!({"ask": format!("This takes back everything that is not committed in the folder ({}). Go on?", if l.len() == 1 { "1 file".into() } else { format!("{} files", l.len()) })}));
+            return Ok(json!({"ask": format!("This takes back everything that is not committed in the folder ({}), your own changes too. Git keeps them as a stash. Go on?", if l.len() == 1 { "1 file".into() } else { format!("{} files", l.len()) })}));
         }
         // (kept in git's own store for a while, in case it was wanted after all)
         if self.cp_merging(&d).is_some() {

@@ -734,22 +734,15 @@ fn one(cfg: &Config, id: &str) -> Result<Value, String> {
     list(cfg).into_iter().find(|a| str_of(a, "id") == id).ok_or("This connector is not there any more.".into())
 }
 fn keys(cfg: &Config) -> Map<String, Value> {
-    std::fs::read(dir(cfg).join("keys.dat")).ok().and_then(|b| crate::google::unlock(&b)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    crate::google::keys_in(&dir(cfg).join("keys.dat")).unwrap_or_default()
 }
 /// a pass is put away or (null) taken out
 fn key_put(cfg: &Config, id: &str, k: Value) -> Result<(), String> {
     let _g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let mut m = keys(cfg);
-    if k.is_null() { drop(m.remove(id)) } else { drop(m.insert(id.into(), k)) }
     let f = dir(cfg).join("keys.dat");
-    if m.is_empty() {
-        return if f.exists() { std::fs::remove_file(&f).map_err(|e| e.to_string()) } else { Ok(()) };
-    }
-    let b = crate::google::lock_up(json!(m).to_string().as_bytes()).ok_or("The key could not be locked up, so it was not kept.")?;
-    std::fs::create_dir_all(dir(cfg)).map_err(|e| e.to_string())?;
-    // (whole or not at all: half a file would lose the sign-ins of every service)
-    let t = f.with_extension("new");
-    std::fs::write(&t, b).and_then(|_| std::fs::rename(&t, &f)).map_err(|e| e.to_string())
+    let mut m = crate::google::keys_in(&f)?;
+    if k.is_null() { drop(m.remove(id)) } else { drop(m.insert(id.into(), k)) }
+    crate::google::keys_to(&f, &m, "The key could not be locked up, so it was not kept.")
 }
 
 /// what is only known while Vabrik runs
@@ -981,6 +974,8 @@ impl Shared {
             Some(mut n) => {
                 n["own"] = k["own"].clone();
                 let new = str_of(&n, "access").to_string();
+                // (removed meanwhile: its pass does not come back)
+                one(&self.cfg, id).map_err(Fault::Say)?;
                 key_put(&self.cfg, id, n).map_err(Fault::Say)?;
                 Ok(new)
             }
@@ -1130,7 +1125,7 @@ impl Shared {
         if items.len() == 1 {
             items.push(note("None is connected yet."));
         }
-        items.push(note("Connect services and sign in to them at the PC: More, Connectors."));
+        items.push(note("Connect services and sign in to them at the PC: Settings, Add-ons, Connectors."));
         json!({"title": "Connectors", "items": items})
     }
     pub(crate) fn set_connect_do(&self, key: &str) -> Result<Value, String> {
@@ -1138,7 +1133,7 @@ impl Shared {
         let (what, id) = key.split_once(':').ok_or("That is not on this page any more.")?;
         match what {
             "off" => self.connect_set(id, &json!({"on": false}))?,
-            _ if !here => return Err("This is done at the PC: More, Connectors.".into()),
+            _ if !here => return Err("This is done at the PC: Settings, Add-ons, Connectors.".into()),
             "on" => self.connect_set(id, &json!({"on": true}))?,
             "drop" => self.connect_drop(id)?,
             _ => return Err("That is not on this page any more.".into()),
@@ -1164,7 +1159,7 @@ impl Shared {
             }
             _ => return Err("No connected service can be used from here.".into()),
         };
-        if far || self.stays(std::path::Path::new(&cwd), pid.as_deref()) {
+        if far || self.keeps_in(lid, std::path::Path::new(&cwd), pid.as_deref()) {
             return Err("This folder stays on this PC, so no connected service can be used here.".into());
         }
         let free = {
@@ -1327,6 +1322,8 @@ impl Shared {
                 return Err(format!("{} is switched off now, so nothing was sent.", name));
             }
         }
+        // (the project or its folder was closed while a card was open)
+        self.connect_who(lid)?;
         log(hits, how);
         Ok(())
     }

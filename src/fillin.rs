@@ -49,7 +49,7 @@ pub fn told(rec: &Value) -> &'static str {
 - What it is and for whom, in one sentence.\n\
 - What the first version can do: three to seven things, each of them something a person can see or do.\n\
 - How it looks and feels.\n\
-- What is left out for now.\n\
+- What can come next, once the first version stands: five to eight things, the best first, each of them something a person would notice (something to find out, a goal, a surprise, a better look, a step less). Leave out for good only what the owner does not want.\n\
 Everything the owner said stands in it as they said it. What they left open you decide yourself, well, and mark the line with (my choice). Ask the owner first only when two readings of their words would lead to two different things.\n\
 In `try` put three to six short steps, in order, with which somebody who opens it sees that it works.\n\
 The owner sees it as a card and may change it. The work goes on meanwhile.\n"

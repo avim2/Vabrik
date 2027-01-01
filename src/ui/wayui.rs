@@ -16,6 +16,10 @@ enum Over {
     Nothing,
     Inbox,
     Updates,
+    /// a page of Settings without a flag of its own, and the list of them in a narrow window
+    Set(&'static str),
+    List,
+    Model(String, String),
     Setup,
     Own,
     /// (which one was changed there; empty: a new one)
@@ -31,8 +35,8 @@ enum Over {
     Screen,
     Research,
     Nodes,
-    /// a weave of a chat without a project
-    Weave(String),
+    /// a weave of a chat without a project: the chat, and which one
+    Weave(String, String),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Spot {
@@ -80,7 +84,9 @@ impl WayUi {
 
 impl App {
     fn way_here(&self) -> Spot {
-        let over = if self.desk.inbox {
+        let over = if self.set_listed() {
+            Over::List
+        } else if self.desk.inbox {
             Over::Inbox
         } else if self.pj.upd.open {
             // (in the order in which main_area looks)
@@ -109,14 +115,18 @@ impl App {
             } else if self.pj.setup.open {
                 Over::Setup
             } else {
-                Over::Updates
+                match (&self.set.model, self.set.page) {
+                    (Some((k, n)), _) => Over::Model(k.clone(), n.clone()),
+                    (None, Some(p)) => Over::Set(p),
+                    (None, None) => Over::Updates,
+                }
             }
         } else if self.pj.res.open {
             Over::Research
         } else if self.pj.nodes.open {
             Over::Nodes
-        } else if let Some(s) = &self.pj.pages.chat {
-            Over::Weave(s.clone())
+        } else if let (Some(s), Some(id)) = (&self.pj.pages.chat, &self.pj.pages.sel) {
+            Over::Weave(s.clone(), id.clone())
         } else {
             Over::Nothing
         };
@@ -124,6 +134,11 @@ impl App {
     }
     /// is it still there?
     fn way_there(&self, s: &Spot) -> bool {
+        if let Over::Weave(sid, id) = &s.over
+            && self.be.chat_page(sid, id, "").is_none()
+        {
+            return false;
+        }
         s.cur.as_deref().is_none_or(|id| self.proj(id).is_some() || self.find_sub(id).is_some() || self.chains.contains_key(id) || self.sessions.iter().any(|r| str_of(r, "id") == id))
     }
     /// what a button says about it
@@ -131,22 +146,27 @@ impl App {
         let page = match &s.over {
             Over::Nothing => "",
             Over::Inbox => "For you",
-            Over::Updates => "Models and updates",
-            Over::Setup => "the model for this PC",
-            Over::Own => "your own models",
-            Over::Service(_) => "paid services",
+            Over::Set(p) => crate::options::page_name(p),
+            Over::List => "Settings",
+            Over::Model(_, n) => n,
+            Over::Updates => "Updates and help",
+            Over::Setup => "What suits this PC?",
+            Over::Own => "Add a model",
+            Over::Service(_) => "Paid service",
             Over::Bring => "Bring chats over",
             Over::Max => "Max mode",
-            Over::Notes(_) => "Notes",
+            Over::Notes(1) => "Notes on models",
+            Over::Notes(2) => "Skills",
+            Over::Notes(_) => "About you",
             Over::Timed => "Schedules",
             Over::Hooks => "Hooks",
             Over::Connect => "Connectors",
             Over::Plugins => "Plugins",
             Over::Weaves => "Weaves",
-            Over::Screen => "Use this PC",
+            Over::Screen => "Websites and programs",
             Over::Research => "Research",
-            Over::Nodes => "My PCs and phones",
-            Over::Weave(_) => "the weave",
+            Over::Nodes => "Phone and PCs",
+            Over::Weave(..) => "the weave",
         };
         if !page.is_empty() {
             return page.into();
@@ -184,6 +204,12 @@ impl App {
         match s.over {
             Over::Nothing => {}
             Over::Inbox => self.desk.inbox = true,
+            Over::Set(p) => self.set_open(p),
+            Over::List => self.set_gear(),
+            Over::Model(k, n) => {
+                self.set_open("models");
+                self.set.model = Some((k, n));
+            }
             Over::Updates => self.updates_open(),
             Over::Setup => self.setup_open(),
             Over::Own => self.own_open(),
@@ -199,7 +225,10 @@ impl App {
             Over::Screen => self.screen_open(),
             Over::Research => self.research_open(),
             Over::Nodes => self.nodes_open(),
-            Over::Weave(sid) => self.pj.pages.chat = Some(sid),
+            Over::Weave(sid, id) => {
+                self.page_show(&id);
+                self.pj.pages.chat = Some(sid);
+            }
         }
         // (where it stands now is no new step)
         self.way.at = Some(self.way_here());
@@ -242,9 +271,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn at(cur: &str, tab: Option<Tab>) -> Spot {
         Spot { over: Over::Nothing, cur: Some(cur.into()), tab }
+    }
+    /// a weave of a chat lies over the chat: Back closes it like any other page, and leads to it again
+    #[test]
+    fn back_leads_out_of_a_weave_and_into_it_again() {
+        let mut t = super::super::boxtest::start();
+        t.chats(&["c1"]);
+        let cwd = t.base.to_string_lossy().into_owned();
+        t.app.be.page_of_chat("c1", &cwd, &json!({"title": "Plan", "content": "# Words"})).unwrap();
+        let id = str_of(&t.app.be.chat_page("c1", "", "Plan").unwrap(), "id").to_string();
+        t.app.select("c1");
+        t.draw(vec![]);
+        t.app.page_show(&id);
+        t.app.pj.pages.chat = Some("c1".into());
+        t.draw(vec![]);
+        t.app.set_open("models");
+        t.draw(vec![]);
+        t.app.way_go(true);
+        t.draw(vec![]);
+        assert!(!t.app.pj.upd.open && t.app.pj.pages.chat.as_deref() == Some("c1") && t.app.pj.pages.sel.as_deref() == Some(id.as_str()));
+        t.app.way_go(true);
+        t.draw(vec![]);
+        assert!(t.app.pj.pages.chat.is_none() && t.app.cur.as_deref() == Some("c1"));
+        t.app.way_go(true);
+        assert_eq!(t.app.cur, None);
     }
     #[test]
     fn back_leads_through_the_places_and_forward_again() {

@@ -32,8 +32,8 @@ pub(crate) fn place(h: &[Value], ev: &Value) -> Option<(usize, Option<usize>)> {
 /// what the dot was, in a few words. `queue`: the merge queue did it, with the work of this chat
 fn words(ev: &Value, queue: bool) -> &'static str {
     match (str_of(ev, "k"), queue) {
-        ("pass", true) => "The merge queue tested this work: it passed",
-        ("fail", true) => "The merge queue sent this work back",
+        ("pass", true) => "This work was tested: it passed",
+        ("fail", true) => "This work was sent back after its tests",
         ("merge", _) => "This work went into the folder",
         ("pass", _) => "The tests passed here",
         ("fail", _) => "The tests failed here",
@@ -41,6 +41,7 @@ fn words(ev: &Value, queue: bool) -> &'static str {
         ("verdict", _) => "It was approved here",
         ("ask", _) if ev["d"]["tool"] == json!("ask_owner") => "You answered this",
         ("ask", _) => "You allowed this",
+        ("auto", _) if ev["d"]["account"].is_string() => "Another account went on here",
         ("auto", _) => "This ran without asking you",
         ("deny", _) => "This was not allowed",
         ("send", _) if ev["d"]["blocked"] == json!(true) => "This was stopped and did not go out",

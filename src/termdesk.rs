@@ -78,7 +78,12 @@ impl Shared {
         if send(&json!({"t": "desk", "ticket": ticket, "version": env!("CARGO_PKG_VERSION"), "look": look(self.phone_look())})) {
             let (me, mut told) = (self.clone(), now_ms());
             self.phone_pushes(rx, &watch, "terminal", |v| {
-                if me.quitting.load(std::sync::atomic::Ordering::SeqCst) || me.asks.leaving() {
+                // (it makes room: another one comes soon, so the terminal starts none of its own meanwhile. desk.rs in cli)
+                if me.asks.leaving() || me.asks.again.load(std::sync::atomic::Ordering::SeqCst) {
+                    send(&json!({"ev": "soon"}));
+                    return false;
+                }
+                if me.quitting.load(std::sync::atomic::Ordering::SeqCst) {
                     return false;
                 }
                 let Some(v) = v else {
@@ -106,8 +111,9 @@ impl Shared {
         let words = |k: &str| req[k].as_str().map(str::trim).filter(|t| !t.is_empty());
         let paths: Vec<String> = req["paths"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         let r = match str_of(req, "op") {
-            // how full the subscriptions are, as far as it is known: the week of each
-            "usage" => Ok(json!({"list": self.plans_view()["list"].as_array().into_iter().flatten().filter_map(|p| {
+            // how full the subscriptions are: the week of each. Their programs are asked again when the last look is ten minutes old, as beside a
+            // chat in the window: other programs use the same plan, and a number of this morning would be told as the one of now
+            "usage" => Ok(json!({"list": (if self.cfg.test_mode { self.plans_view() } else { self.plans_look(600_000) })["list"].as_array().into_iter().flatten().filter_map(|p| {
                 let l = p["rows"].as_array()?;
                 let used = |r: &&Value| r["used"].as_f64().unwrap_or(0.0);
                 let r = l.iter().find(|r| str_of(r, "t") == crate::plans::WEEK).or_else(|| l.iter().max_by(|a, b| used(a).total_cmp(&used(b))))?;
@@ -170,6 +176,32 @@ mod tests {
         for no in ["push_token", "told", "upload", "file", "files", "hear", "speak", "look_set", "log", "hello", "send", "chat_new", "new_session"] {
             assert!(!OPS.contains(&no), "{}", no);
         }
+    }
+    /// another Vabrik takes this one's place soon (a new version, its window): a terminal is told, so that it starts none of its own meanwhile
+    #[test]
+    fn a_terminal_is_told_that_another_one_comes() {
+        let d = std::env::temp_dir().join(format!("od-soon-{}", rand_hex(4)));
+        let at = d.to_string_lossy().into_owned();
+        let (be, _rx) = Shared::new(Config::load(&|k| match k {
+            "QD_TEST" => Some("1".into()),
+            "QD_STATE" | "QD_SESSIONS" | "QD_WORKSPACE" | "QD_CARDS" | "QD_AGENT_DIR" => Some(format!("{at}/{k}")),
+            _ => None,
+        }));
+        let last = || {
+            let l = Mutex::new(vec![]);
+            be.screen_serve(|v| {
+                l.lock().unwrap().push(v.clone());
+                true
+            });
+            l.into_inner().unwrap().pop().unwrap_or_default()
+        };
+        be.asks.soon.store(now_ms() + 60_000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(last()["ev"], json!("soon"));
+        // (closed for good: nobody comes)
+        be.asks.soon.store(0, std::sync::atomic::Ordering::SeqCst);
+        be.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_ne!(last()["ev"], json!("soon"));
+        let _ = std::fs::remove_dir_all(d);
     }
     #[test]
     fn the_look_has_its_colours_by_name() {

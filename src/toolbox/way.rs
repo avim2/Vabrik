@@ -98,7 +98,11 @@ pub fn call(name: &str, given: &Value, h: &Here) -> Result<Answer, String> {
             ("boolean", Value::String(s)) => json!(["true", "yes", "1"].contains(&s.trim().to_lowercase().as_str())),
             ("string", Value::Number(_)) => json!(super::given(given, p.name)),
             // (a list where one word was wanted)
-            ("string", Value::Array(a)) => json!(a.iter().map(js_string).collect::<Vec<_>>().join(",")),
+            ("string", Value::Array(a)) => {
+                // (a name with a comma in it stays one)
+                let l: Vec<String> = a.iter().map(js_string).collect();
+                json!(l.join(if l.iter().any(|x| x.contains(',')) { "\n" } else { "," }))
+            }
             (_, v) => v.clone(),
         };
         if !p.only.is_empty() && !v.as_str().is_some_and(|s| p.only.contains(&s)) {
@@ -561,6 +565,40 @@ fn taken(mut f: Found) -> Result<Found, String> {
     f.held = Some(Arc::new(open));
     Ok(f)
 }
+/// a letter and its mark as two characters, as a Mac writes them in the names of files (u and two dots), are the one letter that others write
+fn joined(s: &str) -> String {
+    const MARKS: [(char, &str, &str); 9] = [
+        ('\u{300}', "aeiouAEIOU", "\u{e0}\u{e8}\u{ec}\u{f2}\u{f9}\u{c0}\u{c8}\u{cc}\u{d2}\u{d9}"),
+        ('\u{301}', "aeiouyAEIOUYcCnNsSzZ", "\u{e1}\u{e9}\u{ed}\u{f3}\u{fa}\u{fd}\u{c1}\u{c9}\u{cd}\u{d3}\u{da}\u{dd}\u{107}\u{106}\u{144}\u{143}\u{15b}\u{15a}\u{17a}\u{179}"),
+        ('\u{302}', "aeiouAEIOU", "\u{e2}\u{ea}\u{ee}\u{f4}\u{fb}\u{c2}\u{ca}\u{ce}\u{d4}\u{db}"),
+        ('\u{303}', "anoANO", "\u{e3}\u{f1}\u{f5}\u{c3}\u{d1}\u{d5}"),
+        ('\u{308}', "aeiouyAEIOUY", "\u{e4}\u{eb}\u{ef}\u{f6}\u{fc}\u{ff}\u{c4}\u{cb}\u{cf}\u{d6}\u{dc}\u{178}"),
+        ('\u{30a}', "aAuU", "\u{e5}\u{c5}\u{16f}\u{16e}"),
+        ('\u{30b}', "oOuU", "\u{151}\u{150}\u{171}\u{170}"),
+        ('\u{30c}', "cCsSzZeErRnN", "\u{10d}\u{10c}\u{161}\u{160}\u{17e}\u{17d}\u{11b}\u{11a}\u{159}\u{158}\u{148}\u{147}"),
+        ('\u{327}', "cCsS", "\u{e7}\u{c7}\u{15f}\u{15e}"),
+    ];
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        let one = MARKS.iter().find(|m| m.0 == c).and_then(|m| m.2.chars().nth(m.1.chars().position(|b| o.ends_with(b))?));
+        if one.is_some() {
+            o.pop();
+        }
+        o.push(one.unwrap_or(c));
+    }
+    o
+}
+/// the place as it is really written there, where only such letters differ. Through no link to another computer
+fn as_there(p: &Path) -> Option<PathBuf> {
+    if link_off_pc(p).is_some() {
+        return None;
+    }
+    if p.exists() {
+        return Some(p.into());
+    }
+    let (home, want) = (as_there(p.parent()?)?, joined(&p.file_name()?.to_string_lossy()));
+    std::fs::read_dir(home).ok()?.flatten().find(|e| joined(&e.file_name().to_string_lossy()) == want).map(|e| e.path())
+}
 /// may this chat have the file? Attached to it (by name, number or place), or in its folder and not closed to its model (shut.rs)
 pub fn allowed(cfg: &Config, ids: &[String], raw: &str, shut: &Shut) -> Result<Found, String> {
     let raw = raw.trim().trim_matches('"');
@@ -574,7 +612,7 @@ pub fn allowed(cfg: &Config, ids: &[String], raw: &str, shut: &Shut) -> Result<F
     let home = shut.home();
     let full = resolve(home, raw);
     let atts = attached(cfg, ids);
-    let by_name = |a: &&Value| str_of(a, "id") == raw || str_of(a, "name").eq_ignore_ascii_case(raw);
+    let by_name = |a: &&Value| str_of(a, "id") == raw || joined(str_of(a, "name")).eq_ignore_ascii_case(&joined(raw));
     let here = |a: &&Value| same_path(&full, Path::new(str_of(a, "path")));
     // (the newest of two with the same name)
     if let Some(a) = atts.iter().find(here).or_else(|| atts.iter().rev().find(by_name)) {
@@ -584,6 +622,10 @@ pub fn allowed(cfg: &Config, ids: &[String], raw: &str, shut: &Shut) -> Result<F
     if home.as_os_str().is_empty() || !inside(&full, home) {
         return Err(no());
     }
+    if link_off_pc(&full).is_some() {
+        return Err("A link on the way to this file leads to another computer. Only files on this PC can be opened.".into());
+    }
+    let full = if raw.is_ascii() || full.exists() { full } else { as_there(&full).unwrap_or(full) };
     if link_off_pc(&full).is_some() {
         return Err("A link on the way to this file leads to another computer. Only files on this PC can be opened.".into());
     }
@@ -622,7 +664,7 @@ static MADE: std::sync::Mutex<Vec<(String, PathBuf, String)>> = std::sync::Mutex
 /// a new file beside one the chat may read, or in its folder. Never over one that is there (but for one made here for the same chat and
 /// not changed since), never where models are shut out
 pub fn write_new(shut: &Shut, beside: &Path, name: &str, b: &[u8], chat: &str, may: &dyn Fn(&Path) -> bool) -> Result<String, String> {
-    use std::io::{Read, Seek, Write};
+    use std::io::{Read, Write};
     if !plain_name(name) {
         return Err("That is not the plain name of a file, so nothing was written.".into());
     }
@@ -659,18 +701,29 @@ pub fn write_new(shut: &Shut, beside: &Path, name: &str, b: &[u8], chat: &str, m
         return Err("That folder now leads somewhere else, so nothing was written.".into());
     }
     let no = |e: std::io::Error| format!("{} could not be written: {}", name.display(), e);
-    let mut f = if old.is_some() {
-        // (held alone while it is looked at once more and written: what the user typed into it meanwhile is not lost)
-        let mut f = crate::os::open_to_change(&full).map_err(|e| if e.raw_os_error() == Some(crate::os::BUSY) { format!("{} is open in another program. Ask the user to close it there, or give the file another name.", name.display()) } else { no(e) })?;
-        if !same(&mut f) {
-            return Err(there());
-        }
-        f.set_len(0).and_then(|_| f.rewind()).map_err(no)?;
-        f
+    if old.is_some() {
+        // (the new one is written whole beside it first: on a full drive the earlier one stays. That is then held alone and looked at once
+        // more, so what the user typed into it meanwhile is not lost)
+        let mut why = None;
+        let r = crate::store::replace_when(&full, b, || {
+            let said = match crate::os::open_to_change(&full) {
+                Ok(mut f) => if same(&mut f) { return Ok(()) } else { there() },
+                Err(e) if e.raw_os_error() == Some(crate::os::BUSY) => format!("{} is open in another program. Ask the user to close it there, or give the file another name.", name.display()),
+                Err(e) => return Err(e),
+            };
+            why = Some(said);
+            Err(std::io::ErrorKind::Other.into())
+        });
+        r.map_err(|e| why.unwrap_or_else(|| no(e)))?;
     } else {
-        std::fs::File::options().write(true).create_new(true).open(&full).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { there() } else { format!("{} could not be written: {}", name.display(), e) })?
-    };
-    f.write_all(b).map_err(no)?;
+        let mut f = std::fs::File::options().write(true).create_new(true).open(&full).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { there() } else { no(e) })?;
+        if let Err(e) = f.write_all(b) {
+            // (half a file helps nobody, and it would stand in the way of the next try)
+            drop(f);
+            let _ = std::fs::remove_file(&full);
+            return Err(no(e));
+        }
+    }
     if !chat.is_empty() {
         let mut l = MADE.lock().unwrap_or_else(|e| e.into_inner());
         l.retain(|(c, p, _)| !(c == chat && same_path(p, &full)));
@@ -805,6 +858,26 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(d);
     }
+    /// made anew, a file is never emptied first: the earlier one is whole until the new one is (a second name of it shows that)
+    #[test]
+    fn the_earlier_file_is_whole_until_the_new_one_is() {
+        let d = crate::toolbox::test_dir("anew");
+        let ws = d.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let set = d.join("state").to_string_lossy().into_owned();
+        let cfg = Config::load(&|k| (k == "QD_STATE").then(|| set.clone()));
+        let shut = Shut::new(&cfg, &ws, &ws, false, &[]);
+        let save = |b: &[u8]| write_new(&shut, &ws.join("x"), "a.txt", b, "anew-chat", &|_| true);
+        save(b"one").unwrap();
+        std::fs::hard_link(ws.join("a.txt"), ws.join("second.txt")).unwrap();
+        save(b"two").unwrap();
+        assert_eq!((std::fs::read(ws.join("a.txt")).unwrap(), std::fs::read(ws.join("second.txt")).unwrap()), (b"two".to_vec(), b"one".to_vec()));
+        // the user wrote into it: it stays, and nothing half done lies beside it
+        std::fs::write(ws.join("a.txt"), "mine").unwrap();
+        assert!(save(b"three").unwrap_err().contains("already a file"));
+        assert_eq!((std::fs::read(ws.join("a.txt")).unwrap(), std::fs::read_dir(&ws).unwrap().count()), (b"mine".to_vec(), 2));
+        let _ = std::fs::remove_dir_all(d);
+    }
     #[test]
     fn who_gets_none() {
         let (plain, role) = (LiveKind::Plain, LiveKind::Sub { pid: "p".into(), sub: "r".into(), parent: "a".into() });
@@ -934,6 +1007,15 @@ mod tests {
         let at = ws.to_string_lossy().into_owned();
         let shut = |away: bool| Shut::new(&c, &ws, &ws, away, &[]);
         assert!(allowed(&c, &[], "kept/costs.csv", &shut(false)).is_ok());
+        // (a name as a Mac writes it, and as a model writes it; closed is closed in both)
+        for (n, away) in [("Gr\u{fc}n.txt", true), ("kept/K\u{e4}se.txt", false)] {
+            let two = n.replace('\u{fc}', "u\u{308}").replace('\u{e4}', "a\u{308}");
+            std::fs::write(ws.join(&two), "x").unwrap();
+            for n in [n, &two] {
+                assert!(allowed(&c, &[], n, &shut(away)).is_ok() && (away || allowed(&c, &[], n, &shut(true)).is_err()), "{:?}", n);
+            }
+        }
+        assert!(allowed(&c, &[], "Gr\u{fc}ner.txt", &shut(false)).is_err() && joined("e\u{301}\u{308}x\u{301}") == "\u{e9}\u{308}x\u{301}");
         for n in ["kept/costs.csv".to_string(), "KEPT\\COSTS.CSV".into(), "kept\\costs~1.csv".into(), "KEPT\\costs.csv.".into(), "kept.\\costs.csv".into(), "kept \\costs.csv".into(), "kept\\costs.csv::$DATA".into(), "kept::$INDEX_ALLOCATION\\costs.csv".into(), "a.txt\\..\\kept\\costs.csv".into(), format!("{}\\kept\\costs.csv", at), format!("\\\\?\\{}\\kept\\costs.csv", at), format!("\\\\.\\{}\\kept\\costs.csv", at), format!("\\\\localhost\\{}\\kept\\costs.csv", at.replacen(':', "$", 1))] {
             let r = allowed(&c, &[], &n, &shut(true));
             assert!(r.is_err(), "{}: {:?}", n, r.map(|f| f.path));

@@ -102,11 +102,11 @@ pub(crate) fn gone(dir: &Path) -> bool {
     !dir.exists()
 }
 
-/// profiles of windows that were closed (a running browser holds its profile's lockfile; a start takes a moment to make it)
+/// profiles of windows that were closed (a running browser holds its profile's lockfile, on Linux a link that leads nowhere; a start takes a moment to make it)
 pub(crate) fn sweep(dir: &Path) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let young = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t < Duration::from_secs(120));
-        if !young && !e.path().join("lockfile").exists() {
+        if !young && !["lockfile", "SingletonLock"].iter().any(|l| std::fs::symlink_metadata(e.path().join(l)).is_ok()) {
             gone(&e.path());
         }
     }

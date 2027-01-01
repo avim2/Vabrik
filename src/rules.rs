@@ -111,7 +111,52 @@ pub(crate) fn within(child: &Path, root: &Path) -> bool {
 
 /// the same for a folder that is kept from somebody: capitals do not count (util.rs, `under`)
 pub(crate) fn kept(child: &Path, root: &Path) -> bool {
-    under(&real_near(child), &real_near(root)) || within(child, root)
+    let (c, r) = (real_near(child), real_near(root));
+    under(&c, &r) || within(child, root) || fits(&c, &r)
+}
+/// a name with a * in it stands for every name that it fits: `../pr*/a.txt` lies in `../private` too
+fn fits(child: &Path, root: &Path) -> bool {
+    let wild = |s: &str| s.contains(['*', '?', '[']);
+    let (c, r) = (segs_lower(child), segs_lower(root));
+    if !c.iter().chain(&r).any(|s| wild(s)) {
+        return false;
+    }
+    for (i, a) in r.iter().enumerate() {
+        let Some(b) = c.get(i) else { return c.iter().any(|s| s == "**") };
+        // (** goes through any number of folders)
+        if a == "**" || b == "**" {
+            return true;
+        }
+        if !(a == b || wild(b) && like(b, a) || wild(a) && like(a, b)) {
+            return false;
+        }
+    }
+    true
+}
+/// does this name fit the pattern of a shell? (a set in [ ] is read as any one sign: a question too many, never one too few)
+fn like(pattern: &str, name: &str) -> bool {
+    let (mut p, n): (Vec<char>, Vec<char>) = (vec![], name.chars().collect());
+    let mut left = pattern.chars();
+    while let Some(c) = left.next() {
+        if c == '[' {
+            let _ = left.by_ref().find(|c| *c == ']');
+            p.push('?');
+        } else {
+            p.push(c);
+        }
+    }
+    // (row by row: does the pattern up to here fit the name up to there)
+    let mut row = vec![false; n.len() + 1];
+    row[0] = true;
+    for c in p {
+        let mut next = vec![false; n.len() + 1];
+        for (i, at) in next.clone().iter().enumerate() {
+            let _ = at;
+            next[i] = if c == '*' { row[i] || i > 0 && next[i - 1] } else { i > 0 && row[i - 1] && (c == '?' || c == n[i - 1]) };
+        }
+        row = next;
+    }
+    row[n.len()]
 }
 
 /// the file a card is about (Pi / Claude: path or file_path; Gemini: path, TargetFile), resolved against the card's folder
@@ -229,6 +274,42 @@ pub(crate) fn abs_paths(cmd: &str) -> Vec<String> {
     out
 }
 
+/// the same with places that hold a space, in quotes: `cd "D:/My things/app"` names one place, not D:/My. Only where it is beyond doubt that the
+/// shell reads the quotes that way and hands them to a program as one word; anything else is read up to the first space as before, and asked about.
+/// (For what may be named. Where something is kept from a model both readings count: there `abs_paths` stays.)
+pub(crate) fn named_paths(cmd: &str) -> Vec<String> {
+    // programs that read what they are given as a command once more
+    const AGAIN: [&str; 22] = ["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "eval", "iex", "invoke-expression", "invoke-command", "icm", "wsl", "ssh", "env", "xargs", "su", "sudo", "start-process", "exec"];
+    let mut out = vec![];
+    let mut rest = String::new();
+    let mut from = 0;
+    while let Some(i) = cmd[from..].find(['"', '\'']).map(|i| from + i) {
+        let q = &cmd[i..i + 1];
+        let Some(j) = cmd[i + 1..].find(q).map(|j| i + 1 + j) else { break };
+        let (before, place, after) = (&cmd[..i], &cmd[i + 1..j], &cmd[j + 1..]);
+        // (a mark before it that could turn the quotes round: from there on nothing is sure)
+        if before.ends_with(['\\', '`', '^']) || place.ends_with(['\\', '`', '^']) || before.contains('#') || before.contains("<<") || before.contains("$(") || after.starts_with(['"', '\'']) {
+            break;
+        }
+        let whole = place.strip_prefix(|c: char| c.is_ascii_alphabetic()).filter(|_| cfg!(windows)).and_then(|r| r.strip_prefix(':')).or(Some(place).filter(|_| cfg!(unix))).is_some_and(|r| r.starts_with('/') || (cfg!(windows) && r.starts_with('\\')));
+        let one = place.contains(' ') && !place.contains(|c: char| c.is_control() || ";&|<>*?\"'`$%^(){}[],=".contains(c)) && !place.chars().skip(2).any(|c| c == ':') && !place.contains("..") && !place.contains(" /") && !place.contains(" -") && !place.contains(" .") && !place.contains(". ");
+        let alone = (before.is_empty() || before.ends_with(char::is_whitespace) || before.ends_with('=')) && (after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || ";&|)".contains(c)));
+        let piece = before.rsplit([';', '&', '|', '\n', '(']).next().unwrap_or("").to_lowercase();
+        let again = piece.split_whitespace().any(|w| AGAIN.contains(&prog(w.trim_matches(['"', '\'']))) || w.starts_with("-c") || w.starts_with("-e") || w.starts_with("/c") || w.starts_with("/k"));
+        if whole && one && alone && !again {
+            rest.push_str(&cmd[from..i]);
+            rest.push(' ');
+            out.push(place.to_string());
+        } else {
+            rest.push_str(&cmd[from..=j]);
+        }
+        from = j + 1;
+    }
+    rest.push_str(&cmd[from..]);
+    out.extend(abs_paths(&rest));
+    out
+}
+
 /// why a command can never be allowed automatically (git, network, deletes outside the worktree, paths outside)
 pub fn command_never(cmd: &str, ctx: &ApprovalCtx) -> Option<String> {
     if cmd.trim().is_empty() {
@@ -242,7 +323,7 @@ pub fn command_never(cmd: &str, ctx: &ApprovalCtx) -> Option<String> {
     if ws.iter().any(|w| NET_TOOLS.contains(&prog(w))) || low.contains("://") || low.contains("net.webclient") || low.contains("system.net") || low.contains("net.sockets") {
         return Some("network tools and addresses are never automatic".into());
     }
-    let abs = abs_paths(cmd);
+    let abs = named_paths(cmd);
     let escapes = cmd.contains("..") || cmd.contains('~') || cmd.contains('%') || low.contains("$env") || !abs.is_empty();
     if ws.iter().any(|w| DEL_TOOLS.contains(&prog(w))) && (ctx.worktree.is_none() || escapes) {
         return Some("deleting files outside the role's own worktree is never automatic".into());
@@ -284,9 +365,13 @@ pub fn never_reason(ctx: &ApprovalCtx, p: &Value) -> Option<String> {
     match tool {
         "write" | "edit" => {
             let Some(path) = card_path(p) else { return Some("the card names no file".into()) };
-            let s = segs_lower(&path);
+            // (as it is written, and where a link leads)
+            let s: Vec<String> = segs_lower(&path).into_iter().chain(segs_lower(&real_near(&path))).collect();
             if s.iter().any(|x| x == ".git" || x == ".agents") {
                 return Some("the .git and .agents folders are never automatic".into());
+            }
+            if s.iter().any(|x| [".claude", ".codex", ".devin", ".gemini", ".husky", ".vscode"].contains(&x.as_str())) {
+                return Some("a folder of settings that can start programs is never automatic".into());
             }
             if !within(&path, ctx.own_dir()) || same_path(&real_near(&path), &real_near(ctx.own_dir())) {
                 return Some(format!("{} is outside the role's folder ({})", path.display(), ctx.own_dir().display()));
@@ -301,7 +386,7 @@ pub fn never_reason(ctx: &ApprovalCtx, p: &Value) -> Option<String> {
             elsewhere(ctx, p).or_else(|| command_never(&cmd, ctx))
         }
         // (a card for each question, or none: that is a policy, not a rule)
-        "research" => Some("Under Policies you can let questions to the web go without a card".into()),
+        "research" => Some("Under Permissions you can let questions to the web go without a card".into()),
         t => Some(format!("Vabrik has no rule type for the tool \"{}\"", t)),
     }
 }
@@ -317,8 +402,13 @@ fn role_ok(rule: &Value, role: &str) -> bool {
 }
 
 /// does the rule cover this card? (never-automatic cards are never covered)
+/// what no rule lets go. The project's own test command is known word for word: only what a card warns of, and a place outside, still count
+fn never(rule: &Value, ctx: &ApprovalCtx, p: &Value) -> bool {
+    let own = rule["kind"] == json!("test-command") && ctx.test_cmd.as_deref().is_some_and(|t| !t.trim().is_empty() && card_cmd(p).is_some_and(|c| c.trim() == t.trim()));
+    if own { warned(p).or_else(|| elsewhere(ctx, p)).is_some() } else { never_reason(ctx, p).is_some() }
+}
 pub fn rule_matches(rule: &Value, ctx: &ApprovalCtx, p: &Value) -> bool {
-    if !role_ok(rule, &ctx.role) || (ctx.pid == PLAIN || rule["folder"].is_string()) && !of_folder(rule, &ctx.folder) || never_reason(ctx, p).is_some() {
+    if !role_ok(rule, &ctx.role) || (ctx.pid == PLAIN || rule["folder"].is_string()) && !of_folder(rule, &ctx.folder) || never(rule, ctx, p) {
         return false;
     }
     let tool = str_of(p, "tool");
@@ -770,6 +860,43 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::freedom::{goes, Freedom};
+
+    #[test]
+    fn a_folder_with_a_space_in_its_name_is_one_place() {
+        let own = std::env::temp_dir().join(format!("vabrik rules {}", crate::util::rand_hex(6)));
+        std::fs::create_dir_all(own.join("src")).unwrap();
+        let o = own.to_string_lossy().into_owned();
+        let f = if cfg!(windows) { o.replace('\\', "/") } else { o.clone() };
+        let ctx = ApprovalCtx { pid: "p".into(), role: "coder".into(), model: json!({}), label: "x".into(), sub: None, folder: own.clone(), worktree: None, test_cmd: None };
+        let out = |c: String| command_never(&c, &ctx).is_some_and(|w| w.contains("outside")) || crate::freedom::command_asks(&c, &ctx, "", false, false).is_some_and(|w| w.contains("outside"));
+        // read as the shell reads it
+        for c in [format!("cd \"{}\" && ls -la . src", f), format!("cd '{}' && ls", o), format!("cat \"{}/src/a.txt\"; ls", f), format!("node build.js --out=\"{}/src/x y.txt\"", f), format!("cd \"{}\" && node -e \"console.log(1)\"", f)] {
+            assert!(!out(c.clone()), "{} {:?} {:?}", c, command_never(&c, &ctx), crate::freedom::command_asks(&c, &ctx, "", false, false));
+        }
+        // (letters of more than one byte, wherever they stand)
+        for c in ["echo \"é\"", "echo \"€ x\" 'ä ö' \"🐈\"", "cat \"ü:/a b\"", "echo '·'x \"", "echo \"a é:/x y\""] {
+            let _ = (named_paths(c), command_never(c, &ctx), crate::freedom::command_asks(c, &ctx, "", false, false));
+        }
+        // the cut place really is meant, or may be: it is outside
+        let cut = f.split(" rules").next().unwrap().to_string();
+        for c in [
+            format!("ls {}", f),
+            format!("ls \"{}\" rules", cut),
+            format!("bash -c \"{}/src/x\"", f),
+            format!("sh -x -c '{}'", f),
+            format!("powershell \"{}\"", f),
+            format!("echo \"a\"{} \"b\"", f),
+            format!("echo \\\"{}\\\"", f),
+            format!("# it's\ncat {} 'b'", f),
+            format!("ls \"{}/../{}\"", f, "x y"),
+            format!("cat \"{}/a b\"/../../../x", f),
+            format!("cat \"{} {}/x\"", f, cut),
+            format!("cat \"{}/a b\" {}/z", f, cut),
+        ] {
+            assert!(out(c.clone()), "{} {:?}", c, named_paths(&c));
+        }
+        let _ = std::fs::remove_dir_all(&own);
+    }
 
     #[test]
     fn a_card_says_a_command_to_its_end_or_what_is_missing() {

@@ -703,7 +703,7 @@ mod tests {
         let read = |n: &str| {
             let t0 = Instant::now();
             let f = ws.join(n);
-            let t = crate::toolbox::docs::text_of(&c, &f, NO).map(|l| l.len());
+            let t = crate::toolbox::docs::text_of(&c, &f, NO).map(|l| l.0.len());
             let w = if n.ends_with("pdf") { page_words(&f, 0, 0, NO).map(|t| t.map(|t| t.len())) } else { picture(&f, WHOLE, 800, NO).map(|x| Some(x.0.rgba.len())) };
             (t0.elapsed().as_secs_f64(), t, w)
         };
@@ -757,7 +757,7 @@ mod tests {
         assert_eq!(picture(&ws.join("two.gif"), WHOLE, 8, NO).unwrap().3, 2);
         // and the next one is read as if nothing had been
         std::fs::write(ws.join("good.pdf"), &kinds[0].1).unwrap();
-        assert!(crate::toolbox::docs::text_of(&c, &ws.join("good.pdf"), NO).unwrap()[0].1.contains("Dear Ann"));
+        assert!(crate::toolbox::docs::text_of(&c, &ws.join("good.pdf"), NO).unwrap().0[0].1.contains("Dear Ann"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

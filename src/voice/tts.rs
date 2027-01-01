@@ -86,12 +86,17 @@ pub struct Paths {
 
 /// what is missing for the small voice, without loading anything
 pub fn lacks(p: &Paths) -> Option<String> {
-    let f = ["model.onnx", "config.json", "us_silver.json", "us_gold.json"].iter().map(|f| p.models.join(f)).chain([p.dll.clone()]).find(|p| !p.is_file());
-    f.map(|p| format!("The small voice: {} is not there", p.display()))
+    if !p.dll.is_file() {
+        return Some(format!("The voice: {} is not there", p.dll.display()));
+    }
+    ["model.onnx", "config.json", "us_silver.json", "us_gold.json"].iter().any(|f| !p.models.join(f).is_file()).then(|| "The voice is not on this PC yet. The voice settings on the PC download it, 0.3 GB.".into())
 }
 
 impl Tts {
     pub fn load(p: &Paths, threads: usize) -> Result<Tts, String> {
+        if let Some(e) = lacks(p) {
+            return Err(e);
+        }
         let env = env(&p.dll)?;
         let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p.models.join("config.json")).map_err(|e| format!("config.json: {}", e))?).map_err(|e| format!("config.json: {}", e))?;
         let mut vocab = HashMap::new();

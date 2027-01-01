@@ -84,8 +84,12 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     t.check("updates: a file of this PC and its place never show on the phone", v["own"]["look"]["path"].is_string() && v["own"]["loose"].is_array() && !p.to_string().contains("My-7B") && !p.to_string().contains("models\\") && !p.to_string().contains("models/") && press("take:0", Value::Null).is_err(), p.to_string());
 
     // the models of this PC: what each takes, and Delete, from the phone too. Never by a place, never while one is at work
-    let page = || be.set_page("updates", "").unwrap_or_default().to_string();
-    let press = |k: &str| be.set_do(&who, "updates", "", k, &Value::Null, None).map(|_| ());
+    // (the list, the page of each model, and what came out at the companies)
+    let page = || {
+        let each = be.updates_view()["local"].as_array().into_iter().flatten().map(|m| format!("one:{}", str_of(m, "key"))).collect::<Vec<_>>();
+        ["models", "accounts", "updates"].into_iter().map(String::from).chain(each).map(|p| be.set_page(&p, "").unwrap_or_default().to_string()).collect::<Vec<_>>().join("\n")
+    };
+    let press = |k: &str| be.set_do(&who, &format!("one:{}", k.trim_start_matches("away:")), "", k, &Value::Null, None).map(|_| ());
     be.lock().index["chats"]["c-away"] = json!({"model": {"provider": "local", "id": "fake-endpoint"}});
     let (p, v) = (page(), be.updates_view());
     t.check("updates: a model that Vabrik brings along is not offered as a new one", v["newModels"].as_array().is_some_and(|a| a.len() == 1) && !p.contains("Claude Opus 5.6") && p.contains("Make a favorite"), &p);
@@ -321,6 +325,61 @@ pub fn updates_e2e(t: &mut T, llm: &Path, base: &Path) {
     let l2 = listed(&be);
     let _ = be.updates_model("claude", "claude-opus-9-1", false);
     t.check("updates: a newer Claude model joins the list only when the owner adds it, and leaves it again", bad && v["newModels"][0]["status"] == json!("added") && l1 && card && l2 && !listed(&be), format!("{} {} {} {}", bad, l1, card, l2));
+
+    // what was switched on in the setup's window is fetched when Vabrik opens, one after the other, again after a try without internet, and once.
+    // (A root of its own: the real one is never written to)
+    {
+        let mut own = cfg.clone();
+        own.llm_root = root.join("home");
+        own.state_dir = root.join("state-home");
+        let home = own.llm_root.clone();
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::create_dir_all(&own.state_dir);
+        let _ = crate::install::want(&home, &["small".into(), "voice".into()]);
+        let (new, _rx): (Backend, _) = Shared::new(own.clone());
+        let asked = || std::fs::read_to_string(own.state_dir.join("updates").join("fake-log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["args"][0].as_str().map(String::from)).filter(|a| a.ends_with("-get")).collect::<Vec<_>>();
+        // (the first try is the phone's: the page offers it, and says why it did not come)
+        let who = crate::phonefiles::Who { fp: "test", key: "", cid: 0 };
+        let page = || new.set_page("finds", "").map(|v| v.to_string()).unwrap_or_default();
+        let offered = page().contains("A small model to start with");
+        let pressed = new.set_do(&who, "finds", "", "small", &Value::Null, None);
+        until(20000, || new.updates_job().is_null());
+        let why = page();
+        let went = until(30000, || {
+            new.updates_wanted();
+            crate::install::wanted(&home).is_empty() && new.updates_job().is_null()
+        });
+        let l = asked();
+        let still = (0..5).all(|_| !new.updates_wanted());
+        t.check("setup: what was switched on in its window is fetched when Vabrik opens: tried again after it did not come, one after the other, and once", went && l == ["small-get", "small-get", "voices-get"] && still && asked().len() == 3 && new.updates_small()["have"] == json!(true), format!("{} {:?} {}", went, l, new.updates_small()));
+        t.check("setup: the phone offers the small model where it is not there, says why it did not come, and says nothing of it afterwards", offered && pressed.is_ok() && why.contains("It did not come: this PC is offline.") && !page().contains("A small model to start with"), format!("{} {:?} {}", offered, pressed, why.chars().take(700).collect::<String>()));
+        let names = || std::fs::read_to_string(own.state_dir.join("updates").join("fake-log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["args"][0].as_str().map(String::from)).collect::<Vec<_>>();
+        // the person's Stop ends it
+        let _ = crate::install::want(&home, &["voice".into()]);
+        let stopped = new.updates_hold();
+        t.check("setup: Stop ends what is still to come, and it stays away", stopped.is_ok() && crate::install::wanted(&home).is_empty() && !new.updates_wanted(), format!("{:?}", stopped));
+        // while it comes, the Setup page and every other button of a person's work: the download gives way and goes on afterwards
+        for d in ["models", "app"] {
+            let _ = std::fs::remove_dir_all(home.join(d));
+        }
+        let _ = std::fs::write(home.join("slow"), "");
+        let _ = crate::install::want(&home, &["small".into()]);
+        let l0 = names().len();
+        let began = new.updates_wanted() && until(20000, || new.updates_job()["pct"] == json!(37));
+        let (free, shown) = (crate::updates::free(&new.updates_job()), page());
+        let looked = new.updates_run(&["check"], false, false, "Checking");
+        let _ = std::fs::remove_file(home.join("slow"));
+        until(20000, || new.updates_job().is_null());
+        let goes_on = until(20000, || {
+            if new.updates_job().is_null() {
+                new.updates_wanted();
+            }
+            crate::install::wanted(&home).is_empty() && new.updates_job().is_null()
+        });
+        let l = names().split_off(l0.min(names().len()));
+        t.check("setup: while it comes a person can look for models and updates; it gives way at once and goes on afterwards", began && free && looked.is_ok() && goes_on && l == ["small-get", "check", "small-get"] && shown.contains("Downloading the small model: 0.4 of 1.0 GB") && !shown.contains("A small model to start with"), format!("{} {} {:?} {} {:?} {}", began, free, looked, goes_on, l, shown.chars().take(500).collect::<String>()));
+        new.shutdown();
+    }
 
     // the app closes: nothing of it stays
     let _ = be.updates_run(&["trial", "engine"], false, true, "Testing");

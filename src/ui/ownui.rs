@@ -74,7 +74,7 @@ impl App {
             muted(ui, "Loading...", 12.0);
             return;
         };
-        let idle = !self.pj.upd.busy && !self.pj.upd.job.is_object();
+        let idle = !self.pj.upd.busy && crate::updates::free(&self.pj.upd.job);
         let own = v["own"].clone();
 
         section(ui, "A link", "The address of a model's page on Hugging Face, where most open models are. Its page often has GGUF in its name. The address of one file works too.");

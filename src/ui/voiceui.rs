@@ -1,5 +1,5 @@
 // Voice chat in the window: the mic button (a click or F9 starts and stops, or it is held; takeui.rs), the level meter and mode switch beside
-// the message box, the "listening" and "speaking" chips in the top bar, and the Voice settings window (devices, which voice,
+// the message box, the "listening" and "speaking" chips in the top bar, and the Voice page of Settings (devices, which voice,
 // speed, pitch, hands-free silence, keep-audio, the owner's word lists, more voices to download, making one from a description). Recognised speech becomes an ordinary message
 // in the open conversation; the open conversation's agent (the architect, or a plain session's agent) is the only one
 // that speaks. Cards are announced, never answered by voice.
@@ -25,10 +25,12 @@ pub struct VoiceUi {
     pub ready: bool,
     pub gpu: bool,
     pub error: Option<String>,
-    pub open: bool,
     pub level: f32,
     pub listening: bool,
     pub in_turn: bool,
+    /// hands-free: where the person was when they began to speak, now and for what is still being read
+    began: Option<Option<String>>,
+    said_at: std::collections::VecDeque<Option<String>>,
     pub devices: Option<(Vec<String>, Vec<String>)>,
     /// spoken messages per session (texts as sent), from state\voice\marks.json and this run
     pub spoken: HashMap<String, HashSet<String>>,
@@ -82,6 +84,12 @@ pub struct VoiceUi {
 impl VoiceUi {
     pub fn ptt_held(&self) -> bool {
         self.take.as_ref().is_some_and(|t| !t.over) || self.then.as_ref().is_some_and(|t| !t.over)
+    }
+    /// the chat that a first message made: what was said since on the page it was sent from is for it
+    pub(super) fn said_in(&mut self, from: &Option<String>, to: &str) {
+        for p in self.said_at.iter_mut().chain(self.began.as_mut()).filter(|p| *p == from) {
+            *p = Some(to.into());
+        }
     }
     pub fn dbg_status(&self) -> String {
         self.status.clone()
@@ -171,7 +179,7 @@ impl App {
         if let Some(p) = self.voice_project() {
             words.push(str_of(&p, "name").to_string());
             for r in p["roster"].as_array().cloned().unwrap_or_default() {
-                words.push(str_of(&r, "role").to_string());
+                words.push(str_of(&r, "name").to_string());
             }
             for t in p["board"].as_array().cloned().unwrap_or_default().iter().take(8) {
                 words.push(str_of(t, "title").chars().take(60).collect());
@@ -262,6 +270,7 @@ impl App {
             self.vc.router.attach(target.clone());
         }
         if let (Some((text, ms)), Some(sid)) = (self.vc.pending_mark.clone(), target.clone()) {
+            keep::first_of(&self.state_dir(), &sid);
             keep::mark_spoken(&self.state_dir(), &sid, &text, ms);
             self.vc.spoken.entry(sid).or_default().insert(text);
             self.vc.pending_mark = None;
@@ -308,7 +317,12 @@ impl App {
                 self.vc.ready = true;
                 self.vc.status = "ready".into();
             }
+            Event::Again => {
+                self.vc.error = None;
+                self.vc.status = "ready".into();
+            }
             Event::Error(e) => {
+                self.vc.said_at.pop_front();
                 (self.vc.take, self.vc.then, self.vc.pressed) = (None, None, None);
                 self.vc.error = Some(e.clone());
                 self.vc.status = format!("voice error: {}", e);
@@ -317,10 +331,15 @@ impl App {
             Event::Level(l) => self.vc.level = l,
             Event::TurnStart => {
                 self.vc.in_turn = true;
+                self.vc.began = Some(self.cur.clone());
                 self.vc.status = "listening...".into();
             }
             Event::TurnEnd { audio_ms } => {
                 self.vc.in_turn = false;
+                // (what is shorter is not read; and the talk key writes into the box while one speaks)
+                if let Some(p) = self.vc.began.take().filter(|_| audio_ms >= 250 && self.vc.settings.mode != Mode::PushToTalk) {
+                    self.vc.said_at.push_back(p);
+                }
                 self.vc.status = if audio_ms > 0 { "recognising...".into() } else { "too short, ignored".into() };
             }
             Event::Part { turn, n, text, whole } => self.voice_part(turn, n, &text, whole),
@@ -351,6 +370,11 @@ impl App {
         }
     }
 
+    /// what is said here stays text only: the folder of the open chat is a private one
+    fn voice_private(&self) -> bool {
+        let folder = self.cur_row().map(|r| str_of(r, "cwd").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| self.folder.trim().to_string());
+        !folder.is_empty() && self.be.forced_local(Path::new(&folder))
+    }
     fn voice_heard(&mut self, turn: u64, text: String, stt_ms: u64, audio: Vec<f32>) {
         // (what the talk key heard stands in the box already)
         let take = if turn > 0 { self.take_ended(turn) } else { None };
@@ -360,11 +384,18 @@ impl App {
         let text = self.vc.settings.apply_replace(&text);
         self.vc.last_stt_ms = Some(stt_ms);
         self.vc.heard.push(text.clone());
+        // (another chat was opened while it was read: it is not sent there, and "stop" or "yes" was not meant for that one)
+        if let Some(p) = (turn == 0).then(|| self.vc.said_at.pop_front()).flatten().filter(|p| *p != self.cur) {
+            if let Command::Message(t) = command(&text, false) {
+                self.draft_home(&p, super::draftui::Draft { msg: t, ..Default::default() });
+                self.toast = Some(("Not sent: you said it while another chat was open. It stands in the message box there.".into(), self.now() + 8.0));
+            }
+            self.vc.status = "another chat is open now".into();
+            return;
+        }
         // keep the turn's audio only if the owner asked for it, and never for a private (local-only) folder
-        let sid = self.cur_session().unwrap_or_else(|| "new-session".into());
-        let folder = self.cur_row().map(|r| str_of(r, "cwd").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| self.folder.trim().to_string());
-        let private = !folder.is_empty() && self.be.forced_local(Path::new(&folder));
-        if let Some(f) = keep::keep_turn(&self.state_dir(), &sid, self.vc.settings.keep_audio_days, private, &audio) {
+        let sid = self.cur_session().unwrap_or_else(|| keep::NEW.into());
+        if let Some(f) = keep::keep_turn(&self.state_dir(), &sid, self.vc.settings.keep_audio_days, self.voice_private(), &audio) {
             self.vc.kept.push(f);
         }
         let began = crate::voice::cards::began(audio.len() as f32 / crate::voice::stt::SR as f32, stt_ms);
@@ -510,13 +541,7 @@ impl App {
         let tip = if !on { "Talk instead of typing, and hear the answers" } else if !self.vc.ready { name } else if ptt { { if live { "Click to stop. The words stay in the box, and Enter sends them" } else { "Click to talk, click again to stop (or F9). Hold it to send when you let go" } } } else { "Hands-free: speech opens a turn, a pause ends it. Speaking stops the voice." };
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
         if !on && resp.clicked() {
-            self.voice_window_toggle();
-        }
-    }
-    fn voice_window_toggle(&mut self) {
-        self.vc.open = !self.vc.open;
-        if self.vc.devices.is_none() {
-            self.vc.devices = Some(crate::voice::audio::list_devices());
+            self.set_open("voice");
         }
     }
     /// in the + panel: the voice settings, and how you talk
@@ -527,7 +552,7 @@ impl App {
         super::uitest::probe("voice:settings", &r);
         if r.clicked() {
             *done = true;
-            self.voice_window_toggle();
+            self.set_open("voice");
         }
         if on {
             let ptt = self.vc.settings.mode == Mode::PushToTalk;
@@ -553,7 +578,15 @@ impl App {
             super::uitest::probe("voice:speakingchip", &r);
         }
         if self.vc.listening {
-            let r = chip(ui, if self.vc.in_turn { "mic: hearing you" } else { "mic: listening" }, Some(BAD())).on_hover_text("The microphone is open. Audio stays on this PC and is not kept.");
+            let r = chip(ui, if self.vc.in_turn { "mic: hearing you" } else { "mic: listening" }, Some(BAD())).on_hover_ui(|ui| {
+                // (asked only while the pointer is there)
+                let days = self.vc.settings.keep_audio_days;
+                ui.label(match days {
+                    d if !keep::may_keep_audio(d, self.voice_private()) => "The microphone is open. Audio stays on this PC and is not kept.".to_string(),
+                    1 => "The microphone is open. Audio stays on this PC and is deleted after 1 day.".into(),
+                    d => format!("The microphone is open. Audio stays on this PC and is deleted after {} days.", d),
+                });
+            });
             super::uitest::probe("voice:listeningchip", &r);
         }
     }
@@ -601,7 +634,8 @@ impl App {
             return;
         }
         let title = if short { "Voice chat needs a download" } else if suggest { "A better voice for this PC" } else { "More voices" };
-        let mut order = None;
+        let mut order: Option<Vec<String>> = None;
+        let must: Vec<&Value> = away.iter().copied().filter(|p| need(p)).collect();
         let r = egui::CollapsingHeader::new(RichText::new(title).font(sans(12.5))).id_salt("voice-more").default_open(short || suggest).show(ui, |ui| {
             if job.is_object() {
                 ui.horizontal(|ui| {
@@ -612,6 +646,19 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(t).font(sans(12.5)).color(TEXT())).truncate());
                 });
             }
+            // (both halves of it with one press)
+            if must.len() > 1 {
+                ui.horizontal(|ui| {
+                    let size: f64 = must.iter().filter_map(|p| p["left"].as_f64()).sum();
+                    let b = primary(ui, idle, "Download both");
+                    super::uitest::probe("voice:get:both", &b);
+                    if b.clicked() {
+                        order = Some(must.iter().map(|p| str_of(p, "id").to_string()).collect());
+                    }
+                    muted(ui, format!("{}, so that Vabrik listens and speaks", super::researchui::size(&json!(size as u64))), 12.0);
+                });
+                ui.add_space(TIGHT);
+            }
             for p in &away {
                 let id = str_of(p, "id");
                 ui.horizontal(|ui| {
@@ -619,7 +666,7 @@ impl App {
                         let b = button(ui, idle, "Download");
                         super::uitest::probe(&format!("voice:get:{}", id), &b);
                         if b.clicked() {
-                            order = Some(id.to_string());
+                            order = Some(vec![id.to_string()]);
                         }
                         muted(ui, super::researchui::size(&p["left"]), 12.0);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -640,8 +687,8 @@ impl App {
             }
         });
         super::uitest::probe("voice:more", &r.header_response);
-        if let Some(id) = order {
-            self.updates_go(&["voices-get", &json!([id]).to_string()], false, "Downloading a voice".into());
+        if let Some(ids) = order {
+            self.updates_go(&["voices-get", &json!(ids).to_string()], false, "Downloading a voice".into());
         }
     }
 
@@ -772,17 +819,12 @@ impl App {
             let own: Vec<_> = self.vc.list.iter().filter(|v| v.2 == "Yours").cloned().collect();
             for (id, name, _) in own {
                 ui.horizontal(|ui| {
+                    let said = name.clone();
                     ui.label(RichText::new(name).font(sans(12.5)).color(TEXT()));
                     let b = button(ui, true, "Delete");
                     super::uitest::probe(&format!("voice:delete:{}", id), &b);
                     if b.clicked() {
-                        if let Err(e) = voices::forget(&place.state, &id) {
-                            self.vc.make_error = e;
-                        }
-                        if self.vc.settings.voice == id {
-                            self.vc.settings.voice.clear();
-                        }
-                        self.vc.listed = 0.0;
+                        self.confirm = Some(super::Confirm::Sure { text: format!("Delete the voice \"{}\"?\n\nIt cannot be brought back.", said), yes: "Delete".into(), what: super::Sure::Voice(id.clone()) });
                     }
                 });
             }
@@ -801,92 +843,87 @@ impl App {
         }
     }
 
-    // ---------------------------------------------------------------- settings window
-
-    pub(super) fn voice_window(&mut self, ctx: &egui::Context) {
-        if !self.vc.open {
-            return;
+    pub(super) fn voice_forget(&mut self, id: &str) {
+        if let Err(e) = voices::forget(&Where::new(&self.be.cfg).state, id) {
+            self.vc.make_error = e;
         }
-        let mut open = true;
+        if self.vc.settings.voice == id {
+            self.vc.settings.voice.clear();
+            self.voice_apply_settings();
+        }
+        self.vc.listed = 0.0;
+    }
+
+    // ---------------------------------------------------------------- Settings, Voice
+
+    pub(super) fn voice_devices(&mut self) {
+        if self.vc.devices.is_none() {
+            self.vc.devices = Some(crate::voice::audio::list_devices());
+        }
+    }
+    pub(super) fn voice_page(&mut self, ui: &mut egui::Ui) {
+        use super::settingsui::lines;
+        ui.add_space(GAP);
+        intro(ui, "Talk instead of typing, and hear the answers.", "Speech is recognised on this PC (Whisper), and replies are read out on this PC. No audio or text goes to any speech service. Every voice here is synthetic, not a person. Only the agent you talk to speaks.");
+        self.voice_devices();
         self.voice_list();
         let before = self.vc.settings.clone();
-        let tall = (ctx.content_rect().height() - 195.0).max(200.0);
-        egui::Window::new("Voice").title_bar(false).resizable(false).default_width(470.0).default_height(tall + 60.0).default_pos(egui::pos2(360.0, 90.0)).frame(super::dialog_frame()).show(ctx, |ui| {
-            ui.set_width(470.0);
-            let s = &mut self.vc.settings;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Voice chat").font(display(19.0)).color(TEXT()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let x = icon_button(ui, true, ic::CLOSE, false, "Close");
-                    super::uitest::probe("voice:close", &x);
-                    if x.clicked() {
-                        open = false;
-                    }
-                    ui.add_space(TIGHT);
-                    let en = switch(ui, true, s.enabled, "Voice chat on");
-                    super::uitest::probe("voice:enable", &en);
-                    if en.clicked() {
-                        s.enabled = !s.enabled;
-                    }
-                    muted(ui, if s.enabled { "on" } else { "off" }, 12.5);
-                });
-            });
-            egui::ScrollArea::vertical().id_salt("voice-scroll").max_height(tall).show(ui, |ui| {
-            ui.set_width(ui.available_width() - 8.0);
-            let s = &mut self.vc.settings;
-            muted(ui, "Speech is recognised on this PC (Whisper), and replies are read out on this PC. No audio or text goes to any speech service.", 11.5);
-            ui.add_space(TIGHT);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Mode").font(sans(12.5)).color(MUTED()));
-                seg(ui, |ui| {
-                    if seg_btn(ui, s.mode == Mode::PushToTalk, "Press to talk", None).on_hover_text("Click the microphone button (or F9) to start and stop, or hold it while you speak").clicked() {
-                        s.mode = Mode::PushToTalk;
-                    }
-                    if seg_btn(ui, s.mode == Mode::HandsFree, "Hands-free", None).on_hover_text("Speech opens a turn, a pause ends it").clicked() {
-                        s.mode = Mode::HandsFree;
-                    }
-                });
-            });
-            if s.mode == Mode::HandsFree {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("A pause of").font(sans(12.5)).color(MUTED()));
-                    super::pointer::slide(ui.add(egui::Slider::new(&mut s.silence_ms, 400..=1600).suffix(" ms")));
-                    ui.label(RichText::new("ends a turn").font(sans(12.5)).color(MUTED()));
-                });
-                muted(ui, "With speakers, the voice can hear itself: a headset works best. While it speaks, a turn needs louder, clearer speech.", 11.0);
+        let mut s = before.clone();
+        if let Some(e) = self.vc.error.clone() {
+            notice(ui, "error", None, &e, &[]);
+            ui.add_space(GAP);
+        }
+        heading(ui, "Talking");
+        ui.add_space(TIGHT);
+        lines(ui, |ui, l| {
+            if l.switch(ui, "voice:enable", "Voice chat", "On: a microphone button stands in the message box, and answers can be read to you. All of it happens on this PC.\nOff: no microphone, and it takes no memory.", true, s.enabled) {
+                s.enabled = !s.enabled;
             }
-            let (ins, outs) = self.vc.devices.clone().unwrap_or_default();
-            egui::Grid::new("voice-devs").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label(RichText::new("Microphone").font(sans(12.5)).color(MUTED()));
-                let cur = if s.mic.is_empty() { crate::os::says("Windows default", "The default one").to_string() } else { s.mic.clone() };
-                let cb = combo("voice-mic").selected_text(cur).width(300.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.mic, String::new(), crate::os::says("Windows default", "The default one"));
-                    for d in &ins {
-                        ui.selectable_value(&mut s.mic, d.clone(), d);
-                    }
+            let ptt = s.mode == Mode::PushToTalk;
+            let names = ["Press to talk", "Hands-free"];
+            let keep = names.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), din(12.5), TEXT()).size().x + 20.0).sum::<f32>() + GAP;
+            l.line(ui, "", "How you talk", if ptt { "Press the microphone button or F9 to start and to stop, or hold it while you speak." } else { "What you say starts a message, and a pause ends it. With speakers the voice can hear itself: a headset works best." }, keep, false, |ui| {
+                seg(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (t, m) in names.into_iter().zip([Mode::PushToTalk, Mode::HandsFree]) {
+                            let b = seg_btn(ui, s.mode == m, t, None);
+                            super::uitest::probe(&format!("voice:how:{}", t), &b);
+                            if b.clicked() {
+                                s.mode = m;
+                            }
+                        }
+                    })
                 });
-                super::uitest::probe("voice:micpick", &cb.response);
-                ui.end_row();
-                ui.label(RichText::new("Speaker").font(sans(12.5)).color(MUTED()));
-                let cur = if s.speaker.is_empty() { crate::os::says("Windows default", "The default one").to_string() } else { s.speaker.clone() };
-                let cb = combo("voice-spk").selected_text(cur).width(300.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.speaker, String::new(), crate::os::says("Windows default", "The default one"));
-                    for d in &outs {
-                        ui.selectable_value(&mut s.speaker, d.clone(), d);
-                    }
-                });
-                super::uitest::probe("voice:spkpick", &cb.response);
-                ui.end_row();
-                ui.label(RichText::new("Voice").font(sans(12.5)).color(MUTED()));
-                let names = &self.vc.list;
+            });
+            if !ptt {
+                l.line(ui, "", "The pause that ends a message", "", 210.0, false, |ui| super::pointer::slide(ui.add(egui::Slider::new(&mut s.silence_ms, 400..=1600).suffix(" ms"))));
+            }
+            if l.switch(ui, "voice:review", "Let me check the words before sending", "On: what you say stays in the message box until you press Enter.\nOff: it is sent as soon as you stop.", true, s.review) {
+                s.review = !s.review;
+            }
+        });
+        ui.add_space(GAP);
+        heading(ui, "The voice");
+        ui.add_space(TIGHT);
+        // what the chosen voice takes from the models on the graphics card
+        let k = (s.voice.clone(), natural::card_total());
+        if self.vc.cost.as_ref().is_none_or(|c| c.0 != k) {
+            let t = voices::cost(&s.voice, &crate::voice::models_dir(&self.be.cfg.llm_root), &Where::new(&self.be.cfg));
+            self.vc.cost = Some((k, t));
+        }
+        let (mut say, names) = (false, self.vc.list.clone());
+        lines(ui, |ui, l| {
+            let w = ui.available_width();
+            l.line(ui, "", "Which voice speaks", "", 300.0_f32.min(w * 0.55), false, |ui| {
                 // (without a choice it is the best one that is here: the first that is not the owner's own)
                 let auto = format!("Automatic ({})", names.iter().find(|v| v.2 != "Yours").map(|v| v.1.as_str()).unwrap_or("none here yet"));
                 let cur = names.iter().find(|v| v.0 == s.voice).map(|v| v.1.clone()).unwrap_or(auto.clone());
-                let cb = combo("voice-which").selected_text(cur).width(300.0).height(360.0).show_ui(ui, |ui| {
+                let w = ui.available_width();
+                let cb = combo("voice-which").selected_text(cur).width(w).truncate().height(360.0).show_ui(ui, |ui| {
                     let r = ui.selectable_value(&mut s.voice, String::new(), auto).on_hover_text("The best voice this PC can run");
                     super::uitest::probe("voice:pick:", &r);
                     let mut g = "";
-                    for (id, name, group) in names {
+                    for (id, name, group) in &names {
                         if *group != g {
                             g = group;
                             ui.add_space(TIGHT);
@@ -897,123 +934,90 @@ impl App {
                     }
                 });
                 super::uitest::probe("voice:which", &cb.response);
-                ui.end_row();
-                let robot = s.voice == voices::ROBOT;
-                if robot {
-                    ui.label(RichText::new("Robot").font(sans(12.5)).color(MUTED()));
-                    seg(ui, |ui| for (v, label, tip) in crate::voice::Style::ALL {
-                        let b = seg_btn(ui, s.style == v, label, None).on_hover_text(tip);
-                        super::uitest::probe(&format!("voice:style:{}", label), &b);
-                        if b.clicked() {
-                            s.style = v;
-                        }
-                    });
-                    ui.end_row();
-                }
-                ui.label(RichText::new("Speed").font(sans(12.5)).color(MUTED()));
-                super::pointer::slide(ui.add(egui::Slider::new(&mut s.speed, 0.8..=1.3).step_by(0.05).fixed_decimals(2)));
-                ui.end_row();
-                ui.label(RichText::new("Pitch").font(sans(12.5)).color(MUTED()));
-                super::pointer::slide(ui.add(egui::Slider::new(&mut s.pitch, -3.0..=3.0).step_by(0.5).fixed_decimals(1).suffix(" st")));
-                ui.end_row();
-                if robot && s.effects && s.style != crate::voice::Style::Plain {
-                    for (name, v, top, tip) in [
-                        ("Metal", &mut s.metal, 1.5, "How much the voice rings like metal"),
-                        ("Human", &mut s.human, 1.0, "How much of a speaking person is left: breath, melody, gliding sounds"),
-                        ("Clarity", &mut s.clarity, 1.0, "How much the voice cuts through: crisp consonants, less boom"),
-                    ] {
-                        ui.label(RichText::new(name).font(sans(12.5)).color(MUTED()));
-                        super::pointer::slide(ui.add(egui::Slider::new(v, 0.0..=top).step_by(0.05).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).custom_parser(|t| t.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0))).on_hover_text(tip));
-                        ui.end_row();
-                    }
-                }
-                ui.label(RichText::new("Recognition").font(sans(12.5)).color(MUTED()));
-                seg(ui, |ui| for (v, label, tip) in [
-                    (SttDevice::Auto, "Auto", "The GPU, unless Qwen mode is on or a local model server is running"),
-                    (SttDevice::Gpu, "GPU", "Fastest: about a third of a second"),
-                    (SttDevice::Cpu, "CPU", "Leaves the GPU to the models: about three seconds"),
-                ] {
-                    if seg_btn(ui, s.stt == v, label, None).on_hover_text(tip).clicked() {
-                        s.stt = v;
-                    }
-                });
-                ui.end_row();
             });
-            ui.horizontal_wrapped(|ui| {
-                if s.voice == voices::ROBOT {
-                    let fx = tick(ui, true, &mut s.effects, "Effects");
-                    super::uitest::probe("voice:effects", &fx);
-                }
-                tick(ui, true, &mut s.speak, "Read replies aloud");
-                let c = tick(ui, true, &mut s.cards, "Answer cards by voice").on_hover_text("Say yes or no to allow or deny a waiting card. If a word is misheard, something you did not mean can be allowed.");
-                super::uitest::probe("voice:cards", &c);
-                tick(ui, true, &mut s.review, "Let me check the words before sending").on_hover_text("On: what you say stays in the message box until you press Enter. Off: it is sent when you let go of the button, or stop speaking in hands-free");
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Keep each turn's audio for").font(sans(12.5)).color(MUTED()));
-                ui.add(egui::DragValue::new(&mut s.keep_audio_days).range(0..=30).suffix(" days"));
-            });
-            muted(ui, "0 days: audio is never kept (the default). For a project in a private folder only the text is kept.", 11.0);
-            egui::CollapsingHeader::new(RichText::new("Words").font(sans(12.5))).id_salt("voice-words").show(ui, |ui| {
-                muted(ui, "Pronunciation: how the voice says a word, one per line (word = spelling as it sounds):", 11.0);
-                ui.add(egui::TextEdit::multiline(&mut s.respell).desired_rows(2).desired_width(440.0).hint_text("Mythos = mith oss"));
-                muted(ui, "Corrections: words your microphone text gets wrong, one per line (heard = meant):", 11.0);
-                ui.add(egui::TextEdit::multiline(&mut s.replace).desired_rows(2).desired_width(440.0));
+            if l.switch(ui, "voice:speak", "Read replies aloud", "On: answers are read to you while voice chat is on.\nOff: you talk, and read the answers yourself.", true, s.speak) {
+                s.speak = !s.speak;
+            }
+            if l.act(ui, "voice:test", "Hear it", "It says one line, so you know how it sounds.", self.vc.ready, "Say a line") {
+                say = true;
+            }
+        });
+        if say {
+            if let Some(e) = &self.vc.engine {
+                e.say(0, 0, "This is how I sound. Talk to me whenever you like.");
+            }
+        }
+        if let Some(t) = self.vc.cost.as_ref().and_then(|c| c.1.clone()) {
+            ui.horizontal_top(|ui| {
+                icon(ui, ic::WARNING, 12.5, WARN());
+                let r = ui.add(egui::Label::new(RichText::new(t).font(sans(12.5)).color(TEXT())).wrap());
+                super::uitest::probe("voice:cost", &r);
             });
             ui.add_space(TIGHT);
-            // what the chosen voice takes from the models on the graphics card
-            let k = (s.voice.clone(), natural::card_total());
-            if self.vc.cost.as_ref().is_none_or(|c| c.0 != k) {
-                let t = voices::cost(&s.voice, &crate::voice::models_dir(&self.be.cfg.llm_root), &Where::new(&self.be.cfg));
-                self.vc.cost = Some((k, t));
+        }
+        // how it stands with the natural voice, where one is chosen
+        let line = self.vc.engine.as_ref().map(|e| e.natural()).filter(|n| *n != Now::Off).map(|n| n.line()).unwrap_or_default();
+        if !line.is_empty() {
+            let r = muted(ui, line, 12.5);
+            super::uitest::probe("voice:natural", &r);
+        }
+        self.voice_more(ui);
+        // the rest: a line of it that somebody changed stands in sight
+        let came = Settings::default();
+        let robot = s.voice == voices::ROBOT;
+        let mut rows = vec![
+            ("mic", s.mic != came.mic),
+            ("speaker", s.speaker != came.speaker),
+            ("speed", s.speed != came.speed),
+            ("pitch", s.pitch != came.pitch),
+            ("cards", s.cards != came.cards),
+            ("stt", s.stt != came.stt),
+            ("keep", s.keep_audio_days != came.keep_audio_days),
+        ];
+        if robot {
+            rows.insert(4, ("robot", true));
+        }
+        let (top, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| self.set_up(r.0, r.1));
+        let devices = self.vc.devices.clone().unwrap_or_default();
+        if !top.is_empty() {
+            ui.add_space(GAP);
+            lines(ui, |ui, l| top.iter().for_each(|r| voice_line(ui, l, r.0, &mut s, &devices)));
+        }
+        if s != before {
+            self.vc.settings = s.clone();
+        }
+        if self.more(ui, "voice", "microphone, speed and pitch, words, sounds, make a voice") {
+            lines(ui, |ui, l| rest.iter().for_each(|r| voice_line(ui, l, r.0, &mut s, &devices)));
+            if button(ui, true, "Look for devices again").clicked() {
+                self.vc.devices = Some(crate::voice::audio::list_devices());
             }
-            if let Some(t) = self.vc.cost.as_ref().and_then(|c| c.1.clone()) {
-                ui.horizontal_top(|ui| {
-                    icon(ui, ic::WARNING, 12.5, WARN());
-                    let r = ui.add(egui::Label::new(RichText::new(t).font(sans(12.5)).color(TEXT())).wrap());
-                    super::uitest::probe("voice:cost", &r);
-                });
-                ui.add_space(TIGHT);
+            ui.add_space(GAP);
+            section(ui, "Words it says or hears wrong", "One line for each word.");
+            muted(ui, "How the voice says a word (word = as it sounds):", 12.5);
+            let w = ui.available_width();
+            ui.add(egui::TextEdit::multiline(&mut s.respell).desired_rows(2).desired_width(w).hint_text("Mythos = mith oss"));
+            ui.add_space(TIGHT);
+            muted(ui, "What your microphone gets wrong (heard = meant):", 12.5);
+            ui.add(egui::TextEdit::multiline(&mut s.replace).desired_rows(2).desired_width(w));
+            ui.add_space(GAP);
+            if s != before {
+                self.vc.settings = s;
             }
-            // how it stands with the natural voice, where one is chosen
-            let line = self.vc.engine.as_ref().map(|e| e.natural()).filter(|n| *n != Now::Off).map(|n| n.line()).unwrap_or_default();
-            if !line.is_empty() {
-                let r = muted(ui, line, 12.0);
-                super::uitest::probe("voice:natural", &r);
-            }
-            ui.horizontal(|ui| {
-                let tb = button(ui, self.vc.ready, "Say a test line");
-                super::uitest::probe("voice:test", &tb);
-                if tb.clicked() {
-                    if let Some(e) = &self.vc.engine {
-                        e.say(0, 0, "This is how I sound. Talk to me whenever you like.");
-                    }
-                }
-                if button(ui, true, "Refresh devices").clicked() {
-                    self.vc.devices = Some(crate::voice::audio::list_devices());
-                }
-            });
-            self.voice_more(ui);
             self.voice_sounds(ui);
             self.learned_sounds(ui);
             self.voice_maker(ui);
-            ui.separator();
+            ui.add_space(GAP);
             let st = if !self.vc.status.is_empty() { self.vc.status.clone() } else if self.vc.settings.enabled { "starting".into() } else { "off".into() };
-            ui.label(RichText::new(format!("Status: {}", st)).font(sans(12.0)).color(if self.vc.error.is_some() { BAD() } else { TEXT() }));
+            muted(ui, format!("Status: {}", st), 12.5);
             // what of it takes memory right now
             if let Some(e) = self.vc.engine.as_ref().filter(|_| self.vc.ready) {
                 let on = |b: &std::sync::atomic::AtomicBool| b.load(std::sync::atomic::Ordering::Relaxed);
-                let r = muted(ui, in_memory(on(&e.live.ear_in), on(&e.live.gpu), on(&e.live.small_in)), 11.0);
+                let r = muted(ui, in_memory(on(&e.live.ear_in), on(&e.live.gpu), on(&e.live.small_in)), 12.5);
                 super::uitest::probe("voice:memory", &r);
             }
             if let (Some(a), Some(b)) = (self.vc.last_stt_ms, self.vc.last_first_audio_ms) {
-                muted(ui, format!("Last turn: end of speech to text {} ms; text to first audio {} ms.", a, b), 11.0);
+                muted(ui, format!("Last turn: end of speech to text {} ms; text to first audio {} ms.", a, b), 12.5);
             }
-            muted(ui, "Every voice here is synthetic, not a person. Only the agent you talk to speaks; approval cards are announced and answered with a click.", 11.0);
-            });
-        });
-        if !open {
-            self.vc.open = false;
         }
         if self.vc.settings != before {
             if self.vc.settings.enabled != before.enabled {
@@ -1021,5 +1025,90 @@ impl App {
             }
             self.voice_apply_settings();
         }
+    }
+}
+/// one of the rarer lines of the page
+fn voice_line(ui: &mut egui::Ui, l: &mut super::settingsui::Lines, which: &str, s: &mut Settings, devices: &(Vec<String>, Vec<String>)) {
+    let wide = 300.0_f32.min(ui.available_width() * 0.55);
+    let device = |ui: &mut egui::Ui, id: &str, key: &str, now: &mut String, all: &[String]| {
+        let none = crate::os::says("Windows default", "The default one");
+        let w = ui.available_width();
+        let cb = combo(id).selected_text(if now.is_empty() { none.to_string() } else { now.clone() }).width(w).truncate().show_ui(ui, |ui| {
+            ui.selectable_value(now, String::new(), none);
+            for d in all {
+                ui.selectable_value(now, d.clone(), d);
+            }
+        });
+        super::uitest::probe(key, &cb.response);
+    };
+    match which {
+        "mic" => _ = l.line(ui, "", "Microphone", "What you say is understood as English.", wide, false, |ui| device(ui, "voice-mic", "voice:micpick", &mut s.mic, &devices.0)),
+        "speaker" => _ = l.line(ui, "", "Speaker", "", wide, false, |ui| device(ui, "voice-spk", "voice:spkpick", &mut s.speaker, &devices.1)),
+        "speed" => _ = l.line(ui, "", "Speed", "", 210.0, false, |ui| super::pointer::slide(ui.add(egui::Slider::new(&mut s.speed, 0.8..=1.3).step_by(0.05).fixed_decimals(2)))),
+        "pitch" => _ = l.line(ui, "", "Pitch", "", 210.0, false, |ui| super::pointer::slide(ui.add(egui::Slider::new(&mut s.pitch, -3.0..=3.0).step_by(0.5).fixed_decimals(1).suffix(" st")))),
+        "cards" => {
+            if l.switch(ui, "voice:cards", "Answer cards by voice", "On: say yes or no to allow or deny a waiting card. A word that is misheard can allow something you did not mean.\nOff: cards are announced, and you answer with a click.", true, s.cards) {
+                s.cards = !s.cards;
+            }
+        }
+        "keep" => _ = l.line(ui, "", "Keep each turn's audio for", "0 days: audio is never kept. In a private folder only the text is kept.", 80.0, false, |ui| ui.add(egui::DragValue::new(&mut s.keep_audio_days).range(0..=30).suffix(" days"))),
+        "stt" => {
+            l.line(ui, "", "What hears you", "Auto: the graphics card, unless a model needs it. GPU: fastest, about a third of a second. CPU: leaves the graphics card to the models, about three seconds.", 170.0, false, |ui| {
+                seg(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (v, label) in [(SttDevice::Auto, "Auto"), (SttDevice::Gpu, "GPU"), (SttDevice::Cpu, "CPU")] {
+                            if seg_btn(ui, s.stt == v, label, None).clicked() {
+                                s.stt = v;
+                            }
+                        }
+                    })
+                });
+            });
+        }
+        _ => {
+            l.line(ui, "", "Robot", "How the robot voice sounds.", 0.0, false, |_| ());
+            ui.horizontal_wrapped(|ui| {
+                seg(ui, |ui| for (v, label, tip) in crate::voice::Style::ALL {
+                    let b = seg_btn(ui, s.style == v, label, None).on_hover_text(tip);
+                    super::uitest::probe(&format!("voice:style:{}", label), &b);
+                    if b.clicked() {
+                        s.style = v;
+                    }
+                });
+                let fx = tick(ui, true, &mut s.effects, "Effects");
+                super::uitest::probe("voice:effects", &fx);
+            });
+            if s.effects && s.style != crate::voice::Style::Plain {
+                for (name, v, top, tip) in [
+                    ("Metal", &mut s.metal, 1.5, "How much the voice rings like metal"),
+                    ("Human", &mut s.human, 1.0, "How much of a speaking person is left: breath, melody, gliding sounds"),
+                    ("Clarity", &mut s.clarity, 1.0, "How much the voice cuts through: crisp consonants, less boom"),
+                ] {
+                    l.line(ui, "", name, tip, 210.0, false, |ui| super::pointer::slide(ui.add(egui::Slider::new(v, 0.0..=top).step_by(0.05).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).custom_parser(|t| t.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)))));
+                }
+            }
+            ui.add_space(PAD);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// speech can reach another company's model
+    #[test]
+    fn what_was_said_in_one_chat_is_not_sent_in_the_next() {
+        let mut t = super::super::boxtest::start();
+        t.chats(&["c1", "c2"]);
+        t.app.select("c1");
+        t.app.vc.said_at.push_back(Some("c1".into()));
+        t.app.select("c2");
+        t.app.voice_heard(0, "please paint the door blue".into(), 10, vec![]);
+        assert!(t.app.msg.is_empty() && t.app.toast.as_ref().is_some_and(|x| x.0.starts_with("Not sent")));
+        t.app.select("c1");
+        assert!(t.app.msg.to_lowercase().contains("paint the door blue"), "{}", t.app.msg);
+        // (a new chat that was just made is where they were)
+        t.app.vc.said_at.push_back(None);
+        t.app.vc.said_in(&None, "c2");
+        assert_eq!(t.app.vc.said_at.pop_front(), Some(Some("c2".into())));
     }
 }

@@ -15,7 +15,7 @@ mod sys;
 #[cfg(unix)]
 #[path = "../linux/outside.rs"]
 mod sys;
-pub use sys::{covered_by, front_window, open_window, show_open_window};
+pub use sys::{covered_by, front_window, open_window, show_open_window, tell};
 
 const NAME: &str = "Vabrik";
 /// the window's title: what waits comes first, because a taskbar cuts titles off at the end
@@ -71,7 +71,7 @@ fn file(app: &App) -> std::path::PathBuf {
 }
 
 impl App {
-    fn notices_on(&self) -> bool {
+    pub(super) fn notices_on(&self) -> bool {
         read_json(&file(self)).map(|v| v["windows"] != json!(false)).unwrap_or(true)
     }
     /// the owner's switch for the Windows notices, at the foot of the For you page
@@ -80,8 +80,11 @@ impl App {
         let r = super::theme::tick(ui, true, &mut on, crate::os::says("Show Windows notifications while another window is in front", "Show desktop notifications while another window is in front"));
         probe("notices", &r);
         if r.on_hover_text("When something needs your answer, an answer is finished, or a model stopped with an error").changed() {
-            let _ = write_json(&file(self), &json!({"windows": on}));
+            self.notices_put(on);
         }
+    }
+    pub(super) fn notices_put(&mut self, on: bool) {
+        let _ = write_json(&file(self), &json!({"windows": on}));
     }
     /// a chat's turn is over
     pub(super) fn turn_over(&mut self, ev: &Value) {

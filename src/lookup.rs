@@ -34,7 +34,8 @@ pub struct Look {
 /// the folder is under a private folder or holds one, as typed and as it really is
 pub(crate) fn stays_here(roots: &[PathBuf], folder: &Path) -> bool {
     let hit = |p: &Path| roots.iter().any(|r| under(p, r) || under(r, p));
-    hit(&normalize(folder)) || realpath(folder).map(|p| hit(&p)).unwrap_or(false)
+    // (no folder at all holds nothing, though every path would lie under it)
+    !folder.as_os_str().is_empty() && (hit(&normalize(folder)) || realpath(folder).map(|p| hit(&p)).unwrap_or(false))
 }
 
 /// the switches for this chat, from the files (no lock is taken: core.rs asks while it holds its own)
@@ -66,12 +67,29 @@ pub(crate) fn named_in(roots: &[PathBuf], text: &str) -> Option<PathBuf> {
             s.push(ch);
         }
     }
-    let there = |w: &str| s.match_indices(w).any(|(i, _)| !s[i + w.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_'));
+    let there = |w: &str, drive: bool| s.match_indices(w).any(|(i, _)| {
+        !s[i + w.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_') && (!w.starts_with('/') && w.len() > 2 || begins(&s[..i], drive))
+    });
     roots.iter().find(|r| {
         let w = r.to_string_lossy().to_lowercase().replace('\\', "/").trim_end_matches('/').to_string();
         let unix = w.split_once(":/").filter(|(d, _)| d.len() == 1).map(|(d, rest)| format!("/{}/{}", d, rest));
-        there(&w) || unix.is_some_and(|u| there(&u))
+        there(&w, false) || unix.is_some_and(|u| there(&u, true))
     }).cloned()
+}
+/// does a path that starts with / (or a whole drive, d:) begin here? What stands before it may belong to it: /data is not what /srv/app/data or https://x.example/data
+/// names. In doubt it does. `drive`: it is a drive of Windows as a shell writes it, which may stand behind /mnt
+fn begins(before: &str, drive: bool) -> bool {
+    let rest = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "_-.~%+@".contains(c));
+    match &before[rest.len()..] {
+        // (nothing; from the folder above; an option with its value behind it: -I/data; a variable, which may be empty)
+        "" | ".." => true,
+        w if w.starts_with('-') && !rest.ends_with('/') => true,
+        _ if rest.ends_with('$') => true,
+        // (a line break as JSON writes it: \n/data)
+        "n" | "r" | "t" => rest.ends_with('/'),
+        "mnt" | "cygdrive" => drive && rest.ends_with('/'),
+        _ => false,
+    }
 }
 
 /// what in the question itself may not go out, in words for the model
@@ -148,7 +166,7 @@ impl Shared {
         if q.chars().count() > MAX_QUESTION {
             return Some(format!("That is too long for a question ({} characters; {} at most). Ask one thing, in a sentence or two, without code or text from the folder.", q.chars().count(), MAX_QUESTION));
         }
-        private_in(q, &[&cwd, &folder], &std::env::var("USERPROFILE").unwrap_or_default()).map(|w| format!("This question was not sent: {}. Ask it without.", w))
+        private_in(q, &[&cwd, &folder], &crate::os::home().unwrap_or_default().to_string_lossy()).map(|w| format!("This question was not sent: {}. Ask it without.", w))
     }
 
     /// one request of lookup.ts, answered on its own thread
@@ -312,6 +330,24 @@ mod tests {
         assert!(!claude_may(&rec("cloud-ok", json!(["gemini"]), false)) && !claude_may(&rec("cloud-ok", json!(["claude"]), true)));
         assert!(!claude_may(&rec("local-only", json!(["claude"]), false)) && !claude_may(&json!({})));
     }
+    /// a short private folder is not named by every path that has its name somewhere in it
+    #[test]
+    fn a_path_that_only_ends_like_a_private_one_names_none() {
+        let hit = |r: &str, t: &str| named_in(&[PathBuf::from(r)], t).is_some() || named_in(&[PathBuf::from(r)], &json!({"content": t}).to_string()).is_some();
+        for t in ["cat /srv/app/data/readme", "https://x.example/data/list", "http://x.example:8080/data", "./data/x", "~/data/x", "/mnt/data/x", "/database"] {
+            assert!(!hit("/data", t), "{}", t);
+        }
+        for t in ["cat /data/a.txt", "/data", "first line\n/data/a.txt", "a\t/data", "x=/data/a", "'/data'", "file:///data/a", "gcc -I/data/inc", "cat ../data/x", "look at\u{8acb}/data/x", "$x/data/a", "host:/data"] {
+            assert!(hit("/data", t), "{}", t);
+        }
+        for t in [r"D:\kept\a", "d:/kept/a", "/d/kept/a", "/mnt/d/kept", "/cygdrive/d/kept/a", "a\nD:\\kept\\a", "file:///D:/kept/a"] {
+            assert!(hit(r"D:\kept", t), "{}", t);
+        }
+        for t in ["https://x.example/d/kept", "/srv/d/kept/a", r"D:\keptx"] {
+            assert!(!hit(r"D:\kept", t), "{}", t);
+        }
+        assert!(hit(r"D:\", r"D:\a.txt") && hit(r"D:\", "a\nD:/a.txt") && !hit(r"D:\", "Found: 3, read: 4"));
+    }
     #[cfg(unix)]
     #[test]
     fn a_private_folder_in_the_chat_is_found_however_it_is_written() {
@@ -325,7 +361,7 @@ mod tests {
         };
         assert!(hit("see /home/a/h/programs/x/notes.md") && hit("ls /home/a/h/programs") && hit("/Home/A/h/Programs"));
         assert!(!hit("/home/a/h/programs-old/x") && !hit("the programs folder") && !hit("/home/a/h/other"));
-        assert!(stays_here(&roots, Path::new("/home/a/h/programs/x")) && stays_here(&roots, Path::new("/home/a/h")) && stays_here(&roots, Path::new("/")) && !stays_here(&roots, Path::new("/home/a/work")));
+        assert!(!stays_here(&roots, Path::new("")) && stays_here(&roots, Path::new("/home/a/h/programs/x")) && stays_here(&roots, Path::new("/home/a/h")) && stays_here(&roots, Path::new("/")) && !stays_here(&roots, Path::new("/home/a/work")));
         let _ = std::fs::remove_dir_all(&d);
     }
     #[cfg(windows)]
@@ -341,7 +377,7 @@ mod tests {
         };
         assert!(hit(r"see D:\h\programs\x\notes.md") && hit("cat /d/h/programs/x") && hit("ls /mnt/d/h/programs") && hit("D:/H/Programs"));
         assert!(!hit(r"D:\h\programs-old\x") && !hit("the programs folder") && !hit(r"D:\h\other"));
-        assert!(stays_here(&roots, Path::new(r"D:\h\programs\x")) && stays_here(&roots, Path::new(r"D:\h")) && stays_here(&roots, Path::new(r"D:\")) && !stays_here(&roots, Path::new(r"D:\work")));
+        assert!(!stays_here(&roots, Path::new("")) && stays_here(&roots, Path::new(r"D:\h\programs\x")) && stays_here(&roots, Path::new(r"D:\h")) && stays_here(&roots, Path::new(r"D:\")) && !stays_here(&roots, Path::new(r"D:\work")));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

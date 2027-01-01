@@ -41,13 +41,13 @@ pub struct Job {
     pub(crate) res: Option<Value>,
 }
 
-/// a message of Vabrik's own that brings a report
+/// a message of Vabrik's own that brings a report, also behind a note that stands in front of it
 pub fn marked(text: &str) -> bool {
-    text.starts_with(MARK)
+    text.starts_with(MARK) || text.contains(&format!("\n{}", MARK))
 }
-/// the tools of a role: waiting for the team is only there for one that goes on beside it
+/// the tools of a role: waiting for the team, and stopping what it does, are only there for one that goes on beside it
 pub fn tools(role: &str, cloud: bool) -> Vec<&'static str> {
-    crate::arch::role_tools(role).iter().copied().filter(|t| *t != WAIT || cloud).collect()
+    crate::arch::role_tools(role).iter().copied().filter(|t| cloud || !matches!(*t, WAIT | crate::stopwork::TOOL)).collect()
 }
 /// what an architect is told about it
 pub fn told(cloud: bool, disp: bool) -> String {
@@ -57,7 +57,7 @@ pub fn told(cloud: bool, disp: bool) -> String {
         "Side by side: whoever can be at work should be. Before you hand out one task, look for what else can start now, and start all of it in the same message, as several calls: different roles for different parts (the code, the models and the sounds of a game), or fan_out for copies of one role. One after the other only where a task needs another one's result, or where two would change the same files. Where two parts made side by side have to fit together, each brief says what the other one makes and that it is not there yet; trying them together is a task of its own afterwards.\n"
     });
     if cloud {
-        s.push_str("Your team works beside you: a hand-out that takes longer comes back while the role still works, and names who is free. Hand out what can start, then call team_wait, which brings the next report. When a report is there, look again at what can start now. Do not do a role's work yourself because you are waiting, and do not end your turn to wait. What the owner writes meanwhile reaches you at once: act on it while the others work on.\n");
+        s.push_str("Your team works beside you: a hand-out that takes longer comes back while the role still works, and names who is free. Hand out what can start, then call team_wait, which brings the next report. When a report is there, look again at what can start now. Do not do a role's work yourself because you are waiting, and do not end your turn to wait. What the owner writes meanwhile reaches you at once: act on it while the others work on. Work that is not wanted any more, or that began with a wrong brief, you stop with stop_work(id, why); it does not end by itself.\n");
     }
     s
 }
@@ -100,7 +100,7 @@ fn who(rec: &Value, parent: &str, jobs: &[Job], now: u64) -> Vec<String> {
             let l: Vec<String> = of(rec, parent, j)
                 .iter()
                 .filter(|s| matches!(str_of(s, "status"), "queued" | "working" | "waiting"))
-                .map(|s| format!("{} on {} ({})", str_of(s, "role"), s["board"].as_str().unwrap_or("its task"), if str_of(s, "status") == "queued" { "waits for its turn".into() } else { ago(now.saturating_sub(j.at)) }))
+                .map(|s| format!("{} on {} ({})", str_of(s, "role"), s["board"].as_str().or(s["id"].as_str().filter(|_| s["of"].is_null())).unwrap_or("its task"), if str_of(s, "status") == "queued" { "waits for its turn".into() } else { ago(now.saturating_sub(j.at)) }))
                 .collect();
             if !l.is_empty() {
                 l
@@ -158,7 +158,7 @@ impl Shared {
         crate::queue::comes_in(&self.lock(), &ctx.parent)
     }
     fn wrote_text(&self, ctx: &ToolCtx) -> Value {
-        json!({"text": format!("The owner has written to you: their message comes right behind this. Your team works on.\n{}Act on the message now, also by handing out more, then call team_wait.", self.team_state(ctx)), "isError": false, "taskIds": []})
+        json!({"text": format!("The owner has written to you: their message comes right behind this. Your team works on.\n{}Act on the message now: hand out more, stop what it makes needless (stop_work), then call team_wait.", self.team_state(ctx)), "isError": false, "taskIds": []})
     }
     /// a tool call of an architect's or a dispatcher's
     pub(crate) fn team_tool(self: &Arc<Self>, ctx: ToolCtx, p: &Value) -> Value {
@@ -269,15 +269,46 @@ impl Shared {
             self.team_wakes(&pid, &sid);
         }
     }
-    pub(crate) fn team_again_over(self: &Arc<Self>, sp: &SubSpec, job: Option<String>, sub: &str) {
-        let (Some(job), Ok((_, s))) = (job, self.find_sub(sub)) else { return };
-        let (role, board, st) = (str_of(&s, "role"), s["board"].as_str().unwrap_or("its task"), str_of(&s, "status"));
-        let said = if st == "done" { crate::board::summary_of(str_of(&s, "report")) } else { one_line(str_of(&s, "error"), 300) };
-        let text = format!("[{}] The work on {} that closing Vabrik had cut off went on by itself and is over ({}):\n{}\n(sub-agent id: {}. inspect shows the files, its tests and what a judge said.)", role, board, st, said, sub);
-        let there = self.lock().projects.jobs.get_mut(&sp.parent).and_then(|l| l.iter_mut().find(|j| j.id == job)).map(|j| j.res = Some(json!({"text": text, "isError": st != "done", "stop": st == "refused", "taskIds": [s["taskId"]]})));
+    /// what a judge said of a piece whose worker had reported before Vabrik was closed (nothing: nobody has to hear of it)
+    pub(crate) fn team_told(self: &Arc<Self>, sp: &SubSpec, job: Option<String>, said: &str) {
+        let Some(job) = job else { return };
+        if said.is_empty() {
+            let mut c = self.lock();
+            if let Some(l) = c.projects.jobs.get_mut(&sp.parent) {
+                l.retain(|j| j.id != job);
+                if l.is_empty() {
+                    c.projects.jobs.remove(&sp.parent);
+                }
+            }
+            return;
+        }
+        self.team_has(sp, &job, json!({"text": format!("Vabrik was closed while this was with the judge, and it was judged anew:\n{}", said.trim_end()), "isError": false, "taskIds": []}));
+    }
+    /// something became of work whose report the architect has read already: it hears of it, in a turn of its own when it is at rest
+    pub(crate) fn team_news(self: &Arc<Self>, pid: &str, parent: &str, text: &str) {
+        let sp = SubSpec { pid: pid.into(), parent: parent.into(), ..Default::default() };
+        if let Some(job) = self.team_again(&sp) {
+            return self.team_has(&sp, &job, json!({"text": text, "isError": false, "taskIds": []}));
+        }
+        // (a model of this PC has no team at work beside it: it gets a message)
+        if self.chat_row(parent).is_some_and(|r| r["archived"] != json!(true)) && !self.project_paused(pid) {
+            let (me, id, text) = (self.clone(), parent.to_string(), format!("{}\n\n{}", MARK, text));
+            std::thread::spawn(move || me.chat_send(&id, &text, &[]));
+        }
+    }
+    fn team_has(self: &Arc<Self>, sp: &SubSpec, job: &str, res: Value) {
+        let there = self.lock().projects.jobs.get_mut(&sp.parent).and_then(|l| l.iter_mut().find(|j| j.id == job)).map(|j| j.res = Some(res));
         if there.is_some() {
             self.team_wakes(&sp.pid, &sp.parent);
         }
+    }
+    /// `more`: what a judge or a review said, and what follows from it
+    pub(crate) fn team_again_over(self: &Arc<Self>, sp: &SubSpec, job: Option<String>, sub: &str, more: &str) {
+        let (Some(job), Ok((_, s))) = (job, self.find_sub(sub)) else { return };
+        let (role, board, st) = (str_of(&s, "role"), s["board"].as_str().unwrap_or("its task"), str_of(&s, "status"));
+        let said = if st == "done" { crate::board::summary_of(str_of(&s, "report")) } else { one_line(str_of(&s, "error"), 300) };
+        let text = format!("[{}] The work on {} that closing Vabrik had cut off went on by itself and is over ({}):\n{}\n(sub-agent id: {}. inspect shows the files and its tests.)\n{}", role, board, st, said, sub, more);
+        self.team_has(sp, &job, json!({"text": text.trim_end(), "isError": st != "done", "stop": st == "refused", "taskIds": [s["taskId"]]}));
     }
     /// the architect's turn is over and its team is not: the next report starts a turn of its own
     pub(crate) fn team_wakes(self: &Arc<Self>, pid: &str, id: &str) {
@@ -397,6 +428,7 @@ mod tests {
     #[test]
     fn only_one_that_goes_on_beside_its_team_can_wait_for_it() {
         assert!(tools("orchestrator", true).contains(&WAIT) && tools("architect", true).contains(&WAIT));
+        assert!(tools("orchestrator", true).contains(&crate::stopwork::TOOL) && !tools("orchestrator", false).contains(&crate::stopwork::TOOL) && !tools("dispatcher", true).contains(&crate::stopwork::TOOL));
         assert!(!tools("orchestrator", false).contains(&WAIT) && !tools("dispatcher", true).contains(&WAIT) && !tools("sub", true).contains(&WAIT));
         assert!(told(true, false).contains("team_wait") && !told(false, false).contains("team_wait"));
     }

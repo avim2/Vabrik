@@ -27,6 +27,8 @@ pub struct SlashUi {
     names: Vec<Value>,
     /// the list of all shortcuts is open
     pub(super) keys: bool,
+    /// the list over the box was in the last picture
+    shown: bool,
 }
 #[derive(Clone, PartialEq, Debug)]
 struct Row {
@@ -150,6 +152,7 @@ impl App {
             _ => vec![],
         }
     }
+
     pub(super) fn on_slashes(&mut self, r: Result<Value, String>) {
         self.slash.list = r.ok().and_then(|mut v| v["list"].take().as_array().cloned()).unwrap_or_default();
     }
@@ -281,8 +284,13 @@ impl App {
             st.store(&self.ctx, id);
         }
     }
+    /// a list, the card of shortcuts or the question about Auto+ is there: Escape closes that
+    pub(super) fn slash_own(&self) -> bool {
+        self.slash.shown && self.composer_shown() || self.slash.keys || self.pick.plus.is_some()
+    }
     /// drawn over the box; a press takes a row. True: send
     pub(super) fn slash_list(&mut self, ctx: &egui::Context, over: Rect, on: bool) -> bool {
+        self.slash.shown = false;
         // (a press on the list takes the box's focus away: it stays in sight for that press)
         let id = egui::Id::new("slash-list");
         let inside = ctx.memory(|m| m.area_rect(id)).zip(ctx.pointer_latest_pos()).is_some_and(|(r, p)| r.contains(p));
@@ -293,6 +301,7 @@ impl App {
         if rows.is_empty() {
             return false;
         }
+        self.slash.shown = true;
         const H: f32 = 32.0;
         let w = over.width().min(620.0);
         let room = (over.top() - ctx.content_rect().top() - 60.0).max(H * 2.0);
@@ -365,7 +374,7 @@ impl App {
         let say = if run && self.cur_session().is_some() {
             "Runs as a terminal command in this chat's folder. The model sees the result with your next message."
         } else if crate::shorts::to_keep(t).is_some() && self.cur_sub().is_none() {
-            "Saved on the Notes page, for every chat. Not sent as a message."
+            "Saved under Settings, About you, for every chat. Not sent as a message."
         } else {
             return;
         };
@@ -418,9 +427,7 @@ impl App {
         match r {
             Err(e) => {
                 self.toast = Some((e, self.now() + 8.0));
-                if here && self.msg.trim().is_empty() {
-                    self.msg = text;
-                }
+                self.slash_home(sid, text);
             }
             Ok(v) => {
                 let words = v["send"].as_str().map(String::from).or_else(|| (v["plain"] == json!(true)).then(|| text.clone()));
@@ -434,9 +441,11 @@ impl App {
                             let next = std::mem::replace(&mut self.msg, w);
                             if self.send_new() {
                                 self.msg = next;
+                            } else if !next.trim().is_empty() {
+                                self.msg = format!("{}\n\n{}", self.msg.trim_end(), next);
                             }
                         }
-                        None => self.msg = text,
+                        None => self.slash_home(None, text),
                     }
                     return;
                 }
@@ -466,6 +475,12 @@ impl App {
                 self.slash.of = None;
             }
         }
+    }
+    /// a command that did nothing stands in its box again, over what was written there since
+    fn slash_home(&mut self, sid: Option<String>, text: String) {
+        // (without a chat it came from the start page, a project or a plan: the open one if it is such a place)
+        let at = if sid.is_none() && self.cur_session().is_none() { self.cur.clone() } else { sid };
+        self.words_home(&at.unwrap_or_default(), text, vec![]);
     }
     fn slash_go(&mut self, name: &str, rest: &str) {
         let pid = self.aim().or_else(|| self.cur_row().and_then(|r| r["project"].as_str().map(String::from)));
@@ -580,10 +595,10 @@ impl App {
                     self.toast = Some((e, self.now() + 6.0));
                 }
             }
-            "models" => self.own_open(),
+            "models" => self.set_open("models"),
             #[cfg(feature = "voice")]
-            "voice" => self.vc.open = true,
-            "look" => self.look.open = true,
+            "voice" => self.set_open("voice"),
+            "look" => self.set_open("look"),
             "phone" => self.nodes_open(),
             "updates" => self.updates_open(),
             "news" => self.news_open(),
@@ -593,11 +608,16 @@ impl App {
             "connectors" => self.connect_open(),
             "plugins" => self.plug_open(),
             "weaves" => self.weaves_open(),
-            "screen" => self.screen_open(),
+            "screen" => self.set_open("permissions"),
             "bring" => self.bring_open(),
             "max" => self.max_open(),
             "tour" => self.tour_map(),
-            "login" => self.setup_open(),
+            "login" => self.set_open("accounts"),
+            "setup" => self.setup_open(),
+            "settings" => {
+                self.set_gear();
+                self.set.find = rest.to_string();
+            }
             "keys" => self.slash.keys = true,
             "notes" => self.notes_open(0),
             "help" => {

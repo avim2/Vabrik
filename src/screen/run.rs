@@ -333,7 +333,7 @@ impl Hands {
             // (the key presses what the cursor is on, or the button a window is there for)
             let on = self.eye.focus();
             let l = self.eye.whole(w.hwnd)?;
-            let send = || l.things.iter().filter(|t| t.enabled && matches!(t.kind, "button" | "word")).find_map(last);
+            let send = || l.things.iter().filter(|t| t.enabled && matches!(t.kind, "button" | "word")).find_map(|t| last(t).or(shut::agrees(&t.name).then_some(Last::Agrees)));
             why = match &on {
                 Some(t) if t.n == 0 && matches!(t.kind, "button" | "link" | "menu") => last(t).or(shut::answer(&t.name, l.things.iter().filter(|x| matches!(x.kind, "text" | "word")).map(|x| x.name.as_str()))),
                 _ if c.key == "enter" => send(),

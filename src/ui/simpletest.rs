@@ -420,12 +420,12 @@ impl App {
                 wait!(self.cur.is_none() && !self.desk.cards.iter().any(|c| k.ends_with(&c.a.req_id)), 15.0, "UI: one press on the start page answers it");
                 self.ut_check("UI: one press on the start page answers it", true, String::new());
                 // two presses to what is needed less often
-                self.ut_click("nodesbtn", PointerButton::Primary);
+                self.ut_click("set:devices", PointerButton::Primary);
                 next
             }
             22 => {
-                wait!(self.pj.nodes.open, 5.0, "UI: My PCs: two presses, behind More at the foot of the sidebar");
-                self.ut_check("UI: My PCs: two presses, behind More at the foot of the sidebar", self.pick.open.is_none(), String::new());
+                wait!(self.pj.nodes.open, 5.0, "UI: Phone and PCs: two presses, in Settings at the foot of the sidebar");
+                self.ut_check("UI: Phone and PCs: two presses, in Settings at the foot of the sidebar", self.pick.open.is_none(), String::new());
                 next
             }
             // ---- a narrow window has the whole width for the page; the sidebar comes in when asked
@@ -499,7 +499,7 @@ impl App {
                 let what = if w == 33 { "UI: Sign in stands beside the refusal and opens the maker's own program" } else { "UI: a signed-out model in the panel opens the same program" };
                 wait!(!self.signed.is_empty(), 15.0, what);
                 let s = std::mem::take(&mut self.signed);
-                self.ut_check(what, s == self.be.cfg.llm_root.join(crate::os::says("claude-signin.cmd", "claude-signin.sh")).to_string_lossy() && self.signing.is_some_and(|x| x.0 == "claude") && self.alert.is_none(), s);
+                self.ut_check(what, s == self.be.cfg.llm_root.join(crate::os::says("claude-signin.cmd", "claude-signin.sh")).to_string_lossy() && self.signing.iter().any(|x| x.0 == "claude") && self.alert.is_none(), s);
                 if w == 33 {
                     self.ut_click("signin:claude", PointerButton::Primary);
                     return Some(SIMPLE_STAGE + 34);
@@ -528,9 +528,12 @@ impl App {
                     let name = format!("{}{}", word, if waits { "-waits" } else { "" });
                     let (r, col) = (probe_rect("banner"), probe_rect("composer"));
                     let card = self.desk.cards.first().is_some_and(|c| probe_rect(&format!("allow:{}", c.a.req_id)).is_some());
+                    // (several things wait and the window is small: one line that leads to all of them stands there in place of the card)
+                    let room = probe_rect("start:room");
+                    let line = waits && wide == "640" && !card && self.waiting_count() > 1 && probe_rect("welcome:more").zip(room).is_some_and(|(l, r)| r.contains_rect(l));
                     // as wide as the page's column with a palette of its own, the logo alone with the first one
                     let ok = r.is_some_and(|r| ctx.content_rect().contains_rect(r) && r.height() >= if waits && wide == "640" { 20.0 } else { 48.0 } && (pal == "vabrik" || r.width() > 400.0));
-                    self.ut_check(&format!("UI: the start page shows the picture of its palette ({}, {})", name, wide), ok && card == waits, format!("{:?} card {} box {:?}", r, card, col));
+                    self.ut_check(&format!("UI: the start page shows the picture of its palette ({}, {})", name, wide), ok && (card == waits || line), format!("{:?} card {} line {} box {:?}", r, card, line, col));
                     // the picture, the card and the message box begin and end on the same two lines
                     let mut l: Vec<egui::Rect> = [r.filter(|_| pal != "vabrik"), col].into_iter().flatten().collect();
                     l.extend(self.desk.cards.first().and_then(|c| probe_rect(&format!("desk:card:{}", c.a.req_id))));
@@ -538,8 +541,8 @@ impl App {
                     self.ut_check(&format!("UI: on the start page everything stands on one left and one right line ({}, {})", name, wide), even && col.is_some(), format!("{:?}", l));
                     if waits {
                         let id = self.desk.cards.first().map(|c| c.a.req_id.clone()).unwrap_or_default();
-                        let (b, room) = (probe_rect(&format!("allow:{}", id)), probe_rect("start:room"));
-                        self.ut_check(&format!("UI: the card's buttons are in sight above the message box ({}, {})", name, wide), b.zip(room).is_some_and(|(b, r)| r.contains_rect(b)), format!("{:?} {:?}", b, room));
+                        let b = probe_rect(&format!("allow:{}", id));
+                        self.ut_check(&format!("UI: the card's buttons are in sight above the message box ({}, {})", name, wide), line || b.zip(room).is_some_and(|(b, r)| r.contains_rect(b)), format!("{:?} {:?}", b, room));
                     }
                     self.ut_shoot(&format!("start-{}-{}.png", name, wide));
                     return None;

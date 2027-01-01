@@ -42,9 +42,11 @@ function mcpNames(tools) {
   return out;
 }
 const SECRET = [
-  /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.config\/gh\//,
-  /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)(keys\.dat|research-keys\.json)$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
+  /\/secrets?\//, /\/keys\//, /\/\.ssh\//, /\/\.aws\//, /\/\.gnupg\//, /\/\.gemini\//, /\/\.claude\//, /\/\.codex\//, /\/\.devin\//, /\/\.config\/(gh|devin)\//,
+  /(^|\/)server-key\.txt$/, /(^|\/)creds\.env$/, /(^|\/)(keys\.dat|research-keys\.json[^/]*)$/, /(^|\/)\.env(\.[\w-]+)?$/, /(^|\/)opencode\.json$/, /(^|\/)auth\.json$/, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
   /(^|\/)[^/]*(api[-_]?key|token|password|credential)[^/]*\.(txt|json|xml|env|ini)$/,
+  // (keys by their ending or name: the look through the folder before a turn skips what a build makes, and stops at some number)
+  /\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)$/, /(^|\/)(\.git-credentials|[._]netrc|\.pgpass|\.npmrc|\.pypirc|credentials\.toml|\.claude\.json)$/,
 ];
 
 let conf = null;
@@ -136,6 +138,7 @@ const event = (o) => post("/event", { ...o, decision: logEntry.decision, reason:
 
 async function main() {
   let raw = "";
+  process.stdin.setEncoding("utf8");
   for await (const d of process.stdin) raw += d;
   const confFile = process.argv[2];
   try { conf = JSON.parse(readFileSync(confFile, "utf8")); } catch { conf = null; }
@@ -162,7 +165,7 @@ async function main() {
     const l = (await post("/owner", {}, 5000))?.said;
     if (Array.isArray(l) && l.length) return deny("this step was not done yet, because the owner wrote to you meanwhile. That is no refusal. The owner's message:\n\n" + l.join("\n\n") + "\n\nTake it into account and go on with the work. If this step is still needed, call it again.");
   }
-  const hidden = (abs) => segs(abs).some((s) => s === ".agents" || s === ".git" || s === "holdouts") || isSecret(abs) || (!!hd && near(hd, abs));
+  const hidden = (abs) => segs(abs).some((s) => s === ".agents" || s === ".git" || s === ".codex" || s === ".devin" || s === "holdouts") || isSecret(abs) || (!!hd && near(hd, abs));
   // Vabrik's own tools (architect / dispatcher), served by the adapter's MCP server: allowed by exact name; Vabrik
   // checks the role again when the call arrives
   if (mcpNames(conf.mcpTools).has(tool.toLowerCase())) { answer("allow"); await event({ tool, args }); return; }

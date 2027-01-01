@@ -231,6 +231,13 @@ pub enum Ic {
     Sound,
     /// the context of a chat: a ring that is filled in part
     Room,
+    // the pages of Settings
+    Person,
+    Chip,
+    Palette,
+    Phone,
+    Link,
+    Renew,
 }
 /// how full something is, from 0 to 1: a ring that fills with the clock
 pub fn ring(p: &Painter, c: Pos2, r: f32, full: f32) {
@@ -425,6 +432,40 @@ pub fn icon(p: &Painter, ic: Ic, c: Pos2, size: f32, col: Color32) {
                 path(&[(x + 2.8, y), (20.5, y)], false);
                 p.circle_stroke(at(x, y), 2.8 * k, st);
             }
+        }
+        Ic::Person => {
+            p.circle_stroke(at(12.0, 8.4), 3.9 * k, st);
+            path(&[(4.8, 20.0), (5.6, 17.0), (7.6, 15.0), (10.2, 14.1), (12.0, 14.0), (13.8, 14.1), (16.4, 15.0), (18.4, 17.0), (19.2, 20.0)], false);
+        }
+        Ic::Chip => {
+            bx(6.5, 6.5, 17.5, 17.5, 1.6);
+            bx(10.0, 10.0, 14.0, 14.0, 0.4);
+            for v in [9.2, 14.8] {
+                for (a, b) in [(3.6, 6.5), (17.5, 20.4)] {
+                    path(&[(v, a), (v, b)], false);
+                    path(&[(a, v), (b, v)], false);
+                }
+            }
+        }
+        Ic::Palette => {
+            path(&[(12.0, 3.8), (16.4, 4.9), (19.4, 7.8), (20.4, 11.6), (19.2, 14.4), (16.6, 15.0), (14.6, 15.2), (13.8, 16.6), (14.4, 18.4), (13.6, 20.0), (11.4, 20.2), (7.6, 19.0), (4.7, 16.0), (3.6, 12.0), (4.7, 8.0), (7.6, 4.9)], true);
+            for (x, y) in [(8.0, 11.6), (10.4, 8.0), (14.6, 8.2)] {
+                p.circle_filled(at(x, y), 1.2 * k, col);
+            }
+        }
+        Ic::Phone => {
+            bx(7.0, 3.2, 17.0, 20.8, 2.2);
+            path(&[(10.8, 17.8), (13.2, 17.8)], false);
+        }
+        Ic::Link => {
+            path(&[(10.6, 8.0), (8.0, 8.0), (5.6, 8.9), (4.2, 10.8), (4.2, 13.2), (5.6, 15.1), (8.0, 16.0), (10.6, 16.0)], false);
+            path(&[(13.4, 8.0), (16.0, 8.0), (18.4, 8.9), (19.8, 10.8), (19.8, 13.2), (18.4, 15.1), (16.0, 16.0), (13.4, 16.0)], false);
+            path(&[(9.0, 12.0), (15.0, 12.0)], false);
+        }
+        Ic::Renew => {
+            let l: Vec<Pos2> = (0..=22).map(|i| at(12.0, 12.0) + Vec2::angled((i as f32 / 22.0 * 0.8 - 0.06) * std::f32::consts::TAU) * 7.6 * k).collect();
+            p.add(egui::Shape::line(l, st));
+            path(&[(18.6, 4.0), (18.8, 8.9), (13.9, 8.9)], false);
         }
         Ic::Lock => {
             bx(5.0, 10.5, 19.0, 20.0, 2.0);
@@ -833,6 +874,12 @@ pub fn dot(p: &Painter, c: Pos2, status: &str) {
         }
         "new" => {
             p.circle_filled(c, 4.5, OK());
+        }
+        // (two bars, and nothing lit: nobody is at work and nobody waits)
+        "paused" => {
+            for x in [-2.5, 2.5] {
+                p.rect_filled(Rect::from_center_size(c + egui::vec2(x, 0.0), egui::vec2(2.5, 10.0)), 0.5, MUTED());
+            }
         }
         _ => {}
     }

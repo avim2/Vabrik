@@ -208,6 +208,7 @@ pub fn plan(atts: &[Value], can: &Can) -> Vec<(Give, String, bool)> {
             "sound" if has_text => text(a, "what is said in it, as text"),
             "sound" if can.opens => (Give::Name, format!("{}. {} can measure the sound", a["quiet"].as_str().unwrap_or("No words were heard in it"), who), a["quiet"].is_null()),
             "sound" => (Give::Name, a["quiet"].as_str().unwrap_or("No words were heard in it, so the model only learns that it is there").to_string(), false),
+            "text" if !has_text => (Give::Text, "This file is empty".into(), false),
             "text" => text(a, "it with the message"),
             "office" if has_text => text(a, "the text in it"),
             _ if can.opens => (Give::Place, format!("Vabrik cannot read this kind of file. {} gets the place where it is", who), false),
@@ -225,6 +226,7 @@ pub fn what(a: &Value) -> String {
         "pdf" => format!("PDF, {}", size),
         k @ ("video" | "sound") => format!("{}, {}, {}", if k == "video" { "Video" } else { "Sound" }, clock(a["secs"].as_f64().unwrap_or(0.0)), size),
         "picture" => format!("Picture, {}", size),
+        _ if a["bytes"] == json!(0) => "Empty".into(),
         _ => size,
     }
 }
@@ -276,6 +278,15 @@ const WEST: [char; 32] = [
     '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}', //
     '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
 ];
+/// is this UTF-8 with hardly a wrong byte in it? Fewer than one for a hundred letters that take more than one byte
+fn rare(b: &[u8]) -> bool {
+    let (mut good, mut bad) = (0, 0);
+    for c in b.utf8_chunks() {
+        good += c.valid().chars().filter(|c| !c.is_ascii()).count();
+        bad += c.invalid().len();
+    }
+    good > 100 * bad
+}
 /// a text file's letters: UTF-8, UTF-16 with its mark, else Windows' western alphabet
 pub fn decode(b: &[u8]) -> String {
     let wide = |le: bool| -> String {
@@ -288,11 +299,28 @@ pub fn decode(b: &[u8]) -> String {
         [0xef, 0xbb, 0xbf, r @ ..] => String::from_utf8_lossy(r).into_owned(),
         _ => match std::str::from_utf8(b) {
             Ok(s) => s.to_string(),
+            // (one bad byte, or a text that was cut off in the middle of a letter, does not make it another alphabet)
+            Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 && !b[..e.valid_up_to()].is_ascii() || rare(b) => String::from_utf8_lossy(b).into_owned(),
             Err(_) => b.iter().map(|c| WEST.get((*c as usize).wrapping_sub(0x80)).copied().unwrap_or(*c as char)).collect(),
         },
     }
 }
 
+/// Linux counts the bytes of a name, 255 of them, and a Chinese letter has three: letters go from the middle, with room for what is put before
+/// and behind a name
+fn few_bytes(s: String) -> String {
+    if s.len() <= 200 {
+        return s;
+    }
+    let (mut a, mut z) = (120, s.len() - 70);
+    while !s.is_char_boundary(a) {
+        a -= 1;
+    }
+    while !s.is_char_boundary(z) {
+        z += 1;
+    }
+    format!("{}...{}", &s[..a], &s[z..])
+}
 /// a name that is safe in a path and in the message's block. It may come from another device (phonefiles.rs)
 pub fn clean_name(n: &str) -> String {
     let s: String = n.chars().map(|c| if c.is_control() || "<>:\"/\\|?*&".contains(c) { '_' } else { c }).collect();
@@ -300,6 +328,7 @@ pub fn clean_name(n: &str) -> String {
     let k = s.chars().count();
     // (a very long name keeps its end, which says what it is)
     let s = if k > 100 { format!("{}...{}", s.chars().take(70).collect::<String>(), s.chars().skip(k - 25).collect::<String>()) } else { s };
+    let s = if cfg!(unix) { few_bytes(s) } else { s };
     // (Windows drops dots and spaces at the end, and a name such as CON or nul.txt is a device there, not a file)
     let s = s.trim_end_matches(['.', ' ']);
     let stem = s.split('.').next().unwrap_or("").trim_end().to_uppercase();
@@ -751,6 +780,7 @@ pub fn compose(text: &str, atts: &[Value], can: &Can) -> Result<(String, Vec<Val
                     "video" => format!("You cannot see this video. What is said in it, written down by a program:\n{}", t),
                     "sound" => format!("What is said in it, written down by a program:\n{}", t),
                     "pdf" | "office" => format!("The text in it:\n{}", t),
+                    _ if a["bytes"] == json!(0) => "(The file is empty.)".into(),
                     _ => t,
                 }
             }
@@ -831,13 +861,13 @@ impl Shared {
 
     /// the files of a message, checked: they are here, and none leaves the folders that stay on this PC
     pub(crate) fn attach_take(&self, ids: &[String], cwd: &str) -> Result<Vec<Value>, String> {
-        // (inside such a folder, where no cloud model can be used: a project in a folder that only holds one may use them)
+        // (inside such a folder, or in one that holds one: no company's model can be used there)
         let home = self.forced_local(Path::new(cwd));
         ids.iter()
             .map(|i| {
                 let a = info(&self.cfg, i).ok_or("An attached file is no longer there. Attach it again.")?;
                 if a["stays"] == json!(true) && !home {
-                    return Err(format!("{} comes from a folder that stays on this PC. It can be attached only in a chat that works in such a folder.", str_of(&a, "name")));
+                    return Err(format!("{} comes from a folder that stays on this PC. It can be attached only in a chat that stays here too.", str_of(&a, "name")));
                 }
                 Ok(a)
             })
@@ -890,12 +920,30 @@ pub fn mark_sent(cfg: &Config, ids: &[String]) {
 pub fn ids_in(msgs: &[Value]) -> Vec<String> {
     msgs.iter().filter(|m| m["role"] == json!("user")).flat_map(|m| split(&text_of(&m["content"])).1).collect()
 }
-/// the files of a deleted chat go with it
-pub fn forget(cfg: &Config, transcript: &Path) {
-    let Ok(t) = std::fs::read_to_string(transcript) else { return };
-    let msgs: Vec<Value> = t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).map(|mut o| o["message"].take()).collect();
-    remove(cfg, &ids_in(&msgs));
-    crate::listen::forget(cfg, &t);
+/// the files that went along with the messages of a chat's text, and that no other chat has: a copy of a chat (/fork) names the same ones
+fn only_there(cfg: &Config, transcript: &str) -> Vec<String> {
+    let msgs: Vec<Value> = transcript.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).map(|mut o| o["message"].take()).collect();
+    let mut ids = ids_in(&msgs);
+    let files = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect::<Vec<_>>();
+    for f in files(&cfg.sessions_dir).into_iter().chain(files(&cfg.state_dir.join("points").join("cut"))) {
+        if ids.is_empty() {
+            break;
+        }
+        let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
+        ids.retain(|i| !t.contains(i.as_str()));
+    }
+    ids
+}
+/// the files of a deleted chat go with it. `transcript`: what its own file held, which is gone by now
+pub fn forget(cfg: &Config, transcript: &str) {
+    remove(cfg, &only_there(cfg, transcript));
+    crate::listen::forget(cfg, &crate::listen::numbers(transcript));
+}
+/// messages were taken back for good: their files are as those of a message that was never sent (sweep)
+pub fn unsent(cfg: &Config, transcript: &str) {
+    for i in only_there(cfg, transcript).iter().filter(|i| id_ok(i)) {
+        let _ = std::fs::remove_file(dir(cfg).join(i).join("sent"));
+    }
 }
 pub fn remove(cfg: &Config, ids: &[String]) {
     for i in ids.iter().filter(|i| id_ok(i)) {
@@ -936,11 +984,55 @@ mod tests {
         assert!(own.is_empty() && m.contains("\ntwo\n</file>") && m.matches("</attached>").count() == 1, "{}", m);
         assert_eq!(split(&m), ("Look at this", vec!["0123456789ab".to_string()]));
         assert_eq!(split(&compose("", &[a], &Can::default()).unwrap().0).1.len(), 1);
+        // an empty one says so, to the model and to its owner
+        std::fs::write(d.join("e.txt"), "").unwrap();
+        let e = json!({"id": "0123456789ac", "name": "e.txt", "kind": "text", "bytes": 0, "chars": 0, "path": d.join("e.txt").to_string_lossy(), "text": d.join("e.txt").to_string_lossy()});
+        assert!(compose("Look", std::slice::from_ref(&e), &Can::default()).unwrap().0.contains("\n(The file is empty.)\n") && what(&e) == "Empty" && plan(&[e], &Can::default())[0].1.contains("empty"));
         // what only looks like it is the owner's own text
         for t in ["hello", "x\n\n<attached files=\"../../x\">\n</attached>", "\n\n<attached files=\"0123456789ab"] {
             assert_eq!(split(t), (t, vec![]));
         }
         let _ = std::fs::remove_dir_all(d);
+    }
+    /// a copy of a chat names the same files: they stay until the last chat that has them goes
+    #[test]
+    fn the_files_of_a_copied_chat_stay() {
+        let at = std::env::temp_dir().join(format!("od-att-{}", rand_hex(4)));
+        let (state, chats) = (at.join("state").to_string_lossy().into_owned(), at.join("sessions").to_string_lossy().into_owned());
+        let cfg = Config::load(&|k| match k { "QD_STATE" => Some(state.clone()), "QD_SESSIONS" => Some(chats.clone()), _ => None });
+        std::fs::create_dir_all(at.join("in")).unwrap();
+        std::fs::create_dir_all(&cfg.sessions_dir).unwrap();
+        std::fs::write(at.join("in").join("a.txt"), "words").unwrap();
+        let v = take(&cfg, &at.join("in").join("a.txt"), false, &|_| {}).unwrap();
+        let id = str_of(&v, "id").to_string();
+        std::fs::write(dir(&cfg).join(&id).join("sent"), "").unwrap();
+        let (m, _) = compose("Look", std::slice::from_ref(&v), &Can::default()).unwrap();
+        let line = json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": m}]}}).to_string();
+        std::fs::write(cfg.sessions_dir.join("copy.jsonl"), &line).unwrap();
+        forget(&cfg, &line);
+        unsent(&cfg, &line);
+        assert!(dir(&cfg).join(&id).join("sent").is_file(), "the copy still has it");
+        std::fs::remove_file(cfg.sessions_dir.join("copy.jsonl")).unwrap();
+        unsent(&cfg, &line);
+        assert!(dir(&cfg).join(&id).is_dir() && !dir(&cfg).join(&id).join("sent").exists(), "taken back: like one that was never sent");
+        forget(&cfg, &line);
+        assert!(!dir(&cfg).join(&id).exists());
+        let _ = std::fs::remove_dir_all(at);
+    }
+    /// one bad byte, or the end cut off in the middle of a letter, does not turn every other letter into two wrong ones
+    #[test]
+    fn a_text_with_one_bad_byte_keeps_its_letters() {
+        let good = "Gr\u{fc}\u{df}e aus K\u{f6}ln. ".repeat(200);
+        let mut b = good.clone().into_bytes();
+        assert_eq!(decode(&b), good);
+        b.pop();
+        b.extend([0xc3]);
+        assert!(decode(&b).starts_with("Gr\u{fc}\u{df}e"));
+        b[4] = 0xff;
+        assert!(decode(&b).ends_with("K\u{f6}ln.\u{fffd}") && decode(&b).contains("Gr\u{fc}\u{df}e"), "{}", decode(&b));
+        // Windows' own alphabet is still known
+        assert_eq!(decode(b"Gr\xfc\xdfe"), "Gr\u{fc}\u{df}e");
+        assert_eq!(decode(b"Caf\xe9"), "Caf\u{e9}");
     }
     /// a file that is called like one of Vabrik's own beside it, and what is left of an upload at the next start
     #[test]
@@ -1001,6 +1093,9 @@ mod tests {
     fn names_and_letters() {
         assert_eq!(clean_name("a<b>\"c\".txt"), "a_b__c_.txt");
         assert_eq!(clean_name("..."), "file");
+        let long = few_bytes(format!("{}.pdf", "\u{6587}".repeat(90)));
+        assert!(long.len() <= 200 && long.starts_with('\u{6587}') && long.ends_with("\u{6587}.pdf"), "{}", long);
+        assert_eq!(few_bytes("a.pdf".into()), "a.pdf");
         // what another device may call a file: never a place, a stream, a device of Windows, or a name Windows changes
         for (a, b) in [("..\\..\\x.txt", ".._.._x.txt"), ("C:\\Windows\\x.dll", "C__Windows_x.dll"), ("/etc/passwd", "_etc_passwd"), ("a.txt:evil", "a.txt_evil"), ("CON", "_CON"), ("nul.txt", "_nul.txt"), ("Com1 .log", "_Com1 .log"), ("lpt\u{b2}", "_lpt\u{b2}"), ("x.txt. . ", "x.txt"), ("com10", "com10"), ("console.txt", "console.txt"), (". .", "file")] {
             assert_eq!(clean_name(a), b, "{:?}", a);

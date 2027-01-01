@@ -147,6 +147,18 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, d: &Desk, ab: &Path) {
     }
     let calm = wait_until(9000, || be.chat_history(&sid).is_ok_and(|h| h["streaming"] == json!(false)));
     t.check("terminal: when the terminal is closed its model stops", busy.is_some() && calm, format!("{} {}", busy.is_some(), calm));
+    // ---- the chat is deleted in the window while the terminal waits: the question ends, and says so
+    ev.rx.try_iter().for_each(drop);
+    let g = d.start(&["ask", "-m", "sonnet", "Long\n@sleep 30000\n@say NEVER"], &dir);
+    let sid = ev.wait(20000, |v| v["t"] == json!("working") && v["on"] == json!(true)).map(|v| str_of(&v, "sid").to_string()).unwrap_or_default();
+    std::thread::sleep(Duration::from_millis(500));
+    let (gone, t0) = (be.session_delete(&sid, true), Instant::now());
+    let g = g.map(|mut g| {
+        drop(g.stdin.take());
+        end(g)
+    });
+    let ms = t0.elapsed().as_millis();
+    t.check("terminal: a question whose chat is deleted ends", gone.is_ok() && !sid.is_empty() && ms < 15_000 && g.as_ref().is_ok_and(|g| g.code == 1 && g.out.is_empty() && !g.err.is_empty()), format!("{} ms {:?}", ms, g.as_ref().map(show).ok()));
     // ---- never a way round Vabrik for a model that it runs
     let mut held = None;
     if let Ok(mut c) = d.start(&["ask", "-m", "sonnet", "Hello\n@say ROUND"], &dir) {
@@ -346,7 +358,7 @@ fn stays(t: &mut T, d: &Desk, dir: &Path) {
     let door2 = door;
     let asked = [door2(json!({"op": "box", "do": "phone", "addr": "127.0.0.1"})), door2(json!({"op": "box", "do": "quiet"})), door2(json!({"op": "box", "do": "signin", "prov": "claude"})), door2(json!({"op": "box", "do": "update"}))];
     let s = state();
-    t.check("box: a program without a terminal gets no code for a phone, and nothing listens", asked.iter().all(|a| a["ok"] == json!(false) && str_of(a, "error").contains("by a person at a terminal")) && s["addr"].is_null() && s["code"] == json!(false), format!("{:?} {}", asked, s));
+    t.check("box: a program without a terminal gets no code for a phone, and nothing listens", asked.iter().all(|a| a["ok"] == json!(false) && str_of(a, "error").contains("person at a terminal")) && s["addr"].is_null() && s["code"] == json!(false), format!("{:?} {}", asked, s));
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

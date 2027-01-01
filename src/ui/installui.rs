@@ -12,6 +12,8 @@ struct Inst {
     /// (the name on the button, the folder above, the room there)
     places: Vec<(String, PathBuf, u64)>,
     shortcut: bool,
+    /// what is switched on of install::PARTS
+    wants: Vec<String>,
     pr: Option<Arc<Mutex<Progress>>>,
     msg: Option<String>,
     look: LookUi,
@@ -19,20 +21,22 @@ struct Inst {
     pick: Option<Arc<Mutex<Option<Option<PathBuf>>>>>,
     /// the last answer about the folder, and what it was asked about
     seen: (String, f64, Result<bool, String>),
+    /// the version there, when this file holds an older one
+    older: Option<String>,
     shots: Option<(PathBuf, u32, usize)>,
     /// started by Vabrik itself: it goes ahead, and closes when Vabrik is open again
     alone: bool,
 }
 
-pub fn run(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>) -> i32 {
-    open(pay, dir, shortcut, shots, None)
+pub fn run(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, wants: Vec<String>, shots: Option<PathBuf>) -> i32 {
+    open(pay, dir, shortcut, wants, shots, None)
 }
 /// Vabrik renews itself (renew.rs). The work does not hang on this window: where none can be shown, or it breaks off, it goes on to its end
 pub fn renew(pay: Result<Payload, String>, dir: String, wait: u64) -> i32 {
-    let Ok(p) = pay.clone() else { return open(pay, Some(dir), false, None, None) };
+    let Ok(p) = pay.clone() else { return open(pay, Some(dir), false, vec![], None, None) };
     let pr = Arc::new(Mutex::new(Progress::default()));
     let work = install::start_by_itself(p, PathBuf::from(dir.trim()), wait, pr.clone());
-    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(pay, Some(dir), false, None, Some(pr)))).unwrap_or(1);
+    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(pay, Some(dir), false, vec![], None, Some(pr)))).unwrap_or(1);
     match work.join() {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => {
@@ -44,14 +48,14 @@ pub fn renew(pay: Result<Payload, String>, dir: String, wait: u64) -> i32 {
         Err(_) => 1,
     }
 }
-fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots: Option<PathBuf>, by_itself: Option<Arc<Mutex<Progress>>>) -> i32 {
+fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, wants: Vec<String>, shots: Option<PathBuf>, by_itself: Option<Arc<Mutex<Progress>>>) -> i32 {
     let alone = by_itself.is_some();
     let places = install::places();
     let first = places.first().map_or_else(|| PathBuf::from(crate::os::says("C:\\", "/opt")), |d| d.1.clone());
     let look = Look::default();
     let title = if pay.as_ref().is_ok_and(|p| p.update) { "Vabrik update" } else { "Vabrik setup" };
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(title).with_icon(window_icon(look.palette)).with_inner_size([620.0, 430.0]).with_resizable(false),
+        viewport: egui::ViewportBuilder::default().with_title(title).with_icon(window_icon(look.palette)).with_inner_size([620.0, 450.0]).with_resizable(false),
         ..Default::default()
     };
     let r = eframe::run_native(
@@ -63,7 +67,7 @@ fn open(pay: Result<Payload, String>, dir: Option<String>, shortcut: bool, shots
             restyle(&cc.egui_ctx, look.light);
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             let dir = dir.unwrap_or(first.join("Vabrik").to_string_lossy().into_owned());
-            Ok(Box::new(Inst { pay, dir, places, shortcut, pr: by_itself, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), shots: shots.map(|d| (d, 0, 0)), alone }))
+            Ok(Box::new(Inst { pay, dir, places, shortcut, wants, pr: by_itself, msg: None, look: LookUi::new(look), pick: None, seen: (String::new(), -9.0, Ok(false)), older: None, shots: shots.map(|d| (d, 0, 0)), alone }))
         }),
     );
     match r {
@@ -82,7 +86,7 @@ impl Inst {
         self.pr = Some(pr.clone());
         self.msg = None;
         let c = ctx.clone();
-        install::start(p.clone(), PathBuf::from(self.dir.trim()), self.shortcut, pr, move || c.request_repaint());
+        install::start(p.clone(), PathBuf::from(self.dir.trim()), self.shortcut, self.wants.clone(), pr, move || c.request_repaint());
     }
     /// the folder as text, and beside it the button that opens Windows' own window for one
     fn folder(&mut self, ui: &mut egui::Ui, small: bool) {
@@ -147,7 +151,7 @@ impl Inst {
                 if small {
                     self.head(ui, "Vabrik is up to date", "Chats, models and settings are as they were.");
                 } else {
-                    self.head(ui, "Vabrik is installed", "It opens on its Setup page, which finds an engine and models for this PC.");
+                    self.head(ui, "Vabrik is installed", if self.wants.is_empty() { "It opens on a page that finds an engine and models for this PC." } else { "Open it, and it fetches what you switched on. You can use it meanwhile." });
                 }
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -236,26 +240,51 @@ impl Inst {
                         }
                         muted(ui, crate::os::says("Entry in the Start menu", "Entry in the menu of programs"), 13.0);
                     });
+                    // (somebody who has Vabrik already finds both on its Setup page)
+                    if self.seen.2 != Ok(true) {
+                        for (id, name, say) in install::PARTS.into_iter().filter(|p| cfg!(windows) || p.0 != "voice") {
+                            ui.horizontal(|ui| {
+                                let on = self.wants.iter().any(|w| w == id);
+                                if switch(ui, true, on, name).clicked() {
+                                    if on { self.wants.retain(|w| w != id) } else { self.wants.push(id.into()) }
+                                }
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = HAIR;
+                                    ui.label(RichText::new(name).font(sans(13.0)).color(TEXT()));
+                                    muted(ui, say, 12.5);
+                                });
+                            });
+                        }
+                    }
                     ui.add_space(TIGHT);
                 }
                 // the folder is looked at again when it changes, and every two seconds
                 let now = ui.input(|i| i.time);
                 if self.seen.0 != self.dir || now - self.seen.1 > 2.0 {
                     self.seen = (self.dir.clone(), now, self.pay.as_ref().map_err(|e| e.clone()).and_then(|p| install::may(p, std::path::Path::new(self.dir.trim()))));
+                    self.older = self.seen.2.is_ok().then(|| install::older_than(Path::new(self.dir.trim()))).flatten();
                 }
                 let can = self.seen.2.clone();
                 let idle = self.pick.is_none();
+                let older = self.older.clone();
                 ui.horizontal(|ui| {
-                    if primary(ui, idle && can.is_ok(), if small || can == Ok(true) { "Update" } else { "Install" }).clicked() {
+                    if primary(ui, idle && can.is_ok(), if older.is_some() { "Go back to the older version" } else if small || can == Ok(true) { "Update" } else { "Install" }).clicked() {
                         self.go(&ctx);
                     }
                     match &can {
-                        Ok(_) if small => muted(ui, "Takes less than a minute.", 12.5),
-                        Ok(true) => muted(ui, format!("Vabrik is there already: only its program files are replaced. The new ones need {} beside them for a moment.", gb(need)), 12.5),
-                        Ok(false) => muted(ui, format!("{} for the program. Models are chosen afterwards.", gb(need)), 12.5),
-                        Err(e) => ui.label(RichText::new(e).font(sans(12.5)).color(WARN())),
-                    };
+                        Ok(_) if older.is_some() => {}
+                        Ok(_) if small => _ = muted(ui, "Takes less than a minute.", 12.5),
+                        Ok(true) => _ = muted(ui, format!("Vabrik is there already: only its program files are replaced. The new ones need {} beside them for a moment.", gb(need)), 12.5),
+                        Ok(false) => _ = muted(ui, format!("{} for the program. Models are chosen afterwards.", gb(need)), 12.5),
+                        Err(_) => {}
+                    }
                 });
+                // (on a line of its own, where the whole of it can be read)
+                let say = older.map(|v| format!("Vabrik {} is there, and this file holds the older {}.", v, crate::renew::VERSION)).or(can.err());
+                if let Some(e) = say {
+                    ui.add_space(TIGHT);
+                    ui.add(egui::Label::new(RichText::new(e).font(sans(12.5)).color(WARN())).wrap());
+                }
             }
         }
         if let Some(m) = self.msg.clone() {
@@ -298,6 +327,14 @@ impl Inst {
 }
 
 impl eframe::App for Inst {
+    /// also while the window is minimized or covered, when nothing is drawn: started by Vabrik itself it closes when the work is done
+    fn logic(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
+        if self.alone && self.pr.as_ref().is_some_and(|p| matches!(p.lock().unwrap().done, Some(Ok(_)))) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.alone && self.pr.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ui.painter().rect_filled(ui.max_rect(), 0.0, BG());

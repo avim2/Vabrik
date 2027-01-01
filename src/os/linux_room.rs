@@ -15,6 +15,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
+/// all that one program starts, so that it can be ended together, also when the program itself is gone by then
+pub struct Pack(u32);
+impl Pack {
+    pub fn of(child: &std::process::Child) -> Pack {
+        Pack(child.id())
+    }
+    pub fn end(&self) {
+        // (what it started is in its group, which has its number: linux.rs, family)
+        kill_tree(self.0);
+    }
+}
+
 /// a program that runs, with its pipes. It ends when this goes, with all it started
 pub struct Kid {
     child: Mutex<Child>,

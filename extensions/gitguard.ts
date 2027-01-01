@@ -4,6 +4,7 @@
 // src\\freedom.rs git_too; then the command goes on to approve.ts like any other), and so is a file tool aimed inside a
 // .git folder (config, hooks, refs). A writer sub-agent in its own worktree (OD_MAIN_FOLDER set) is also kept out of the main
 // project folder: file tools aimed there are blocked with the matching path in its own copy. Read-only git (status, diff, log, show, blame, grep) still goes to the approval card.
+import * as fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,10 +13,30 @@ const SHELL = new Set(["bash", "powershell"]);
 const FILES = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 const GIT = /(^|[\s;&|()"'`\/\\=])git(\.exe)?(?=["'`\s]|$)/i;
 const GH = /(^|[\s;&|()"'`\/\\=])gh(\.exe)?(?=["'`\s]|$)/i;
-const VERBS = /(^|[\s"'`])(commit|push|pull|fetch|clone|remote|ls-remote|submodule|merge|rebase|reset|revert|cherry-pick|am|apply|tag|branch|checkout|switch|restore|worktree|stash|gc|prune|filter-branch|filter-repo|update-ref|symbolic-ref|config|credential|send-email|request-pull|daemon|http-backend|bundle|lfs|notes|replace)(?=["'`\s;&|]|$)/i;
+const VERBS = /(^|[\s"'`])(commit|push|pull|fetch|clone|remote|ls-remote|submodule|merge|rebase|reset|revert|cherry-pick|am|apply|tag|branch|checkout|switch|restore|worktree|stash|gc|prune|filter-branch|filter-repo|update-ref|symbolic-ref|config|credential|send-email|request-pull|daemon|http-backend|bundle|lfs|notes|replace)(?=["'`\s;&|)]|$)/i;
+
+/** programs that only look for or print the words behind them: git in those words is a text. Not where something else may run them (a pipe into anything that does more than look, $( ), backticks) */
+const SAYS = /^\s*(?:grep|egrep|fgrep|rg|findstr|select-string|sls|echo|printf|write-output|write-host)\b/i;
+const RUNS = /[`]|\$\(|[<>]\(|--pre\b|(?<!\|)\|(?!\|)(?!\s*(?:grep|egrep|fgrep|rg|head|tail|wc|sort|uniq|less|more|cat|cut|select-object|select-string|findstr|measure-object)\b)/i;
+/** the command without its parts that only look or print. Quotes keep a separator inside of a text together; quotes that only cut a word are taken away first (g'i't) */
+function acting(c: string): string {
+  if (RUNS.test(c)) return c;
+  const parts = c.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^;&|\n"'])+|["']/g) ?? [c];
+  return parts.filter((p) => !SAYS.test(p)).join("\n");
+}
+const plainly = (c: string) => {
+  const t = c.replace(/(?<=[^\s"'=])(["'])([^"'\s]*)\1|(["'])([^"'\s]*)\3(?=[^\s"';&|])/g, "$2$4");
+  return process.platform === "win32" ? t : t.replace(/\\(?=[a-z])/gi, "");
+};
 
 export function gitBlocked(command: string, allowCommit = false): boolean {
-  const c = String(command ?? "");
+  const whole = String(command ?? "");
+  // (what --grep looks for in the history is a text as well)
+  const c = acting(whole).replace(/--grep(?:=|\s+)(?:"[^"]*"|'[^']*'|[^\s;&|]+)/g, "");
+  {
+    const p = plainly(c);
+    if (p !== c && (GH.test(p) || (GIT.test(p) && VERBS.test(p))) && !(allowCommit && /^\s*git(\.exe)?\s+commit(\s|$)/i.test(c))) return true;
+  }
   if (GH.test(c)) return true;
   if (!GIT.test(c)) return false;
   // policy "models may git commit on their own branch" (Vabrik sets OD_GIT_COMMIT=1 only for a sub-agent in its own
@@ -55,8 +76,18 @@ export function offPc(cwd: string, abs: string): boolean {
   return rel.startsWith("..") || path.isAbsolute(rel);
 }
 
+/** the place as it is written, and where it really is: the nearest folder that is there, through links and Windows' short names */
 function dotGit(p: string): boolean {
-  return path.resolve(p).split(/[\\/]+/).some((s) => s.toLowerCase() === ".git");
+  const git = (t: string) => t.split(/[\\/]+/).some((s) => s.toLowerCase().replace(/[. ]+$/, "").replace(/::?\$.*$/, "") === ".git");
+  const full = path.resolve(p);
+  if (git(full)) return true;
+  for (let at = full, i = 0; i < 64; i++) {
+    try { return git(fs.realpathSync.native(at)); } catch {}
+    const up = path.dirname(at);
+    if (up === at) return false;
+    at = up;
+  }
+  return false;
 }
 
 export default function (pi: any) {

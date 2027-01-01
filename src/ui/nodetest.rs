@@ -70,7 +70,7 @@ impl App {
             ($cond:expr, $secs:expr, $name:expr) => {{
                 if !$cond {
                     if el > $secs {
-                        self.ut_check($name, false, format!("timed out after {} s at stage {}", $secs, stage));
+                        self.ut_check($name, false, format!("timed out after {} s at stage {}: {:?}, switch {:?}", $secs, stage, self.pj.nodes.msg, probe_rect("nodeslisten")));
                         return Some(END_STAGE);
                     }
                     return None;
@@ -93,13 +93,18 @@ impl App {
         match s {
             0 => {
                 settle!(5);
-                wait!(self.ut_click("nodesbtn", PointerButton::Primary), 5.0, "UI: the My PCs button in the sidebar");
+                wait!(self.ut_click("set:devices", PointerButton::Primary), 5.0, "UI: Phone and PCs is a page of Settings");
                 Some(stage + 1)
             }
             1 => {
-                wait!(self.pj.nodes.view.is_some() && probe_rect("nodeslisten").is_some(), 10.0, "UI: the My PCs page loads");
-                let v = self.nview();
-                self.ut_check("UI: My PCs: not listening by default, this PC's key fingerprint shown", v["listen"]["on"] == json!(false) && probe_rect("nodesmyfp").is_some() && str_of(&v["me"], "fp").len() == 39, v["listen"].to_string());
+                // (the fingerprint stands under "More options", at the end of the page)
+                if self.nd("fp").is_empty() {
+                    wait!(self.pj.nodes.view.is_some() && ut_still("nodesmyfp"), 10.0, "UI: the My PCs page loads");
+                    let v = self.nview();
+                    self.ut_check("UI: My PCs: not listening by default, this PC's key fingerprint shown", v["listen"]["on"] == json!(false) && probe_rect("nodesmyfp").is_some() && str_of(&v["me"], "fp").len() == 39, v["listen"].to_string());
+                    self.set_nd("fp", "1");
+                }
+                wait!(ut_still("nodeslisten"), 10.0, "UI: My PCs: the switch that lets devices connect");
                 self.pj.nodes.bind = "127.0.0.1".into();
                 self.pj.nodes.port = a_port().into();
                 // (as if Windows' firewall had a rule against this program)
@@ -118,6 +123,7 @@ impl App {
             }
             3 => {
                 wait!(probe_rect("nodescode").is_some() && probe_rect("nodespaircode").is_some(), 10.0, "UI: Show a code for a PC that shares models");
+                wait!(ut_still("nodespaircode"), 10.0, "UI: My PCs: the field for the other PC's code");
                 self.ut_check("UI: My PCs: the code shown says who it is for", self.nview()["code"]["for"] == json!("node"), self.nview()["code"]["for"].to_string());
                 let code = self.node_b("code", "code").map(|v| str_of(&v, "code").to_string()).unwrap_or_default();
                 self.set_nd("bcode", &code);
@@ -150,7 +156,7 @@ impl App {
                 Some(stage + 1)
             }
             6 => {
-                wait!(self.ut_click("nodesrefresh", PointerButton::Primary), 5.0, "UI: Check now");
+                wait!(ut_still("nodesrefresh") && self.ut_click("nodesrefresh", PointerButton::Primary), 10.0, "UI: Check now");
                 Some(stage + 1)
             }
             7 => {
@@ -181,11 +187,11 @@ impl App {
                 // the node stages answer every card themselves
                 let _ = self.be.set_settings(Some("ask"), None);
                 self.select(&id);
-                self.pj.tab = Tab::Team;
+                self.pj.tab = Tab::Rules;
                 Some(stage + 1)
             }
             9 => {
-                wait!(self.proj(&pid).is_some() && probe_rect("reach:pcs").is_some(), 10.0, "UI: the Team tab's \"where work may run\" row");
+                wait!(self.proj(&pid).is_some() && ut_still("reach:pcs"), 10.0, "UI: Permissions: which PCs and companies may see the project");
                 settle!(10);
                 self.ut_click("reach:pcs", PointerButton::Primary);
                 Some(stage + 1)
@@ -197,6 +203,7 @@ impl App {
                 let role = json!([{"name": "coder", "model": {"provider": "node", "id": nm["id"]}, "maxCopies": 1, "permission": "write", "job": "writes code on Node B"}]);
                 let r = self.be.project_set_roster(&pid, role.as_array().unwrap());
                 self.ut_check("UI: with \"My PCs\" the roster takes a model on Node B", r.is_ok(), format!("{:?}", r.err()));
+                self.pj.tab = Tab::Team;
                 Some(stage + 1)
             }
             11 => {
@@ -270,7 +277,7 @@ impl App {
             15 => {
                 settle!(5);
                 let rq = self.nd("req");
-                wait!(self.ut_click(&format!("allow:{}", rq), PointerButton::Primary), 5.0, "UI: Allow on B's card");
+                wait!(ut_still(&format!("allow:{}", rq)) && self.ut_click(&format!("allow:{}", rq), PointerButton::Primary), 10.0, "UI: Allow on B's card");
                 Some(stage + 1)
             }
             16 => {
@@ -360,12 +367,12 @@ impl App {
                 let id = r.as_ref().map(|p| str_of(p, "id").to_string()).unwrap_or_default();
                 self.set_nd("bpid", &id);
                 self.select(&id);
-                self.pj.tab = Tab::Team;
+                self.pj.tab = Tab::Rules;
                 Some(stage + 1)
             }
             25 => {
                 let bp = self.nd("bpid");
-                wait!(probe_rect("reachlock").is_some(), 10.0, "UI: a private folder's Team tab");
+                wait!(ut_still("reachlock"), 10.0, "UI: a private folder's Permissions");
                 settle!(30);
                 let p = self.proj(&bp).cloned().unwrap_or(json!({}));
                 let r = self.be.project_update(&bp, &json!({"boundary": {"mode": "local-only", "reach": "my-pcs"}}));
@@ -378,7 +385,7 @@ impl App {
                 Some(stage + 1)
             }
             26 => {
-                wait!(self.ut_click("nodesbtn", PointerButton::Primary), 5.0, "UI: back to My PCs");
+                wait!(self.ut_click("set:devices", PointerButton::Primary), 5.0, "UI: back to My PCs");
                 Some(stage + 1)
             }
             27 => {
@@ -391,6 +398,10 @@ impl App {
                 Some(stage + 1)
             }
             28 => {
+                // (it asks first)
+                if frames % 20 == 10 && self.confirm.is_some() {
+                    self.ut_click("confirm:sure", PointerButton::Primary);
+                }
                 wait!(self.nview()["peers"].as_array().map(|a| a.is_empty()).unwrap_or(false), 15.0, "UI: Remove");
                 // this PC drops the pairing first and then tells the other one: that takes a moment
                 if frames % 15 != 10 {
@@ -450,7 +461,7 @@ impl App {
             }
             33 => {
                 settle!(10);
-                wait!(self.ut_click("relayset", PointerButton::Primary), 5.0, "UI: Connect on the relay card");
+                wait!(ut_still("relayset") && self.ut_click("relayset", PointerButton::Primary), 10.0, "UI: Connect on the relay card");
                 Some(stage + 1)
             }
             34 => {
@@ -487,6 +498,9 @@ impl App {
                 Some(stage + 1)
             }
             36 => {
+                if frames % 20 == 10 && self.confirm.is_some() {
+                    self.ut_click("confirm:sure", PointerButton::Primary);
+                }
                 wait!(self.nview()["relay"]["set"] != json!(true), 10.0, "UI: Remove on the relay card");
                 self.ut_check("UI: Remove forgets the relay", true, String::new());
                 self.relay_done()

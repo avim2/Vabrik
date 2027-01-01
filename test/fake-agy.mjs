@@ -145,7 +145,8 @@ async function mcpFind(tool) {
   return null;
 }
 async function runLines(text, depth) {
-  for (const raw of text.split(/\r?\n/)) {
+  // (what was said in a conversation that is gone orders nothing any more)
+  for (const raw of (/^\(Vabrik: your program no longer has/m.test(text) ? text.slice(text.lastIndexOf("\n---\n")) : text).split(/\r?\n/)) {
     const ln = raw.trim();
     if (!ln.startsWith("@")) continue;
     const sp = ln.indexOf(" ");

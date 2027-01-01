@@ -60,8 +60,11 @@ impl Shut {
             let r = rest(p, d);
             crate::egress::secret_place(&r) || crate::egress::secret_name(&r.to_string_lossy()).is_some()
         };
-        if secret(full, &self.home) || secret(real, &self.base) || self.keeps(full) || self.keeps(real) {
+        if self.keeps(full) || self.keeps(real) {
             return Some("This place is closed to models.");
+        }
+        if secret(full, &self.home) || secret(real, &self.base) {
+            return Some("This is closed to models: by its name it holds a password or a key, or it belongs to Git or to a model's own program. Under another name it can be read.");
         }
         self.stay.iter().any(|s| under(full, s) || under(real, s)).then_some("This folder stays on this PC.")
     }

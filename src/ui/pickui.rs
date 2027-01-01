@@ -28,7 +28,7 @@ pub enum Fly {
 pub struct PickUi {
     pub open: Option<Fly>,
     /// Auto+ was pressed once in the open panel
-    sure: bool,
+    sure: Twice,
     /// Shift+Tab came to Auto+ in this chat, with this in the box: Enter turns it on
     pub(super) plus: Option<(Option<String>, String)>,
     /// a new chat starts in this project; None: just a chat (in the folder of the folder box, if there is one)
@@ -73,6 +73,8 @@ pub struct Next {
     pub thinking: Option<String>,
     pub free: Option<Freedom>,
     pub helper: Option<Value>,
+    /// whose account of Claude's it works with (accountsui.rs)
+    pub account: Option<String>,
     /// the tick "Don't remember this chat", and how it answers
     pub off: bool,
     pub style: String,
@@ -279,7 +281,36 @@ pub(super) fn free_words(f: Freedom) -> (Freedom, &'static str, &'static str) {
     FREE.iter().find(|x| x.0 == f).copied().unwrap_or(ITSELF)
 }
 /// Auto+ is pressed twice: after the first press its line says this
-const SURE: (&str, &str) = ("Press again for Auto+", "Never asks. It may delete, install, send and publish on its own. The secrets check then only tells you afterwards.");
+/// what is pressed twice before it counts. The second press counts from a moment after the first, so that a double click is one press, and
+/// for a few seconds (the phone: settings.rs, TWICE)
+#[derive(Default)]
+pub struct Twice(Option<(&'static str, f64)>);
+impl Twice {
+    pub(super) fn armed(&self, ui: &egui::Ui, key: &str) -> bool {
+        let now = ui.input(|i| i.time);
+        let on = self.0.is_some_and(|(k, t)| k == key && now - t < 8.0);
+        if on {
+            // (its words go back by themselves)
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        on
+    }
+    /// a press on it: does it count?
+    pub(super) fn press(&mut self, ui: &egui::Ui, key: &'static str) -> bool {
+        let now = ui.input(|i| i.time);
+        match self.0 {
+            Some((k, t)) if k == key && now - t < 8.0 => now - t > 0.4 && self.0.take().is_some(),
+            _ => {
+                self.0 = Some((key, now));
+                false
+            }
+        }
+    }
+    pub(super) fn off(&mut self) {
+        self.0 = None;
+    }
+}
+pub(super) const SURE: (&str, &str) = ("Press again for Auto+", "Never asks. It may delete, install, send and publish on its own. The secrets check then only tells you afterwards.");
 /// one of a few choices, with a line or two below its name
 pub(super) fn free_row(ui: &mut Ui, name: &str, under: &str, on: bool) -> egui::Response {
     let w = ui.available_width();
@@ -365,7 +396,12 @@ impl App {
             // it may not answer there: the panel says why and what is possible
             (PickOp::Set { sid }, Err(e)) => {
                 self.view_load(&sid);
-                self.pick_again(e);
+                // (the list is about the chat that is open)
+                if self.cur_session().as_deref() == Some(sid.as_str()) {
+                    self.pick_again(e);
+                } else {
+                    self.toast = Some((e, self.now() + 8.0));
+                }
             }
             (PickOp::May, Err(e)) => {
                 self.pick.next.model = None;
@@ -386,6 +422,19 @@ impl App {
     }
     /// the list of chats changed: was the open one set to something else, by the phone or in its project?
     pub(super) fn view_check(&mut self, old: &[Value]) {
+        // (deleted, on the phone or in the other half of the window: its page has nothing more to show, and nobody can answer its cards)
+        // (one without a message is in no list once its model has gone to rest, and is still there)
+        let is: std::collections::HashSet<&str> = self.sessions.iter().map(|r| str_of(r, "id")).collect();
+        let gone: Vec<&Value> = old.iter().filter(|r| !is.contains(str_of(r, "id")) && self.be.row_of(str_of(r, "id")).is_none()).collect();
+        for r in gone {
+            for s in r["subs"].as_array().into_iter().flatten() {
+                self.desk.cards.retain(|c| c.sid != str_of(s, "sid"));
+            }
+            let wrote = !self.msg.trim().is_empty() || !self.att.chips.is_empty();
+            if self.chat_gone(str_of(r, "id")) {
+                self.toast = Some((format!("This chat was deleted.{}", if wrote { " What you had written is still in the box." } else { "" }), self.now() + 6.0));
+            }
+        }
         let Some(sid) = self.cur_session() else { return };
         let of = |l: &[Value]| l.iter().find(|r| r["id"] == json!(sid)).map(|r| (r["model"].clone(), r["thinking"].clone(), r["auto"].clone()));
         if of(old) != of(&self.sessions) {
@@ -394,10 +443,10 @@ impl App {
     }
 
     // ------------------------------------------------------------------ what is chosen
-    fn next(&self) -> Option<&Next> {
+    pub(super) fn next(&self) -> Option<&Next> {
         Some(&self.pick.next).filter(|n| n.at == self.aim())
     }
-    fn next_mut(&mut self) -> &mut Next {
+    pub(super) fn next_mut(&mut self) -> &mut Next {
         let at = self.aim();
         if self.pick.next.at != at {
             self.pick.next = Next { at, ..Default::default() };
@@ -453,13 +502,15 @@ impl App {
             let row = self.cat_row(&m);
             levels = row.map(|r| texts(&r["levels"])).unwrap_or_default();
             effort = fit(row, next.and_then(|n| n.thinking.as_deref()).unwrap_or(&t));
-            free = next.and_then(|n| n.free);
+            // (what its project begins with, where that has a mode of its own)
+            free = next.and_then(|n| n.free).or_else(|| p.and_then(|p| Freedom::from_word(str_of(p, "begins")))).map(|f| if self.nocode && !self.tour_on() { f.max(Freedom::Alone) } else { f });
             no_auto = String::new();
             no_plus = String::new();
             model = m;
         }
         let (provider, id) = (str_of(&model, "provider").to_string(), str_of(&model, "id").to_string());
         let label = model["label"].as_str().or_else(|| self.cat_row(&model).and_then(|r| r["label"].as_str())).unwrap_or(&id).to_string();
+        let label = if provider == "claude" && self.cur_session().is_none() { label + &self.account_beside() } else { label };
         Chosen { provider, id, label, levels, effort, free: free.unwrap_or(if self.cur_session().is_some() { self.free_all } else { self.free_new() }), no_auto, no_plus }
     }
     /// the next message goes to a model that makes pictures (pictures.rs)
@@ -646,13 +697,13 @@ impl App {
         let text = std::mem::take(&mut self.msg).trim().to_string();
         let files = self.att_out();
         let plain = self.nocode;
-        self.op(Op::NewSession { prompt: Some((text, files)) }, move |be| {
-            let id = be.chat_new(pid.as_deref(), cwd.as_deref(), model.as_ref(), Some(ch.effort.as_str()).filter(|e| !e.is_empty()), n.free.or(Some(ch.free).filter(|_| plain)))?;
-            if n.helper.is_some() {
-                // (one that may not work there: the chat begins all the same, and says so)
-                if let Err(e) = be.subagents_set(&id, n.helper.as_ref(), None) {
-                    be.emit(json!({"t": "notice", "sid": id, "level": "warn", "text": format!("No subagents: {}", e)}));
-                }
+        self.op(Op::NewSession { prompt: Some((text, files)), from: self.cur.clone() }, move |be| {
+            let id = be.chat_new(pid.as_deref(), cwd.as_deref(), model.as_ref(), Some(ch.effort.as_str()).filter(|e| !e.is_empty()), n.free.or(Some(ch.free).filter(|_| plain && pid.is_none())))?;
+            // (one that may not work there: the chat begins all the same, and says so)
+            let said = n.helper.as_ref().and_then(|h| be.subagents_set(&id, Some(h), None).err()).map(|e| format!("No subagents: {}", e));
+            // (never with another one than the one chosen: then the message stays in the box)
+            if let Some(a) = &n.account {
+                be.chat_account(&id, Some(a))?;
             }
             if n.off {
                 be.chat_off_record(&id, true);
@@ -661,7 +712,7 @@ impl App {
                 be.chat_style(&id, &n.style)?;
             }
             let view = be.chat_view(&id).unwrap_or_default();
-            Ok(json!({"id": id, "view": view}))
+            Ok(json!({"id": id, "view": view, "said": said}))
         });
         true
     }
@@ -859,7 +910,7 @@ impl App {
             let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 36.0), Sense::hover());
             ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, MUTED());
             probe("free", &resp);
-            resp.on_hover_text(if itself { format!("{}\nYou can change this in Settings, Models and chats", ITSELF.2) } else { ch.no_auto.clone() });
+            resp.on_hover_text(if itself { format!("{}\nYou can change this for every chat in Settings, About you", ITSELF.2) } else { ch.no_auto.clone() });
             // (/permissions still shows what there is to choose)
             self.free_panel(ui.ctx(), rect, &ch);
             return;
@@ -886,7 +937,10 @@ impl App {
     fn free_panel(&mut self, ctx: &egui::Context, anchor: Rect, ch: &Chosen) {
         let open = self.pick.open == Some(Fly::Free);
         let (mut set, mut every) = (None, false);
-        let mut sure = self.pick.sure && open;
+        let mut sure = std::mem::take(&mut self.pick.sure);
+        if !open {
+            sure.off();
+        }
         let shut = flyout(ctx, Id::new("fly-free"), open, anchor, 392.0, |ui| {
             // (Auto+ with "I don't write code": back to its one mode)
             let plain = self.free_plain();
@@ -897,13 +951,11 @@ impl App {
                     _ => "",
                 };
                 let first = f == Freedom::Plus && ch.free != f;
-                let (name, under) = if !no.is_empty() { (name, no) } else if first && sure { SURE } else { (name, under) };
+                let (name, under) = if !no.is_empty() { (name, no) } else if first && sure.armed(ui, "auto+") { SURE } else { (name, under) };
                 let r = ui.add_enabled_ui(no.is_empty(), |ui| free_row(ui, name, under, ch.free == f)).inner;
                 probe(&format!("free:{}", f.word()), &r);
                 if r.clicked() && no.is_empty() {
-                    if first && !sure {
-                        sure = true;
-                    } else {
+                    if !first || sure.press(ui, "auto+") {
                         set = Some(f);
                     }
                 }
@@ -913,14 +965,19 @@ impl App {
                 ui.add_space(TIGHT);
                 ui.horizontal(|ui| {
                     ui.add_space(GAP);
-                    let b = button(ui, true, &format!("{} in every chat", free_words(ch.free).1));
+                    let plus = ch.free == Freedom::Plus;
+                    let t = format!("{} in every chat", free_words(ch.free).1);
+                    let b = button(ui, true, &if plus && sure.armed(ui, "every") { format!("Press again for {}", t) } else { t });
                     probe("freeall", &b);
-                    every = b.on_hover_text("A chat with a stricter mode of its own keeps it").clicked();
+                    every = b.on_hover_text("A chat with a stricter mode of its own keeps it").clicked() && (!plus || sure.press(ui, "every"));
                 });
                 ui.add_space(TIGHT);
             }
         });
-        self.pick.sure = sure && set.is_none();
+        if set.is_some() || every {
+            sure.off();
+        }
+        self.pick.sure = sure;
         if every {
             self.set_free_all(ch.free);
         }
@@ -1040,6 +1097,7 @@ impl App {
             self.pick.maker = None;
             return;
         };
+        crate::accounts::show_as(&mut l, &self.account_now());
         l.sort_by_key(|m| m["nth"].as_u64().unwrap_or(0));
         let r = row(ui, Row { icon: Some(ic::LEFT), name: &name, ..Default::default() }, 0.0);
         probe("maker:back", &r);
@@ -1104,10 +1162,33 @@ impl App {
         let bad: Vec<Value> = self.cards.iter().filter(|c| c["valid"] != json!(true)).cloned().collect();
         // (in a project none that makes pictures: it answers in chats of its own)
         let team = self.aim().is_some() || self.cur_row().is_some_and(|r| r["projectName"].is_string());
-        let all: Vec<Value> = self.pick.cat["list"].as_array().into_iter().flatten().filter(|m| !team || m["draws"] != json!(true)).cloned().collect();
+        let mut all: Vec<Value> = self.pick.cat["list"].as_array().into_iter().flatten().filter(|m| !team || m["draws"] != json!(true)).cloned().collect();
+        crate::accounts::show_as(&mut all, &self.account_now());
         let list = groups(&all);
         if list.is_empty() {
-            muted(ui, if self.pick.cat.is_object() { "No models yet. Set up this PC to get one." } else { "Loading..." }, 12.5);
+            muted(ui, if self.pick.cat.is_object() { "No models yet. Sign in to Claude, ChatGPT or Gemini, or get one for this PC." } else { "Loading..." }, 12.5);
+            if self.pick.cat.is_object() {
+                let job = self.be.updates_job();
+                ui.horizontal(|ui| {
+                    let b = button(ui, true, "Set up this PC");
+                    probe("pick:setup", &b);
+                    if b.clicked() {
+                        self.pick.open = None;
+                        self.setup_open();
+                    }
+                    if self.be.updates_small()["have"] == json!(false) {
+                        let b = button(ui, !job.is_object(), "Get the small model, 1 GB");
+                        probe("pick:small", &b);
+                        if b.on_hover_text("It runs on the processor of any PC, without an account. Good for short questions").clicked() {
+                            self.updates_go(&["small-get"], false, "Downloading the small model".into());
+                        }
+                    }
+                });
+                if job.is_object() {
+                    let t = Some(str_of(&job, "text")).filter(|t| !t.is_empty()).unwrap_or(str_of(&job, "what"));
+                    muted(ui, match job["pct"].as_u64() { Some(p) if !t.contains('%') => format!("{}, {}%", t, p), _ => t.to_string() }, 12.5);
+                }
+            }
         }
         // whichever fits what is asked (ladder.rs)
         let left = self.pick.cat["choose"].clone();
@@ -1130,6 +1211,9 @@ impl App {
         }
         for (name, models) in &list {
             let prov = str_of(&models[0], "provider");
+            if prov == "claude" {
+                self.account_line(ui);
+            }
             // none of them can answer: one line that says why and leads to where it is put right
             if prov != "local" && models.iter().all(|m| m["ready"] != json!(true)) {
                 ui.add_space(TIGHT);
@@ -1146,9 +1230,10 @@ impl App {
                         self.pick.open = None;
                     }
                     match out {
-                        Some(p) => ask_sign_in(ui.ctx(), p),
+                        Some(p) => ask_sign_in(ui.ctx(), self.account_sign(p)),
                         None if node => self.nodes_open(),
-                        None => self.setup_open(),
+                        None if prov == "local" => self.setup_open(),
+                        None => self.set_open("accounts"),
                     }
                 }
                 // (whole, in the panel's width: where the program comes from, how far it is, or why it did not come)
@@ -1368,7 +1453,7 @@ impl App {
             self.pick.open = None;
             self.focus_msg = true;
             if !ready && !local {
-                self.setup_open();
+                self.set_open("accounts");
             } else if !on || (local && !runs) {
                 self.choose(&provider, &id);
             }
@@ -1488,7 +1573,7 @@ impl App {
                 });
             }
         }
-        let r = switch_row(ui, off, "Don't remember this chat", "Nothing from this chat is saved to memory, and nothing from memory is used here").on_hover_text("The model does not see your Notes page, except for how to answer, and other chats cannot find this one.");
+        let r = switch_row(ui, off, "Don't remember this chat", "Nothing from this chat is saved to memory, and nothing from memory is used here").on_hover_text("The model does not see your page About you, except for how to answer, and other chats cannot find this one.");
         probe("add:off", &r);
         if r.clicked() {
             match sid {
@@ -1626,12 +1711,17 @@ impl App {
     }
     /// ... and what was chosen there; nothing when it was closed
     pub(super) fn folder_picked(&mut self, project: bool, r: Result<Value, String>) {
+        let moving = self.pj.moving.take().filter(|_| project && self.pj.dlg.is_none());
         let Ok(Value::String(d)) = r else { return };
         if !project {
             self.folder = d;
             self.set_place(None);
         } else if let Some(p) = self.pj.dlg.as_mut() {
             p.folder = d;
+        } else if let Some(pid) = moving {
+            self.pj.busy.insert(pid.clone());
+            self.pj.git.remove(&pid);
+            self.op(Op::Proj(super::projui::POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_update(&pid, &json!({"folder": d})));
         }
     }
     /// above the text of the box: the next message is planned, not answered

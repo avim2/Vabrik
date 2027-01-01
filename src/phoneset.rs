@@ -55,6 +55,15 @@ pub(crate) fn line(t: &str, end: impl Into<String>, say: impl Into<String>) -> V
 pub(crate) fn go(page: &str, t: &str, end: impl Into<String>) -> Value {
     json!({"k": "go", "page": page, "t": t, "end": end.into()})
 }
+/// the same with a sign before it (an app from before draws none)
+fn sign(mut x: Value, ic: &str) -> Value {
+    x["ic"] = json!(ic);
+    x
+}
+/// room between two groups of lines
+fn gap() -> Value {
+    json!({"k": "gap"})
+}
 /// lines and buttons that belong together
 pub(crate) fn card(items: Vec<Value>) -> Value {
     json!({"k": "card", "items": items})
@@ -86,6 +95,15 @@ fn is_link(t: &str) -> bool {
     let b = t.as_bytes();
     (3..=300).contains(&t.len()) && t.contains('/') && !t.contains('\\') && !t.starts_with(['/', '.', '~', '"', '\'']) && !(b[1] == b':' && b[0].is_ascii_alphabetic()) && !t.to_lowercase().starts_with("file:")
 }
+/// a place in a list, with a mark of what stands there: a button that was drawn before the list changed does not do it to the next
+/// one. (The name of a file here is a place on this PC, and does not go out)
+fn placed(n: usize, what: &str) -> String {
+    format!("{}-{}", n, &crate::egress::sha256_hex(what.as_bytes())[..8])
+}
+/// what one of the files on "Add a model" is called, or a link beside it
+fn of_look(m: &Value, x: &Value) -> String {
+    format!("{} {}", str_of(m, "name"), x.as_str().unwrap_or_else(|| str_of(x, "name")))
+}
 fn gone() -> String {
     "That is not on this page any more.".into()
 }
@@ -110,6 +128,12 @@ impl Shared {
         match page {
             "" => Ok(self.set_root()),
             "models" => Ok(self.set_models()),
+            "accounts" => Ok(self.set_accounts()),
+            "chats" => Ok(self.set_chats()),
+            "permissions" => Ok(self.set_permissions()),
+            "addons" => Ok(self.set_addons()),
+            "more" => Ok(self.set_more()),
+            n if n.starts_with("one:") => self.set_one(&n[4..]),
             "away" => Ok(self.set_away()),
             "updates" => Ok(self.set_updates()),
             "news" => Ok(self.set_news()),
@@ -122,7 +146,8 @@ impl Shared {
             "finds" => Ok(self.set_finds()),
             "own" => Ok(self.set_own()),
             "research" => Ok(self.set_research()),
-            "defaults" => Ok(self.set_policies(None)),
+            // (an app from before may still have this page open)
+            "defaults" => Ok(self.set_permissions()),
             "notes" => Ok(self.set_notes()),
             "mind" => Ok(self.set_mind()),
             "pcs" => Ok(self.set_pcs()),
@@ -226,44 +251,257 @@ impl Shared {
         Ok(r)
     }
 
-    // ---------------------------------------------------------------- the app
-    fn set_root(&self) -> Value {
+    // ---------------------------------------------------------------- Settings: the ten pages of the window (options.rs)
+    fn set_root(self: &Arc<Self>) -> Value {
         let m = self.model_view();
-        let loaded = m["cardId"].as_str().filter(|_| self.lock().running()).map(|id| self.card_name(id)).unwrap_or_else(|| if m["modeOn"] == json!(false) && self.mode_has() { "model mode off".into() } else { "none loaded".into() });
-        let n = self.updates_job();
-        let mut l = vec![head("Models"), go("models", "On this PC", loaded), go("updates", "Updates and new models", if n.is_object() { str_of(&n, "what").to_string() } else { String::new() }), go("mind", "Notes: what models know about you", ""), go("scores", "Scores", ""), go("defaults", "What models may do", "")];
-        l.push(go("usage", "How full your subscriptions are", ""));
-        l.push(head("Vabrik"));
-        let run = self.jobs_view(None)["list"].as_array().map_or(0, |l| l.len());
-        l.push(go("jobs", "Programs still running", if run > 0 { run.to_string() } else { String::new() }));
-        let next = self.timed_view(None)["list"].as_array().and_then(|l| l.first().and_then(|x| x["soon"].as_str().map(String::from))).unwrap_or_default();
-        l.push(go("schedule", "Schedules", next));
-        l.push(go("connectors", "Connectors", self.connect_count()));
-        if cfg!(windows) {
-            l.push(go("screen", "Models use this PC", if crate::screen::is_on(&self.cfg) || crate::web::is_on(&self.cfg) { "on" } else { "off" }));
-        }
-        l.push(go("plugins", "Plugins", String::new()));
-        l.push(go("hooks", "Hooks", self.hooks_count()));
+        let loaded = m["cardId"].as_str().filter(|_| self.lock().running()).map(|id| self.card_name(id)).unwrap_or_else(|| if m["modeOn"] == json!(false) && self.mode_has() { "model mode off".into() } else { String::new() });
+        let signed: Vec<String> = self.makers().into_iter().filter(|m| m.1 == "signed-in").map(|m| m.0).collect();
+        let free = if self.nocode_all() { self.freedom_new() } else { self.freedom_all() };
+        let job = self.updates_job();
+        let all = crate::options::all(&self.cfg);
+        let mut l = vec![
+            json!({"k": "find", "t": "Find a setting", "items": self.set_find()}),
+            sign(go("accounts", "Accounts", if signed.len() > 2 { format!("{} signed in", signed.len()) } else { signed.join(", ") }), "person"),
+            sign(go("models", "Models on this PC", loaded), "chip"),
+            gap(),
+            sign(go("chats", "Chats", ""), "chat"),
+            sign(go("permissions", "Permissions", free_name(free)), "lock"),
+            sign(go("mind", "About you", ""), "edit"),
+        ];
         #[cfg(feature = "voice")]
-        l.push(go("voice", "Voice at the PC", if crate::voice::Settings::load(&self.cfg.state_dir).enabled { "on" } else { "off" }));
-        l.push(go("research", "Research", ""));
-        l.push(go("away", "While you are away", if self.runs_paused() { "paused" } else { "" }));
-        l.push(go("pcs", "Your other PCs", ""));
-        if crate::maxmode::HERE {
-            l.push(go("max", "Max mode", if self.max_on() { "on" } else { "off" }));
+        l.push(sign(go("voice", "Voice at the PC", if crate::voice::Settings::load(&self.cfg.state_dir).enabled { "on" } else { "off" }), "speaker"));
+        // (the app itself has this page. One from before has it on top already, and does not draw this line)
+        l.push(json!({"k": "own", "page": "look", "t": "Look", "ic": "look"}));
+        l.push(gap());
+        l.push(sign(go("pcs", "Phone and PCs", ""), "phone"));
+        l.push(sign(go("addons", "Add-ons", self.connect_count()), "link"));
+        l.push(sign(go("updates", "Updates and help", if job.is_object() { str_of(&job, "what").to_string() } else { String::new() }), "refresh"));
+        l.push(gap());
+        l.push(sw("all", "Show all options", if all { "On: every page shows all it has." } else { "Off: what is rarely needed stands behind \"More options\"." }, all));
+        l.push(gap());
+        l.push(sign(go("more", "More", if self.runs_paused() { "paused" } else { "" }), "more"));
+        json!({"title": "Settings", "items": l, "ten": true})
+    }
+    /// what is opened to work with, as behind "More" in the window
+    fn set_more(self: &Arc<Self>) -> Value {
+        let run = self.jobs_view(None)["list"].as_array().map_or(0, |l| l.len());
+        let next = self.timed_view(None)["list"].as_array().and_then(|l| l.first().and_then(|x| x["soon"].as_str().map(String::from))).unwrap_or_default();
+        json!({"title": "More", "items": [
+            go("research", "Research", ""), go("schedule", "Schedules", next), go("jobs", "Programs still running", if run > 0 { run.to_string() } else { String::new() }),
+        ]})
+    }
+    /// "Find a setting": each line of options.rs with its page here. One without a page says where it is
+    fn set_find(&self) -> Vec<Value> {
+        crate::options::OPTIONS.iter().map(|x| {
+            let page = match (x.page, x.at) {
+                _ if crate::options::AT_PC.contains(&x.name) => "",
+                ("project" | "chat", _) => "",
+                ("you", "notes") => "notes",
+                ("you", _) => "mind",
+                ("devices", _) => "pcs",
+                (_, "own") => "own",
+                (_, "max") if crate::maxmode::HERE => "max",
+                (_, "max") => "",
+                (_, "connect") => "connectors",
+                (_, "plugins") => "plugins",
+                (_, "hooks") => "hooks",
+                (p, _) => p,
+            };
+            let at = crate::options::place(x);
+            json!({"t": x.name, "say": if crate::options::AT_PC.contains(&x.name) { format!("At the PC: {}", at) } else { at }, "w": x.words, "page": page})
+        }).collect()
+    }
+    /// the end of a page: what is rarely needed. An app that knows "fold" puts all that follows behind this line; one from before shows it
+    fn fold(&self, what: &str) -> Value {
+        let mut h = head("More options");
+        if !crate::options::all(&self.cfg) {
+            h["fold"] = json!(what);
         }
-        l.push(head("In every chat"));
-        l.push(pick("free", "Permissions", "A chat with a stricter mode of its own keeps it.", json!(if self.nocode_all() { self.freedom_new() } else { self.freedom_all() }.word()), if self.nocode_all() { vec![
+        h
+    }
+    /// the makers with a plan: their names, and how each sign-in stands
+    fn makers(self: &Arc<Self>) -> Vec<(String, String)> {
+        let cat = self.catalogue();
+        ["claude", "codex", "gemini", "devin"].iter().filter_map(|p| cat.iter().find(|m| m["provider"] == json!(p)).map(|m| (crate::projects::provider_name(p).to_string(), str_of(m, "signin").to_string()))).flat_map(|m| self.accounts_each(m)).collect()
+    }
+    fn set_accounts(self: &Arc<Self>) -> Value {
+        let mut l = vec![];
+        let plans = self.plans_now();
+        for (name, st) in self.makers() {
+            let p = list(&plans["list"]).iter().find(|p| str_of(p, "name") == name).cloned().unwrap_or_default();
+            let mut c = vec![line(&name, match st.as_str() { "signed-in" => "signed in", "not-signed-in" => "signed out", "missing" => "not on this PC yet", "error" => "does not answer", _ => "looking..." }, "")];
+            if st == "signed-in" {
+                c.extend(list(&p["rows"]).iter().map(|r| {
+                    let n = r["used"].as_f64().unwrap_or(0.0);
+                    let mut x = line(str_of(r, "t"), format!("{} used", crate::plans::percent(n)), r["when"].as_str().map(|w| format!("Starts again {}", w)).unwrap_or_default());
+                    x["full"] = json!((n / 100.0).clamp(0.0, 1.0));
+                    x
+                }));
+                if let Some(w) = p["why"].as_str() {
+                    c.push(note(format!("The last look brought nothing: {}.", w)));
+                }
+                if name == "Devin" {
+                    c.push(note(format!("{}.", crate::devin::NO_COUNT)));
+                }
+            }
+            l.push(card(c));
+        }
+        // (several accounts of Claude's: who may step in, accounts.rs)
+        l.extend(self.accounts_page());
+        let paid = self.services_view();
+        if !paid.is_empty() {
+            l.push(head("Paid by use"));
+            for s in &paid {
+                let (usd, limit) = (s["usd"].as_f64().unwrap_or(0.0), s["limit"].as_f64().unwrap_or(0.0));
+                let mut x = line(str_of(s, "name"), format!("${:.2} of ${:.0}", usd, limit), "This month");
+                if limit > 0.0 {
+                    x["full"] = json!((usd / limit).clamp(0.0, 1.0));
+                }
+                l.push(x);
+            }
+        }
+        // (models that a maker brought out since)
+        let v = self.updates_view();
+        if !list(&v["newModels"]).is_empty() {
+            l.push(head("New from these companies"));
+            for m in list(&v["newModels"]) {
+                let added = str_of(m, "status") == "added";
+                let mut r = line(str_of(m, "label"), if added { "a favorite" } else { "new" }, "");
+                r["act"] = json!({"key": format!("{}:{}/{}", if added { "take" } else { "list" }, str_of(m, "provider"), str_of(m, "id")), "t": if added { "Take off" } else { "Make a favorite" }});
+                l.push(r);
+            }
+        }
+        l.push(note("You sign in, and add a paid service, at the PC: Settings, Accounts."));
+        json!({"title": "Accounts", "items": l})
+    }
+    fn set_chats(&self) -> Value {
+        let v = self.chats_prefs();
+        let is = |k: &str| v[k] == json!(true);
+        let mut l = vec![
+            head("While a model works"),
+            sw("aside", "Answer my messages at once", "On: the model answers what you write while it works, and goes on with its work. Off: your message waits until the model is done.", is("aside")),
+            sw("suggest", "Suggest my next message", "On: a likely next message stands in grey in the empty box. Nothing is ever sent by itself. Off: the box stays empty.", is("suggest")),
+            head("When a chat gets full"),
+            sw("auto", "Make room by itself", "On: older messages are summed up, and the model goes on from the summary. You still see all of them. Off: a full chat goes on only after you make room in it.", is("auto")),
+        ];
+        if is("auto") {
+            let mut o: Vec<(Value, String, String)> = crate::context::LEVELS.iter().map(|n| (json!(n), format!("{}% full", n), String::new())).collect();
+            if !is("chosen") {
+                o.insert(0, (json!(0), "Just before it is full".into(), "As each model's maker set it".into()));
+            }
+            l.push(pick("at", "When", "", if is("chosen") { v["at"].clone() } else { json!(0) }, o));
+        }
+        let guard = self.guard_enabled();
+        let g = sw("guard", "Stop the model when it repeats itself", "On: a model that does the same thing again and again is stopped, and you are told. Off: it goes on until you stop it.", guard);
+        if guard {
+            l.push(self.fold("stop a model that repeats itself"));
+        }
+        l.push(g);
+        json!({"title": "Chats", "items": l})
+    }
+    fn set_addons(&self) -> Value {
+        json!({"title": "Add-ons", "items": [
+            go("connectors", "Connectors", self.connect_count()), note("Services such as GitHub, Notion or Jira, for every model."),
+            self.fold("plugins, hooks"), go("plugins", "Plugins", ""), go("hooks", "Hooks", self.hooks_count()),
+            note("Skills and the game kit for Godot are at the PC: Settings, Add-ons."),
+        ]})
+    }
+    /// everybody's permissions: how much a chat may do alone, what models may use, and the rest
+    fn set_permissions(self: &Arc<Self>) -> Value {
+        let mut l = vec![head("How much may a new chat do alone?")];
+        let mut p = pick("free", "Permission mode", "A chat with a stricter mode of its own keeps it.", json!(if self.nocode_all() { self.freedom_new() } else { self.freedom_all() }.word()), if self.nocode_all() { vec![
             opt("itself", crate::freedom::ITSELF.0, crate::freedom::ITSELF.1),
             opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
         ] } else { vec![
             opt("manual", "Manual", "Asks before every change and every command."),
             opt("edits", "Edits", "Edits files in its folder without asking. Asks before commands."),
-            opt("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes Windows."),
+            opt("auto", "Auto", "Edits files, runs commands, uses git and downloads in its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes this PC."),
             opt("auto+", "Auto+", "Never asks. It may delete, install, send and publish on its own."),
-        ] }));
-        l.push(sw("guard", "Stop the model when it repeats itself", "Stops a local model that repeats itself.", self.guard_enabled()));
-        json!({"title": "Settings", "items": l})
+        ] });
+        p["open"] = json!(true);
+        l.push(p);
+        l.push(head("What may models use?"));
+        // (a phone may switch these off, never on: SECURITY.md)
+        let mut any = false;
+        for (key, t, on, say, can) in [
+            ("weboff", "Websites", crate::web::is_on(&self.cfg), "Models can open websites and work there, in a browser window of their own on the PC.", true),
+            ("off", "Programs on this PC", crate::screen::is_on(&self.cfg), "Models can work in the programs on the PC, as you do with mouse and keyboard.", cfg!(windows)),
+        ] {
+            if can {
+                any |= on;
+                l.push(if on { sw(key, t, format!("{} You can switch it off here, and on again only at the PC.", say), true) } else { line(t, "off", "Switched on at the PC only: Settings, Permissions.") });
+            }
+        }
+        if any {
+            l.push(go("screen", "What they do now", if self.screen.busy().is_some() { "at work" } else { "" }));
+        }
+        let (v, came) = (self.policies_view(None), policies::defaults());
+        let (mut top, mut rest) = (vec![], vec![]);
+        for p in list(&v["list"]) {
+            let k = str_of(p, "key");
+            if k == "localWeb" || p["value"] != came[k] { top.push(p.clone()) } else { rest.push(p.clone()) }
+        }
+        l.extend(self.policy_lines(&top, None));
+        let rest = self.policy_lines(&rest, None);
+        if !rest.is_empty() {
+            l.push(self.fold("tools, web for companies' models, declined tasks"));
+            l.extend(rest);
+        }
+        json!({"title": "Permissions", "items": l})
+    }
+    /// one model of this PC: load it, delete it, make it faster, change its settings
+    fn set_one(self: &Arc<Self>, key: &str) -> Result<Value, String> {
+        let v = self.updates_view();
+        let idle = !v["job"].is_object();
+        let m = list(&v["local"]).iter().find(|m| str_of(m, "key") == key && !key.is_empty()).ok_or_else(gone)?;
+        let ids: Vec<&str> = list(&m["cards"]).iter().filter_map(Value::as_str).collect();
+        let mine = v["mine"].as_object().into_iter().flatten().enumerate().find(|(_, (k, _))| *k == str_of(m, "file")).map(|(n, (k, x))| (placed(n, k), x));
+        let mut l = vec![card(vec![line("Takes on the drive", crate::away::gb(m["size"].as_u64().unwrap_or(0)), [str_of(m, "say"), mine.as_ref().map(|x| str_of(x.1, "why")).unwrap_or("")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))])];
+        l.extend(self.load_lines(Some(&ids), ids.len() > 1));
+        for s in list(&m["sets"]) {
+            let t = if list(&m["sets"]).len() > 1 { format!("Settings of {}", str_of(s, "label")) } else { "Settings, and making it faster".to_string() };
+            l.push(go(&format!("sets:{}", str_of(s, "id")), &t, if s["offer"] == json!(true) { "its maker recommends others" } else { crate::sets::whose(s) }));
+        }
+        if let Some((n, x)) = mine.filter(|_| idle) {
+            match str_of(x, "status") {
+                "available" => l.push(act(&format!("download-mine:{}", n), "Download the newer file")),
+                "downloaded" | "testing" => l.push(act(&format!("trial-mine:{}", n), "Test the newer file")),
+                _ => {}
+            }
+        }
+        if idle {
+            let (word, yes) = crate::away::words(m);
+            let mut del = sure(&format!("away:{}", key), word);
+            (del["again"], del["soft"]) = (json!(yes), json!(true)); // (red only at the second tap)
+            l.push(del);
+        }
+        Ok(json!({"title": str_of(m, "name"), "items": l, "live": !idle}))
+    }
+    /// models that can be loaded or stopped, a line each. `of`: only these; else those that have no page of their own
+    fn load_lines(self: &Arc<Self>, of: Option<&[&str]>, names: bool) -> Vec<Value> {
+        let (m, running) = (self.model_view(), self.lock().running());
+        let (up, can) = (self.cpu_up(), m["canStart"] == json!(true));
+        let paged: Vec<String> = if of.is_some() { vec![] } else { list(&self.updates_view()["local"]).iter().flat_map(|m| list(&m["cards"]).iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>()).collect() };
+        let mut rows = vec![];
+        for c in self.cards_view() {
+            let id = str_of(&c, "id").to_string();
+            let mine = of.map_or(!paged.contains(&id), |l| l.contains(&id.as_str()));
+            if !mine || c["valid"] == json!(false) || running && m["cardId"] == c["id"] {
+                continue;
+            }
+            let cpu = self.card_is_cpu(&id);
+            let t = if of.is_some() && !names { "Load it now".to_string() } else { str_of(&c, "label").to_string() };
+            let mut r = line(&t, if up.contains(&id) { "on the processor" } else if cpu { "for the processor" } else { "" }, if of.is_some() && !names { "It is loaded by itself when a chat needs it.".to_string() } else { one_line(str_of(&c, "description"), 120) });
+            if up.contains(&id) {
+                r["act"] = json!({"key": format!("cpu-stop:{}", id), "t": "Stop"});
+            } else if cpu || can {
+                r["act"] = json!({"key": format!("load:{}", id), "t": "Load"});
+            } else if of.is_some() && !names {
+                continue;
+            }
+            rows.push(r);
+        }
+        rows
     }
     fn card_name(&self, id: &str) -> String {
         self.cards_view().iter().find(|c| c["id"] == json!(id)).map(|c| str_of(c, "label").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.into())
@@ -304,30 +542,61 @@ impl Shared {
         if !str_of(&m, "blocked").is_empty() && !running && switching.is_none() {
             l.push(note(str_of(&m, "blocked")));
         }
-        let up: Vec<String> = self.cpu_up();
-        let can = m["canStart"] == json!(true);
-        let mut rows = vec![];
-        for c in self.cards_view() {
-            let id = str_of(&c, "id").to_string();
-            if c["valid"] == json!(false) || running && m["cardId"] == c["id"] {
-                continue;
-            }
-            let cpu = self.card_is_cpu(&id);
-            let mut r = line(str_of(&c, "label"), if up.contains(&id) { "on the processor" } else if cpu { "for the processor" } else { "" }, one_line(str_of(&c, "description"), 120));
-            if up.contains(&id) {
-                r["act"] = json!({"key": format!("cpu-stop:{}", id), "t": "Stop"});
-            } else if cpu || can {
-                r["act"] = json!({"key": format!("load:{}", id), "t": "Load"});
-            }
-            rows.push(r);
+        let v = self.updates_view();
+        let job = &v["job"];
+        let idle = !job.is_object();
+        if !idle {
+            let t = str_of(job, "text");
+            l.push(card(vec![line(if t.is_empty() { str_of(job, "what") } else { t }, job["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), ""), act("halt", "Stop")]));
         }
-        if !rows.is_empty() {
+        let others = self.load_lines(None, true);
+        let local = list(&v["local"]);
+        if !local.is_empty() || !others.is_empty() {
             l.push(head("Your models"));
-            l.extend(rows);
+            l.extend(local.iter().map(|m| {
+                let st = str_of(&v["mine"][str_of(m, "file")], "status");
+                let size = crate::away::gb(m["size"].as_u64().unwrap_or(0));
+                let mut g = go(&format!("one:{}", str_of(m, "key")), str_of(m, "name"), if matches!(st, "available" | "downloaded") { format!("{}, {}", state(st), size) } else { size });
+                g["say"] = json!(crate::away::brief(m));
+                g
+            }));
+            l.extend(others);
+            // (a file that no model uses yet can have a newer one too)
+            for (n, (k, x)) in v["mine"].as_object().into_iter().flatten().enumerate().filter(|(_, (k, _))| !local.iter().any(|m| str_of(m, "file") == k.as_str())) {
+                let st = str_of(x, "status");
+                let mut r = line(k.rsplit(['\\', '/']).next().unwrap_or(k), state(st), str_of(x, "why"));
+                if idle && matches!(st, "available" | "downloaded" | "testing") {
+                    let down = st == "available";
+                    r["act"] = json!({"key": format!("{}:{}", if down { "download-mine" } else { "trial-mine" }, placed(n, k)), "t": if down { "Download" } else { "Test" }});
+                }
+                l.push(r);
+            }
+            l.extend(room(&v));
         }
-        l.push(note("A model loads when you send it a message. If memory is short, the one loaded before is unloaded."));
-        l.push(go("updates", "Sizes and deleting", self.models_free().map(|n| format!("{} free", crate::away::gb(n))).unwrap_or_default()));
-        json!({"title": "Models on this PC", "items": l, "live": switching.is_some() || matches!(phase, "starting" | "loading")})
+        l.push(gap());
+        l.push(go("own", "Add a model", ""));
+        l.push(self.fold(if crate::maxmode::HERE { "new models to try, exams, scores, max mode" } else { "new models to try, exams, scores" }));
+        let n = list(&v["finds"]).iter().filter(|f| worth(f)).count();
+        l.push(go("finds", "New models to try", if n > 0 { n.to_string() } else { String::new() }));
+        l.push(go("scores", "Scores", ""));
+        if crate::maxmode::HERE {
+            l.push(go("max", "Max mode", if self.max_on() { "on" } else { "off" }));
+        }
+        // (what came out; one is started at the PC, where the plan it uses is signed in)
+        let x = self.exam_view();
+        let done: Vec<Value> = list(&x["list"]).iter().filter(|m| m["line"].is_string()).map(|m| line(str_of(m, "label"), "", format!("{}. {}", str_of(m, "line"), str_of(m, "more")))).collect();
+        if x["run"].is_object() || !done.is_empty() {
+            l.push(head("Exams"));
+            if x["run"].is_object() {
+                l.push(line(&format!("Exam of {}", str_of(&x["run"], "label")), &format!("{} of {}", x["run"]["done"], x["run"]["of"]), ""));
+            }
+            l.extend(done);
+        }
+        json!({"title": "Models on this PC", "items": l, "live": job.is_object() || switching.is_some() || matches!(phase, "starting" | "loading")})
+    }
+    /// may a page for this device name that project?
+    fn phone_shows(&self, pid: &str) -> bool {
+        self.phone_pid_visible(pid) && self.phone_open(pid).is_ok()
     }
     fn set_away(&self) -> Value {
         let v = self.runs_view();
@@ -337,7 +606,7 @@ impl Shared {
             let mut c = vec![line(str_of(sum, "title"), "", "")];
             for (k, t) in [("done", "Done"), ("waiting", "Waiting for you"), ("failed", "Did not work")] {
                 // (a project that is hidden on other devices is not named here)
-                let of: Vec<&Value> = list(&sum[k]).iter().filter(|x| x["pid"].as_str().is_none_or(|p| self.phone_open(p).is_ok())).collect();
+                let of: Vec<&Value> = list(&sum[k]).iter().filter(|x| x["pid"].as_str().is_none_or(|p| self.phone_shows(p))).collect();
                 for x in of.iter().take(8) {
                     c.push(line(str_of(x, "title"), t, str_of(x, "project")));
                 }
@@ -367,7 +636,7 @@ impl Shared {
     fn set_updates(&self) -> Value {
         let v = self.updates_view();
         if v["missing"] == json!(true) {
-            return json!({"title": "Updates and new models", "items": [note("The updater of this PC did not answer.")]});
+            return json!({"title": "Updates and help", "items": [note(crate::updates::no_view(&v))]});
         }
         let mut l = vec![];
         if let Some((title, text, gone)) = crate::own::told(&self.cfg) {
@@ -379,11 +648,12 @@ impl Shared {
         }
         l.push(go("news", "What's new", crate::renew::VERSION));
         let job = &v["job"];
-        let idle = !job.is_object();
+        let idle = crate::updates::free(job);
         let checked = v["checked"].as_object().and_then(|c| c.values().filter_map(Value::as_u64).max());
         if idle {
             l.push(card(vec![line("Looked for updates", checked.map(ago).unwrap_or_else(|| "never".into()), ""), act("check", "Look now")]));
-        } else {
+        }
+        if job.is_object() {
             let t = str_of(job, "text");
             l.push(card(vec![line(if t.is_empty() { str_of(job, "what") } else { t }, job["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), ""), act("halt", "Stop")]));
         }
@@ -391,8 +661,55 @@ impl Shared {
             l.push(warn(e));
         }
         if let Some(w) = v["testsWait"].as_str() {
-            l.push(note(w));
+            // (who works where may be a project that this device does not see)
+            l.push(note(if w.contains(" is working in ") && !crate::termdesk::here() { "Tests wait: a team is at work." } else { w }));
         }
+        let (s, came) = (&v["settings"], crate::updates::usual());
+        l.push(sw("set:check", "Keep things current", "On: once a day it looks for updates, downloads them and tests them while you are away. Off: nothing is downloaded or tested unless you start it here.", s["check"] == json!(true)));
+        // (what somebody changed stands in sight, the rest behind the fold)
+        let mut rest = vec![];
+        let mut put = |k: &str, x: Value| if s[k] == came[k] { rest.push(x) } else { l.push(x) };
+        if s["check"] == json!(true) {
+            for (k, t, say) in [
+                ("autoEngine", "The engine", "Tested with your models before it replaces the old one."),
+                ("autoCli", "Claude Code, Codex and Pi", ""),
+                ("autoMine", "My model files", ""),
+                ("autoTune", "Faster settings", "Looks for a faster way to run each model that Vabrik set up, while you are away."),
+                ("autoNew", "Try new models", "One a week, from known publishers."),
+                ("pictures", "Picture parts", "A small extra file that lets a model see pictures."),
+                ("onMetered", "Also on metered internet", ""),
+            ] {
+                put(k, sw(&format!("set:{}", k), t, say, s[k] == json!(true)));
+            }
+            if s["autoNew"] == json!(true) {
+                put("anyLicence", sw("set:anyLicence", "Also models under unusual licences", "", s["anyLicence"] == json!(true)));
+            }
+        }
+        put("when", pick("set:when", "When to test", "A test needs the whole graphics card.", s["when"].clone(), vec![opt("away", "When I'm away", ""), opt("always", "Whenever the card is free", ""), opt("ask", "Only when I say so", "")]));
+        for (k, t, o) in [("monthlyGb", "Downloads, at most per month", [50u64, 100, 150, 300, 600]), ("maxFileGb", "Largest model", [15, 20, 30, 45, 60])] {
+            let cur = s[k].as_u64().unwrap_or(0);
+            let mut o = o.to_vec();
+            if !o.contains(&cur) {
+                o.push(cur);
+            }
+            put(k, pick(&format!("set:{}", k), t, "", json!(cur), o.into_iter().map(|g| (json!(g), format!("{} GB", g), String::new())).collect()));
+        }
+        let h: Vec<&Value> = list(&v["history"]).iter().rev().take(12).collect();
+        if !h.is_empty() {
+            l.push(head("What changed"));
+            for x in h {
+                let mut r = line(str_of(x, "text"), if x["undone"] == json!(true) { "undone".into() } else { ago(x["at"].as_u64().unwrap_or(0)) }, "");
+                if idle && x["undone"] != json!(true) && crate::updates::undoes(x) {
+                    r["act"] = json!({"key": format!("undo:{}", x["n"]), "t": "Undo", "sure": true});
+                }
+                l.push(r);
+            }
+        }
+        l.push(head("Help"));
+        l.push(go("keys", "Shortcuts", ""));
+        l.push(note("The tutorial, and bringing chats over, are at the PC: Settings, Updates and help."));
+        l.push(self.fold("what may update, when to test, downloads, engine and programs"));
+        l.extend(rest);
         l.push(head("What you use"));
         let mut engines = vec![("engine".to_string(), "Engine (llama.cpp)".to_string(), &v["engine"])];
         engines.extend(v["moreEngines"].as_object().into_iter().flatten().map(|(k, e)| (format!("engine:{}", k), format!("Engine, {}", str_of(e, "name")), e)));
@@ -418,103 +735,7 @@ impl Shared {
             }
             l.push(r);
         }
-        for m in list(&v["newModels"]) {
-            let added = str_of(m, "status") == "added";
-            let mut r = line(str_of(m, "label"), if added { "a favorite" } else { "new" }, "");
-            r["act"] = json!({"key": format!("{}:{}/{}", if added { "take" } else { "list" }, str_of(m, "provider"), str_of(m, "id")), "t": if added { "Take off" } else { "Make a favorite" }});
-            l.push(r);
-        }
-        // the models of this PC: what each one takes, and Delete. (By a key of its own: a place on this PC never goes out)
-        l.push(head("Models on this PC"));
-        l.extend(room(&v));
-        let local = list(&v["local"]);
-        let numbered: Vec<(usize, &String, &Value)> = v["mine"].as_object().into_iter().flatten().enumerate().map(|(n, (k, m))| (n, k, m)).collect();
-        // (a newer file of it can be there to fetch or to test)
-        let newer = |n: usize, st: &str| match st {
-            _ if !idle => None,
-            "available" => Some(act(&format!("download-mine:{}", n), "Download the newer file")),
-            "downloaded" | "testing" => Some(act(&format!("trial-mine:{}", n), "Test the newer file")),
-            _ => None,
-        };
-        for m in local {
-            let mine = numbered.iter().find(|x| x.1 == str_of(m, "file"));
-            let why = mine.map(|x| str_of(x.2, "why")).unwrap_or("");
-            let r = line(str_of(m, "name"), crate::away::gb(m["size"].as_u64().unwrap_or(0)), [str_of(m, "say"), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
-            let key = format!("away:{}", str_of(m, "key"));
-            let mut c = vec![r];
-            let many = list(&m["sets"]).len() > 1;
-            for s in list(&m["sets"]) {
-                let t = if many { format!("Settings of {}", str_of(s, "label")) } else { "Settings".to_string() };
-                c.push(go(&format!("sets:{}", str_of(s, "id")), &t, if s["offer"] == json!(true) { "its maker recommends others" } else { crate::sets::whose(s) }));
-            }
-            c.extend(mine.and_then(|x| newer(x.0, str_of(x.2, "status"))));
-            if idle {
-                let (word, yes) = crate::away::words(m);
-                let mut del = sure(&key, word);
-                (del["again"], del["soft"]) = (json!(yes), json!(true)); // (red only at the second tap: there is one for every model)
-                c.push(del);
-            }
-            l.push(card(c));
-        }
-        for (n, k, m) in numbered.iter().filter(|x| !local.iter().any(|m| str_of(m, "file") == x.1)) {
-            let (st, file) = (str_of(m, "status"), k.rsplit(['\\', '/']).next().unwrap_or(k));
-            let mut c = vec![line(file, state(st), str_of(m, "why"))];
-            c.extend(newer(*n, st));
-            l.push(card(c));
-        }
-        let n = list(&v["finds"]).iter().filter(|f| worth(f)).count();
-        l.push(go("finds", "New models to try", if n > 0 { n.to_string() } else { String::new() }));
-        l.push(go("own", "Add a model", ""));
-        // (what came out; one is started at the PC, where the plan it uses is signed in)
-        let x = self.exam_view();
-        let done: Vec<Value> = list(&x["list"]).iter().filter(|m| m["line"].is_string()).map(|m| line(str_of(m, "label"), "", format!("{}. {}", str_of(m, "line"), str_of(m, "more")))).collect();
-        if x["run"].is_object() || !done.is_empty() {
-            l.push(head("Exams"));
-            if x["run"].is_object() {
-                l.push(line(&format!("Exam of {}", str_of(&x["run"], "label")), &format!("{} of {}", x["run"]["done"], x["run"]["of"]), ""));
-            }
-            l.extend(done);
-        }
-        let s = &v["settings"];
-        l.push(head("By itself"));
-        l.push(sw("set:check", "Keep things current", "Checks once a day. Off: nothing is downloaded or tested unless you start it here.", s["check"] == json!(true)));
-        if s["check"] == json!(true) {
-            for (k, t, say) in [
-                ("autoEngine", "The engine", "Tested with your models before it replaces the old one."),
-                ("autoCli", "Claude Code and Pi", ""),
-                ("autoMine", "My model files", ""),
-                ("autoTune", "Faster settings", "Looks for a faster way to run each model that Vabrik set up, while you are away."),
-                ("autoNew", "Try new models", "One a week, from known publishers."),
-                ("pictures", "Picture parts", "A small extra file that lets a model see pictures."),
-                ("onMetered", "Also on metered internet", ""),
-            ] {
-                l.push(sw(&format!("set:{}", k), t, say, s[k] == json!(true)));
-            }
-            if s["autoNew"] == json!(true) {
-                l.push(sw("set:anyLicence", "Also models under unusual licences", "", s["anyLicence"] == json!(true)));
-            }
-        }
-        l.push(pick("set:when", "When to test", "A test needs the whole graphics card.", s["when"].clone(), vec![opt("away", "When I'm away", ""), opt("always", "Whenever the card is free", ""), opt("ask", "Only when I say so", "")]));
-        for (k, t, o) in [("monthlyGb", "Downloads, at most per month", [50u64, 100, 150, 300, 600]), ("maxFileGb", "Largest model", [15, 20, 30, 45, 60])] {
-            let cur = s[k].as_u64().unwrap_or(0);
-            let mut o = o.to_vec();
-            if !o.contains(&cur) {
-                o.push(cur);
-            }
-            l.push(pick(&format!("set:{}", k), t, "", json!(cur), o.into_iter().map(|g| (json!(g), format!("{} GB", g), String::new())).collect()));
-        }
-        let h: Vec<&Value> = list(&v["history"]).iter().rev().take(12).collect();
-        if !h.is_empty() {
-            l.push(head("What changed"));
-            for x in h {
-                let mut r = line(str_of(x, "text"), if x["undone"] == json!(true) { "undone".into() } else { ago(x["at"].as_u64().unwrap_or(0)) }, "");
-                if idle && x["undone"] != json!(true) && x["kind"].is_string() {
-                    r["act"] = json!({"key": format!("undo:{}", x["n"]), "t": "Undo", "sure": true});
-                }
-                l.push(r);
-            }
-        }
-        json!({"title": "Updates and new models", "items": l, "live": !idle})
+        json!({"title": "Updates and help", "items": l, "live": !idle})
     }
     /// what each model's finished work was worth, by kind of work: in one project, or in all of them
     fn set_scores(&self, pid: Option<&str>) -> Vec<Value> {
@@ -573,11 +794,13 @@ impl Shared {
         if all.iter().any(|e| e["area"].is_string()) {
             l.push(sure("taste-gone", "Delete all of your taste"));
         }
-        for p in list(&v["tasteOff"]) {
+        // (a project that is hidden on other devices, or stays on the PC, is not named here)
+        for p in list(&v["tasteOff"]).iter().filter(|p| self.phone_shows(str_of(p, "id"))) {
             l.push(act(&format!("taste-on:{}", str_of(p, "id")), &format!("Tell it in {} again", str_of(p, "name"))));
         }
-        l.push(go("notes", "Your notes on models", ""));
-        json!({"title": "Notes", "items": l})
+        l.push(self.fold("notes on models"));
+        l.push(go("notes", "Notes on models", ""));
+        json!({"title": "About you", "items": l})
     }
     fn set_notes(&self) -> Value {
         let mut l = vec![note("Every architect that has the model on its team reads your note. The work of one that is always checked waits until another model has reviewed it.")];
@@ -587,7 +810,7 @@ impl Shared {
             g["say"] = json!(say);
             l.push(g);
         }
-        json!({"title": "Your notes on models", "items": l})
+        json!({"title": "Notes on models", "items": l})
     }
     fn set_note(&self, key: &str) -> Result<Value, String> {
         let m = self.catalogue().into_iter().find(|m| crate::notes::mkey(m) == key).ok_or_else(gone)?;
@@ -610,8 +833,11 @@ impl Shared {
         if l.is_empty() {
             l.push(note("No other PC is connected to this one."));
         }
-        l.push(note("PCs are connected and taken off at the PC, under My PCs."));
-        json!({"title": "Your other PCs", "items": l})
+        l.insert(0, head("Your other PCs"));
+        l.push(note("PCs and phones are paired and taken off at the PC: Settings, Phone and PCs."));
+        l.push(gap());
+        l.push(go("away", "While you are away", if self.runs_paused() { "paused" } else { "" }));
+        json!({"title": "Phone and PCs", "items": l})
     }
     /// a setup that is not finished and that nothing works on now: which one, what it waits for, and the way on
     fn unfinished(v: &Value) -> Option<Value> {
@@ -629,13 +855,22 @@ impl Shared {
     }
     fn set_finds(&self) -> Value {
         let v = self.updates_view();
-        let idle = !v["job"].is_object();
+        let idle = crate::updates::free(&v["job"]);
         let mut l = vec![note("Popular new models that run on this PC, best first. Builds made to refuse nothing are left out of this search; you can add any of them yourself with its link. A try downloads the model, finds its settings and tests it.")];
-        if !idle {
+        if v["job"].is_object() {
             l.push(card(vec![line(str_of(&v["job"], "what"), v["job"]["pct"].as_u64().map(|p| format!("{}%", p)).unwrap_or_default(), str_of(&v["job"], "text")), act("halt", "Stop")]));
         }
         l.extend(Self::unfinished(&v));
         l.extend(room(&v));
+        // (the one for any PC, where it is not there yet: updates\\parts.py)
+        if v["small"]["have"] == json!(false) && v["small"]["can"] != json!(false) && !v["job"].is_object() {
+            let mut c = vec![line("A small model to start with", "1 GB", "Runs on the PC's processor, without an account and without internet. Good for short questions.")];
+            if !str_of(&v["small"], "why").is_empty() {
+                c.push(note(&format!("It did not come: {}.", str_of(&v["small"], "why").trim_end_matches('.'))));
+            }
+            c.push(act("small", "Download it"));
+            l.push(card(c));
+        }
         let shown: Vec<&Value> = list(&v["finds"]).iter().filter(|f| worth(f)).take(20).collect();
         if shown.is_empty() {
             l.push(note("Nothing worth a try right now."));
@@ -692,7 +927,7 @@ impl Shared {
             }
             for (n, o) in list(&m["others"]).iter().filter_map(Value::as_str).enumerate() {
                 let mut r = line(o, "", "");
-                r["act"] = json!({"key": format!("see:{}", n), "t": "Look"});
+                r["act"] = json!({"key": format!("see:{}", placed(n, &of_look(m, &json!(o)))), "t": "Look"});
                 l.push(r);
             }
             let free = !v["setup"]["run"].is_object() || v["setup"]["run"]["done"] == json!(true);
@@ -704,7 +939,7 @@ impl Shared {
                     r["end"] = json!("in your list");
                     l.push(card(vec![r, json!({"k": "note", "t": "Set up already. Pick it as the model of a chat.", "tone": "good"})]));
                 } else if free && b["how"].is_string() && str_of(m, "why").is_empty() {
-                    let mut go = sure(&format!("take:{}", n), &t);
+                    let mut go = sure(&format!("take:{}", placed(n, &of_look(m, b))), &t);
                     go["again"] = json!("Tap again to start");
                     go["main"] = json!(b["best"] == json!(true) || b["have"] == json!("here"));
                     l.push(card(vec![r, go]));
@@ -725,7 +960,7 @@ impl Shared {
         let run = |args: &[&str], trial: bool, say: String| self.updates_run(args, false, trial, &say).map(|_| Value::Null);
         let look = |t: &str| run(&["own", t], false, "Looking at the model".into());
         let m = self.updates_view()["own"]["look"].clone();
-        let nth = |k: &str, n: &str| n.parse::<usize>().ok().and_then(|n| m[k].get(n).cloned()).filter(|_| !m["path"].is_string()).ok_or_else(gone);
+        let nth = |k: &str, n: &str| list(&m[k]).iter().enumerate().find(|(i, x)| placed(*i, &of_look(&m, x)) == n).map(|x| x.1.clone()).filter(|_| !m["path"].is_string()).ok_or_else(gone);
         match key.split_once(':').unwrap_or((key, "")) {
             ("halt" | "goon" | "endsetup", _) => self.set_update_do(key, v),
             ("link", _) => {
@@ -793,6 +1028,7 @@ impl Shared {
                 return self.updates_hold().map(|_| Value::Null);
             }
             ("goon", _) => return run(&["setup"], true, "Setting up this PC".into()),
+            ("small", _) => return run(&["small-get"], false, "Downloading the small model".into()),
             ("endsetup", _) => return run(&["setup-end"], false, "Ending this setup".into()),
             ("ownread", _) => {
                 crate::own::read(&self.cfg);
@@ -805,7 +1041,7 @@ impl Shared {
         let now = self.updates_view();
         let find = || list(&now["finds"]).iter().find(|f| f["id"] == json!(id)).ok_or_else(gone);
         let engine = id == "engine" || id.strip_prefix("engine:").is_some_and(|k| now["moreEngines"][k].is_object());
-        let mine = || id.parse::<usize>().ok().and_then(|n| now["mine"].as_object()?.keys().nth(n).cloned()).ok_or_else(gone);
+        let mine = || now["mine"].as_object().into_iter().flatten().enumerate().find(|(n, (k, _))| placed(*n, k) == id).map(|x| x.1.0.clone()).ok_or_else(gone);
         let file = |k: &str| k.rsplit(['\\', '/']).next().unwrap_or(k).to_string();
         match what {
             "download" if engine => run(&["download", id], false, "Downloading the engine".into()),
@@ -874,7 +1110,7 @@ impl Shared {
         let near = |v: f32, by: f32| ((v / by).round() * by * 100.0).round() / 100.0;
         let steps = |from: i32, to: i32, by: f32, unit: &str| -> Vec<(Value, String, String)> { (from..=to).map(|i| i as f32 * by).map(|v| (json!((v as f64 * 100.0).round() / 100.0), format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() + unit, String::new())).collect() };
         let mut l = vec![
-            sw("enabled", "Talk at the PC", "The PC listens with its own microphone and reads answers out there. Nothing goes to a speech service.", s.enabled),
+            sw("enabled", "Voice chat", "The PC listens with its own microphone and reads answers out there. Nothing goes to a speech service.", s.enabled),
             pick("mode", "How you talk to it", "", json!(if s.mode == Mode::HandsFree { "hands" } else { "push" }), vec![opt("push", "Press to talk", "Click the microphone or F9 to start and stop, or hold it while you speak"), opt("hands", "Hands-free", "It listens all the time and sends when you pause")]),
         ];
         let v = self.voices_here();
@@ -885,21 +1121,29 @@ impl Shared {
             let cost = crate::voice::voices::cost(&s.voice, &crate::voice::models_dir(&self.cfg.llm_root), &w).unwrap_or_default();
             l.push(pick("voice", "Voice", &cost, json!(s.voice), o));
         }
+        l.push(sw("speak", "Read replies aloud", "", s.speak));
+        l.push(sw("review", "Let me check the words before sending", "", s.review));
+        let cards = sw("cards", "Answer cards by voice", "Say yes or no to allow or deny a waiting card, here and at the PC. If a word is misheard, something you did not mean can be allowed.", s.cards);
+        // (switched on, it stands in sight)
+        if s.cards {
+            l.push(cards.clone());
+        }
+        l.push(self.fold("speed, pitch, recordings, words it says or hears wrong"));
+        if !s.cards {
+            l.push(cards);
+        }
         if s.voice == crate::voice::voices::ROBOT {
             l.push(pick("style", "Robot", "", json!(format!("{:?}", s.style)), Style::ALL.iter().map(|x| (json!(format!("{:?}", x.0)), x.1.to_string(), x.2.to_string())).collect()));
             l.push(sw("effects", "Robot effects", "", s.effects));
         }
         l.push(pick("speed", "Speed", "", json!((near(s.speed, 0.05) as f64 * 100.0).round() / 100.0), steps(16, 26, 0.05, "")));
         l.push(pick("pitch", "Pitch", "", json!((near(s.pitch, 0.5) as f64 * 100.0).round() / 100.0), steps(-6, 6, 0.5, " semitones")));
-        l.push(sw("speak", "Read answers aloud", "", s.speak));
-        l.push(sw("review", "Show me the text before it is sent", "", s.review));
-        l.push(sw("cards", "Answer cards by voice", "Say yes or no to allow or deny a waiting card, here and at the PC. If a word is misheard, something you did not mean can be allowed.", s.cards));
         l.push(pick("stt", "Speech is understood on", "", json!(format!("{:?}", s.stt)), vec![(json!("Auto"), "Automatic".into(), "The graphics card, unless a model needs it".into()), (json!("Gpu"), "Graphics card".into(), "Fastest".into()), (json!("Cpu"), "Processor".into(), "The processor, so the models keep the graphics card".into())]));
         let _ = SttDevice::Auto;
         l.push(pick("keep", "Keep the recordings of turns", "Never for a project whose material stays on this PC.", json!(s.keep_audio_days), [0u32, 1, 7, 14, 30].iter().map(|d| (json!(d), if *d == 0 { "Never".to_string() } else if *d == 1 { "1 day".into() } else { format!("{} days", d) }, String::new())).collect()));
         l.push(words("respell", "Say it like", "One a line: word = how it sounds.", &s.respell, 2000, 3));
         l.push(words("replace", "Heard as", "One a line: what was heard = what you meant.", &s.replace, 2000, 3));
-        l.push(note("Microphone and speaker are chosen at the PC."));
+        l.push(note("Microphone and speaker are chosen at the PC. What you say is understood as English."));
         json!({"title": "Voice at the PC", "items": l})
     }
     #[cfg(feature = "voice")]
@@ -942,17 +1186,27 @@ impl Shared {
     fn set_app_do(self: &Arc<Self>, page: &str, key: &str, v: &Value, seen: Option<&str>) -> Result<Value, String> {
         let ok = |r: Result<Value, String>| r.map(|_| Value::Null);
         match (page, key) {
-            ("", "free") => {
+            ("", "all") => self.options_all_set(on(v)?).map(|_| Value::Null),
+            ("accounts", k) if k.starts_with("claude-") => self.accounts_do(k, v),
+            ("chats", "aside") => self.aside_set(on(v)?).map(|_| Value::Null),
+            ("chats", "suggest") => self.suggest_set(on(v)?).map(|_| Value::Null),
+            ("chats", "auto") => self.context_set(on(v)?, self.chats_prefs()["at"].as_u64().unwrap_or(80) as u32).map(|_| Value::Null),
+            ("chats", "at") => match v.as_u64() {
+                Some(n) if crate::context::LEVELS.contains(&(n as u32)) => self.context_set(true, n as u32).map(|_| Value::Null),
+                _ => Err("That is not one of the steps.".into()),
+            },
+            ("permissions", k @ ("off" | "weboff")) => self.set_screen_do(k).map(|_| Value::Null),
+            ("" | "permissions", "free") => {
                 self.freedom_everywhere(v.as_str().and_then(crate::freedom::Freedom::from_word).ok_or("Manual, Edits, Auto or Auto+?")?);
                 Ok(Value::Null)
             }
-            ("", "guard") => {
+            ("" | "chats", "guard") => {
                 self.set_settings(None, Some(on(v)?));
                 Ok(Value::Null)
             }
             ("mind", k @ ("you" | "style" | "learn" | "taste" | "nocode")) => self.mind_set(k, v).map(|_| Value::Null),
             ("mind", "taste-gone") => self.mind_forget(Some("taste")).map(|_| Value::Null),
-            ("mind", k) if k.starts_with("taste-on:") => self.taste_project(&k[9..], true).map(|_| Value::Null),
+            ("mind", k) if k.starts_with("taste-on:") && self.phone_shows(&k[9..]) => self.taste_project(&k[9..], true).map(|_| Value::Null),
             ("mind", "add") => self.mind_keep(None, None, v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line:m") => self.mind_keep(None, Some(&k[5..]), v.as_str().unwrap_or("")).map(|_| Value::Null),
             ("mind", k) if k.starts_with("line-off:m") => self.mind_forget(Some(&k[9..])).map(|_| Value::Null),
@@ -969,6 +1223,8 @@ impl Shared {
                 Ok(Value::Null)
             }
             ("models", k) if k.starts_with("load:") => ok(self.start_model(&k[5..])),
+            ("models", "halt") => self.set_update_do("halt", v),
+            ("models", k) if k.starts_with("download-mine:") || k.starts_with("trial-mine:") => self.set_update_do(k, v),
             ("models", k) if k.starts_with("cpu-stop:") => self.cpu_stop(&k[9..]).map(|_| Value::Null),
             ("away", "summary-off") => ok(self.runs_dismiss_summary()),
             ("away", k) => {
@@ -978,12 +1234,14 @@ impl Shared {
                 }
                 ok(r)
             }
-            ("updates" | "finds", k) => self.set_update_do(k, v),
+            ("updates" | "finds" | "accounts", k) => self.set_update_do(k, v),
+            (p, k) if p.starts_with("one:") && (k.starts_with("load:") || k.starts_with("cpu-stop:")) => self.set_app_do("models", k, v, seen),
+            (p, k) if p.starts_with("one:") => self.set_update_do(k, v),
             ("own", k) => self.set_own_do(k, v),
             ("research", k) => ok(self.research_set(k, v)),
             #[cfg(feature = "voice")]
             ("voice", k) => self.set_voice_do(k, v),
-            ("defaults", k) => {
+            ("defaults" | "permissions", k) => {
                 let (k, v) = policy_of(k, v, &policies::app_values(&self.cfg))?;
                 ok(self.app_policy_set(&k, &v))
             }
@@ -992,23 +1250,65 @@ impl Shared {
     }
 
     // ---------------------------------------------------------------- what models may do
-    fn set_policies(&self, pid: Option<&str>) -> Value {
-        let v = self.policies_view(pid);
+    /// a project's Permissions, as in the window (permitui.rs)
+    fn set_policies(&self, pid: &str) -> Value {
+        use crate::freedom::Freedom;
+        let v = self.policies_view(Some(pid));
+        let n = self.lock().projects.recs.get(pid).map_or(0, |r| list(&r["ruleProposals"]).iter().filter(|x| x["status"] == json!("open")).count());
+        let rules = go("p:rules", "What needs no card any more", if n > 0 { format!("{} to decide", n) } else { String::new() });
         let mut l = vec![];
-        if let Some(p) = pid {
-            // (one page for all of it: "Permissions", a button on the project's page)
-            let c = self.lock();
-            let n = c.projects.recs.get(p).map_or(0, |r| list(&r["ruleProposals"]).iter().filter(|x| x["status"] == json!("open")).count());
-            drop(c);
-            l.push(go("p:rules", "What runs without asking", if n > 0 { format!("{} to decide", n) } else { String::new() }));
-            l.push(go("p:roles", "What each role may do", ""));
-            l.push(note("Every role works in its own copy of the project. Manual, Edits, Auto and Auto+ are chosen in each chat."));
-            l.push(head("What models may do"));
-            l.push(note("Only for this project. What you do not change here follows the settings for every project."));
-        } else {
-            l.push(note("For every project that has no choice of its own."));
+        if n > 0 {
+            l.push(rules.clone());
         }
-        for p in list(&v["list"]) {
+        l.push(head("How much may the team do alone?"));
+        let b = &v["begins"];
+        let plain = b["plain"] == json!(true);
+        let all = Freedom::from_word(str_of(b, "all")).unwrap_or_default();
+        let now = free_name(if plain && all != Freedom::Plus { Freedom::Alone } else { all });
+        let why = |k: &str, t: &str| b[k].as_str().unwrap_or(t).to_string();
+        let mut o = vec![opt("all", "The same as every chat", &format!("Now {}.", now))];
+        if !plain {
+            o.push(opt("manual", "Manual", "Asks before every change and every command."));
+            o.push(opt("edits", "Edits", "Edits files in its folder without asking. Asks before commands."));
+            o.push(opt("auto", "Auto", &why("noAuto", "Does the everyday work of its folder without asking. Asks before it sends or publishes something, deletes work, touches other folders or changes this PC.")));
+        }
+        o.push(opt("auto+", "Auto+", &why("noPlus", "Never asks. It may delete, install, send and publish on its own.")));
+        let own = b["own"].as_str().filter(|w| o.iter().any(|x| x.0 == json!(w))).unwrap_or("all");
+        let mut m = pick("begins", "Permission mode", "Holds for every chat of this project that has no mode of its own.", json!(own), o);
+        m["open"] = json!(true);
+        // (where a mode is not there, its line says why and cannot be chosen)
+        for x in m["options"].as_array_mut().into_iter().flatten() {
+            if x["v"] == json!("auto") && b["noAuto"].is_string() || x["v"] == json!("auto+") && b["noPlus"].is_string() {
+                x["off"] = json!(true);
+            }
+            // (where every chat has Auto+ and this project has less, that is a way to Auto+ too)
+            if x["v"] == json!("all") && all == Freedom::Plus && own != "all" && own != "auto+" {
+                x["sure"] = json!(true);
+            }
+        }
+        l.push(m);
+        l.push(gap());
+        if n == 0 {
+            l.push(rules);
+        }
+        l.push(go("p:roles", "What each role may do", ""));
+        // (how much the architect hands over stands on the Team page)
+        let (own, rest): (Vec<Value>, Vec<Value>) = list(&v["list"]).iter().filter(|p| p["key"] != json!("handOver")).cloned().partition(|p| p["projectSet"] == json!(true));
+        let own = self.policy_lines(&own, Some(pid));
+        if !own.is_empty() {
+            l.push(head("Changed for this project"));
+            l.extend(own);
+        }
+        let rest = self.policy_lines(&rest, Some(pid));
+        if !rest.is_empty() {
+            l.push(self.fold("the web, tools, git, declined tasks"));
+            l.extend(rest);
+        }
+        json!({"title": "Permissions", "items": l})
+    }
+    fn policy_lines(&self, all: &[Value], pid: Option<&str>) -> Vec<Value> {
+        let mut l = vec![];
+        for p in all {
             let (k, t, val) = (str_of(p, "key"), str_of(p, "title"), &p["value"]);
             let own = p["projectSet"] == json!(true);
             // (the page that shows runnable files is on the PC)
@@ -1058,7 +1358,7 @@ impl Shared {
                 l.push(act(&format!("default:{}", k), &format!("Back to the usual: {}", t)));
             }
         }
-        json!({"title": if pid.is_some() { "Permissions" } else { "What models may do" }, "items": l})
+        l
     }
 
     // ---------------------------------------------------------------- a project
@@ -1098,18 +1398,44 @@ impl Shared {
                 let new = |n: usize| if n > 0 { format!("{} to decide", n) } else { String::new() };
                 l.push(words("name", "Name", "", name, 80, 1));
                 l.extend(self.set_kit(rec));
-                l.push(head("Its models"));
-                l.push(go("p:roles", "Roles", list(&rec["roster"]).len().to_string()));
-                l.push(go("p:memory", "Brief and memory", new(open("briefProposals"))));
-                l.push(go("p:policies", "Permissions", new(open("ruleProposals"))));
-                l.push(go("p:playbooks", "Playbooks", ""));
-                l.push(head("Its work"));
-                l.push(go("p:git", "Repository and pull requests", if rec["pullConf"]["auto"] == json!(true) { crate::pullfix::STEPS.iter().find(|s| s.0 == crate::pullfix::level(rec)).map_or("", |s| s.1) } else { "" }));
-                l.push(go("p:plans", "Plans", ""));
-                l.push(go("p:pages", "Weaves it made", ""));
-                l.push(go("p:subs", "What each helper did", ""));
-                l.push(go("p:records", "Records", ""));
-                l.push(go("p:scores", "Scores", ""));
+                l.extend(self.account_project(rec));
+                l.push(go("p:memory", "Brief, rules and memory", new(open("briefProposals"))));
+                l.push(head("Finished work"));
+                // (with a commit of its own: only named where it is so, for it needs a folder without a repository host)
+                let commits = crate::mqueue::commits(rec);
+                let mut ways = vec![opt("chat", "As the chat's mode says", crate::mqueue::AS_CHAT), opt("auto", "By itself", "Once its tests and the judge are through, in every mode."), opt("click", "When I press Apply", "It waits for you, in Auto+ too.")];
+                if commits {
+                    ways.push(opt("commit", "By itself, with a commit", crate::mqueue::COMMITS));
+                }
+                l.push(pick("apply", "Put it into the folder", "", json!(if commits { "commit" } else { crate::mqueue::way(rec).word() }), ways));
+                l.push(pick("rounds", "Rounds of improvement", crate::rounds::SAY, json!(crate::rounds::much(rec)), crate::rounds::MUCH.into_iter().map(|m| opt(m.0, m.1, m.2)).collect()));
+                if let Some(t) = crate::rounds::state(rec) {
+                    l.push(note(t));
+                    if rec["rounds"]["stop"] != json!(true) {
+                        l.push(act("enough", "Enough after this round"));
+                    }
+                }
+                l.push(go("p:git", "Repository and pull requests", if rec["pullConf"]["here"] == json!(true) { "by itself" } else if rec["pullConf"]["auto"] == json!(true) { crate::pullfix::STEPS.iter().find(|s| s.0 == crate::pullfix::level(rec)).map_or("", |s| s.1) } else { "" }));
+                l.push(head("Checks"));
+                l.push(sw("testing", "Test by itself", &format!("On: Vabrik tests every finished piece, and what fails goes back to whoever made it. {} Off: only when a model asks for it.", crate::tested::state(rec)), crate::tested::on(rec)));
+                if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
+                    l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
+                }
+                // (a check that few teams need: in sight where it is on)
+                let t = crate::testrun::test_conf(rec).filter(|_| !crate::tested::found(rec));
+                let own = t.is_some();
+                let mut rare = vec![(own, words("test", "Your own test command", "Used in place of what Vabrik finds. Empty: Vabrik finds it in the folder.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1))];
+                rare.extend([
+                    (crate::second::on(rec), sw("second", "Another maker's model reads the plan first", crate::second::SAY, crate::second::on(rec))),
+                    (crate::played::on(rec), sw("tryout", "Try it out before it is done", crate::played::SAY, crate::played::on(rec))),
+                    (crate::twomakers::on(rec), sw("two", "Two makers build the piece that matters most", crate::twomakers::SAY, crate::twomakers::on(rec))),
+                    (crate::stepup::on(rec), sw("stepup", "A stronger model takes over what keeps failing", crate::stepup::SAY, crate::stepup::on(rec))),
+                    (crate::checkin::waits(rec), sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec))),
+                ]);
+                let (up, rest): (Vec<_>, Vec<_>) = rare.into_iter().partition(|x| x.0);
+                l.extend(up.into_iter().map(|x| x.1));
+                l.push(self.fold("more checks, big rounds, playbooks, its records"));
+                l.extend(rest.into_iter().map(|x| x.1));
                 let stop = crate::swarm::stop_of(rec);
                 let mut steps: Vec<u64> = vec![25, 50, 60, 70, 80, 90, 100];
                 if !steps.contains(&stop) {
@@ -1117,20 +1443,17 @@ impl Shared {
                     steps.sort();
                 }
                 l.push(pick("swarmStop", "Big rounds stop at", "When you ask for many at once, nothing new starts past this much of the week's limit.", json!(stop), steps.into_iter().map(|n| (json!(n), format!("{}%", n), String::new())).collect()));
-                l.push(head("Finished work"));
-                l.push(sw("testing", "Test by itself", &format!("On: Vabrik tests every finished piece, and what fails goes back to whoever made it. {} Off: only when a model asks for it.", crate::tested::state(rec)), crate::tested::on(rec)));
-                let t = crate::testrun::test_conf(rec).filter(|_| !crate::tested::found(rec));
-                l.push(words("test", "Your own test command", "Used in place of what Vabrik finds. Empty: Vabrik finds it in the folder.", t.as_ref().map(|t| t.0.as_str()).unwrap_or(""), 1000, 1));
-                if let Some(j) = crate::judged::judge_of(rec, &Value::Null) {
-                    l.push(sw("judging", "Judge every piece of code", &format!("On: the {} looks at every finished piece before it goes into the folder, which uses more of your plan. Off: only when the architect asks.", str_of(j, "name")), crate::judged::on(rec)));
-                }
-                l.push(sw("second", "Another maker's model reads the plan first", crate::second::SAY, crate::second::on(rec)));
-                l.push(sw("tryout", "Try it out before it is done", crate::played::SAY, crate::played::on(rec)));
-                l.push(sw("two", "Two makers build the piece that matters most", crate::twomakers::SAY, crate::twomakers::on(rec)));
-                l.push(sw("stepup", "A stronger model takes over what keeps failing", crate::stepup::SAY, crate::stepup::on(rec)));
-                l.push(sw("checkin", "Wait for my answer", "When a step is done that you can try, you get a card of it. On: the team waits for your answer. Off: it goes on, and hears of a change you want.", crate::checkin::waits(rec)));
-                l.push(pick("apply", "Finished work goes into the folder", "", json!(crate::mqueue::way(rec).word()), vec![opt("chat", "As the chat's mode says", crate::mqueue::AS_CHAT), opt("auto", "By itself", "Once its tests and the judge are through, in every mode."), opt("click", "When I press Apply", "It waits for you, in Auto+ too.")]));
-                l.push(note("The folder, which computers its work may run on, and whether it shows on your other devices are set at the PC."));
+                l.push(go("p:playbooks", "Playbooks", ""));
+                l.push(head("What it did"));
+                l.push(go("p:plans", "Plans", ""));
+                l.push(go("p:pages", "Weaves it made", ""));
+                l.push(go("p:subs", "What each helper did", ""));
+                l.push(go("p:records", "Records", ""));
+                l.push(go("p:scores", "Scores", ""));
+                l.push(note("The folder, where its work may run, and whether it shows on your other devices are set at the PC."));
+                let mut end = gap();
+                end["out"] = json!(true);
+                l.push(end);
                 let mut b = act("delete", "Delete this project");
                 b["red"] = json!(true);
                 l.push(b);
@@ -1158,6 +1481,9 @@ impl Shared {
                     l.push(warn("Every role here can only read, so the architect has to do the work itself. Open a role and choose \"Read, write and run commands\"."));
                 }
                 l.push(words("add", "Add a role", "Type its name, such as coder or reviewer. It starts with the architect's model. It may change files and run commands; a judge or reviewer only reads.", "", 40, 1));
+                l.push(self.fold(if rec["dispatcher"].is_object() { "how much the architect hands over, saved teams" } else { "how much the architect hands over, dispatcher, saved teams" }));
+                let hands: Vec<Value> = list(&self.policies_view(Some(pid))["list"]).iter().filter(|p| p["key"] == json!("handOver")).cloned().collect();
+                l.extend(self.policy_lines(&hands, Some(pid)));
                 if rec["dispatcher"].is_object() {
                     l.push(sure("no-dispatcher", "Work without the dispatcher"));
                 } else {
@@ -1173,7 +1499,7 @@ impl Shared {
                         l.push(r);
                     }
                 }
-                "Roles".into()
+                "Team".into()
             }
             p if p.starts_with("role:") => {
                 let r = list(&rec["roster"]).iter().find(|r| str_of(r, "name") == &p[5..]).ok_or("That role is not there any more.")?;
@@ -1188,6 +1514,7 @@ impl Shared {
                     let n = |n: u64| (json!(n), if n == 0 { "None".to_string() } else { n.to_string() }, String::new());
                     l.push(pick("inCloud", "In the cloud", "How many more of it may work on Anthropic's computers at the same time. The architect decides which task goes there.", json!(crate::cloudwork::places(r)), (0..=crate::cloudwork::MOST).map(n).collect()));
                 }
+                l.push(self.fold("subagents, memory, its report, remove"));
                 let fits: Vec<Value> = crate::models::in_order(self.catalogue()).into_iter().filter(|m| m["enabled"] == json!(true) && crate::subagents::fits(&r["model"], m).is_ok() && self.helper_card(rec, &r["model"], m).is_ok()).collect();
                 let has = crate::subagents::of_role(r).map(crate::notes::mkey);
                 if has.is_some() || !fits.is_empty() {
@@ -1243,7 +1570,7 @@ impl Shared {
                     l.push(head("Decisions"));
                     l.extend(d.iter().rev().take(20).map(|d| line(str_of(d, "decision"), ago_of(&d["at"]), str_of(d, "reason"))));
                 }
-                "Brief and memory".into()
+                "Brief, rules and memory".into()
             }
             "rules" => {
                 l.push(note("Actions that match a rule here run without asking you. The most dangerous ones always ask."));
@@ -1265,9 +1592,9 @@ impl Shared {
                     l.push(p);
                 }
                 l.push(act("restore", "Restore the default rules"));
-                "What runs without asking".into()
+                "Already allowed".into()
             }
-            "policies" => return Ok(self.set_policies(Some(pid))),
+            "policies" => return Ok(self.set_policies(pid)),
             "records" => {
                 let w = list(&rec["testWaivers"]).iter().filter(|w| w["seen"] != json!(true)).count();
                 if w > 0 {
@@ -1339,7 +1666,7 @@ impl Shared {
                         l.push(words("commit", "Commit", "Commit message: what changed, in one line.", "", 200, 1));
                     }
                 }
-                let (place, now) = (&g["place"], crate::pullfix::level(rec));
+                let (place, now) = (&g["place"], if g["place"]["host"].is_null() && crate::pullfix::here(rec) { "all" } else { crate::pullfix::level(rec) });
                 if place.is_object() && place["locked"] != json!(true) {
                     let at = str_of(place, "name");
                     let opts = crate::pullfix::STEPS.iter().map(|s| opt(s.0, s.1, &crate::pullfix::step_says(s.0, at))).collect();
@@ -1405,7 +1732,7 @@ impl Shared {
                     l.push(x);
                 }
                 if l.is_empty() {
-                    l.push(note("No plans yet. Choose Plan in the message box to make one."));
+                    l.push(note("No plans yet. Press + beside the message box and choose \"Plan it first\"."));
                 } else {
                     l.push(note("Hold one to delete it."));
                 }
@@ -1505,6 +1832,7 @@ impl Shared {
         let (what, id) = key.split_once(':').unwrap_or((key, ""));
         match (page, what) {
             ("", "name") => ok(self.project_update(pid, &json!({"name": text()?}))),
+            ("", "claude-account" | "claude-spare") => self.account_project_do(pid, key, v),
             ("", "swarmStop") => ok(self.project_update(pid, &json!({"swarmStop": num(v).filter(|n| (5.0..=100.0).contains(n)).ok_or("Between 5 and 100.")? as u64}))),
             ("", "test") => {
                 let t = crate::testrun::test_conf(rec).filter(|_| !crate::tested::found(rec)).map(|t| t.1).unwrap_or(0);
@@ -1514,13 +1842,15 @@ impl Shared {
             ("", "judging") => ok(self.project_judging(pid, on(v)?)),
             ("", "second") => ok(self.project_second(pid, on(v)?)),
             ("", "tryout") => ok(self.project_tryout(pid, on(v)?)),
+            ("", "rounds") => ok(self.project_improve(pid, v.as_str().ok_or("That is not one of the choices.")?)),
+            ("", "enough") => ok(self.project_enough(pid)),
             ("", "two") => ok(self.project_two(pid, on(v)?)),
             ("", "stepup") => ok(self.project_stepup(pid, on(v)?)),
             ("", "checkin") => ok(self.project_checkin_wait(pid, on(v)?)),
             // (to fetch it is for the PC: a yes from here is only for a kit that is there)
             ("", "kit") if id == "yes" && !crate::gamekit::here(&self.cfg) => Err("Get it in Vabrik on the PC first.".into()),
             ("", "kit") => self.kit_put(Path::new(str_of(rec, "folder")), match id { "yes" => true, "no" => false, _ => on(v)? }).map(|_| Value::Null),
-            ("", "apply") => ok(self.project_queue_mode(pid, v.as_str().ok_or("That is not one of the choices.")?)),
+            ("", "apply") => ok(self.project_way(pid, v.as_str().ok_or("That is not one of the choices.")?)),
             ("roles", "add") => ok(self.project_add_role(pid, &json!({"name": text()?, "model": crate::notes::arch_of(rec), "maxCopies": 1, "permission": crate::projects::starts_as(&text()?), "thinking": rec["thinking"], "job": ""}))),
             ("roles", "dispatcher") => ok(self.project_update(pid, &json!({"dispatcher": crate::notes::arch_of(rec)}))),
             ("roles", "auto") => ok(self.project_auto(pid, Some(on(v)?), None)),
@@ -1570,7 +1900,13 @@ impl Shared {
             ("rules", "rule-role") => ok(self.project_rule_role(pid, id, &text()?)),
             ("rules", "rule-off") => ok(self.project_rule_remove(pid, id)),
             ("rules", "restore") => ok(self.project_rules_restore(pid)),
-            ("policies", _) => {
+            ("policies", "begins") => {
+                let w = v.as_str().unwrap_or("");
+                let f = if w == "all" { None } else { Some(crate::freedom::Freedom::from_word(w).ok_or("Manual, Edits, Auto or Auto+?")?) };
+                self.project_begins(pid, f).map(|_| Value::Null)
+            }
+            // (one of them stands on the Team page)
+            ("policies", _) | ("roles", "handOver" | "default") if page == "policies" || key.trim_start_matches("default:").starts_with("handOver") => {
                 let (k, v) = policy_of(key, v, &self.policy_effective(pid))?;
                 ok(self.project_policy_set(pid, &k, &v))
             }
@@ -1661,6 +1997,17 @@ fn policy_of(key: &str, v: &Value, now: &Value) -> Result<(String, Value), Strin
     Ok((key.into(), v.clone()))
 }
 /// what an update's state is called
+/// a permission mode by its name
+fn free_name(f: crate::freedom::Freedom) -> &'static str {
+    use crate::freedom::Freedom;
+    match f {
+        Freedom::Manual => "Manual",
+        Freedom::Edits => "Edits",
+        Freedom::Auto => "Auto",
+        Freedom::Alone => crate::freedom::ITSELF.0,
+        Freedom::Plus => "Auto+",
+    }
+}
 fn state(st: &str) -> &'static str {
     match st {
         "available" | "by-hand" => "update",

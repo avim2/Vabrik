@@ -247,7 +247,7 @@ pub(super) fn add(l: &mut Vec<Value>, n: u64, tail: &str, s: &Sign, instead: Opt
         let id = str_of(e, "id").to_string();
         let turned = instead.is_some() || feels(str_of(e, "text")).zip(feels(s.text)).is_some_and(|(a, b)| a != b);
         if e["by"] == json!("owner") {
-            return Err(format!("The user wrote {} themselves: \"{}\". Only they change it, on the Notes page.", id.split('-').next().unwrap_or(""), str_of(e, "text")));
+            return Err(format!("The user wrote {} themselves: \"{}\". Only they change it, under Settings, About you.", id.split('-').next().unwrap_or(""), str_of(e, "text")));
         }
         if turned {
             let was = format!("said \"{}\"", str_of(e, "text"));
@@ -472,7 +472,7 @@ impl crate::core::Shared {
         }
         let folder = mind::home(&self.cfg, Path::new(&cwd));
         // (words about a folder that stays on this PC, said elsewhere, stay out of it)
-        let other: Vec<PathBuf> = self.cfg.local_only_roots.iter().filter(|r| Some(*r) != folder.as_ref()).cloned().collect();
+        let other: Vec<PathBuf> = self.cfg.local_only_roots.iter().filter(|r| !folder.as_deref().is_some_and(|f| crate::lookup::stays_here(std::slice::from_ref(*r), f))).cloned().collect();
         if crate::lookup::named_in(&other, &words).is_some() {
             return;
         }

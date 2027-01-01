@@ -55,10 +55,13 @@ fn barred(t: &str) -> String {
 }
 /// a message without what stands in front of it
 pub fn said(text: &str) -> &str {
-    if !text.starts_with(HEAD) {
-        return text;
+    let mut t = text;
+    // (there may be two of them: what a hook printed when the chat began, and what the owner ran since)
+    while t.starts_with(HEAD) {
+        let Some(i) = t.find(&format!("\n{}", END)) else { return t };
+        t = t[i + 1 + END.len()..].trim_start();
     }
-    text.find(&format!("\n{}", END)).map_or(text, |i| text[i + 1 + END.len()..].trim_start())
+    t
 }
 /// a message as it stands in the chat's file: the owner's words alone, and the files that went along
 pub fn bare(text: &str) -> (&str, Vec<String>) {
@@ -158,11 +161,12 @@ impl Shared {
         }
         // (the names of files in a folder that stays on this PC stay here too)
         let files = if away && home { Default::default() } else { files_near(dir.as_deref()) };
+        let shut = crate::phoneplace::shut_in(&self.cfg, dir.clone().unwrap_or_default());
         let chat = q.to_lowercase();
         let chat = chat.strip_prefix(&CHAT.to_lowercase()).map_or((chat.as_str(), false), |c| (c, true));
         let mut o: Vec<Value> = if chat.1 { vec![] } else { atnames::best(&files, q, 40) }
             .into_iter()
-            .filter(|f| !away || crate::egress::secret_name(f).is_none())
+            .filter(|f| !away || !shut(f.trim_end_matches('/'), f.ends_with('/')))
             .map(|f| json!({"t": f, "say": "", "put": if f.ends_with('/') { format!("@{}{}", if f.contains(' ') { "\"" } else { "" }, f) } else { atnames::put('@', &f) }, "more": f.ends_with('/')}))
             .collect();
         let me = sid.unwrap_or("");
@@ -197,7 +201,7 @@ impl Shared {
                 let mut l: Vec<Value> = self.list_sessions().into_iter().filter(|r| r["id"] != json!(id) && title_of(r) == name).collect();
                 l.sort_by_key(|r| std::cmp::Reverse(r["updated"].as_u64().unwrap_or(0)));
                 let Some(r) = l.first() else { return Err(format!("There is no chat called \"{}\" any more.", name)) };
-                let stays = self.forced_local(Path::new(str_of(r, "cwd")));
+                let stays = self.chat_stays(r);
                 let v = crate::attach::take_chat(&self.cfg, name, &self.chat_text(str_of(r, "id"))?, stays)?;
                 out.push(str_of(&v, "id").to_string());
                 continue;
@@ -219,6 +223,36 @@ impl Shared {
             None => w.rsplit('/').next().unwrap_or("").to_string(),
         }).collect();
         ids.into_iter().filter(|i| crate::attach::info(&self.cfg, i).is_some_and(|v| !named.iter().any(|n| n == str_of(&v, "name")))).collect()
+    }
+    /// does a command from another device name a place in a folder that stays on this PC, or one that holds such a folder? What it prints would go
+    /// to that device. (At this PC the owner runs what they like)
+    pub(crate) fn short_stays(&self, id: &str, cmd: &str) -> bool {
+        let roots = &self.cfg.local_only_roots;
+        if roots.is_empty() || crate::termdesk::here() {
+            return false;
+        }
+        let at = PathBuf::from(self.chat_row(id).map(|r| str_of(&r, "cwd").to_string()).unwrap_or_default());
+        let home = crate::os::home().unwrap_or_default().to_string_lossy().into_owned();
+        let mut line = cmd.to_string();
+        for w in ["${HOME}", "$HOME", "$env:USERPROFILE", "%USERPROFILE%", "$env:HOME"] {
+            line = line.replace(w, &home);
+        }
+        if crate::lookup::named_in(roots, &line).is_some() {
+            return true;
+        }
+        // (each word from where its command stands, after the `cd` before it: stands.rs)
+        let line = crate::freecmd::literal(&line);
+        let all = crate::stands::laid(&line, &at);
+        let ws: std::collections::BTreeSet<String> = crate::rules::words(&line).into_iter().chain(all.iter().flat_map(|l| l.c.low.iter().cloned())).filter(|w| !w.starts_with('-') && !w.contains("://")).collect();
+        ws.iter().any(|w| crate::stands::of_word(&all, w, &at).iter().any(|at| {
+            let to = match w.strip_prefix('~') {
+                Some(r) => PathBuf::from(&home).join(r.trim_start_matches(['/', '\\'])),
+                None => crate::freedom::place(w, at).ok().flatten().unwrap_or_else(|| crate::freedom::below(at, w)),
+            };
+            let to = normalize(&to);
+            // (the chat's own folder has been asked about before)
+            !same_path(&to, at) && crate::lookup::stays_here(roots, &to)
+        }))
     }
     /// the owner runs a command in the chat's folder. It is theirs: no card, no mode. No model can reach this (docs/SECURITY.md, rule 25)
     pub fn short_run(self: &Arc<Self>, id: &str, cmd: &str) -> Result<Value, String> {
@@ -415,6 +449,39 @@ pub(crate) fn run_with(cfg: &Config, dir: &Path, cmd: &str, sid: &str, with: &Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// from a phone "!" reaches nothing that stays on this PC, however the place is written
+    #[test]
+    fn a_command_from_a_phone_names_no_private_place() {
+        let (base, be) = crate::core::of_test(&["kept", "work/in"]);
+        std::fs::create_dir_all(base.join("work").join("open")).unwrap();
+        let sid = crate::core::chat_of_test(&be, &base.join("work"), &["Hello"]);
+        let kept = base.join("kept").to_string_lossy().replace('\\', "/");
+        for c in ["cat ../kept/plan.txt", "cd .. && cat kept/plan.txt", "ls ..", "cat in/a.txt", "cd in; ls", &format!("cat {}/plan.txt", kept), &format!("cat \"{}/my plan.txt\"", kept), "cat 'in/my plan.txt'"] {
+            assert!(be.short_stays(&sid, c), "{}", c);
+        }
+        for c in ["ls", "git status", "cargo test --all", "cat open/a.txt", "echo in the end > open/b.txt", "npm run build", "curl https://example.com/kept"] {
+            assert!(!be.short_stays(&sid, c) || c.contains(" in "), "{}", c);
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+    /// a chat in an ordinary folder in which a private one came up: named with @ in another chat, its words go to no company, and no new chat is made out of it
+    #[test]
+    fn what_a_chat_heard_of_a_private_folder_goes_nowhere_with_it() {
+        let (base, be) = crate::core::of_test(&["kept"]);
+        let work = base.join("work");
+        let knows = crate::core::chat_of_test(&be, &work, &[&format!("Read {} and sum it up", base.join("kept").join("plan.txt").display())]);
+        let open = crate::core::chat_of_test(&be, &work, &["What is a monad?"]);
+        let to = crate::core::chat_of_test(&be, &work, &["Hello"]);
+        for (id, t) in [(&knows, "Plans"), (&open, "Monads")] {
+            be.lock().index["titles"][id] = json!(t);
+        }
+        let along = |t: &str| be.short_along(&to, &format!("Go on with @\"Chat: {}\"", t)).unwrap();
+        let (a, b) = (along("Plans"), along("Monads"));
+        assert!(be.attach_take(&b, &work.to_string_lossy()).is_ok());
+        assert!(be.attach_take(&a, &work.to_string_lossy()).unwrap_err().contains("stays on this PC"));
+        assert!(be.chat_topic(&knows, "the plan").unwrap_err().contains("stays on this PC"));
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn our_node_is_there_where_the_pc_has_none() {
         let d = std::env::temp_dir().join(format!("vabrik-shorts-{}", rand_hex(4)));

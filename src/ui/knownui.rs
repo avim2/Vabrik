@@ -12,7 +12,6 @@ use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Default)]
 pub struct KnownUi {
-    pid: String,
     list: Vec<Value>,
     /// the list being read: it looks whether each proof still stands in its file, so not while the page is drawn
     coming: Option<Receiver<Vec<Value>>>,
@@ -65,7 +64,7 @@ impl App {
     /// the memory of a project: is it on, and what is in it
     pub(super) fn known_facts(&mut self, ui: &mut egui::Ui, pid: &str) {
         const FEW: usize = 8;
-        if !self.pj.policies.contains_key(pid) || self.pj.known.pid != pid {
+        if !self.pj.policies.contains_key(pid) || !self.pj.known.contains_key(pid) {
             self.load_policies(pid);
         }
         let on = self.pj.policies.get(pid).and_then(|v| v.as_ref()?.as_ref().ok()).and_then(|v| v["list"].as_array()?.iter().find(|p| p["key"] == json!("tools"))?["value"][known::TOOL.name].as_bool());
@@ -91,10 +90,8 @@ impl App {
         ui.add_space(GAP);
         let cfg = self.be.cfg.clone();
         let now = ui.input(|i| i.time);
-        let u = &mut self.pj.known;
-        if u.pid != pid {
-            *u = KnownUi { pid: pid.into(), looked: f64::NEG_INFINITY, ..Default::default() };
-        }
+        // (one for each project: two of them can stand side by side)
+        let u = self.pj.known.entry(pid.into()).or_insert_with(|| KnownUi { looked: f64::NEG_INFINITY, ..Default::default() });
         if let Some(l) = u.coming.as_ref().and_then(|r| r.try_recv().ok()) {
             (u.list, u.coming, u.looked) = (l, None, now);
         }

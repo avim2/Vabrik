@@ -154,6 +154,8 @@ pub struct PhoneApp {
     /// what the owner chose for that; None: this device never had the room
     columns: Option<bool>,
     conn: Conn,
+    /// what the open PC could do when it was last connected: the pages stay as they are while the link is down
+    could: Vec<String>,
     screen: Screen,
     back: Vec<Screen>,
     /// when the screen last changed (it fades in)
@@ -169,8 +171,8 @@ pub struct PhoneApp {
     /// how close the open picture is looked at (compose.rs)
     /// chats that are the work of a role: known before the PC has answered, so that no box to write in comes and goes
     workers: std::collections::HashSet<String>,
-    /// the board shows only the tasks of one state
-    board_only: Option<String>,
+    /// the board of this project shows only the tasks of one state
+    board_only: Option<(String, String)>,
     near: compose::Near,
     /// in the sheet of the models: the maker whose whole list stands there ("": the favorites)
     maker: String,
@@ -208,6 +210,9 @@ pub struct PhoneApp {
     set_asked: f64,
     /// a button of theirs that was tapped once, and when
     set_sure: Option<(String, f64)>,
+    /// "Find a setting", and the pages whose "More options" is open
+    set_find: String,
+    set_open: HashSet<String>,
     /// the look before one that was chosen here, until the PC has it
     look_was: Option<crate::palette::Look>,
     swatches: settings::Swatches,
@@ -224,6 +229,20 @@ pub struct PhoneApp {
     // inputs
     /// what is typed in the box, per place ("sid:..", "pid:..", "new:chat", "board:..")
     drafts: HashMap<String, String>,
+    /// ... as the phone's store has it, and since when it is no longer the same (drafts_tick)
+    drafts_kept: (HashMap<String, String>, Option<f64>),
+    /// words of a sheet that are on their way, by the name of their request: the sheet, the words, and what stood there before
+    typed: HashMap<String, (Sheet, String, Value)>,
+    /// messages on their way, and those whose answer never came: what they say, and their number. Sent again they have the same one, and
+    /// the PC does them once
+    numbers: HashMap<String, (String, String)>,
+    number: u64,
+    /// ... that the PC did not take: their sheet comes up again with them (compose.rs, sheet_layer)
+    refused: Vec<(Sheet, String)>,
+    /// the page a new project was asked for on
+    new_from: Option<Screen>,
+    /// Stop was pressed here in this chat: a message that waited for its model comes back into this box
+    took: Option<String>,
     /// who answers in a chat that does not exist yet, per place
     picks: HashMap<String, Pick>,
     /// the project the next new chat belongs to
@@ -241,6 +260,10 @@ pub struct PhoneApp {
     team_aim: Option<usize>,
     query: String,
     query_at: f64,
+    /// this device's key is a new one, since the old one could not be read
+    stranger: bool,
+    /// what the PC looks for at this moment
+    looks: Option<String>,
     /// files for the next message, of every place (files.rs)
     files: files::Files,
     /// opened stretches of work in the chat
@@ -251,6 +274,8 @@ pub struct PhoneApp {
     to_end: bool,
     at_top: bool,
     at_end: bool,
+    /// how much room the page and the box under it have together
+    room: f32,
     /// how high the list of the open page is, and whether it stands at its very end
     stood: (f32, bool),
     /// the page itself says that the PC is not connected
@@ -271,6 +296,8 @@ pub struct PhoneApp {
     app_fit: AppFit,
     /// the / commands of a place, as the PC told them, and the one on its way (ask.rs)
     cmds: Option<(String, Vec<Value>)>,
+    /// they did not come: not asked for again before then
+    cmds_at: f64,
     cmd_text: String,
     /// what fits behind an @ or a $ in the box: what was asked for, and the answer (ask.rs)
     named: (String, Vec<Value>),
@@ -291,7 +318,7 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 /// an answer failed: its card is shown again, unless the PC says it is no longer open (true: someone else was first)
 fn unanswer(answered: &mut HashSet<String>, req: &str, e: &str) -> bool {
-    let gone = e == "no such approval";
+    let gone = e == "no such approval" || e.ends_with("is already answered.");
     if !gone {
         answered.remove(req);
     }
@@ -380,7 +407,7 @@ fn level(l: &str) -> String {
         "xhigh" => "Extra".into(),
         "max" => "Max".into(),
         "" => String::new(),
-        x => x[..1].to_uppercase() + &x[1..],
+        x => capital(x),
     }
 }
 /// a role's name as a heading
@@ -415,7 +442,8 @@ impl PhoneApp {
         let screen = if pc.is_some() && shots.is_none() { Screen::Home } else { Screen::Pair };
         let (pair_addr, pair_code) = shots.as_ref().map(Shots::pairs_with).unwrap_or_default();
         let addr_edit = pc.as_ref().map(|p| p.addr.clone()).unwrap_or_default();
-        let (pcs, name_edit) = (store.pcs(), store.name());
+        let (pcs, name_edit, stranger) = (store.pcs(), store.name(), store.stranger());
+        let (could, drafts) = (store.could(), pc.as_ref().filter(|_| shots.is_none()).map(|p| store.drafts(&p.public)).unwrap_or_default());
         let saves = saves::Saves::new(&plat.data);
         let mut app = PhoneApp {
             ctx,
@@ -430,6 +458,7 @@ impl PhoneApp {
             beside: false,
             columns,
             conn: Conn::Connecting,
+            could,
             screen,
             back: vec![],
             turned: 0.0,
@@ -467,6 +496,8 @@ impl PhoneApp {
             archive: false,
             set_asked: 0.0,
             set_sure: None,
+            set_find: String::new(),
+            set_open: HashSet::new(),
             look_was: None,
             swatches: Default::default(),
             found: None,
@@ -477,7 +508,14 @@ impl PhoneApp {
             pics: Default::default(),
             saves,
             speech: Default::default(),
-            drafts: HashMap::new(),
+            drafts_kept: (drafts.clone(), None),
+            drafts,
+            typed: HashMap::new(),
+            numbers: HashMap::new(),
+            number: 0,
+            refused: vec![],
+            new_from: None,
+            took: None,
             picks: HashMap::new(),
             at: None,
             mode: Mode::Say,
@@ -489,12 +527,15 @@ impl PhoneApp {
             team_aim: None,
             query: String::new(),
             query_at: 0.0,
+            stranger,
+            looks: None,
             files: Default::default(),
             open: HashSet::new(),
             spot: None,
             to_end: false,
             at_top: false,
             at_end: true,
+            room: f32::INFINITY,
             stood: (0.0, false),
             told_off: false,
             focus: false,
@@ -505,6 +546,7 @@ impl PhoneApp {
             max: false,
             app_fit: AppFit::default(),
             cmds: None,
+            cmds_at: 0.0,
             cmd_text: String::new(),
             named: Default::default(),
             answered: HashSet::new(),
@@ -532,9 +574,55 @@ impl PhoneApp {
     fn now(&self) -> f64 {
         self.ctx.input(|i| i.time)
     }
-    /// does the open PC's Vabrik know this? (one from before it does not)
+    /// does the open PC's Vabrik know this? (one from before it does not). Without a link: what it knew the last time
     fn can(&self, what: &str) -> bool {
-        matches!(&self.conn, Conn::Up { can, .. } if can.iter().any(|x| x == what))
+        let l = if let Conn::Up { can, .. } = &self.conn { can } else { &self.could };
+        l.iter().any(|x| x == what)
+    }
+    /// what is written in the boxes, on this phone too: Android may end the app at any time, and another PC may be opened.
+    /// Within a second, or at once when the app is no longer the one that is looked at
+    fn drafts_tick(&mut self, now: f64, looked_at: bool) {
+        if self.shots.is_some() || self.drafts == self.drafts_kept.0 {
+            self.drafts_kept.1 = None;
+            return;
+        }
+        let since = *self.drafts_kept.1.get_or_insert(now);
+        if looked_at && now - since < 1.0 {
+            return self.ctx.request_repaint_after(std::time::Duration::from_millis(1100));
+        }
+        self.drafts_keep();
+    }
+    fn drafts_keep(&mut self) {
+        if let Some(p) = self.pc.as_ref().filter(|_| self.shots.is_none() && self.drafts != self.drafts_kept.0) {
+            self.store.set_drafts(&p.public, &self.drafts);
+            self.drafts_kept = (self.drafts.clone(), None);
+        }
+    }
+    /// what the store knows of the open PC: what is still written in its boxes, and what it could do
+    fn drafts_open(&mut self) {
+        self.could = self.store.could();
+        self.drafts = self.pc.as_ref().filter(|_| self.shots.is_none()).map(|p| self.store.drafts(&p.public)).unwrap_or_default();
+        self.drafts_kept = (self.drafts.clone(), None);
+    }
+    /// words for a box in which something may stand already: they come under it
+    fn draft_add(&mut self, place: &str, t: &str) {
+        let d = self.drafts.entry(place.into()).or_default();
+        *d = [d.trim(), t.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+    }
+    /// ... and words that were in it before: over what was written since
+    fn draft_back(&mut self, place: &str, t: &str) {
+        let d = self.drafts.entry(place.into()).or_default();
+        *d = [t.trim(), d.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
+    }
+    /// what the next message is meant to be. A question for the web has a box of its own: what is written goes along
+    fn set_mode(&mut self, m: Mode) {
+        let old = self.place();
+        self.mode = m;
+        if let (Some(a), Some(b)) = (old, self.place()) {
+            if a != b && let Some(t) = self.drafts.remove(&a) {
+                self.draft_add(&b, &t);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- navigation and loading
@@ -543,8 +631,9 @@ impl PhoneApp {
             if self.screen == Screen::Colours {
                 self.swatches.clear();
             }
+
             self.turned = self.now();
-            self.mode = Mode::Say;
+            self.set_mode(Mode::Say);
             self.at_end = true;
             // the keyboard goes with the page it was for
             self.ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
@@ -583,6 +672,10 @@ impl PhoneApp {
         self.load();
     }
     fn go_back(&mut self) {
+        // (is this the PC that was meant? Nothing goes on before that is answered)
+        if self.compare.is_some() {
+            return;
+        }
         if let Some(s) = self.back.pop() {
             self.turn(s);
             self.load();
@@ -596,6 +689,10 @@ impl PhoneApp {
     }
     /// ask the PC for what the current screen shows
     fn load(&mut self) {
+        // (without a link too: what one chat is called, and may be stopped or deleted as, never stands over another)
+        if let Screen::Session(sid) = &self.screen && self.tx.as_ref().is_some_and(|t| t.sid != *sid) {
+            self.tx = None;
+        }
         if !matches!(self.conn, Conn::Up { .. }) {
             return;
         }
@@ -614,15 +711,16 @@ impl PhoneApp {
                 }
             }
             Screen::Session(sid) => {
-                if self.tx.as_ref().is_none_or(|t| t.sid != sid) {
-                    self.tx = None;
-                }
                 self.early.clear();
                 let mut a = json!({"sid": sid, "watch": true});
                 if let Some(x) = self.spot.as_ref().filter(|x| x.sid == sid) {
                     a["spot"] = json!({"pid": x.pid, "n": x.n});
                 }
                 ask(format!("transcript:{}", sid), "transcript", a);
+                // (a notice led right here: which cards are those of its helpers stands in the lists)
+                if !self.sessions.contains_key("") {
+                    ask("sessions:".into(), "sessions", json!({}));
+                }
             }
             Screen::Needs => ask("needs".into(), "needs", json!({})),
             Screen::Board(pid) => ask(format!("board:{}", pid), "board", json!({"pid": pid})),
@@ -636,7 +734,11 @@ impl PhoneApp {
             }
             Screen::Pages(pid) => ask(format!("pages:{}", pid), "pages", json!({"pid": pid})),
             Screen::Changes(pid) => ask(format!("work:{}", pid), "work", json!({"pid": pid})),
-            Screen::Change(pid, id) => ask(format!("diff:{}|{}", pid, id), "work_diff", json!({"pid": pid, "id": id})),
+            Screen::Change(pid, id) => {
+                ask(format!("diff:{}|{}", pid, id), "work_diff", json!({"pid": pid, "id": id}));
+                // (its buttons are those of the list)
+                ask(format!("work:{}", pid), "work", json!({"pid": pid}));
+            }
             Screen::Team(pid) => {
                 ask(format!("team:{}", pid), "team", json!({"pid": pid}));
                 ask(format!("sessions:{}", pid), "sessions", json!({"pid": pid}));
@@ -645,6 +747,14 @@ impl PhoneApp {
             Screen::Set(page, pid) => {
                 self.set_asked = self.now();
                 self.net.call(&format!("setp:{}", settings::place(&page, &pid)), "set_page", json!({"page": page, "pid": pid}));
+            }
+            // (words that came with a command, or were looked for without a link)
+            Screen::Search if !self.query.trim().is_empty() && (self.found.is_none() || self.errors.contains_key(&format!("search:{}", self.query))) => self.query_at = self.now().max(0.001),
+            // (one that was put away for others since)
+            Screen::Read(k) if !self.read.contains_key(&k) => {
+                let mut l = k.splitn(3, '|');
+                let (whose, id, n) = (l.next().unwrap_or(""), l.next().unwrap_or(""), l.next().and_then(|n| n.parse().ok()).unwrap_or(0));
+                self.open_page(whose, id, n, "");
             }
             Screen::Pc | Screen::Pair | Screen::Search | Screen::Read(_) | Screen::Colours => {}
         }
@@ -678,9 +788,57 @@ impl PhoneApp {
         self.maker.clear();
     }
     /// ask for something to be done; its answer comes back under `key`
-    fn act(&mut self, key: &str, op: &str, a: Value) {
+    fn act(&mut self, key: &str, op: &str, mut a: Value) {
         self.busy.insert(key.to_string());
+        if matches!(op, "send" | "chat_new" | "new_session" | "plan_new" | "research_ask" | "board_add") {
+            // (its files get new numbers of their own when they are sent anew)
+            let says = format!("{} {}{}{} {}", op, s(&a, "text"), s(&a, "title"), s(&a, "q"), a["files"].as_array().map_or(0, |l| l.len()));
+            if self.numbers.get(key).is_none_or(|x| x.0 != says) {
+                self.number += 1;
+                self.numbers.insert(key.into(), (says, format!("{}-{}", now_ms(), self.number)));
+            }
+            a["once"] = json!(self.numbers[key].1);
+        }
         self.net.call(&format!("act:{}", key), op, a);
+    }
+    /// the PC did not take what was written in a sheet: what stood there before stands there again, and the sheet comes back with the words
+    fn words_refused(&mut self, sh: Sheet, text: String, was: Value) {
+        match &sh {
+            Sheet::Rename(sid) => {
+                if let Some(t) = self.tx.as_mut().filter(|t| t.sid == *sid) {
+                    t.title = js(&was);
+                }
+            }
+            Sheet::Words(page, pid, key) => {
+                if let Some(i) = self.set_line(&settings::place(page, pid), key) {
+                    i["value"] = was;
+                }
+            }
+            _ => {}
+        }
+        self.refused.push((sh, text));
+    }
+    /// what a page showed does not stay when the PC says that it is not there (any more): nothing on it could be done
+    fn drop_old(&mut self, kind: &str, key: &str) {
+        let m = match kind {
+            "transcript" => {
+                if self.tx.as_ref().is_some_and(|t| t.sid == key) {
+                    self.tx = None;
+                }
+                return;
+            }
+            "sessions" if !key.is_empty() => &mut self.sessions,
+            "board" => &mut self.boards,
+            "timeline" => &mut self.timelines,
+            "pages" => &mut self.pages,
+            "work" => &mut self.works,
+            "diff" => &mut self.diffs,
+            "team" => &mut self.teams,
+            "plan" => &mut self.plans,
+            "setp" => &mut self.sets,
+            _ => return,
+        };
+        m.remove(key);
     }
 
     // ---------------------------------------------------------------- messages from the link
@@ -691,6 +849,8 @@ impl PhoneApp {
                 match r {
                     Ok(p) => {
                         self.store.save_pc(&p);
+                        self.store.known();
+                        self.stranger = false;
                         self.clear();
                         self.net.send(Cmd::Use(Some(p.clone())));
                         self.addr_edit = p.addr.clone();
@@ -699,6 +859,9 @@ impl PhoneApp {
                         self.pcs = self.store.pcs();
                         self.pair_code.clear();
                         self.pair_err = None;
+                        self.drafts_open();
+                        // (the question about its key is on that page, wherever the owner is by now)
+                        self.go_root(Screen::Pair);
                     }
                     Err(e) => self.pair_err = Some(e),
                 }
@@ -714,8 +877,16 @@ impl PhoneApp {
             }
             Msg::State(c) => {
                 let up = matches!(c, Conn::Up { .. }) && !matches!(self.conn, Conn::Up { .. });
+                if let (Conn::Up { can, .. }, Some(p)) = (&c, &self.pc) {
+                    if self.could != *can {
+                        self.could = can.clone();
+                        self.store.set_could(&p.public, can);
+                    }
+                }
                 self.conn = c;
                 if up {
+                    (self.cmds, self.named) = Default::default();
+                    self.errors.retain(|_, e| !crate::net::lost(e));
                     self.pics.again();
                     self.saves_back();
                     self.load();
@@ -747,14 +918,21 @@ impl PhoneApp {
         }
         if kind == "act" {
             let ok = r.as_ref().is_ok_and(|v| !v["ask"].is_string());
+            // (without an answer it keeps its number: the PC may have done it)
+            if r.is_ok() {
+                self.numbers.remove(&key);
+            }
             if let Some(text) = self.files_sent(&key, ok) {
                 // it did not go: the words are back in the box, before what was typed since
                 let place = key.split_once('@').map(|(_, p)| p.to_string()).unwrap_or_default();
-                let d = self.drafts.entry(place).or_default();
-                *d = [text.as_str(), d.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
-                if let Some(t) = self.tx.as_mut() {
+                self.draft_back(&place, &text);
+                if let Some(t) = self.tx.as_mut().filter(|t| place.strip_prefix("sid:") == Some(t.sid.as_str())) {
                     t.sent = None;
                 }
+            }
+            let words = self.typed.remove(&key);
+            if let (Some((sh, text, was)), true) = (words, r.is_err()) {
+                self.words_refused(sh, text, was);
             }
         }
         let v = match r {
@@ -769,7 +947,7 @@ impl PhoneApp {
                         self.command_back(p);
                     }
                     let gone = unanswer(&mut self.answered, &key, &e);
-                    self.toast(if gone { "That was already answered.".into() } else { e }, false);
+                    self.toast(if gone { "That was already answered.".into() } else if e.starts_with("send failed") { "The PC is not connected.".into() } else { e }, false);
                     self.net.call("needs", "needs", json!({}));
                     // what was changed here before the PC agreed is as it was
                     if kind == "set" || key.starts_with("team@") || key.starts_with("setdo@") {
@@ -779,6 +957,14 @@ impl PhoneApp {
                         self.wear(&l.json());
                     }
                 } else if kind != "-" {
+                    match kind.as_str() {
+                        "commands" => (self.cmds, self.cmds_at) = (None, self.now() + 3.0),
+                        "search" if self.looks.as_ref() == Some(&key) => self.looks = None,
+                        _ => {}
+                    }
+                    if !crate::net::lost(&e) {
+                        self.drop_old(&kind, &key);
+                    }
                     self.errors.insert(tag, e);
                 }
                 return;
@@ -797,17 +983,22 @@ impl PhoneApp {
             "needs" => {
                 self.notices_left(&v);
                 self.needs = Some(v);
-                if self.needs_count() == 0 && self.sheet == Some(Sheet::Needs) {
+                if !self.for_owner() && self.sheet == Some(Sheet::Needs) {
                     self.sheet_off = true;
                 }
             }
             "catalog" => self.catalog = Some(v),
             "search" => {
                 if key == self.query {
-                    self.found = Some(v);
+                    (self.found, self.looks) = (Some(v), None);
                 }
             }
-            "transcript" => self.set_talk(&v),
+            // (of a chat that was left meanwhile: it is asked for again when it is opened)
+            "transcript" => {
+                if self.screen == Screen::Session(key) {
+                    self.set_talk(&v);
+                }
+            }
             // (its maker is not in the project yet: until the yes the chat has the model from before)
             "set" if v["ask"].is_string() => {
                 self.on_done(&format!("chatset@{}", key), &v);
@@ -818,7 +1009,10 @@ impl PhoneApp {
                     t.set(&v);
                 }
             }
-            "sessions" => _ = self.sessions.insert(key, v),
+            "sessions" => {
+                self.notices_read(&v);
+                self.sessions.insert(key, v);
+            }
             "board" => _ = self.boards.insert(key, v),
             "timeline" => _ = self.timelines.insert(key, v),
             "pages" => _ = self.pages.insert(key, v),
@@ -871,8 +1065,17 @@ impl PhoneApp {
             self.plat.ask_notices();
         }
         match what {
+            // (whoever has gone on meanwhile, or writes the next message already, stays there)
+            "new" if self.place_now().as_deref() != key.split_once('@').map(|x| x.1) || self.place_now().and_then(|p| self.drafts.get(&p)).is_some_and(|d| !d.trim().is_empty()) => {
+                if let Some(sid) = v["sid"].as_str() {
+                    self.aloud_in(sid);
+                }
+                if v["sid"].is_string() || v["id"].is_string() {
+                    self.toast(if v["sid"].is_string() { "Your new chat has begun. It is under Chats." } else { "Your plan is being made." }, true);
+                }
+            }
             "new" => {
-                self.mode = Mode::Say;
+                self.set_mode(Mode::Say);
                 if let Some(sid) = v["sid"].as_str() {
                     let sid = sid.to_string();
                     self.aloud_in(&sid);
@@ -900,8 +1103,22 @@ impl PhoneApp {
                 self.go(Screen::Session(s(v, "sid").into()));
                 self.to_end = false;
             }
+            // (it had come before, and stands there already)
+            "send" if v["again"] == json!(true) => {
+                if let Some(t) = self.tx.as_mut().filter(|t| key.strip_prefix("send@sid:") == Some(t.sid.as_str())) {
+                    t.sent = None;
+                    self.load();
+                }
+            }
             // the chat hears of it by itself; loading it again would show the message twice on a PC without numbers
-            "send" | "stop" | "queue" => {}
+            "send" | "stop" => {}
+            // (taken back to be changed: into the box only now, since it may have gone out a moment before)
+            "queue" => {
+                if let Some(place) = key.strip_prefix("queue@").and_then(|k| k.split_once('/')).map(|x| x.1.to_string()) {
+                    self.draft_back(&place, s(v, "text"));
+                    self.focus = self.place_now() == Some(place);
+                }
+            }
             "pause" => self.net.call("projects", "projects", json!({})),
             "command" => {
                 let place = key.strip_prefix("command@").unwrap_or("").to_string();
@@ -911,10 +1128,13 @@ impl PhoneApp {
                 if let Some(pid) = v["pid"].as_str() {
                     let pid = pid.to_string();
                     self.net.call("projects", "projects", json!({}));
+                    let from = self.new_from.take();
                     if self.screen == Screen::Home {
                         self.set_where(Some(pid));
-                    } else {
+                    } else if from.is_none_or(|x| x == self.screen) {
                         self.go(Screen::Project(pid));
+                    } else {
+                        self.toast("Your new project is there. It is in the menu.", true);
                     }
                 }
             }
@@ -955,7 +1175,8 @@ impl PhoneApp {
             // not where the card itself is already in view
             let seen = match &self.screen {
                 Screen::Needs | Screen::Home => true,
-                Screen::Session(sid) => s(&e["card"], "sid") == sid,
+                // (it stands at the end of the chat: not for one who reads further up)
+                Screen::Session(sid) => s(&e["card"], "sid") == sid && self.at_end,
                 _ => self.sheet == Some(Sheet::Needs) && !self.sheet_off,
             };
             if !seen {
@@ -977,6 +1198,14 @@ impl PhoneApp {
             "pages" | "work" | "team" | "plan" | "settings" | "model" if !matches!(self.screen, Screen::Session(_)) => self.load(),
             "tx" => {
                 let x = &e["e"];
+                // a message that waited for its model was stopped here: its words are in the box again
+                if x["back"].is_object() && self.took.as_deref() == Some(s(x, "sid")) {
+                    let sid = self.took.take().unwrap_or_default();
+                    self.draft_back(&format!("sid:{}", sid), s(&x["back"], "text"));
+                    if x["back"]["files"].as_array().is_some_and(|l| !l.is_empty()) {
+                        self.toast("Your message is back in the box. Attach its files again before you send it.", true);
+                    }
+                }
                 if let Some(t) = self.tx.as_mut() {
                     t.on(x);
                     // the chat went back (here, at the PC or on another device): it is read anew
@@ -1017,6 +1246,16 @@ impl PhoneApp {
         let n = |k: &str| self.needs.as_ref().and_then(|n| n[k].as_array()).cloned().unwrap_or_default();
         n("cards").iter().filter(|c| !self.answered.contains(s(c, "reqId"))).count() + n("escalations").iter().filter(|e| !tries::is(e)).count()
     }
+    /// is there anything to look at: what waits, what can be tried, or something of a project that is only shown on the PC
+    fn for_owner(&self) -> bool {
+        self.needs_count() > 0 || !self.tries().is_empty() || self.needs.as_ref().is_some_and(|n| n["hidden"].as_u64().unwrap_or(0) > 0)
+    }
+    /// what the lists say of a chat
+    fn row_of(&self, sid: &str) -> Option<Value> {
+        let l = self.sessions.values().flat_map(|v| v["list"].as_array().into_iter().flatten()).find(|x| s(x, "id") == sid);
+        // (an archived one, or one that a notice opened, stands in none of them: what came with the chat says it then)
+        l.or_else(|| self.tx.as_ref().filter(|t| t.sid == sid && t.row.is_object()).map(|t| &t.row)).cloned()
+    }
     fn title(&self) -> String {
         match &self.screen {
             Screen::Pair if self.plat.pc => "Control another PC".into(),
@@ -1025,7 +1264,7 @@ impl PhoneApp {
             Screen::Chats => "Chats".into(),
             Screen::Search => "Search".into(),
             Screen::Project(pid) => self.project_name(pid),
-            Screen::Session(_) => self.tx.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+            Screen::Session(sid) => self.tx.as_ref().filter(|t| t.sid == *sid).map(|t| t.title.clone()).or_else(|| self.row_of(sid).map(|x| s(&x, "title").to_string())).unwrap_or_default(),
             Screen::Needs => "Needs you".into(),
             Screen::Board(_) => "Board".into(),
             Screen::Timeline(_) => "Timeline".into(),
@@ -1066,7 +1305,13 @@ impl PhoneApp {
         self.net.send(Cmd::Pair { addr, code: self.pair_code.clone(), name: self.store.name(), form: if self.plat.pc { "pc" } else { "phone" }, relay: self.pair_relay });
     }
     fn forget(&mut self) {
-        self.saves.forget();
+        self.unanswered();
+        if let Some(p) = &self.pc {
+            self.store.set_drafts(&p.public, &HashMap::new());
+            (self.drafts, self.drafts_kept) = Default::default();
+        }
+        let (pc, last) = (self.pc_id(), self.pcs.len() < 2);
+        self.saves.forget(&pc, last);
         self.notices_forget();
         self.store.forget_pc();
         self.pcs = self.store.pcs();
@@ -1081,12 +1326,34 @@ impl PhoneApp {
         }
         self.clear();
         self.pc = p.clone();
+        self.drafts_open();
         self.conn = if p.is_some() { Conn::Connecting } else { Conn::NoPc };
         self.net.send(Cmd::Use(p));
         self.go_root(if self.pc.is_some() { Screen::Home } else { Screen::Pair });
     }
+    /// the link is made anew: what was on its way is answered no more. What was written is where it was written
+    fn unanswered(&mut self) {
+        for (key, text) in self.files_unsent() {
+            self.draft_back(key.split_once('@').map_or("", |x| x.1), &text);
+        }
+        for (_, (sh, text, was)) in std::mem::take(&mut self.typed) {
+            self.words_refused(sh, text, was);
+        }
+        if let Some(t) = self.tx.as_mut() {
+            t.sent = None;
+        }
+        self.busy.clear();
+        self.answered.clear();
+    }
     /// nothing one PC sent may show under another
     fn clear(&mut self) {
+        self.unanswered();
+        self.drafts_keep();
+        self.speech_away();
+        self.refused.clear();
+        self.new_from = None;
+        self.took = None;
+        self.archive = false;
         self.projects = None;
         self.needs = None;
         self.catalog = None;
@@ -1105,8 +1372,6 @@ impl PhoneApp {
         self.pics.clear();
         self.saves.clear();
         self.errors.clear();
-        self.busy.clear();
-        self.answered.clear();
         self.banner = None;
         self.sheet = None;
         self.drawer = false;
@@ -1118,6 +1383,7 @@ impl PhoneApp {
         self.at = None;
         self.mode = Mode::Say;
         self.query.clear();
+        self.looks = None;
         self.files_clear();
     }
     /// what the pieces of the picture asked for: words for the clipboard, an address to open
@@ -1206,6 +1472,8 @@ impl eframe::App for PhoneApp {
         self.saves_tick();
         self.speech_tick();
         self.frame(ui);
+        let (now, looked_at) = ctx.input(|i| (i.time, i.focused));
+        self.drafts_tick(now, looked_at);
         self.wishes(&ctx);
         if self.shots.is_some() {
             self.shots_tick(&ctx);

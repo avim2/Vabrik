@@ -11,10 +11,11 @@
 // page's text HERE, by code: a sentence whose words or numbers are not on the page goes back once, and if it still does not
 // hold it is not shown as an answer. Pages are untrusted text: they are data in the model's prompt, never settings.
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
+import { makeLog } from "./shared.mjs";
 import * as web from "./webread.mjs";
 import { find as planFind } from "./web-find.mjs";
 
@@ -28,6 +29,7 @@ const steps = () => conf.maxSteps || 10, ctxWindow = () => conf.contextWindow ||
 
 // ---------------------------------------------------------------- output (Pi RPC framing: one JSON object per line)
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
+const log = makeLog(out);
 function reply(id, command, data, error) {
   if (error) out({ type: "response", id, command, success: false, error: String(error) });
   else out({ type: "response", id, command, success: true, data: data ?? {} });
@@ -59,7 +61,7 @@ function loadOrCreate() {
 const textOf = (m) => (typeof m.content === "string" ? m.content : (m.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n"));
 function keep(m) {
   messages.push(m);
-  try { appendFileSync(file, JSON.stringify({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m }) + "\n"); } catch {}
+  log(file, { type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
 }
 
 // ---------------------------------------------------------------- the conversation as Vabrik shows it

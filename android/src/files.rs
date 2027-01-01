@@ -256,7 +256,8 @@ impl PhoneApp {
         match &self.screen {
             Screen::Session(sid) => Some(format!("sid:{}", sid)),
             Screen::Project(pid) => Some(format!("pid:{}", pid)),
-            Screen::Home => Some(self.at.as_ref().map_or("new:chat".into(), |pid| format!("pid:{}", pid))),
+            // (a question for the web belongs to no project)
+            Screen::Home => Some(self.at.as_ref().filter(|_| self.mode != Mode::Web).map_or("new:chat".into(), |pid| format!("pid:{}", pid))),
             _ => None,
         }
     }
@@ -270,9 +271,8 @@ impl PhoneApp {
         if let (Some(a), Some(b)) = (old, self.place()) {
             if a != b {
                 self.files.moved(&a, &b);
-                let t = self.drafts.remove(&a).unwrap_or_default();
-                if !t.is_empty() {
-                    self.drafts.insert(b, t);
+                if let Some(t) = self.drafts.remove(&a) {
+                    self.draft_add(&b, &t);
                 }
             }
         }
@@ -324,6 +324,14 @@ impl PhoneApp {
         if let (Some(id), false) = (&c.id, matches!(c.at, At::Going(_))) {
             self.net.call("-", "upload", json!({"step": "drop", "id": id}));
         }
+    }
+    /// the link is made anew: messages that were on their way will get no answer. What was asked, and their words; the files stay
+    pub(super) fn files_unsent(&mut self) -> Vec<(String, String)> {
+        for c in self.files.chips.iter_mut().filter(|c| matches!(c.at, At::Going(_))) {
+            std::mem::take(&mut c.off).store(true, Ordering::SeqCst);
+            (c.id, c.at) = (None, At::Failed { why: "the link to the PC closed".into(), lost: true });
+        }
+        std::mem::take(&mut self.files.out).into_iter().map(|(k, (t, _))| (k, t)).collect()
     }
     /// another PC is opened: its files are none of this one's
     pub(super) fn files_clear(&mut self) {

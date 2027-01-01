@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const CLOSED: &str = "Vabrik was closed. Looking for it again.";
+/// how long the one that takes its place may need
+const ROOM: Duration = Duration::from_secs(120);
 
 pub enum Msg {
     In(super::sys::Event),
@@ -29,6 +33,8 @@ pub struct Desk {
     #[cfg(test)]
     told: Option<Sender<(String, Value)>>,
 }
+/// this long another Vabrik is waited for when the one that was there went away
+const BACK: Duration = Duration::from_secs(20);
 /// requests that only look
 const LOOKS: [&str; 15] = ["names", "sessions", "needs", "projects", "catalog", "usage", "commands", "transcript", "team", "board", "work", "work_diff", "timeline", "set_page", "search"];
 impl Desk {
@@ -57,10 +63,14 @@ impl Desk {
         }
         let me = d.clone();
         std::thread::spawn(move || {
-            let mut wait = 200;
+            // until when the place of the one that was there is kept free for the next
+            let (mut wait, mut free) = (200, None);
             loop {
-                let why = match me.follow(&p, &mut wait) {
-                    Ok(()) => "Vabrik was closed. Looking for it again.".to_string(),
+                let why = match me.follow(&p, &mut wait, &mut free) {
+                    Ok(soon) => {
+                        free = Some(Instant::now() + if soon { ROOM } else { BACK });
+                        CLOSED.to_string()
+                    }
                     Err(e) => e,
                 };
                 me.ticket.lock().unwrap().clear();
@@ -68,7 +78,7 @@ impl Desk {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(wait));
-                wait = (wait * 2).min(5000);
+                wait = (wait * 2).min(if free.is_some_and(|t: Instant| Instant::now() < t) { 1000 } else { 5000 });
             }
         });
         d
@@ -77,25 +87,32 @@ impl Desk {
     pub fn test(told: Sender<(String, Value)>) -> Desk {
         Desk { name: String::new(), ticket: Default::default(), tx: std::sync::mpsc::channel().0, line: std::sync::mpsc::channel().0, slow: std::sync::mpsc::channel().0, told: Some(told) }
     }
-    fn follow(&self, p: &Place, wait: &mut u64) -> Result<(), String> {
-        let mut f = reach(p, &|_| ())?;
+    /// true: it said that another one takes its place soon (a new version, or its window)
+    fn follow(&self, p: &Place, wait: &mut u64, free: &mut Option<Instant>) -> Result<bool, String> {
+        // (whoever closed it is about to start another one: the window, an update, systemd. Its place is not taken by one of our own at once)
+        let mut f = match free {
+            Some(t) if Instant::now() < *t => open(&self.name).map_err(|_| CLOSED.to_string())?,
+            _ => reach(p, &|_| ())?,
+        };
         send(&mut f, &json!({"op": "desk"}))?;
         for (n, l) in BufReader::new(f).lines().enumerate() {
-            let Some(v) = l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { return Ok(()) };
+            let Some(v) = l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { return Ok(false) };
             if n == 0 {
                 let Some(t) = v["ticket"].as_str() else {
                     return Err(v["error"].as_str().unwrap_or("This Vabrik is an older one, without the terminal. Close it and start it again.").to_string());
                 };
                 *self.ticket.lock().unwrap() = t.to_string();
-                *wait = 200;
+                (*wait, *free) = (200, None);
                 if self.tx.send(Msg::Up(v)).is_err() {
-                    return Ok(());
+                    return Ok(false);
                 }
+            } else if v["ev"] == json!("soon") {
+                return Ok(true);
             } else if v["ev"] != json!("alive") && self.tx.send(Msg::Ev(v)).is_err() {
-                return Ok(());
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(false)
     }
     /// ask for something; the answer comes as a message under `tag`
     pub fn ask(&self, tag: &str, op: &str, mut req: Value) {
@@ -106,7 +123,8 @@ impl Desk {
         }
         let (me, tag) = (self.clone(), tag.to_string());
         req["op"] = json!(op);
-        if !LOOKS.contains(&op) {
+        // (and these two behind nothing at all: /folder can push too)
+        if !LOOKS.contains(&op) && !matches!(op, "stop" | "answer") {
             let _ = if op == "work_do" { &self.slow } else { &self.line }.send((tag, req));
             return;
         }

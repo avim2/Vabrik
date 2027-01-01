@@ -87,14 +87,61 @@ fn below(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+const LOST: &str = "This folder is not there any more. Put it back, or choose another one for this chat.";
+const LOST_COPY: &str = "The folder this copy came from is not there any more. Put it back, or keep the copy as a folder of its own.";
+
+/// what is said where the folder is no repository itself
+pub(crate) fn no_git(g: &Value) -> String {
+    match g["inside"].as_str() {
+        Some(t) => format!("This folder is part of the repository {}. Open a chat there to commit or push.", t),
+        None => "This folder has no git yet. Ask the model to set it up.".into(),
+    }
+}
+fn git_say(cfg: &Config, args: &[&str], at: &Path) -> Result<String, String> {
+    git(cfg, args, at).map(|o| String::from_utf8_lossy(&o).trim().to_string())
+}
+/// files that stand in a copy and nowhere else, because .gitignore names them, so that no commit has them. What programs fill by
+/// themselves is not looked at (points.rs, NOT)
+fn only_there(cfg: &Config, folder: &Path, path: &Path) -> Vec<String> {
+    const MANY: usize = 20_000;
+    let not: Vec<&str> = crate::points::NOT.lines().filter_map(|l| l.strip_suffix('/')).collect();
+    let made = |rel: &str| not.iter().any(|n| rel == *n || rel.ends_with(&format!("/{}", n)));
+    let list = git(cfg, &["ls-files", "-z", "-o", "-i", "--directory", "--exclude-standard"], path).unwrap_or_default();
+    let mut todo: Vec<String> = String::from_utf8_lossy(&list).split('\0').map(|n| n.trim_end_matches('/').to_string()).filter(|n| !n.is_empty()).collect();
+    let (mut l, mut seen) = (std::collections::BTreeSet::new(), 0usize);
+    while let Some(rel) = todo.pop() {
+        seen += 1;
+        if seen > MANY || made(&rel) || rel == ".agents/hooks.json" || rel.ends_with(".pyc") {
+            continue;
+        }
+        let (here, there) = (path.join(crate::os::native(&rel)), folder.join(crate::os::native(&rel)));
+        match std::fs::symlink_metadata(&here) {
+            Ok(m) if m.is_dir() => todo.extend(std::fs::read_dir(&here).into_iter().flatten().flatten().map(|e| format!("{}/{}", rel, e.file_name().to_string_lossy()))),
+            Ok(m) if m.is_file() => {
+                let same = std::fs::metadata(&there).is_ok_and(|t| t.len() == m.len()) && std::fs::read(&there).ok() == std::fs::read(&here).ok();
+                if !same {
+                    l.insert(rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    l.into_iter().collect()
+}
+
 impl Shared {
-    /// the chat's row and folder; a project's chat has the project's pages for all this
-    pub(crate) fn place_of(&self, sid: &str) -> Result<(Value, PathBuf), String> {
+    /// the chat's row and folder, whether that is there or not
+    fn place_row(&self, sid: &str) -> Result<(Value, PathBuf), String> {
         let row = self.chat_row(sid).filter(|r| r["research"] != json!(true)).ok_or("That chat is not there any more.")?;
         if row["project"].is_string() {
             return Err("This chat belongs to a project: its page has all this.".into());
         }
         let d = PathBuf::from(str_of(&row, "cwd"));
+        Ok((row, d))
+    }
+    /// ... and there it is; a project's chat has the project's pages for all this
+    pub(crate) fn place_of(&self, sid: &str) -> Result<(Value, PathBuf), String> {
+        let (row, d) = self.place_row(sid)?;
         if !d.is_dir() {
             return Err(format!("The folder is not there any more: {}", d.display()));
         }
@@ -102,7 +149,8 @@ impl Shared {
     }
     pub(crate) fn place_idle(&self, sid: &str) -> Result<(), String> {
         let mut c = self.lock();
-        let busy = c.live_by_sid(sid).is_some_and(|l| l.streaming) || c.index["chats"][sid]["waiting"].is_object();
+        // (a message that did not go out waits for the owner, not for a model)
+        let busy = c.live_by_sid(sid).is_some_and(|l| l.streaming || l.sending) || crate::chats::waits(&c.index, sid);
         if busy { Err("It is still at work. Stop it first.".into()) } else { Ok(()) }
     }
     pub(crate) fn chat_tests(&self, d: &Path) -> Option<String> {
@@ -111,11 +159,19 @@ impl Shared {
     }
     /// everything the panel shows
     pub fn chat_place(&self, sid: &str) -> Result<Value, String> {
-        let (row, d) = self.place_of(sid)?;
+        let (row, d) = self.place_row(sid)?;
         let copy = self.lock().index["chats"][sid]["copy"].clone();
         let home = if copy.is_object() { PathBuf::from(str_of(&copy, "folder")) } else { d.clone() };
+        // moved, renamed, deleted, or on a drive that is not there: all that is left is another folder, or the copy as one of its own
+        if !home.is_dir() {
+            return Ok(json!({"sid": sid, "cwd": d.to_string_lossy(), "home": home.to_string_lossy(), "title": row["title"], "name": basename(&home.to_string_lossy()), "lost": if copy.is_object() { LOST_COPY } else { LOST }, "copy": copy}));
+        }
         let shared = same_path(&d, &self.cfg.workspace.join("Chats"));
-        let git = if shared { json!({"isRepo": false}) } else { self.git_of(&d, &format!("chat:{}", key(&d)))? };
+        let mut git = if shared || !d.is_dir() { json!({"isRepo": false}) } else { self.git_of(&d, &format!("chat:{}", key(&d)))? };
+        if git["isRepo"] == json!(false) && !shared {
+            // (a folder below the top of a repository: a second one inside it would be a mistake)
+            git["inside"] = json!(git_say(&self.cfg, &["rev-parse", "--show-toplevel"], &d).ok().filter(|t| !t.is_empty()).map(|t| crate::os::native(&t)));
+        }
         let cmd = self.chat_tests(&home);
         let pull = self.chat_pull_view(sid, &home, &git);
         let project = {
@@ -248,7 +304,7 @@ impl Shared {
 
     // ---------------------------------------------------------------- another folder
     pub fn chat_move(self: &Arc<Self>, sid: &str, to: &str) -> Result<Value, String> {
-        let (_, was) = self.place_of(sid)?;
+        let (_, was) = self.place_row(sid)?;
         if to.trim().is_empty() {
             return Err("Name the folder.".into());
         }
@@ -280,6 +336,7 @@ impl Shared {
             self.may_answer(None, d, &p.model)?;
         }
         self.chat_anew(sid, Some(d))?;
+        self.point_settled(sid);
         crate::points::forget_folder(&self.cfg, sid);
         let note = format!("(Vabrik: from now on this chat works in another folder: {}. Until now it was {}.{})", d.display(), was.display(), more);
         self.chat_put(sid, |r| r["note"] = json!(note));
@@ -292,7 +349,8 @@ impl Shared {
         let row = self.chat_row(sid).ok_or("That chat is not there any more.")?;
         let f = PathBuf::from(str_of(&row, "file"));
         let _rests = self.chat_rests(sid);
-        let mut l = crate::points::told_anew(crate::chats::lines(&f));
+        let was = crate::chats::lines(&f);
+        let mut l = crate::points::with_earlier(crate::points::told_anew(was.clone()), &was);
         let head = l.iter_mut().find(|o| o["type"] == json!("session")).ok_or("The chat could not be read.")?;
         if let Some(d) = cwd {
             head["cwd"] = json!(d.to_string_lossy());
@@ -363,7 +421,7 @@ impl Shared {
             return Ok(());
         }
         let hp = format!("core.hooksPath={}", self.cfg.state_dir.join("no-hooks").to_string_lossy());
-        git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", &hp, "commit", "-q", "--no-verify", "-m", msg], path).map(|_| ())
+        git(&self.cfg, &["-c", "user.name=Vabrik", "-c", "user.email=vabrik@localhost", "-c", "commit.gpgsign=false", "-c", &hp, "commit", "-q", "--no-verify", "-m", msg], path).map(|_| ())
     }
     fn copy_gone(&self, folder: &Path, path: &Path, branch: Option<&str>) {
         if inside(path, &self.cfg.state_dir.join("worktrees").join("chats")) {
@@ -378,7 +436,30 @@ impl Shared {
         if !v.is_object() {
             return Err("This chat has no copy of its own.".into());
         }
-        Ok((PathBuf::from(str_of(&v, "folder")), PathBuf::from(str_of(&v, "path")), v))
+        let folder = PathBuf::from(str_of(&v, "folder"));
+        // (its git leads there: without that folder it can be neither looked at, brought over nor ended)
+        if !folder.is_dir() {
+            return Err(format!("{} ({})", LOST_COPY, folder.display()));
+        }
+        Ok((folder, PathBuf::from(str_of(&v, "path")), v))
+    }
+    /// the folder a copy came from is gone: from now on the copy is a folder like any other
+    pub fn chat_copy_keep(self: &Arc<Self>, sid: &str) -> Result<Value, String> {
+        self.place_idle(sid)?;
+        if self.copy_of(sid).is_ok() {
+            return Err("The folder of this copy is there: bring its changes over, or end the copy.".into());
+        }
+        let v = self.lock().index["chats"][sid]["copy"].clone();
+        let g = Path::new(str_of(&v, "path")).join(".git");
+        if v.is_object() && g.is_file() {
+            std::fs::remove_file(&g).map_err(|e| e.to_string())?;
+        }
+        self.chat_put(sid, |r| {
+            r.as_object_mut().map(|o| o.remove("copy"));
+        });
+        self.push_sessions();
+        self.emit(json!({"t": "place", "sid": sid}));
+        Ok(json!({"ok": true}))
     }
     /// what the copy changed since it was made, or since it was last brought over
     pub fn chat_copy_diff(&self, sid: &str) -> Result<Value, String> {
@@ -412,8 +493,14 @@ impl Shared {
         } else {
             0
         };
-        if n > 0 && !sure {
-            return Ok(json!({"ask": format!("{} in the copy {} not been brought over. End it all the same?", if n == 1 { "1 file".into() } else { format!("{} files", n) }, if n == 1 { "has" } else { "have" })}));
+        let only = only_there(&self.cfg, &folder, &path);
+        if (n > 0 || !only.is_empty()) && !sure {
+            let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{} files", n) };
+            let mut q = if n > 0 { format!("{} in the copy {} not been brought over. ", files(n), if n == 1 { "has" } else { "have" }) } else { String::new() };
+            if let Some(f) = only.first() {
+                q.push_str(&format!("{} that git ignores {} only in the copy: {}{}. ", files(only.len()), if only.len() == 1 { "is" } else { "are" }, f, if only.len() > 1 { " and others" } else { "" }));
+            }
+            return Ok(json!({"ask": format!("{}End it all the same?", q)}));
         }
         self.chat_put_in(sid, &path, &folder, " The copy is gone.")?;
         self.copy_gone(&folder, &path, Some(str_of(&v, "branch")));
@@ -425,17 +512,20 @@ impl Shared {
         self.emit(json!({"t": "place", "sid": sid}));
         Ok(json!({"ok": true, "cwd": folder.to_string_lossy()}))
     }
-    /// the chat is being deleted: its copy goes, but work that was not brought over stays on the copy's branch
-    pub(crate) fn copy_drop(&self, copy: &Value) {
+    /// the chat is being deleted: its copy goes, but work that was not brought over stays on the copy's branch, and the copy itself where it
+    /// holds files that no branch has. Then: where it is
+    pub(crate) fn copy_drop(&self, copy: &Value) -> Option<String> {
         if !copy.is_object() {
-            return;
+            return None;
         }
         let (folder, path) = (PathBuf::from(str_of(copy, "folder")), PathBuf::from(str_of(copy, "path")));
         let kept = self.copy_commit(&path, "Work of a deleted chat").is_ok();
         let same = git(&self.cfg, &["diff", "--quiet", str_of(copy, "base"), "HEAD", "--"], &path).is_ok();
-        if kept {
+        if kept && only_there(&self.cfg, &folder, &path).is_empty() {
             self.copy_gone(&folder, &path, same.then(|| str_of(copy, "branch")));
+            return None;
         }
+        path.is_dir().then(|| path.to_string_lossy().into_owned())
     }
 
     // ---------------------------------------------------------------- a project of it
@@ -490,6 +580,38 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// what git leaves out and what is only in the copy is named before the copy goes
+    #[test]
+    fn what_only_the_copy_has_is_named() {
+        let cfg = Config::load(&|_| None);
+        let d = std::env::temp_dir().join(format!("vabrik-place-{}", rand_hex(4)));
+        let (folder, copy) = (d.join("a"), d.join("b"));
+        for p in [&folder, &copy] {
+            std::fs::create_dir_all(p.join("node_modules").join("x")).unwrap();
+            std::fs::write(p.join(".gitignore"), ".env\nout/\nnode_modules/\n*.log\n").unwrap();
+            std::fs::write(p.join("same.log"), "same").unwrap();
+        }
+        git(&cfg, &["init", "-q"], &copy).unwrap();
+        std::fs::write(copy.join(".env"), "A=1").unwrap();
+        std::fs::create_dir_all(copy.join("out").join("deep")).unwrap();
+        std::fs::write(copy.join("out").join("deep").join("r.txt"), "result").unwrap();
+        std::fs::write(copy.join("node_modules").join("x").join("i.js"), "").unwrap();
+        assert_eq!(only_there(&cfg, &folder, &copy), [".env", "out/deep/r.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// git signs commits here, and cannot now: a chat's work is saved all the same
+    #[test]
+    fn a_chats_copy_is_saved_unsigned() {
+        let d = crate::nodes::tests::Desk::new("C");
+        let g = |a: &[&str]| git(&d.be.cfg, a, &d.dir.join("copy")).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        std::fs::create_dir_all(d.dir.join("copy")).unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "commit.gpgsign", "true"], &["config", "gpg.program", "no-such-program"]] {
+            g(a).unwrap();
+        }
+        std::fs::write(d.dir.join("copy").join("a.txt"), "one").unwrap();
+        d.be.copy_commit(&d.dir.join("copy"), "Work of a chat").unwrap();
+        assert_eq!(g(&["log", "--format=%s"]).as_deref(), Ok("Work of a chat"));
+    }
     #[test]
     fn a_test_command_is_guessed_from_what_is_there() {
         let d = std::env::temp_dir().join(format!("vabrik-place-{}", rand_hex(4)));

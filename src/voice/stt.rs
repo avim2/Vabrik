@@ -31,12 +31,14 @@ pub fn lacks(models: &Path) -> Option<String> {
     if let Err(e) = needs_vulkan() {
         return Some(e);
     }
-    [WHISPER_FILE, VAD_FILE].iter().map(|f| models.join(f)).find(|p| !p.is_file()).map(|p| format!("Whisper model {}: it is not there", p.display()))
+    [WHISPER_FILE, VAD_FILE].iter().any(|f| !models.join(f).is_file()).then(|| "What understands speech is not on this PC yet. The voice settings on the PC download it, 0.6 GB.".into())
 }
 
 impl Stt {
     pub fn load(models: &Path, gpu: bool, threads: i32) -> Result<Stt, String> {
-        needs_vulkan()?;
+        if let Some(e) = lacks(models) {
+            return Err(e);
+        }
         quiet_logs();
         let p = models.join(WHISPER_FILE);
         let mut cp = WhisperContextParameters::default();

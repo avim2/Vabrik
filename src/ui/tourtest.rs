@@ -269,6 +269,8 @@ impl App {
                     return None;
                 }
                 let calm = probe_rect("tour:card").is_none() && self.tour_at().is_none();
+                // (what the tutorial lights was pressed, "Show all options" too: the rest of the test wants all of them in sight)
+                self.set.all = true;
                 self.ut_check("UI: tutorial: afterwards the window is as before", calm && probes_on(), format!("{}", calm));
                 let up = |m: &Value| format!("{} {}", m["cardId"], m["phase"]);
                 let (was, is) = (self.tour_ut("tour-model"), up(&self.be.model_view()));

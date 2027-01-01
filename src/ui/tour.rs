@@ -33,7 +33,7 @@ pub struct TourUi {
     pub(super) lead: Option<String>,
     pub(super) chain: Option<String>,
     /// where the person's next chat would have begun, and with which model: theirs again at the end
-    own: Option<(String, Option<String>, super::pickui::Next)>,
+    pub(super) own: Option<(String, Option<String>, super::pickui::Next)>,
     /// the Setup page shows its choices, though everything is set up already: the steps are about choosing
     pub(super) form: bool,
     /// a card of the practice chat was on the screen
@@ -67,10 +67,11 @@ struct Run {
     known: bool,
 }
 
-fn steps(ch: usize, seen: &str) -> Vec<&'static Step> {
+/// `project`: the practice project is there. (What is new is shown without it too, but nothing that stands on a project's pages)
+fn steps(ch: usize, seen: &str, project: bool) -> Vec<&'static Step> {
     match CHAPTERS.get(ch) {
         Some(c) => c.steps.iter().collect(),
-        None => NEWS.iter().filter(|n| n.0 > seen).flat_map(|n| n.1).collect(),
+        None => NEWS.iter().filter(|n| n.0 > seen).flat_map(|n| n.1).filter(|s| project || !matches!(s.go, Go::Proj(_))).collect(),
     }
 }
 fn newest() -> &'static str {
@@ -220,6 +221,8 @@ impl App {
         }
         if self.tour.own.is_none() {
             self.tour.own = Some((self.folder.clone(), self.pick.kept.clone(), self.pick.next.clone()));
+            // (what stands in the message box, and its files, wait until the tutorial is over: it writes in that box and sends)
+            self.drafts_tour();
         }
         let mut ch = ch;
         // (what works in the practice project needs one)
@@ -236,20 +239,19 @@ impl App {
             (self.folder, self.pick.kept, self.pick.next) = own;
             self.place_back();
             self.place_keep();
+            self.drafts_toured();
         }
         self.tour.form = false;
         if self.ut.is_none() {
             uitest::disable_probes();
         }
         self.pick.open = None;
-        if self.msg == practice::FIRST || self.msg == practice::TEAM || self.msg == practice::CHAIN || self.msg == "/" {
-            self.msg.clear();
-        }
     }
     fn tour_go(&mut self, n: isize) {
         let seen = str_of(self.tour_saved_mut(), "news").to_string();
+        let project = self.be.practice_project().is_some();
         let Some(r) = self.tour.run.as_mut() else { return };
-        let len = steps(r.ch, &seen).len() as isize;
+        let len = steps(r.ch, &seen, project).len() as isize;
         let to = r.st as isize + n;
         (r.ready, r.since, r.dark, r.way) = (false, Instant::now(), None, if to < 0 { 1 } else { n });
         self.tour.pressed = None;
@@ -284,7 +286,7 @@ impl App {
             return;
         }
         self.pages_away();
-        (self.look.open, self.pj.upd.open, self.pj.setup.open, self.desk.pal, self.pick.open) = (false, false, false, None, None);
+        (self.pj.upd.open, self.pj.setup.open, self.desk.pal, self.pick.open) = (false, false, None, None);
         if go != Go::NewProject {
             self.pj.dlg = None;
         }
@@ -346,11 +348,11 @@ impl App {
             Go::Connect => self.connect_open(),
             Go::Plug => self.plug_open(),
             Go::Weaves => self.weaves_open(),
-            Go::Screen => self.screen_open(),
             Go::Pcs => self.nodes_open(),
-            Go::Look => {
-                self.start_page();
-                self.look.open = true;
+            Go::Set(p) => self.set_open(p),
+            Go::Model => {
+                self.set_open("models");
+                self.set_first_model();
             }
             Go::NewProject => {
                 self.start_page();
@@ -362,6 +364,8 @@ impl App {
             }
             Go::Max => self.max_open(),
         }
+        // (what a step shows may stand behind "More options")
+        self.set_unfold();
     }
     /// what was begun in the tutorial: its chat, the architect's, its chain
     fn tour_watch(&mut self, ctx: &egui::Context) {
@@ -410,7 +414,7 @@ impl App {
     fn tour_step(&mut self, ctx: &egui::Context) {
         let seen = str_of(self.tour_saved_mut(), "news").to_string();
         let Some((ch, st, ready, since)) = self.tour.run.as_ref().map(|r| (r.ch, r.st, r.ready, r.since)) else { return };
-        let all = steps(ch, &seen);
+        let all = steps(ch, &seen, self.be.practice_project().is_some());
         let Some(s) = all.get(st).copied() else { return self.tour_go(1) };
         if !ready {
             self.tour_page(s.go);
@@ -613,7 +617,7 @@ impl App {
                 }
             });
             ui.add_space(TIGHT);
-            muted(ui, "It is always there under More.", 12.5);
+            muted(ui, "It is always there: Settings, Updates and help.", 12.5);
         });
         if r {
             said = said.or(Some(false));
@@ -706,11 +710,34 @@ mod tests {
             assert!(s.name.chars().count() <= 24 && !s.say.contains('\u{2014}'), "{}", s.name);
         }
     }
+    /// the tutorial writes in the message box and sends from it
+    #[test]
+    fn what_was_written_before_the_tutorial_is_there_after_it() {
+        let mut t = super::super::boxtest::start();
+        t.chats(&["c1"]);
+        t.app.select("c1");
+        t.app.msg = "half a letter".into();
+        t.app.tour_begin(0, false);
+        assert!(t.app.msg.is_empty() && t.app.tour.run.is_some());
+        t.app.start_page();
+        t.app.msg = practice::FIRST.into();
+        t.app.tour_end();
+        assert_eq!(t.app.msg, "");
+        t.app.select("c1");
+        assert_eq!(t.app.msg, "half a letter");
+    }
+    #[test]
+    fn what_is_new_needs_no_practice_project() {
+        let all = steps(NEW, "", true);
+        let l = steps(NEW, "", false);
+        assert!(all.iter().any(|s| matches!(s.go, Go::Proj(_))) && !l.is_empty() && !l.iter().any(|s| matches!(s.go, Go::Proj(_))));
+        assert_eq!(steps(0, "", false).len(), steps(0, "", true).len());
+    }
     #[test]
     fn every_page_is_in_a_chapter() {
         let all: Vec<Go> = CHAPTERS.iter().flat_map(|c| c.steps).map(|s| s.go).collect();
-        let tabs = [Tab::Home, Tab::Board, Tab::Queue, Tab::Timeline, Tab::Files, Tab::Pages, Tab::Git, Tab::Team, Tab::Memory, Tab::Rules, Tab::Policies, Tab::Escalations, Tab::Sessions, Tab::Egress, Tab::Score];
-        let rest = [Go::Start, Go::Chat, Go::Fly(Fly::Model), Go::Fly(Fly::Add), Go::Fly(Fly::Free), Go::Fly(Fly::Foot), Go::ForYou, Go::Research, Go::Updates, Go::Setup, Go::Service, Go::Bring, Go::Notes, Go::Timed, Go::Hooks, Go::Connect, Go::Pcs, Go::Look, Go::NewProject, Go::Search, Go::Max, Go::Chain];
+        let tabs = [Tab::Home, Tab::Board, Tab::Queue, Tab::Timeline, Tab::Files, Tab::Pages, Tab::Git, Tab::Team, Tab::Memory, Tab::Rules, Tab::Settings, Tab::Records, Tab::Escalations, Tab::Sessions, Tab::Egress, Tab::Score];
+        let rest = [Go::Start, Go::Chat, Go::Fly(Fly::Model), Go::Fly(Fly::Add), Go::Fly(Fly::Free), Go::Fly(Fly::Foot), Go::ForYou, Go::Research, Go::Setup, Go::Service, Go::Bring, Go::Notes, Go::Timed, Go::Hooks, Go::Connect, Go::Pcs, Go::Set("accounts"), Go::Set("models"), Go::Set("chats"), Go::Set("permissions"), Go::Set("look"), Go::Set("addons"), Go::Set("updates"), Go::NewProject, Go::Search, Go::Max, Go::Chain];
         for g in tabs.map(Go::Proj).into_iter().chain(rest).filter(|g| *g != Go::Max || crate::maxmode::HERE) {
             assert!(all.contains(&g), "no step shows {:?}", g);
         }

@@ -3,6 +3,12 @@ rem Sign in the Claude Code that Vabrik uses. Its settings and sign-in live in s
 rem Anthropic's own program does it: it opens the sign-in in your browser. Vabrik reads nothing of it.
 setlocal
 set "CLAUDE_CONFIG_DIR=%~dp0state\claude"
+rem (one more account: Vabrik names its folder, claude- and six letters or digits. Any other word is not taken)
+set "WHO=%~1"
+if not "%~1"=="" (
+  set WHO| findstr /r /x "WHO=claude-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" >nul || exit /b 1
+  set "CLAUDE_CONFIG_DIR=%~dp0state\%~1"
+)
 set "PATH=%~dp0runtime\node;%PATH%"
 rem Vabrik updates this copy itself (Updates page). Its own updater left it without claude.exe on 2026-12-21.
 set "DISABLE_AUTOUPDATER=1"
@@ -19,7 +25,8 @@ if not exist "%CLAUDE_EXE%" (
 if not exist "%CLAUDE_CONFIG_DIR%" mkdir "%CLAUDE_CONFIG_DIR%"
 echo Your browser opens for the sign-in. This window closes by itself when it is done.
 "%CLAUDE_EXE%" auth login
-if errorlevel 1 (
+rem (not "if errorlevel 1": a program that breaks down ends with a number below zero)
+if not "%errorlevel%"=="0" (
   echo.
   echo The sign-in was not finished. The reason stands above; "Sign in" in Vabrik starts it again.
   pause

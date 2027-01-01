@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeRules } from "../extensions/shared.mjs";
 import { WIN, kill, word } from "../extensions/procs.mjs";
+import gitGuard, { gitBlocked } from "../extensions/gitguard.ts";
 
 const EXT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "extensions");
 const T = realpathSync.native(mkdtempSync(path.join(tmpdir(), "vabrik-guards-"))), at = (...a) => path.join(T, ...a);
@@ -30,8 +31,8 @@ for (const p of ["a.txt", "src/b.txt", at("work", "a.txt"), url(at("work", "a.tx
   const r = gate("view_file", { AbsolutePath: p }); ok("read allowed: " + p, r.decision === "allow", JSON.stringify(r));
 }
 // (inside of its own folder too: where Vabrik keeps the person's keys and sign-ins locked up)
-for (const p of ["state/screen/keys.dat", "keys.dat", "research-keys.json", "creds.env"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read refused: " + p, r.decision === "deny", JSON.stringify(r)); }
-for (const p of ["monkeys.dat", "keys.md"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read allowed: " + p, r.decision === "allow", JSON.stringify(r)); }
+for (const p of ["state/screen/keys.dat", "keys.dat", "research-keys.json", "research-keys.json.bak", "creds.env", "deploy/server.pem", "my.kdbx", "putty.ppk", "credentials.toml", ".claude.json", ".git-credentials", ".netrc", ".npmrc", ".codex/config.toml", ".devin/config.json"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read refused: " + p, r.decision === "deny", JSON.stringify(r)); }
+for (const p of ["monkeys.dat", "keys.md", "monkey.keyboard", "npmrc.md"]) { const r = gate("view_file", { AbsolutePath: p }); ok("read allowed: " + p, r.decision === "allow", JSON.stringify(r)); }
 const outside = [at("other", "x.txt"), at("work2", "x.txt"), "../other/x.txt", url(at("other", "x.txt")), "way-out/x.txt", url(at("work")) + "/%2e%2e/other/x.txt", "~/x.txt", " " + at("other", "x.txt"), at("work", ".git", "config"), at("work", ".env"),
   ...(WIN ? ["\\\\pc\\share\\x.txt", "file://pc/share/x.txt"] : ["/etc/passwd", "//etc/passwd", "/", "file:/etc/passwd", "file://localhost/etc/passwd", "file://pc/etc/passwd", at("WORK", "a.txt")])];
 for (const p of outside) for (const key of ["AbsolutePath", "SearchPath", "TargetFile", "Whatever"]) {
@@ -51,9 +52,24 @@ r = gate("run_command", { CommandLine: "cat " + at("hold", "holdouts2", "x.py").
 const rules = makeRules({ policyFile: at("none.json"), perm: "write", mainFolder: at("main"), holdoutDir: at("hold", "holdouts2") }, at("work"), at("state"));
 const j = (name, raw, cmd) => rules.judge(name, raw, cmd);
 ok("a read inside is allowed", j("read", "a.txt").allow === true);
+for (const p of ["deploy/server.pem", "my.kdbx", "credentials.toml", ".claude.json", ".git-credentials", ".netrc", ".npmrc", "research-keys.json.bak", ".codex/auth.json", ...(WIN ? [".env::$DATA", "id_rsa::$DATA", "a.txt:hidden"] : [])]) ok("a file of keys is closed by its name: " + p, !!j("read", p).deny, JSON.stringify(j("read", p)));
 for (const p of [at("other", "x.txt"), "../work2/x.txt", "way-out/x.txt", "~/x.txt", ...(WIN ? [] : ["/etc/passwd", "//etc/passwd", at("WORK", "a.txt")])]) ok("a read outside asks: " + p, j("read", p).ask === true, JSON.stringify(j("read", p)));
 for (const p of [at("main", "m.txt"), at("MAIN", "m.txt"), "../main/m.txt"]) ok("the owner's folder is closed: " + p, !!j("read", p).deny, JSON.stringify(j("read", p)));
 for (const p of [at("hold", "holdouts2", "x.py"), at("HOLD", "holdouts2", "x.py")]) ok("the hidden checks are closed: " + p, !!j("read", p).deny && !!j("bash", "", "cat " + p).deny, JSON.stringify(j("bash", "", "cat " + p)));
+
+// ---- git is the owner's: a commit in any spelling is stopped, a search for the word is not
+for (const c of ["git commit -m x", "git push", "cd a && git push", "g'i't push", "git 'pu'sh", "git \"push\"", ...(WIN ? [] : ["git p\\ush"]), "echo x | xargs git push", "sh -c 'git push'", "echo 'git push' | sh", "echo $(git push)", "echo 'git push' | /usr/bin/bash", "echo 'git push' | env sh", "echo x > >(git push)", "rg --pre 'git push' x", "bash <(echo 'git push')", "grep x a.txt; git push", "grep -rn 'a;b' docs && git commit -m x"]) ok("git is stopped: " + c, gitBlocked(c));
+for (const c of ["grep -rn 'git commit' docs", "git log --grep push", "git log --grep='git push'", "echo 'use gh to sign in'", "rg \"git push\" src", "grep -rn 'git commit' docs | head -20", "echo 'git push' || ls", "git status", "git log -3", "ls src"]) ok("git is let: " + c, !gitBlocked(c));
+{
+  let hook; gitGuard({ on: (_, f) => { hook = f; } });
+  mkdirSync(at("work", ".git", "hooks"), { recursive: true });
+  let made = true; try { symlinkSync(at("work", ".git"), at("work", "g"), WIN ? "junction" : "dir"); } catch { made = false; }
+  const says = async (p) => (await hook({ toolName: "write", input: { path: p } }, { cwd: at("work"), hasUI: false }))?.block === true;
+  ok("a file in .git is closed", await says(".git/hooks/pre-commit"));
+  if (made) ok("... through a link as well", await says("g/hooks/pre-commit"));
+  ok("... and in the ways Windows writes it", (await says(".git./config")) && (await says(".git::$INDEX_ALLOCATION/config")));
+  ok("any other file is open", !(await says("src/new.txt")) && !(await says("src/git.txt")));
+}
 
 // ---- a program ends with everything it started
 const nap = "setTimeout(() => {}, 60000)";

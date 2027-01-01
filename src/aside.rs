@@ -26,7 +26,7 @@ const KEEP: usize = 40;
 /// how long the model has to hear a message before it is answered from beside its work
 pub(crate) static LATE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(20_000);
 /// what stands in front of a message that comes in the middle of the work
-pub(crate) const MEANWHILE: &str = "The owner wrote the message below while you are at work. Answer it first, in a few plain sentences and in its language: a question from what you know by now, anything else by saying what you will do about it. Then carry on with your work in this same turn, from where you are. Do not end the turn with the answer while work is left.\n";
+pub(crate) const MEANWHILE: &str = "The owner wrote the message below while you are at work. Answer it first, as ordinary text (what you only think does not reach them), in a few plain sentences and in its language: a question from what you know by now, anything else by saying what you will do about it. Then carry on with your work in this same turn, from where you are. Do not end the turn with the answer while work is left.\n";
 /// was this message answered from beside the work already?
 pub(crate) fn answered(l: &Value, qid: &str) -> bool {
     l.as_array().into_iter().flatten().any(|a| a["a"].is_string() && a["off"].is_null() && str_of(a, "qid") == qid)

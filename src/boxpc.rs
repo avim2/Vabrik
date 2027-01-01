@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 const MAKERS: [(&str, &str); 4] = [("claude", "Claude"), ("codex", "Codex"), ("gemini", "Gemini"), ("devin", "Devin")];
 /// an address of a home or an office (or of a private net between one's own PCs), none that the whole internet reaches
-fn at_home(a: &str) -> bool {
+pub(crate) fn at_home(a: &str) -> bool {
     a.parse::<Ipv4Addr>().is_ok_and(|a| a.is_private() || a.is_link_local() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64))
 }
 /// the address a phone will find this PC under: the one asked for, the one it listens on, or the only one there is
@@ -38,14 +38,18 @@ impl Shared {
     /// `pid`: the program that asks
     pub(crate) fn box_do(self: &Arc<Self>, req: &Value, pid: u32) -> Result<Value, String> {
         if !self.asks.stay.load(SeqCst) {
-            return Err("This Vabrik was not started to stay without a window. \"vabrik box on\" does that, on a Linux PC. Everywhere else phones are paired in Vabrik's window, on the page My PCs.".into());
+            return Err("This Vabrik was not started to stay without a window. \"vabrik box on\" does that, on a Linux PC. Everywhere else phones are paired in Vabrik's window, under Settings, Phone and PCs.".into());
         }
         let what = str_of(req, "do");
         if what == "state" {
             return Ok(self.box_state());
         }
         if !crate::os::at_terminal(pid) {
-            return Err("Phones are paired by a person at a terminal, not by a program.".into());
+            return Err(match what {
+                "update" => "Only a person at a terminal can do this, not a program. Over ssh that needs -t: ssh -t <this PC> vabrik box update",
+                "signin" | "get" | "signed" => "Only a person at a terminal can sign in, not a program. Over ssh that needs -t.",
+                _ => "Phones are paired by a person at a terminal, not by a program.",
+            }.into());
         }
         match what {
             "phone" => {
@@ -84,6 +88,8 @@ impl Shared {
                 if self.at_it() {
                     return Err("A model is at work. Wait until it is done, or stop it first.".into());
                 }
+                // (asked for by hand, so it goes in whatever the switch for it says)
+                self.renew_asked(&v["new"]["version"]);
                 self.asks.again.store(true, SeqCst);
                 Ok(json!({"to": v["new"]["version"]}))
             }
@@ -112,7 +118,7 @@ impl Shared {
         }
     }
     /// anything that a restart would cut off
-    fn at_it(&self) -> bool {
+    pub(crate) fn at_it(&self) -> bool {
         self.runs_busy().is_some() || self.lock().lives.values().any(|l| l.streaming) || !self.updates_job().is_null()
     }
     /// a new version goes in by itself once nothing has been at work for ten minutes. `since`: when it was last, and when that was looked at

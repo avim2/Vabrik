@@ -26,6 +26,7 @@ import zipfile
 from bisect import bisect_left
 from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP, localcontext
+from functools import lru_cache
 from itertools import islice
 from urllib.parse import quote
 from xml.parsers import expat
@@ -532,7 +533,7 @@ def table_name(s, taken):
     return one_of_its_own(t, taken)
 
 
-TOTAL = re.compile(r"(?:(?:grand |sub ?-?)?totals?|sums?|summen?|gesamt(?:summe|betrag)?|insgesamt|zwischensumme|endsumme|overall|totale|totaal|suma|somme|итого|всего)\b|[\u03a3\u2211]|合[计計]|[总總小][计計]", re.I)
+TOTAL = re.compile(r"(?:(?:grand |sub ?-?)?totals?|sums?|summen?|gesamt(?:summe|betrag)?|insgesamt|zwischensumme|endsumme|(?:gesamt|teil|zwischen)?ergebnis(?:se)?|overall|totale|totaal|suma|somme|итого|всего)\b|[\u03a3\u2211]|合[计計]|[总總小][计計]", re.I)
 WITHIN = re.compile(r"\b(?:%s)" % TOTAL.pattern, re.I)
 
 
@@ -755,9 +756,32 @@ def as_much_as_the_rest(t):
         t.warn.append("Row %d of %s is as much as all other rows together (%s): if it is their total, leave it out of sums with rowid <> %d." % (n, quoted(t.name), ", ".join(l[:4]), n))
 
 
+def lines_below(rows, nums):
+    """how many rows at the end are words about the table, and none of its own: an empty line stands above them, and each is a sentence in its first
+    cell. (A comma in it makes two cells of it in a text file. Of a table with one column nothing tells them apart)"""
+    size = Counter(sum(not blank(c) for c in r) for r in rows[:300] if any(not blank(c) for c in r))
+    usual = max(size.items(), key=lambda x: (x[1], x[0]))[0] if size else 0
+    n = 0
+    for i in range(len(rows) - 1, 0, -1):
+        full = [c for c in rows[i] if not blank(c)]
+        if full:
+            if not (len(full) < usual and full == rows[i][: len(full)] and all(isinstance(c, str) and kinds_of(c) == "text" for c in full) and len(full[0].strip()) >= 20):
+                break
+            # (is there an empty line right above it?)
+            n = len(rows) - i if nums[i] - nums[i - 1] > 1 or all(blank(c) for c in rows[i - 1]) else n
+    else:
+        return 0
+    return n
+
+
 def build(name, source, rows, nums, delimiter, lost=None):
     """a table from raw rows (lists of equal length, nums: their numbers in the file). lost: why the names of its columns are not known"""
     t = Table(name, source)
+    below = lines_below(rows, nums)
+    if below:
+        under, at = zip(*[(short(", ".join(c.strip() for c in r if not blank(c)), 90), n) for r, n in zip(rows[-below:], nums[-below:]) if any(not blank(c) for c in r)])
+        t.notes.append("%s below the table and %s not in it: %s." % ("row %d stands" % at[0] if len(at) == 1 else "rows %d to %d stand" % (at[0], at[-1]), "is" if len(at) == 1 else "are", " / ".join(under[:3]).rstrip(".")))
+        rows, nums = rows[:-below], nums[:-below]
     keep = [i for i, r in enumerate(rows) if not all(blank(c) for c in r)]
     if not keep:
         return None
@@ -769,7 +793,9 @@ def build(name, source, rows, nums, delimiter, lost=None):
     start = next((i for i, r in enumerate(rows[:300]) if sum(not blank(c) for c in r) >= least), 0)
     if start:
         above = " / ".join(short(", ".join(plain_text(c).strip() for c in r if not blank(c)), 90) for r in rows[: min(start, 3)])
-        over = rows[start - 1]
+        # (a line of a text file with fewer cells than the names, Account and its number, names no groups of columns)
+        wide = lambda r: max((j + 1 for j, c in enumerate(r) if c is not None), default=0)
+        over = rows[start - 1] if not delimiter or wide(rows[start - 1]) >= wide(rows[start]) else []
         t.notes.append("%s above the table and %s not in it: %s." % ("row %d stands" % nums[0] if start == 1 else "rows %d to %d stand" % (nums[0], nums[start - 1]), "is" if start == 1 else "are", above))
         rows, nums = rows[start:], nums[start:]
     if lost:
@@ -831,7 +857,7 @@ def build(name, source, rows, nums, delimiter, lost=None):
                 k = number(c)
                 if k and k[0] == "num" and k[1] in ("D", "C"):
                     seen.add(k[1])
-            elif isinstance(c, str) and "." in c and PLAIN_DEC.fullmatch(c) and number(c)[0] == "num":
+            elif isinstance(c, str) and "." in c and PLAIN_DEC.fullmatch(c) and (number(c) or ("",))[0] == "num":
                 seen.add("D")
     taken = set()
     names = {j: one_of_its_own(clean_name(first[j], j + 1), taken) for j in used}
@@ -950,8 +976,9 @@ def lines(path, enc):
             part = dec.decode(b, final=not b)
             if first:
                 part, first = part.lstrip("\ufeff"), False
-                # (files of old Macs end their lines with \r alone)
-                mac = "\n" not in part and "\r" in part[:-1]
+                # (files of old Macs end their lines with \r alone, but for one that another program put below)
+                pairs = part.count("\r\n")
+                mac = part.count("\r") - pairs > part.count("\n") and "\r" in part[:-1]
             ls = (rest + part).replace("\r\n", "\n")
             ls = (ls.replace("\r", "\n") if mac else ls).split("\n")
             rest = ls.pop()
@@ -991,6 +1018,9 @@ def encoding(path):
 
 def between(sample, tab):
     """what stands between the cells"""
+    sample = list(sample)
+    # (every comma stands between two digits: 3,50)
+    tenths = not any(re.search(r"(?<!\d),|,(?!\d)", x.rstrip("\r\n")) for x in sample)
     best, score = "\t" if tab else ",", (0.0, 0)
     for d in ("\t", ";", ",", "|"):
         try:
@@ -1002,6 +1032,9 @@ def between(sample, tab):
             continue
         width, often = wide.most_common(1)[0]
         s = (often / len(rs), width + (1000 if tab and d == "\t" else 0))
+        # (one sign parts all lines alike: another one that does not, or that only stands within numbers, is a part of the cells)
+        if best != d and score[0] == 1.0 and (s[0] < 1.0 or d == "," and tenths):
+            continue
         if s[0] > score[0] + 0.1 or (s[0] > score[0] - 0.1 and s[1] > score[1]):
             best, score = d, s
     return best
@@ -1098,7 +1131,7 @@ def csv_table(name, source, rows, nums, d):
     most = max(wide)
     if most > max(COLS_MOST, usual * 4 + 50):
         raise Told("%s has a line with %d cells. This is not a table." % (source, most))
-    full = [i for i, r in enumerate(rows) if any(c.strip() for c in r)]
+    full = [i for i, r in enumerate(rows[: len(rows) - lines_below(rows, nums)]) if any(c.strip() for c in r)]
     head = next((i for i in full if len(rows[i]) >= usual), full[0])
     top = max(usual, len(rows[head]))
     few = [nums[i] for i in full if len(rows[i]) < usual and i > head]
@@ -1254,6 +1287,8 @@ class Sheet:
         self.grid, self.merged, self.errors = {}, [], Counter()
         self.row = self.col = self.phonetic = self.unsolved = self.shares = 0
         self.hidden, self.filter = set(), False
+        # the program that wrote the formulas has worked out none of them and put a 0 for each: it says so in the workbook
+        self.later = False
         self.at, self.kind, self.look, self.text, self.formula, self.take = None, "n", "", [], False, False
         self.raised = False
 
@@ -1299,7 +1334,7 @@ class Sheet:
         elif tag == "c" and self.at:
             s, at = "".join(self.text), self.at
             self.at = None
-            if not s:
+            if not s or self.later and self.formula and s.strip() == "0":
                 self.unsolved += self.formula
                 return
             self.book[0] += 1
@@ -1354,13 +1389,15 @@ def read_xlsx(path, source, stem, taken):
         raise Told("%s is a binary workbook (.xlsb). Saved as .xlsx it can be read." % source)
     if "xl/workbook.xml" not in z.names:
         raise Told("%s is no Excel file." % source)
-    sheets, rels, old = [], {}, [False]
+    sheets, rels, old, later = [], {}, [False], [False]
 
     def book(tag, a):
         if tag == "sheet":
             sheets.append((a.get("name", "Sheet"), next((v for k, v in a.items() if k.rsplit(":", 1)[-1] == "id"), ""), a.get("state", "visible")))
         elif tag == "workbookPr":
             old[0] = a.get("date1904", "0").lower() in ("1", "true")
+        elif tag == "calcPr":
+            later[0] = a.get("fullCalcOnLoad", "0").lower() in ("1", "true")
 
     def rel(tag, a):
         if tag == "Relationship":
@@ -1429,6 +1466,7 @@ def read_xlsx(path, source, stem, taken):
             elif p not in ("", "."):
                 parts.append(p)
         s = Sheet(count, source, shared, xfs, old[0])
+        s.later = later[0]
         if not z.parse("/".join(parts), s.start, s.end, s.data):
             continue
         # a name that stands over several merged rows belongs to all of them. A number may be meant once (a budget for three people) or
@@ -1991,7 +2029,7 @@ def id_(s):
 
 # SQLite's functions that are done better here. Where a file's own view uses one of them they are left as they are: a file is not
 # trusted, so nothing that is made here can be called from inside its views, generated columns and defaults (trusted_schema)
-BETTER = {"sum", "avg", "total", "round", "lower", "upper"}
+BETTER = {"sum", "avg", "total", "round", "lower", "upper", "like"}
 
 
 class Again(Exception):
@@ -2004,13 +2042,49 @@ def own(e):
         raise Again()
 
 
+@lru_cache(200)
+def like_parts(pattern, esc):
+    """what stands between the % of a pattern: how long each piece is, and what finds it"""
+    out, cur, it = [], [], iter(pattern)
+    for c in it:
+        if c == esc:
+            c = next(it, None)
+            if c is None:
+                return []
+            cur.append(re.escape(c.lower()))
+        elif c == "%":
+            out.append(cur)
+            cur = []
+        else:
+            cur.append("." if c == "_" else re.escape(c.lower()))
+    return [(len(x), re.compile("".join(x), re.S)) for x in out + [cur]]
+
+
+def sql_like(pattern, value, *esc):
+    """LIKE. SQLite's own takes small and capital letters for the same only from a to z, so "%\u00e4rger%" would not find "\u00c4rger\""""
+    if pattern is None or value is None or None in esc:
+        return None
+    if isinstance(value, bytes) or isinstance(pattern, bytes):
+        return 0
+    l, s = like_parts(str(pattern), esc[0] if esc else None), str(value).lower()
+    if not l:
+        return 0
+    if len(l) == 1:
+        return int(l[0][1].fullmatch(s) is not None)
+    m = l[0][1].match(s)
+    for n, r in l[1:-1]:
+        m = m and r.search(s, m.end())
+    n, r = l[-1]
+    return int(m is not None and len(s) - n >= m.end() and r.fullmatch(s, len(s) - n) is not None)
+
+
 def functions(con, better):
     """before any file is attached: SQLite refuses a function inside a file's own schema only if it knew it when it read that schema"""
     con.execute("PRAGMA trusted_schema=OFF")
     if better:
         for n, c in (("sum", Sum), ("avg", Avg), ("total", Total)):
             con.create_window_function(n, 1, c)
-        for n, args, f in (("round", 1, sql_round), ("round", 2, sql_round), ("lower", 1, lambda s: s.lower() if isinstance(s, str) else s), ("upper", 1, lambda s: s.upper() if isinstance(s, str) else s)):
+        for n, args, f in (("round", 1, sql_round), ("round", 2, sql_round), ("lower", 1, lambda s: s.lower() if isinstance(s, str) else s), ("upper", 1, lambda s: s.upper() if isinstance(s, str) else s), ("like", 2, sql_like), ("like", 3, sql_like)):
             con.create_function(n, args, f, deterministic=True)
     con.create_aggregate("median", 1, Median)
     con.create_aggregate("stdev", 1, Stdev)
@@ -2276,6 +2350,8 @@ def main(job):
     con = None
     try:
         sql = job["sql"].strip()
+        if sys.version_info < (3, 12):
+            raise Told("Tables need Python 3.12 or newer, and the Python on this PC is %d.%d." % sys.version_info[:2])
         # (the overview adds nothing up)
         for better in (True, False) if sql else (False,):
             try:

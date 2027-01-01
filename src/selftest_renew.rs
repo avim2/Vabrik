@@ -175,8 +175,12 @@ pub fn renew_e2e(t: &mut T, llm: &Path, base: &Path) {
 
     // a full disk, say, is no fault of that version: it stays ready, and the reason is shown
     let _ = std::fs::write(dir.join("failed.json"), json!({"version": new, "why": "The disk is full.", "own": false, "at": now_ms()}).to_string());
+    let mut was = crate::util::read_json(&dir.join("state.json")).unwrap_or_default();
+    was["tried"] = json!(new);
+    let _ = std::fs::write(dir.join("state.json"), was.to_string());
     be.renew_begin();
     let v = be.renew_view();
+    t.check("new versions: and goes in at the next start, as the page says", v["tried"].is_null() && be.renew_ready(), &v.to_string());
     t.check("new versions: what may pass does not count against a version", v["bad"].is_null() && v["ready"] == json!(true) && v["error"] == json!("The disk is full.") && !dir.join("failed.json").exists(), &v.to_string());
     // a setup by hand was quicker than what lies ready
     let _ = std::fs::write(dir.join(LIST), k.list(&list(VERSION, &good)));

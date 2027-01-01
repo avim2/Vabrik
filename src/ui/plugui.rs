@@ -151,7 +151,7 @@ impl App {
                 code_block(ui, str_of(h, "cmd"), 90.0, &[]);
                 if when.is_some() {
                     ui.horizontal(|ui| {
-                        let b = button(ui, !on, if on { "It is on" } else { "Use this one" }).on_hover_text(if on { "Switch it off under More, Hooks" } else { "Run this command by itself at that moment, in every folder" });
+                        let b = button(ui, !on, if on { "It is on" } else { "Use this one" }).on_hover_text(if on { "Switch it off under Settings, Add-ons, Hooks" } else { "Run this command by itself at that moment, in every folder" });
                         probe(&format!("plug:hook:{}:{}", name, n), &b);
                         if b.clicked() {
                             let (i, k) = (id.clone(), str_of(h, "key").to_string());
@@ -171,7 +171,7 @@ impl App {
                 muted(ui, url.clone().unwrap_or_else(|| format!("It would start a program on this PC, which Vabrik cannot use yet: {}", str_of(a, "program"))), 12.5);
                 if let Some(u) = url {
                     ui.horizontal(|ui| {
-                        let b = button(ui, !on, if on { "Connected" } else { "Connect" }).on_hover_text(if on { "It stands under More, Connectors" } else { "Open Connectors with this address filled in" });
+                        let b = button(ui, !on, if on { "Connected" } else { "Connect" }).on_hover_text(if on { "It stands under Settings, Add-ons, Connectors" } else { "Open Connectors with this address filled in" });
                         probe(&format!("plug:app:{}:{}", name, n), &b);
                         if b.clicked() {
                             self.connect_with(&n, &u);

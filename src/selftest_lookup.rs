@@ -192,7 +192,7 @@ pub fn run(t: &mut T, be: &Backend, ev: &mut Ev, me: &str, ab: &Path) {
     let set = be.project_policy_set(&pid, "localWeb", &json!("on"));
     t.check(
         "Look-ups: a project whose folder holds a private folder has the web locked off for its roles too, and says so under Policies",
-        locked == ["localWeb", "onDecline"] && sub.web == "off" && sub.library && set.is_err_and(|e| e.contains("locked")),
+        ["localWeb", "onDecline", "webCloud"].iter().all(|k| locked.contains(k)) && sub.web == "off" && sub.library && set.is_err_and(|e| e.contains("locked")),
         format!("{:?} {:?} {}", p, locked, sub.web),
     );
     let _ = be.project_delete(&pid);

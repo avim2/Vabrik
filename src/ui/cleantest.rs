@@ -25,23 +25,25 @@ enum Page {
     Proj(Tab),
     ForYou,
     Research,
-    Updates,
+    /// a page of Settings, the list of them, and one model
+    Set(&'static str),
+    SetList,
+    Model,
     Setup,
     Bring,
-    Notes,
     Skills,
+    Trust,
     Timed,
     Hooks,
     Connect,
     Plug,
     Weaves,
     Screen,
-    Pcs,
-    Look,
+    Service,
     NewProject,
     Search,
 }
-const PAGES: [(Page, &str); 39] = [
+const PAGES: [(Page, &str); 50] = [
     (Page::Start, "Start"),
     (Page::Chat, "A chat"),
     (Page::Folder, "The folder of a chat"),
@@ -51,34 +53,45 @@ const PAGES: [(Page, &str); 39] = [
     (Page::Fly(Fly::Foot), "More"),
     (Page::Proj(Tab::Home), "Home"),
     (Page::Proj(Tab::Board), "Board"),
-    (Page::Proj(Tab::Queue), "Merge queue"),
+    (Page::Proj(Tab::Queue), "Changes"),
     (Page::Proj(Tab::Timeline), "Timeline"),
     (Page::Proj(Tab::Files), "Files"),
     (Page::Proj(Tab::Pages), "Weaves"),
     (Page::Proj(Tab::Git), "Git"),
-    (Page::Proj(Tab::Team), "Models and roles"),
-    (Page::Proj(Tab::Memory), "Memory"),
-    (Page::Proj(Tab::Rules), "What runs without asking"),
-    (Page::Proj(Tab::Policies), "What models may do"),
-    (Page::Proj(Tab::Escalations), "Escalations"),
-    (Page::Proj(Tab::Sessions), "Chats and refusals"),
-    (Page::Proj(Tab::Egress), "Sent to the cloud"),
+    (Page::Proj(Tab::Team), "Team"),
+    (Page::Proj(Tab::Memory), "Brief, rules and memory"),
+    (Page::Proj(Tab::Rules), "Permissions"),
+    (Page::Proj(Tab::Settings), "Settings"),
+    (Page::Proj(Tab::Records), "Records"),
+    (Page::Proj(Tab::Escalations), "Questions and sign-offs"),
+    (Page::Proj(Tab::Sessions), "Chats and declined tasks"),
+    (Page::Proj(Tab::Egress), "Sent to companies"),
     (Page::Proj(Tab::Score), "Scores"),
     (Page::ForYou, "For you"),
     (Page::Research, "Research"),
-    (Page::Updates, "Updates"),
-    (Page::Setup, "Setup"),
+    (Page::SetList, "Settings"),
+    (Page::Set("accounts"), "Accounts"),
+    (Page::Set("models"), "Models on this PC"),
+    (Page::Set("chats"), "Chats"),
+    (Page::Set("permissions"), "Permissions"),
+    (Page::Set("you"), "About you"),
+    (Page::Set("voice"), "Voice"),
+    (Page::Set("look"), "Look"),
+    (Page::Set("devices"), "Phone and PCs"),
+    (Page::Set("addons"), "Add-ons"),
+    (Page::Set("updates"), "Updates and help"),
+    (Page::Model, "One model"),
+    (Page::Service, "Paid service"),
+    (Page::Trust, "Notes on models"),
+    (Page::Setup, "What suits this PC?"),
     (Page::Bring, "Bring chats over"),
-    (Page::Notes, "Notes"),
     (Page::Skills, "Skills"),
     (Page::Timed, "Schedules"),
     (Page::Hooks, "Hooks"),
     (Page::Connect, "Connectors"),
     (Page::Plug, "Plugins"),
     (Page::Weaves, "All weaves"),
-    (Page::Screen, "Use this PC"),
-    (Page::Pcs, "My PCs"),
-    (Page::Look, "Colours"),
+    (Page::Screen, "Websites and programs"),
     (Page::NewProject, "New project"),
     (Page::Search, "Search"),
 ];
@@ -186,7 +199,6 @@ impl App {
     fn ut_page(&mut self, ctx: &egui::Context, p: Page) {
         self.pages_away();
         self.place_toggle(Some(false));
-        self.look.open = false;
         self.pj.upd.open = false;
         self.pj.setup.open = false;
         self.pj.dlg = None;
@@ -226,10 +238,26 @@ impl App {
             }
             Page::ForYou => self.open_inbox(),
             Page::Research => self.research_open(),
-            Page::Updates => self.updates_open(),
+            Page::Set("devices") => {
+                self.set_open("devices");
+                self.pj.nodes.port = "65535".into();
+                self.pj.nodes.pair_addr = "192.168.1.200:65535".into();
+                self.pj.nodes.names.insert("me".into(), LONG[2].into());
+                self.pj.nodes.pair_code = "WMQD-WMQ8".into();
+            }
+            Page::Set(p) => self.set_open(p),
+            Page::SetList => self.set_gear(),
+            Page::Model => {
+                self.set_open("models");
+                self.set_first_model();
+            }
+            Page::Service => {
+                self.svc_open("");
+                self.svc_choose("deepseek");
+            }
+            Page::Trust => self.notes_open(1),
             Page::Setup => self.setup_open(),
             Page::Bring => self.bring_open(),
-            Page::Notes => self.notes_open(0),
             Page::Skills => {
                 self.notes_open(2);
                 self.ut_skills(LONG[4]);
@@ -254,17 +282,6 @@ impl App {
             Page::Connect => {
                 self.connect_open();
                 self.ut_connect(LONG[4]);
-            }
-            Page::Pcs => {
-                self.nodes_open();
-                self.pj.nodes.port = "65535".into();
-                self.pj.nodes.pair_addr = "192.168.1.200:65535".into();
-                self.pj.nodes.names.insert("me".into(), LONG[2].into());
-                self.pj.nodes.pair_code = "WMQD-WMQ8".into();
-            }
-            Page::Look => {
-                self.start_page();
-                self.look.open = true;
             }
             Page::NewProject => {
                 self.start_page();
@@ -399,6 +416,9 @@ impl App {
                 if frames == 1 {
                     if n % PAGES.len() == 0 {
                         let light = size == LIGHT;
+                        // (once as a person has it at first, with "More options" closed everywhere: such a page was cut off, and with all of
+                        // it open it was not)
+                        self.set.all = !light && std::env::var_os("QD_UITEST_FOLDED").is_none();
                         self.look_set(ctx, Look { palette: if light { PALETTES.iter().position(|p| p.id == "yuzu-grove").unwrap_or(0) } else { 0 }, light, tex: None, gradient: true });
                         ctx.set_zoom_factor(zoom);
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w / zoom, h / zoom)));
@@ -437,7 +457,7 @@ impl App {
                         }
                     }
                     if turn == 0 && std::env::var("QD_UITEST_CLEAN_SHOTS").is_ok() {
-                        self.ut_shoot(&format!("clean-{}-{:02}-{}.png", n / PAGES.len(), n % PAGES.len(), name.to_lowercase().replace(' ', "-")));
+                        self.ut_shoot(&format!("clean-{}-{:02}-{}.png", n / PAGES.len(), n % PAGES.len(), name.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-")));
                     }
                     if turn >= 48 {
                         self.ut.as_mut().unwrap().walked.insert(n % PAGES.len());
@@ -455,6 +475,7 @@ impl App {
                 None
             }
             2 => {
+                self.set.all = true;
                 let (arrows, notes): (Vec<String>, Vec<String>) = std::mem::take(&mut self.ut.as_mut().unwrap().notes).into_iter().partition(|n| n.contains(": hand: "));
                 let n = std::mem::take(&mut self.ut.as_mut().unwrap().hands_n);
                 self.ut.as_mut().unwrap().handed = 0;
@@ -469,7 +490,6 @@ impl App {
                 self.look_set(ctx, Look::default());
                 ctx.set_zoom_factor(1.0);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
-                self.look.open = false;
                 self.pj.dlg = None;
                 self.desk.pal = None;
                 self.start_page();

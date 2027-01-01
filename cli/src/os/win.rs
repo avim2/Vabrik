@@ -17,6 +17,8 @@ unsafe extern "system" {
     fn SetConsoleCtrlHandler(f: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
     fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
     fn GetConsoleProcessList(list: *mut u32, n: u32) -> u32;
+    fn FlushConsoleInputBuffer(h: *mut core::ffi::c_void) -> i32;
+    fn WriteConsoleInputW(h: *mut core::ffi::c_void, l: *const Rec, n: u32, done: *mut u32) -> i32;
     fn SetHandleInformation(h: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
 }
 /// what is started from here outlives this program, so it must not hold on to where this one writes: whoever reads that
@@ -55,6 +57,31 @@ pub fn open(name: &str) -> std::io::Result<File> {
             r => return r,
         }
     }
+}
+fn keys() -> Option<File> {
+    std::fs::OpenOptions::new().read(true).write(true).open(KEYS).ok()
+}
+/// what was typed so far is forgotten: it was no answer to a question that nobody had seen yet
+pub fn forget_keys() {
+    use std::os::windows::io::AsRawHandle;
+    if let Some(f) = keys() {
+        // SAFETY: this console's own end, open for this call
+        unsafe { FlushConsoleInputBuffer(f.as_raw_handle().cast()) };
+    }
+}
+/// somebody still reads a line of a question that is over: an Enter ends it, or its letters would go into the next answer
+pub fn end_line() {
+    use std::os::windows::io::AsRawHandle;
+    let Some(f) = keys() else { return };
+    // (KEY_EVENT_RECORD: down, once, VK_RETURN, its scan code, its letter)
+    let mut r = Rec { kind: 1, _pad: 0, d: [0; 16] };
+    (r.d[0], r.d[4], r.d[6], r.d[8], r.d[10]) = (1, 1, 13, 28, 13);
+    let mut n = 0;
+    // SAFETY: one record, and room for the count
+    unsafe { WriteConsoleInputW(f.as_raw_handle().cast(), &r, 1, &mut n) };
+}
+pub fn no_screen() -> bool {
+    false
 }
 /// does this console belong to this program alone, as after a double-click? Then there is no terminal to stay in
 pub fn alone() -> bool {
@@ -100,6 +127,13 @@ fn ends() -> (Handle, Handle) {
 pub struct Raw {
     was: (u32, u32, u32),
 }
+/// how the console was, for a program that ends in the middle (nothing is dropped then)
+static WAS: std::sync::OnceLock<(u32, u32, u32)> = std::sync::OnceLock::new();
+pub fn give_back() {
+    if let Some(w) = WAS.get() {
+        drop(Raw { was: *w });
+    }
+}
 impl Raw {
     /// None: this is no terminal, or one that cannot draw
     pub fn on() -> Option<Raw> {
@@ -117,6 +151,7 @@ impl Raw {
                 return None;
             }
             SetConsoleOutputCP(65001);
+            let _ = WAS.set((mi, mo, cp));
             write(IN);
             Some(Raw { was: (mi, mo, cp) })
         }
@@ -162,14 +197,14 @@ unsafe extern "system" {
     fn GlobalUnlock(m: Handle) -> i32;
     fn GlobalFree(m: Handle) -> Handle;
 }
-/// put a text on the clipboard
-pub fn copy(t: &str) -> bool {
+/// put a text on the clipboard. None: not done
+pub fn copy(t: &str) -> Option<&'static str> {
     let w: Vec<u16> = t.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect();
     // SAFETY: the memory is as large as the text, filled before it is handed over, and freed if the clipboard does not take it
     unsafe {
         // (another program may hold it for a moment)
         if !(0..10).any(|i| OpenClipboard(std::ptr::null_mut()) != 0 || { std::thread::sleep(std::time::Duration::from_millis(5 * i)); false }) {
-            return false;
+            return None;
         }
         EmptyClipboard();
         let m = GlobalAlloc(2, w.len() * 2);
@@ -184,7 +219,7 @@ pub fn copy(t: &str) -> bool {
             GlobalFree(m);
         }
         CloseClipboard();
-        ok
+        ok.then_some("Copied")
     }
 }
 

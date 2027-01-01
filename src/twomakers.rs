@@ -1,15 +1,15 @@
 // Two makers, one winner: the piece of a plan that matters most is built twice at the same time, by the role's own model and by a strong one
 // of another maker, and the better work is taken.
-//   . Both get the same brief and a copy of their own; neither hears of the other
-//   . Who wins: tests that pass beat tests that fail. When both pass (or there are none), a model that built neither reads both changes twice,
+//   - Both get the same brief and a copy of their own; neither hears of the other
+//   - Who wins: tests that pass beat tests that fail. When both pass (or there are none), a model that built neither reads both changes twice,
 //     the second time in turned order. Only when it says the same both times does that count; else the smaller change is taken
-//   . Only the winner goes on to the project's judge, the merge queue and the board. The other's branch stays, for the owner
-//   . Nobody waits for ever: once one of them is done and its tests pass, the other gets as long again, at least ten minutes. (The first real
+//   - Only the winner goes on to the project's judge, the merge queue and the board. The other's branch stays, for the owner
+//   - Nobody waits for ever: once one of them is done and its tests pass, the other gets as long again, at least ten minutes. (The first real
 //     pair, 30 Dec 2026: one was done after 6 minutes, the other after 32, and lost)
-//   . If one of them declines, that is the answer, as it always is: the other's work is not used in its place
-//   . Only makers that the project may use anyway, and none whose plan is nearly used up. It costs about twice as much as one piece, and says so
+//   - If one of them declines, that is the answer, as it always is: the other's work is not used in its place
+//   - Only makers that the project may use anyway, and none whose plan is nearly used up. It costs about twice as much as one piece, and says so
 //     before it starts: only where the architect marks a piece, at most one for each message of the owner
-//   . The owner's switch, for each project. On by itself only where the architect sets up the team and may use the best (autoteam.rs)
+//   - The owner's switch, for each project. On by itself only where the architect sets up the team and may use the best (autoteam.rs)
 use crate::arch::ToolCtx;
 use crate::autoteam::{models, Aim};
 use crate::core::Shared;
@@ -105,6 +105,10 @@ fn left(mut l: Vec<Value>) -> Vec<Value> {
     let firsts: Vec<Value> = l.iter().filter(|s| open(s, 1) && lives(s)).cloned().collect();
     for a in firsts {
         let Some(b) = l.iter().position(|s| open(s, 2) && s["board"] == a["board"] && s["call"] == a["call"]) else { continue };
+        // (the owner pressed Stop: that was no closing, and nothing of it goes on by itself)
+        if l[b]["status"] == json!("stopped") {
+            continue;
+        }
         // (one that is done counts more than one that was in the middle)
         let (win, lose) = if a["status"] != json!("done") && l[b]["status"] == json!("done") { (l[b]["id"].clone(), a["id"].clone()) } else { (a["id"].clone(), l[b]["id"].clone()) };
         for s in l.iter_mut() {
@@ -159,8 +163,8 @@ impl Shared {
             return once("two makers need copies of their own, and this folder is no git repository");
         }
         let turn = self.owner_turn(&ctx.parent);
-        let (records, plans) = (self.score_records(), self.plans_view());
-        let Some(other) = rival(&rec, &self.team_rows(), &records, &|r| Self::plan_used(&plans, r), role) else { return once("there is no strong model of another maker with room in its plan here") };
+        let (records, plans) = (self.score_records(), self.plans_of(&rec));
+        let Some(other) = rival(&rec, &self.team_rows_of(&rec), &records, &|r| Self::plan_used(&plans, r), role) else { return once("there is no strong model of another maker with room in its plan here") };
         let mine = self.with_proj(&ctx.pid, |r| {
             if r["pairs"].as_array().into_iter().flatten().any(|x| x["sid"] == json!(ctx.parent) && x["turn"] == json!(turn)) {
                 return Ok(false);
@@ -263,8 +267,8 @@ impl Shared {
         let diff = |s: &Value| self.sub_diff(str_of(s, "id")).map(|d| str_of(&d, "diff").to_string()).unwrap_or_default();
         let (da, db) = (diff(a), diff(b));
         let rec = self.lock().projects.recs.get(&sp.pid).cloned().unwrap_or_default();
-        let (records, plans) = (self.score_records(), self.plans_view());
-        if let Some(u) = umpire(&rec, &self.team_rows(), &records, &|r| Self::plan_used(&plans, r), &a["model"], &b["model"]) {
+        let (records, plans) = (self.score_records(), self.plans_of(&rec));
+        if let Some(u) = umpire(&rec, &self.team_rows_of(&rec), &records, &|r| Self::plan_used(&plans, r), &a["model"], &b["model"]) {
             let role = json!({"name": NAME, "model": u["model"], "permission": "read", "job": "says which of two works is better", "thinking": u["thinking"], "maxCopies": 2});
             let ask = |one: &str, two: &str| {
                 let s = SubSpec { role: role.clone(), task: question(&sp.task, &sp.done, one, two), files: vec![], kind: "ask".into(), board: None, done: String::new(), contract: None, sess_dir: None, base: None, from: None,
@@ -406,6 +410,8 @@ mod tests {
         assert!(l[0]["judging"] == json!(true) && l[1]["lost"]["to"] == json!("a"));
         let l = left(vec![s("a", 1, "failed"), s("b", 2, "interrupted")]);
         assert!(l[1]["lost"].is_null() && l[1]["resumable"] == json!(true), "alone it goes on");
+        let l = left(vec![s("a", 1, "done"), s("b", 2, "stopped")]);
+        assert!(l[0]["judging"].is_null() && l[1]["lost"].is_null(), "a Stop is no closing");
         let mut d = s("a", 1, "done");
         d["pair"]["with"] = json!("Astra");
         assert!(left(vec![d.clone()])[0]["judging"].is_null(), "one that was compared stays as it is");

@@ -541,6 +541,15 @@ impl Shared {
             })
             .collect()
     }
+    /// between the try before and this one the owner may have hidden the project, or locked it to this PC: then no word of it goes along
+    fn notice_hush(&self, b: &mut Value) {
+        let (sid, pid) = (str_of(b, "sid"), str_of(b, "pid"));
+        if !sid.is_empty() && !(self.phone_sid_visible(sid) && !self.phone_sid_locked(sid)) || !pid.is_empty() && self.phone_open(pid).is_err() {
+            for k in ["who", "tool", "what", "about"] {
+                b.as_object_mut().map(|m| m.remove(k));
+            }
+        }
+    }
     /// it still waits for the owner
     fn notice_open(&self, a: &About) -> bool {
         match a {
@@ -713,10 +722,11 @@ impl Shared {
                     let now = Instant::now();
                     g.items.extract_if(.., |i| i.due <= now).collect()
                 };
-                for i in due {
+                for mut i in due {
                     if !me.notice_open(&i.about) {
                         continue;
                     }
+                    me.notice_hush(&mut i.body);
                     let r = me.notice_send(&i.peer, &i.body);
                     if r.is_ok() && i.about != About::Other {
                         let mut g = me.notices.g();
@@ -884,6 +894,23 @@ fn try_files(d: &Path, from: Option<&Path>) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    /// a notice that is tried again says nothing of a chat that was hidden or locked to this PC since
+    #[test]
+    fn a_notice_that_waited_says_nothing_of_a_hidden_chat() {
+        let (base, be) = crate::core::of_test(&["kept"]);
+        let of = |dir: &str| {
+            let sid = crate::core::chat_of_test(&be, &base.join(dir), &["Hello"]);
+            let mut b = json!({"k": "card", "sid": sid, "reqId": "r1", "who": "Shop", "tool": "bash", "what": "ls clients"});
+            be.notice_hush(&mut b);
+            b
+        };
+        let (open, shut) = (of("work"), of("kept"));
+        assert!(str_of(&open, "what") == "ls clients" && shut["reqId"] == json!("r1") && !shut.to_string().contains("clients") && !shut.to_string().contains("Shop"), "{} {}", open, shut);
+        let mut gone = json!({"k": "escalation", "pid": "p-none", "who": "Shop", "what": "Which one?"});
+        be.notice_hush(&mut gone);
+        assert!(gone["what"].is_null() && gone["who"].is_null());
+        let _ = std::fs::remove_dir_all(base);
+    }
     fn public(project: &str, package: &str) -> Value {
         json!({"project_info": {"project_number": "123456", "project_id": project, "storage_bucket": "x"}, "client": [
             {"client_info": {"mobilesdk_app_id": "1:123456:android:other", "android_client_info": {"package_name": "com.example.other"}}, "api_key": [{"current_key": "other"}]},

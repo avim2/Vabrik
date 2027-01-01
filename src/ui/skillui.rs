@@ -25,8 +25,8 @@ pub struct SkillUi {
     error: String,
 }
 /// under the tool's step: what was saved
-pub fn saved(ui: &mut Ui, rc: &mut Rc, tool: &str, name: String) {
-    let key = egui::Id::new(("skill-undone", tool));
+pub fn saved(ui: &mut Ui, rc: &mut Rc, tool: &str, s: crate::skills::Saved) {
+    let (key, name) = (undone(tool), s.name.clone());
     let gone = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let r = egui::Frame::new().fill(BG2()).corner_radius(BOX).inner_margin(egui::Margin::symmetric(PAD as i8, GAP as i8)).show(ui, |ui| {
         ui.set_width((ui.available_width()).min(560.0));
@@ -36,8 +36,7 @@ pub fn saved(ui: &mut Ui, rc: &mut Rc, tool: &str, name: String) {
                     let b = button(ui, true, "Undo");
                     probe(&format!("skill:undo:{}", name), &b);
                     if b.clicked() {
-                        ui.data_mut(|d| d.insert_temp(key, true));
-                        rc.actions.push(Action::Unskill { name: name.clone() });
+                        rc.actions.push(Action::Unskill { s: s.clone(), tool: tool.into() });
                     }
                 }
                 let b = button(ui, true, "Show skills");
@@ -57,7 +56,18 @@ pub fn saved(ui: &mut Ui, rc: &mut Rc, tool: &str, name: String) {
     ui.add_space(TIGHT);
 }
 
+/// where it is remembered that it was taken back, for as long as the window lives
+fn undone(tool: &str) -> egui::Id {
+    egui::Id::new(("skill-undone", tool))
+}
+
 impl App {
+    pub(super) fn unskill(&mut self, s: &crate::skills::Saved, tool: &str) {
+        match self.be.skill_undo(s) {
+            Ok(()) => _ = self.ctx.data_mut(|d| d.insert_temp(undone(tool), true)),
+            Err(e) => self.toast = Some((e, self.now() + 8.0)),
+        }
+    }
     pub(super) fn on_skills(&mut self, r: Result<Value, String>) {
         let s = &mut self.notes.skills;
         match r {
@@ -112,7 +122,8 @@ impl App {
         // (those of the folder come from whoever wrote it: one switch for all of them)
         if let Some(f) = v["folder"].as_object() {
             let (path, on) = (f["path"].as_str().unwrap_or("").to_string(), f["on"] == json!(true));
-            section(ui, &format!("In {}", f["name"].as_str().unwrap_or("this folder")), "Skills that came with this folder. Other people may have written them, so models find them by themselves only if you switch that on.");
+            section(ui, "Skills of this folder", "Skills that came with this folder. Other people may have written them, so models find them by themselves only if you switch that on.");
+            ui.add(Label::new(RichText::new(f["name"].as_str().unwrap_or("this folder")).font(sans(13.0)).color(MUTED())).wrap());
             let s = ui.horizontal(|ui| {
                 let s = switch(ui, true, on, "Let models find these by themselves");
                 ui.label(RichText::new("Let models find these by themselves").font(sans(13.5)).color(TEXT()));
@@ -175,8 +186,7 @@ impl App {
                     probe(&format!("skills:use:{}", name), &b);
                     if b.clicked() {
                         self.start_page();
-                        self.msg = format!("${} ", name);
-                        self.focus_msg = true;
+                        self.words_back(format!("${} ", name), vec![]);
                     }
                     if own {
                         let b = button(ui, true, "Edit");

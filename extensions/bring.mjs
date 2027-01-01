@@ -46,10 +46,10 @@ export function own(text) {
   if (c) return (c[1] + " " + (/<command-args>([\s\S]*?)<\/command-args>/.exec(t)?.[1] ?? "").trim()).trim();
   const b = /^<bash-input>([\s\S]*?)<\/bash-input>/.exec(t);
   if (b) return "! " + b[1].trim();
-  if (/^(Caveat: The messages below|\[Request interrupted|# AGENTS\.md instructions|Warning: )/.test(t)) return "";
-  // (one pair of marks around all of it: put there by a program, such as <environment_context>)
+  if (/^(Caveat: The messages below|\[Request interrupted|# AGENTS\.md instructions|Warning: (The maximum number of|apply_patch was|Your account))/.test(t)) return "";
+  // (one pair of marks around all of it: put there by a program, such as <environment_context>. <my-card> can be the person's own)
   const w = /^<([a-z][\w-]*)\b[^>]*>/i.exec(t);
-  if (w && /[_-]|^(skill|instructions)$/i.test(w[1]) && t.endsWith(`</${w[1]}>`)) return "";
+  if (w && /_|^(local-command|command|bash|task|user-prompt|system|teammate|ide)-|^(skill|instructions)$/i.test(w[1]) && t.endsWith(`</${w[1]}>`)) return "";
   return t.trim();
 }
 
@@ -139,9 +139,12 @@ const claude = {
     const out = [];
     for (const d of list(join(home, "projects")).filter((x) => x.isDirectory())) for (const f of list(join(home, "projects", d.name))) {
       if (!f.isFile() || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/.test(f.name)) continue; // (agent-*.jsonl: a sub-agent's)
-      const file = join(home, "projects", d.name, f.name), s = statSync(file);
+      const file = join(home, "projects", d.name, f.name);
+      try {
+      const s = statSync(file);
       let cwd = "", first = "", title = "", at = 0;
-      for (const room of [64 << 10, 2 << 20]) {
+      // (a chat can begin with a large picture)
+      for (const room of [64 << 10, 2 << 20, 64 << 20]) {
         const [head, tail] = ends(file, s.size, room);
         for (const o of head.map(parse)) if (o) {
           cwd ||= o.cwd || "";
@@ -154,10 +157,12 @@ const claude = {
         if ((cwd && first) || s.size <= 2 * room) break;
       }
       if (first) out.push({ key: basename(f.name, ".jsonl"), file, cwd, title: line1(title || first), at: at || s.mtimeMs, size: s.size });
+      } catch {} // (one broken file does not hide the others)
     }
     return out;
   },
   async take(w, c) {
+    const begun = new Map(); // where a message begins that others were written in place of
     for await (const l of rows(w.file)) {
       // (most lines of a long chat are neither; they are not even read as JSON)
       const waited = l.includes('"queued_command"');
@@ -172,7 +177,10 @@ const claude = {
           if (b.type === "tool_result") c.result(b.tool_use_id, words(b.content), b.is_error, at);
           else said.push(b);
         }
-        c.user(mine(said), at);
+        const t = mine(said);
+        // (two messages with the same one before them: the owner went back, and wrote this one instead of the other)
+        if (t && o.parentUuid) { const from = begun.get(o.parentUuid); if (from !== undefined) c.msgs.length = from; else begun.set(o.parentUuid, c.msgs.length); }
+        c.user(t, at);
       } else if (o.type === "assistant") for (const b of blocks(m.content)) {
         if (b.type === "text") c.text(b.text, m.model, at, m.id);
         else if (b.type === "tool_use") c.tool(b.id, CLAUDE[b.name] || b.name, b.input, m.model, at, m.id);
@@ -201,8 +209,9 @@ const codex = {
     const walk = (d, deep) => { for (const f of list(d)) if (f.isDirectory() && deep) walk(join(d, f.name), deep - 1); else if (f.isFile() && /^rollout-.*\.jsonl(\.zst)?$/.test(f.name)) { const k = f.name.replace(/\.zst$/, ""); if (!files.has(k) || !f.name.endsWith(".zst")) files.set(k, join(d, f.name)); } };
     walk(join(home, "sessions"), 3); walk(join(home, "archived_sessions"), 0);
     for (const file of files.values()) {
-      const s = statSync(file); let meta, first = "", alt = "", n = 0;
+      let s, meta, first = "", alt = "", n = 0;
       try {
+        s = statSync(file);
         for await (const l of rows(file)) {
           const o = parse(l), p = o?.payload;
           if (o?.type === "session_meta") meta ??= p;
@@ -292,9 +301,11 @@ const pi = {
     const out = [];
     for (const d of list(join(home, "agent", "sessions")).filter((x) => x.isDirectory())) for (const f of list(join(home, "agent", "sessions", d.name))) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+      try {
       const file = join(home, "agent", "sessions", d.name, f.name), s = statSync(file), [head, tail] = ends(file, s.size, 256 << 10), l = head.map(parse).filter(Boolean);
       const h = l.find((o) => o.type === "session"), first = l.map((o) => (o.message?.role === "user" ? own(words(o.message.content)) : "")).find(Boolean), name = [...l, ...tail.map(parse)].filter((o) => o?.type === "session_info" && o.name).at(-1)?.name;
       if (h?.id && first) out.push({ key: h.id, file, cwd: h.cwd || "", title: line1(name || first), at: s.mtimeMs, size: s.size });
+      } catch {} // (one broken file does not hide the others)
     }
     return out;
   },

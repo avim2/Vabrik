@@ -66,7 +66,7 @@ pub fn projects_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
     let repo = ws.join("repo");
     let plain = ws.join("plain");
     let forced_root = ws.join("h1like").join("programs");
-    for d in [&fa, &fb, &cards, &repo, &plain, &forced_root.join("prog1"), &ws.join("clones"), &ws.join("other")] {
+    for d in [&fa, &fb, &cards, &repo, &plain, &forced_root.join("prog1"), &ws.join("clones"), &ws.join("clones-2"), &ws.join("other")] {
         let _ = std::fs::create_dir_all(d);
     }
     for p in [8125u16, 8126].map(super::port) {
@@ -210,10 +210,10 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let bad = be.project_create("Nope", &ws.join("missing").to_string_lossy(), &local("model-a"), None);
     t.check("project in a missing folder refused", bad.is_err(), "");
     let cl = be.project_create("Cloud orch", &repo.to_string_lossy(), &json!({"provider": "claude", "id": "claude-opus-5-5"}), None);
-    t.check("cloud orchestrator refused on a local-only project", cl.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false), format!("{:?}", cl));
+    t.check("cloud orchestrator refused on a local-only project", cl.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false), format!("{:?}", cl));
     let forced = forced_root.join("prog1");
     let fc = be.project_create("Forced", &forced.to_string_lossy(), &local("model-a"), Some(&json!({"mode": "cloud-ok", "providers": ["claude"]})));
-    t.check("folder under a local-only root cannot be cloud-ok", fc.as_ref().err().map(|e| e.contains("local-only")).unwrap_or(false), format!("{:?}", fc));
+    t.check("folder under a local-only root cannot be cloud-ok", fc.as_ref().err().map(|e| e.contains("stays on this PC")).unwrap_or(false), format!("{:?}", fc));
     let fl = be.project_create("Forced", &forced.to_string_lossy(), &local("model-a"), None);
     t.check("folder under a local-only root is forced local-only", fl.as_ref().map(|p| p["forcedLocal"] == json!(true) && p["boundary"]["mode"] == json!("local-only")).unwrap_or(false), format!("{:?}", fl));
     if let Ok(p) = &fl {
@@ -231,7 +231,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     // ---- roster
     let cloud_role = json!({"name": "Thinker", "model": {"provider": "claude", "id": "claude-opus-5-5"}, "maxCopies": 1, "permission": "read", "job": "think"});
     let r = be.project_add_role(&pid, &cloud_role);
-    t.check("cloud role rejected on a local-only project", r.as_ref().err().map(|e| e.contains("local-only") && e.contains("cloud model")).unwrap_or(false), format!("{:?}", r));
+    t.check("cloud role rejected on a local-only project", r.as_ref().err().map(|e| e.contains("stays on this PC") && e.contains("cannot be added")).unwrap_or(false), format!("{:?}", r));
     let up = be.project_update(&pid, &json!({"boundary": {"mode": "cloud-ok", "providers": ["claude"]}}));
     t.check("ordinary project can be set cloud-ok", up.as_ref().map(|p| p["boundary"]["mode"] == json!("cloud-ok")).unwrap_or(false), format!("{:?}", up));
     let r = be.project_add_role(&pid, &cloud_role);
@@ -463,7 +463,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
     let names: Vec<&str> = ext.match_indices("name: \"").map(|(i, _)| ext[i + 7..].split('"').next().unwrap_or("")).collect();
     t.check(
         "orchestrator extension registers only Vabrik's role tools (no commit, no push), filtered per role",
-        names == ["delegate", "fan_out", "ask", "team_wait", "dispatch", "answer", "escalate", "inspect", "sign_off", "run_tests", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "team_plan", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"]
+        names == ["delegate", "fan_out", "ask", "team_wait", "stop_work", "dispatch", "answer", "escalate", "inspect", "sign_off", "run_tests", "board_list", "board_get", "board_add", "board_update", "decision_log", "propose_brief", "contract_set", "team_plan", "propose_rule", "publish_page", "order_holdout", "holdout_accept", "holdout_hint"]
             && names.iter().all(|n| OD_TOOLS.contains(n))
             && ext.contains("want.has(t.name)") && !names.iter().any(|n| n.contains("commit") || n.contains("push")),
         format!("{:?}", names),
@@ -567,12 +567,22 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, repo: &Path, plain: &
 
     // clone from a local bare repo
     t.check("clone address checks", clone_url_ok("-uhttps://x").is_err() && clone_url_ok("ext::sh -c x").is_err() && clone_url_ok("https://example.com/r.git").is_ok(), "");
-    let cp = be.project_clone(&bare.to_string_lossy(), &ws.join("clones").to_string_lossy(), Some("Cloned"), &local("model-a"));
+    let cp = be.project_clone(&bare.to_string_lossy(), &ws.join("clones").to_string_lossy(), Some("Cloned"), &local("model-a"), None);
     t.check(
         "Clone makes a project from a repo address",
         cp.as_ref().map(|p| p["name"] == json!("Cloned") && Path::new(str_of(p, "folder")).join(".git").exists() && Path::new(str_of(p, "folder")).join("qd-test.txt").is_file()).unwrap_or(false),
         format!("{:?}", cp),
     );
+
+    let (who, may) = (json!({"provider": "claude", "id": crate::claude::MODELS[0].0}), json!({"mode": "cloud-ok", "providers": ["claude"]}));
+    let c2 = be.project_clone(&bare.to_string_lossy(), &ws.join("clones-2").to_string_lossy(), Some("Cloned too"), &who, Some(&may));
+    t.check("Clone with a company's architect, where the owner allowed that company", c2.as_ref().is_ok_and(|p| p["boundary"]["mode"] == json!("cloud-ok") && p["architect"]["provider"] == json!("claude")), format!("{:?}", c2));
+    if let Ok(p) = &c2 {
+        let _ = be.project_delete(str_of(p, "id"));
+    }
+    let cb = json!({"mode": "cloud-ok", "providers": ["claude"]});
+    let cc = be.project_clone(&bare.to_string_lossy(), &ws.join("other").to_string_lossy(), Some("Cloned for a company"), &local("model-a"), Some(&cb));
+    t.check("a clone takes over where its text may go, as it was chosen in the form", cc.as_ref().is_ok_and(|p| p["boundary"]["mode"] == json!("cloud-ok") && p["boundary"]["providers"] == json!(["claude"])) && cp.as_ref().is_ok_and(|p| p["boundary"]["mode"] == json!("local-only")), format!("{:?}", cc.map(|p| p["boundary"].clone())));
 
     // a folder without git: the orchestrator's own files are listed, writers take turns
     let s2 = be.project_session_new(&pid2);

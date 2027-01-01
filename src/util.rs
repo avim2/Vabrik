@@ -46,6 +46,8 @@ pub struct Config {
     /// project folders under any of these are local-only (QD_LOCAL_ONLY_ROOTS, ';'-separated; else state\boundary.json
     /// "localOnlyRoots"; else none)
     pub local_only_roots: Vec<PathBuf>,
+    /// that file and how it was when it was read (None: something else named the folders). It is looked at again while Vabrik runs (`LiveCfg`)
+    pub boundary: Option<(PathBuf, Stamp)>,
     /// how long a delegate waits for the scheduler to give it the model card (QD_SCHED_TIMEOUT_MS)
     pub sched_timeout_ms: u64,
     /// how long one sub-agent may stand still before it is stopped (QD_SUB_TIMEOUT_MS); at work it may stay LONGEST times that (projects.rs)
@@ -135,20 +137,90 @@ pub fn find_agy() -> PathBuf {
 /// A file that is there but cannot be read must not unlock them: then every folder is local-only until it is put right
 fn local_only_roots(get: &dyn Fn(&str) -> Option<String>, state_dir: &Path) -> Vec<PathBuf> {
     if let Some(s) = get("QD_LOCAL_ONLY_ROOTS").filter(|s| !s.trim().is_empty()) {
-        return s.split(';').map(str::trim).filter(|x| !x.is_empty()).map(PathBuf::from).collect();
+        return and_real(s.split(';').map(str::trim).filter(|x| !x.is_empty()).map(PathBuf::from).collect());
     }
     let p = state_dir.join("boundary.json");
-    let text = match std::fs::read_to_string(&p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
+    boundary_of(&p).unwrap_or_else(|| {
+        eprintln!("{} cannot be read, so every project is kept on local models. It holds {{\"localOnlyRoots\": [\"C:\\\\folder\\\\\"]}}", p.display());
+        vec![PathBuf::new()] // above every folder (inside())
+    })
+}
+/// what stands in that file. None: it is there and cannot be read
+fn boundary_of(p: &Path) -> Option<Vec<PathBuf>> {
+    let text = match std::fs::read_to_string(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(vec![]),
         t => t.unwrap_or_default(),
     };
     // (Windows' own editors may put a mark in front of the text)
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
-    let roots: Option<Vec<PathBuf>> = v["localOnlyRoots"].as_array().and_then(|a| a.iter().map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)).collect());
-    roots.unwrap_or_else(|| {
-        eprintln!("{} cannot be read, so every project is kept on local models. It holds {{\"localOnlyRoots\": [\"C:\\\\folder\\\\\"]}}", p.display());
-        vec![PathBuf::new()] // above every folder (inside())
-    })
+    v["localOnlyRoots"].as_array().and_then(|a| a.iter().map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)).collect()).map(and_real)
+}
+/// beside each folder the place where it really is: it may be written by way of a link, and a project be opened at the other end of it
+fn and_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for r in roots {
+        let real = realpath(&r).ok().filter(|p| comps_lower(p) != comps_lower(&r));
+        out.push(r);
+        out.extend(real);
+    }
+    out
+}
+
+/// when a file was written last, and how long it is. None: it is not there
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+fn stamp(p: &Path) -> Stamp {
+    std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
+}
+/// the settings of a Vabrik that runs. They stay what they were at its start, but for the folders that stay on this PC: one that the owner
+/// writes into their file while it runs is closed from then on (`look`), not from the next start
+pub struct LiveCfg {
+    now: std::sync::RwLock<&'static Config>,
+    seen: std::sync::Mutex<Stamp>,
+}
+impl std::ops::Deref for LiveCfg {
+    type Target = Config;
+    fn deref(&self) -> &Config {
+        *self.now.read().unwrap_or_else(|e| e.into_inner())
+    }
+}
+impl LiveCfg {
+    pub fn new(cfg: Config) -> LiveCfg {
+        let seen = std::sync::Mutex::new(cfg.boundary.as_ref().and_then(|b| b.1));
+        // (each of them stays in memory: there is one more only when the owner has changed that file)
+        LiveCfg { now: std::sync::RwLock::new(Box::leak(Box::new(cfg))), seen }
+    }
+    /// reads the file again if it has changed. true: other folders stay on this PC now than before
+    pub fn look(&self) -> bool {
+        let Some(f) = self.boundary.as_ref().map(|b| b.0.clone()) else { return false };
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        for n in 0..3 {
+            let now = stamp(&f);
+            // (a file that is gone while Vabrik runs unlocks nothing: an editor may be putting a new one in its place)
+            if now == *seen || now.is_none() {
+                return false;
+            }
+            let roots = boundary_of(&f);
+            // (perhaps it is being written this very moment)
+            if stamp(&f) != now || roots.is_none() && n < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            *seen = now;
+            let roots = roots.unwrap_or_else(|| vec![PathBuf::new()]);
+            if roots == self.local_only_roots {
+                return false;
+            }
+            let new = Config { local_only_roots: roots, ..Config::clone(self) };
+            *self.now.write().unwrap_or_else(|e| e.into_inner()) = Box::leak(Box::new(new));
+            return true;
+        }
+        false
+    }
+}
+/// a folder that is to stay on this PC and is nowhere (moved, renamed, mistyped): what is at its new place is not kept, so the owner is told
+pub fn boundary_lost(cfg: &Config) -> Option<String> {
+    let l: Vec<String> = cfg.local_only_roots.iter().filter(|r| !r.as_os_str().is_empty() && std::fs::metadata(r).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)).map(|r| r.display().to_string()).collect();
+    (!l.is_empty()).then(|| format!("Not there, although it is to stay on this PC: {}. If you moved or renamed it, write its new place into {}.", l.join(", "), cfg.state_dir.join("boundary.json").display()))
 }
 
 /// The main folder: the one holding llmroot.py, searched upward from `start`.
@@ -205,6 +277,7 @@ impl Config {
         let ms = |k: &str, d: u64| get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
         Config {
             git: if git_own.is_file() { git_own } else { PathBuf::from("git") },
+            boundary: get("QD_LOCAL_ONLY_ROOTS").is_none_or(|s| s.trim().is_empty()).then(|| state_dir.join("boundary.json")).map(|p| (p.clone(), stamp(&p))),
             local_only_roots: local_only_roots(get, &state_dir),
             sched_timeout_ms: ms("QD_SCHED_TIMEOUT_MS", 20 * 60 * 1000),
             sub_timeout_ms: ms("QD_SUB_TIMEOUT_MS", 60 * 60 * 1000),
@@ -292,6 +365,23 @@ pub fn js_num(n: &serde_json::Number) -> String {
 }
 
 /// JavaScript String(v) for strings and numbers
+/// the same words without the signs of Markdown, for a place that shows one plain line of them
+pub fn unmarked(s: &str) -> String {
+    let words = s.split(' ').filter(|w| w.is_empty() || !w.chars().all(|c| c == '#') && *w != "*" && *w != "**");
+    words
+        .map(|w| {
+            let w = w.replace("**", "").replace('`', "");
+            // (a single star stands before or behind a word, or behind it and its full stop; one between two figures is a sum)
+            let w = w.strip_prefix('*').unwrap_or(&w);
+            let end = w.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+            match end.strip_suffix('*') {
+                Some(e) => format!("{}{}", e, &w[end.len()..]),
+                None => w.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 pub fn js_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -417,6 +507,11 @@ pub fn env_dropped(name: &str) -> bool {
     if ANY.iter().any(|w| u.contains(w)) || START.iter().any(|w| u.starts_with(w)) {
         return true;
     }
+    // (git's settings in variables come in threes, a count, names and values, and a name goes above: with only some of them left no git runs.
+    // The values may hold a sign-in, too)
+    if u == "GIT_CONFIG_COUNT" || u.starts_with("GIT_CONFIG_VALUE_") {
+        return true;
+    }
     u.starts_with("NPM_CONFIG_") && u["NPM_CONFIG_".len()..].contains("AUTH")
 }
 
@@ -484,10 +579,12 @@ pub struct LineFramer {
 }
 impl LineFramer {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        // (only what is new is searched: a chat of 70 MB comes as one line, in pieces)
+        let mut at = self.buf.len();
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
         let mut start = 0;
-        while let Some(i) = self.buf[start..].iter().position(|&b| b == b'\n') {
+        while let Some(i) = self.buf[at..].iter().position(|&b| b == b'\n').map(|n| at + n - start) {
             let mut line = &self.buf[start..start + i];
             if line.last() == Some(&b'\r') {
                 line = &line[..line.len() - 1];
@@ -496,6 +593,7 @@ impl LineFramer {
                 out.push(String::from_utf8_lossy(line).into_owned());
             }
             start += i + 1;
+            at = start;
         }
         self.buf.drain(..start);
         out
@@ -759,6 +857,42 @@ pub fn group(n: u64) -> String {
 pub(crate) mod tests {
     use super::*;
 
+    /// the line under a chat's name is plain words
+    #[test]
+    fn one_line_without_the_signs_of_markdown() {
+        for (s, want) in [
+            ("# Ten Steps The ladder was ten steps high.", "Ten Steps The ladder was ten steps high."),
+            ("**PLEASE WATER THE BASIL** *The pots were never pots.* You", "PLEASE WATER THE BASIL The pots were never pots. You"),
+            ("Done. `money.py` is in your folder: **ready**.", "Done. money.py is in your folder: ready."),
+            ("It is 2*3 and a * b, in C#, file_name_x", "It is 2*3 and a b, in C#, file_name_x"),
+            ("", ""),
+        ] {
+            assert_eq!(unmarked(s), want);
+        }
+    }
+
+    /// a line of many megabytes comes in thousands of pieces: each is looked at once
+    #[test]
+    fn a_very_long_line_is_put_together_quickly() {
+        let (mut f, t0) = (LineFramer::default(), std::time::Instant::now());
+        let piece = vec![b'x'; 65536];
+        for _ in 0..640 {
+            assert!(f.push(&piece).is_empty());
+        }
+        let l = f.push(b"y\nnext\nha");
+        assert!(l.len() == 2 && l[0].len() == 640 * 65536 + 1 && l[1] == "next");
+        assert_eq!(f.push(b"lf\n"), ["half"]);
+        assert!(t0.elapsed().as_secs() < 20, "{:?}", t0.elapsed());
+    }
+    /// git refuses every command when its settings in variables have lost their names but not their number
+    #[test]
+    fn gits_settings_in_variables_go_together() {
+        for n in ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "git_config_value_12"] {
+            assert!(env_dropped(n), "{}", n);
+        }
+        assert!(!env_dropped("GIT_CONFIG_NOSYSTEM") && !env_dropped("PATH"));
+    }
+
     thread_local!(pub static VARS: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) });
     /// what was installed after this program started is found too, behind everything that was there before
     #[cfg(windows)]
@@ -935,12 +1069,49 @@ pub(crate) mod tests {
         let lines = f.push(b"a\rb\r\r\n");
         assert_eq!(lines, vec!["a\rb\r".to_string()]);
     }
+    /// a folder written into the list while Vabrik runs is closed from then on; nothing that goes wrong with the list opens one
+    #[test]
+    fn the_folders_that_stay_here_are_read_again() {
+        let d = std::env::temp_dir().join(format!("od-live-{}", rand_hex(6)));
+        for s in ["one", "two"] {
+            std::fs::create_dir_all(d.join(s)).unwrap();
+        }
+        let list = |l: &[&str]| serde_json::json!({"localOnlyRoots": l.iter().map(|s| d.join(s).to_string_lossy().into_owned()).collect::<Vec<_>>()}).to_string();
+        let f = d.join("boundary.json");
+        std::fs::write(&f, list(&["one"])).unwrap();
+        let s = d.to_string_lossy().into_owned();
+        let live = LiveCfg::new(Config::load(&|k| (k == "QD_STATE").then(|| s.clone())));
+        let shut = |n: &str| crate::lookup::stays_here(&live.local_only_roots, &d.join(n));
+        assert!(shut("one") && !shut("two") && !live.look());
+        std::fs::write(&f, list(&["one", "two"])).unwrap();
+        assert!(live.look() && shut("one") && shut("two") && !live.look() && boundary_lost(&live).is_none());
+        // the file away, or damaged: nothing opens
+        std::fs::remove_file(&f).unwrap();
+        assert!(!live.look() && shut("two"));
+        std::fs::write(&f, "{\"localOnlyRoots\": [").unwrap();
+        assert!(live.look() && shut("one") && shut("anything"));
+        // back again; and an entry that names nothing is told
+        std::fs::write(&f, list(&["one", "moved"])).unwrap();
+        assert!(live.look() && shut("one") && !shut("two") && boundary_lost(&live).is_some_and(|t| t.contains("moved") && !t.contains("one,")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    /// an entry written by way of a link closes the folder at its other end too
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_entry_counts_at_both_ends() {
+        let d = std::env::temp_dir().join(format!("od-live-{}", rand_hex(6)));
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let l = and_real(vec![d.join("link")]);
+        assert!(crate::lookup::stays_here(&l, &d.join("real")) && crate::lookup::stays_here(&l, &d.join("link")) && !crate::lookup::stays_here(&l, &d.join("other")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn env_filter() {
-        for k in ["OPENAI_API_KEY", "GH_TOKEN", "my_secret", "AWS_REGION", "NPM_CONFIG__AUTH", "QD_TOKEN", "HF_HOME", "ClaudeX"] {
+        for k in ["OPENAI_API_KEY", "GH_TOKEN", "my_secret", "AWS_REGION", "NPM_CONFIG__AUTH", "QD_TOKEN", "HF_HOME", "ClaudeX", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"] {
             assert!(env_dropped(k), "{k}");
         }
-        for k in ["PATH", "USERPROFILE", "NPM_CONFIG_PREFIX", "QD_STATE"] {
+        for k in ["PATH", "USERPROFILE", "NPM_CONFIG_PREFIX", "QD_STATE", "GIT_CONFIG_GLOBAL", "GIT_EDITOR"] {
             assert!(!env_dropped(k), "{k}");
         }
     }

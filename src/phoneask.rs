@@ -148,6 +148,7 @@ impl Shared {
         }
         let row = self.chat_row(sid).unwrap_or_default();
         out.push(head("This chat"));
+        out.extend(self.account_chat(sid));
         let now = str_of(&row, "style");
         let mut o: Vec<(Value, String, String)> = crate::toolbox::mind::STYLES.iter().map(|s| (json!(if s.2.is_empty() { "" } else { s.0 }), s.0.to_string(), s.1.to_string())).collect();
         if !now.is_empty() && !o.iter().any(|x| x.0 == json!(now)) {
@@ -202,6 +203,7 @@ impl Shared {
             "at" => self.context_set(r.auto, v.as_u64().filter(|n| crate::context::LEVELS.contains(&(*n as u32))).ok_or("That is not one of the steps.")? as u32).map(|_| Value::Null),
             "aside" => self.aside_set(on(v)?).map(|_| Value::Null),
             "suggest" => self.suggest_set(on(v)?).map(|_| Value::Null),
+            "claude-account" => self.account_chat_do(sid, v),
             "style" => self.chat_style(sid, v.as_str().ok_or("That is not on this page any more.")?).map(|_| Value::Null),
             "nocode" => {
                 self.nocode_chat(sid, on(v)?);

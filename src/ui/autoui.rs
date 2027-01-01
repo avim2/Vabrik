@@ -130,46 +130,6 @@ impl App {
             self.open_tab(&pid, Tab::Memory);
         }
     }
-    /// on the Team page: may the architect set up the team, and how much may it cost
-    pub(super) fn auto_section(&mut self, ui: &mut Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let on = autoteam::on(p);
-        setting(ui, "The architect sets up the team", "On: it picks the roles, their models and the test command, and changes them while it works.",
-            "It can only use models of the companies this project may use already, never a paid service, another PC or the cloud. What you set yourself on this page stays as you set it, and a role you remove does not come back.\n\nIn Manual and Edits you see the team first and press Start. In the other modes it starts at once, and you can undo it.\n\nOff: the team is yours alone.", |ui| {
-            let b = toggle(ui, on, if on { "On" } else { "Off" });
-            probe("team:auto", &b);
-            if b.clicked() {
-                let p2 = pid.clone();
-                self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_auto(&p2, Some(!on), None));
-            }
-        });
-        if on {
-            let mut aim = Aim::of(p);
-            setting(ui, "How much it may use", "", "", |ui| {
-                // (in a row, with what the chosen one means in sight)
-                let (now, picked) = (aim, ui.horizontal_wrapped(|ui| aim_pick(ui, "team:aim", &mut aim)).inner);
-                muted(ui, now.say(), 12.0);
-                if picked {
-                    let p2 = pid.clone();
-                    self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.project_auto(&p2, None, Some(aim.word())));
-                }
-            });
-            let last = p["auto"]["last"].clone();
-            if last.is_object() {
-                let lines: Vec<&str> = last["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                setting(ui, "Its last change", "", "", |ui| {
-                    muted(ui, format!("{}: {}.", ago(last["at"].as_u64().unwrap_or(0)), lines.join("; ").trim_end_matches('.')), 12.0);
-                    let b = button(ui, true, "Undo");
-                    probe("team:undo", &b);
-                    if b.on_hover_text("Brings back the team and the test command from before").clicked() {
-                        let (p2, id) = (pid.clone(), str_of(&last, "id").to_string());
-                        self.op(Op::Proj(POp::Saved { pid: pid.clone(), roles: None }), move |be| be.team_undo(&p2, &id));
-                    }
-                });
-            }
-        }
-        ui.add_space(GAP);
-    }
 }
 /// under a role on that page: who set it
 pub(super) fn whose(ui: &mut Ui, p: &Value, i: usize, r: &Value) {

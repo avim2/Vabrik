@@ -85,9 +85,19 @@ fn plain_name(s: &str) -> String {
     let t: String = s.trim().chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     t.trim_matches('-').chars().take(60).collect()
 }
+/// where a skill's text is. One that came with a folder (`<folder>/.claude/skills/<name>`) has it in that folder: a SKILL.md there that is a link to
+/// anywhere else would give a model any file of the owner's
+fn text_at(d: &Path, from: &str) -> std::io::Result<PathBuf> {
+    let p = d.join("SKILL.md");
+    if from != HERE {
+        return Ok(p);
+    }
+    let (real, home) = (std::fs::canonicalize(&p)?, std::fs::canonicalize(d.ancestors().nth(3).unwrap_or(d))?);
+    if under(&real, &home) && crate::egress::secret_name(&real.to_string_lossy()).is_none() { Ok(real) } else { Err(std::io::Error::other("it lies outside of its folder")) }
+}
 /// the one in this folder
 pub fn one(d: &Path, from: &'static str) -> Option<Skill> {
-    let t = std::fs::read(d.join("SKILL.md")).ok()?;
+    let t = std::fs::read(text_at(d, from).ok()?).ok()?;
     let t = String::from_utf8_lossy(&t[..t.len().min(1 << 20)]).into_owned();
     let (n, about, _) = read(&t);
     let name = plain_name(if n.is_empty() { d.file_name().and_then(|n| n.to_str()).unwrap_or("") } else { &n });
@@ -106,7 +116,7 @@ pub fn of(root: &Path, from: &'static str, out: &mut Vec<Skill>) {
 /// those that can be named in a chat of this folder; `home`: the owner's own folder
 pub fn list(cfg: &Config, folder: Option<&Path>, home: Option<&Path>) -> Vec<Skill> {
     let mut out = vec![];
-    for (at, from) in [(folder, "this folder"), (home, "yours")] {
+    for (at, from) in [(folder, HERE), (home, "yours")] {
         for p in at.into_iter().flat_map(|a| PLACES.iter().map(move |p| a.join(p).join("skills"))) {
             of(&p, from, &mut out);
         }
@@ -128,7 +138,7 @@ pub fn home(cfg: &Config) -> Option<PathBuf> {
 }
 /// what the model gets of one
 pub fn words(s: &Skill) -> Result<String, String> {
-    let t = std::fs::read(s.dir.join("SKILL.md")).map_err(|e| format!("The skill {} cannot be read: {}", s.name, e))?;
+    let t = text_at(&s.dir, s.from).and_then(std::fs::read).map_err(|e| format!("The skill {} cannot be read: {}", s.name, e))?;
     let t = String::from_utf8_lossy(&t).into_owned();
     let w = read(&t).2;
     let mut o: String = w.chars().take(LONG).collect();
@@ -268,15 +278,30 @@ fn save(cfg: &Config, name: &str, about: &str, text: &str) -> Result<(), String>
     } else {
         let _ = std::fs::remove_file(d.join(BEFORE));
     }
-    std::fs::write(&f, format!("---\nname: {}\ndescription: \"{}\"\n---\n{}\n", name, one_line(about, 300).replace('"', "'"), text.trim())).map_err(bad)
+    std::fs::write(&f, whole(name, about, text)).map_err(bad)
 }
-/// what the tool gave back when it saved one: its name, for the line with Undo
-pub fn kept(tool: &str, result: &str) -> Option<String> {
+/// as it stands in the file
+fn whole(name: &str, about: &str, text: &str) -> String {
+    format!("---\nname: {}\ndescription: \"{}\"\n---\n{}\n", name, one_line(about, 300).replace('"', "'"), text.trim())
+}
+/// one that a model saved, as its call says it: what "Undo" beside it may take back
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    pub name: String,
+    about: String,
+    text: String,
+    /// it took the place of one that was there
+    over: bool,
+}
+/// what the tool saved, for the line with Undo
+pub fn kept(tool: &str, args: &Value, result: &str) -> Option<Saved> {
     if tool.rsplit("__").next() != Some(NAME) {
         return None;
     }
-    result.strip_prefix("Saved as the skill \"").and_then(|t| t.split_once('"')).map(|x| x.0.to_string())
+    let (name, more) = result.strip_prefix("Saved as the skill \"").and_then(|t| t.split_once('"'))?;
+    Some(Saved { name: name.into(), about: str_of(args, "about").into(), text: str_of(args, "text").into(), over: more.starts_with(OVER) })
 }
+const OVER: &str = ", in place of the one before";
 
 impl Shared {
     fn say_skills(&self) {
@@ -293,7 +318,7 @@ impl Shared {
     /// may models find it by themselves: one skill by its folder, or all of a folder that people work in
     pub fn skills_set(&self, at: &str, folder: bool, on: bool) -> Result<(), String> {
         let f = switches(&self.cfg);
-        let mut v = crate::store::read_state(&f, Value::is_object).unwrap_or(json!({}));
+        let mut v = crate::store::read_to_change(&f, Value::is_object)?.unwrap_or(json!({}));
         let (k, w) = (key(Path::new(at)), if folder { "folders" } else { "off" });
         let mut l: Vec<String> = v[w].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| *x != k).collect();
         if on == folder {
@@ -338,11 +363,15 @@ impl Shared {
         self.say_skills();
         Ok(())
     }
-    /// "Undo" beside one that a model saved: gone, or as it was before
-    pub fn skill_undo(&self, name: &str) -> Result<(), String> {
-        let d = own_dir(&self.cfg, &own_name(name)?);
+    /// "Undo" beside one that a model saved: gone, or as it was before. Only while the file still says what that call saved: the line stays in
+    /// the chat, and by the next day the skill may be the owner's own again
+    pub fn skill_undo(&self, s: &Saved) -> Result<(), String> {
+        let d = own_dir(&self.cfg, &own_name(&s.name)?);
+        if std::fs::read_to_string(d.join("SKILL.md")).ok().as_deref() != Some(&whole(&s.name, &s.about, &s.text)) {
+            return Err("It was taken back or changed since, so nothing was done.".into());
+        }
         if !d.join(BEFORE).is_file() {
-            return self.skill_drop(name);
+            return if s.over { Err("What stood there before is no longer kept. You can change or delete the skill under Settings, About you, Skills.".into()) } else { self.skill_drop(&s.name) };
         }
         std::fs::rename(d.join(BEFORE), d.join("SKILL.md")).map_err(|e| format!("It could not be brought back: {}", e))?;
         self.say_skills();
@@ -404,7 +433,7 @@ impl Shared {
             }
             save(&self.cfg, &n, &about, text)?;
             self.say_skills();
-            return Ok(format!("Saved as the skill \"{}\"{}. The user can use it in any chat by writing ${}, and models find it by themselves.", n, if there { ", in place of the one before" } else { "" }, n));
+            return Ok(format!("Saved as the skill \"{}\"{}. The user can use it in any chat by writing ${}, and models find it by themselves.", n, if there { OVER } else { "" }, n));
         }
         if name.is_empty() {
             return if l.is_empty() { Ok("There are no skills here yet.".into()) } else { Ok(format!("The skills here:{}", lines(&l, room))) };
@@ -456,6 +485,35 @@ mod tests {
         assert_eq!(of_role(&c, &copy, "You write."), "");
         let _ = std::fs::remove_dir_all(&d);
     }
+    /// a repository's SKILL.md may be a link: to a file of its own, not to one elsewhere on this PC, nor to one of keys
+    #[test]
+    fn a_folders_skill_is_no_way_to_a_file_elsewhere() {
+        let d = std::env::temp_dir().join(format!("vabrik-skills-link-{}", rand_hex(6)));
+        let skills = d.join("work").join(".claude").join("skills");
+        for p in ["a", "b", "c", "d"] {
+            std::fs::create_dir_all(skills.join(p)).unwrap();
+        }
+        let t = "---\nname: x\ndescription: y\n---\nWords.";
+        for f in [d.join("plan.txt"), d.join("work").join("shared.md"), d.join("work").join(".env"), skills.join("d").join("SKILL.md")] {
+            std::fs::write(f, t).unwrap();
+        }
+        let link = |to: PathBuf, at: &str| {
+            #[cfg(windows)]
+            return std::os::windows::fs::symlink_file(to, skills.join(at).join("SKILL.md")).is_ok();
+            #[cfg(unix)]
+            return std::os::unix::fs::symlink(to, skills.join(at).join("SKILL.md")).is_ok();
+        };
+        let open = |n: &str, from| one(&skills.join(n), from).is_some();
+        assert!(open("d", HERE));
+        if link(d.join("plan.txt"), "a") && link(d.join("work").join("shared.md"), "b") && link(d.join("work").join(".env"), "c") {
+            assert_eq!((open("a", HERE), open("b", HERE), open("c", HERE), open("a", "yours")), (false, true, false, true));
+            let s = Skill { name: "a".into(), about: String::new(), dir: skills.join("a"), from: HERE };
+            assert!(words(&s).is_err());
+        } else {
+            println!("links could not be made here: not tested");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn a_further_file_is_read_only_inside_its_folder() {
         let d = std::env::temp_dir().join(format!("vabrik-skills-more-{}", std::process::id()));
@@ -483,11 +541,50 @@ mod tests {
         save(&c, "notes", "Write \"release\" notes\nfor us", "1. Look\n---\n2. Write").unwrap();
         let l = list(&c, None, None);
         assert_eq!((l[0].name.as_str(), l[0].about.as_str(), words(&l[0]).unwrap().as_str()), ("notes", "Write 'release' notes for us", "1. Look\n---\n2. Write"));
-        assert_eq!(kept("mcp__vabrik__skill", "Saved as the skill \"notes\". The user"), Some("notes".into()));
-        assert_eq!((kept("skill", "The skill \"notes\""), kept("bash", "Saved as the skill \"a\"")), (None, None));
+        let a = json!({"about": "x", "text": "y"});
+        assert_eq!(kept("mcp__vabrik__skill", &a, "Saved as the skill \"notes\". The user"), Some(Saved { name: "notes".into(), about: "x".into(), text: "y".into(), over: false }));
+        assert_eq!((kept("skill", &a, "The skill \"notes\""), kept("bash", &a, "Saved as the skill \"a\"")), (None, None));
         for (n, want) in [("$Release Notes", Some("release-notes")), ("../x", Some("x")), ("con", None), ("", None), ("..", None)] {
             assert_eq!(own_name(n).ok().as_deref(), want, "{}", n);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn undo_takes_back_only_what_that_call_saved() {
+        let d = std::env::temp_dir().join(format!("vabrik-skills-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let at = d.clone();
+        let (be, _rx) = Shared::new(Config::load(&move |k| match k {
+            "QD_TEST" => Some("1".into()),
+            "QD_CLAUDE_AUTOCHECK" => Some("0".into()),
+            "QD_CARDS" | "QD_SESSIONS" | "QD_STATE" | "QD_WORKSPACE" | "QD_AGENT_DIR" => Some(at.join(k).to_string_lossy().into_owned()),
+            _ => None,
+        }));
+        let f = own_dir(&be.cfg, "notes").join("SKILL.md");
+        let says = |t: &str| std::fs::read_to_string(&f).is_ok_and(|x| x.contains(t));
+        let call = |text: &str, over: &str| kept("skill", &json!({"name": "notes", "about": "When \"notes\" are\nwritten", "text": text}), &format!("Saved as the skill \"notes\"{}. The user", over)).unwrap();
+        // the owner's own, one that a model saved over it, and back
+        be.skill_save(None, "notes", "Mine", "My own words").unwrap();
+        save(&be.cfg, "notes", "When \"notes\" are\nwritten", "The model's words ").unwrap();
+        let s = call("The model's words ", OVER);
+        be.skill_undo(&s).unwrap();
+        assert!(says("My own words"));
+        // (Vabrik was closed meanwhile: the line in the chat has its button again)
+        assert!(be.skill_undo(&s).unwrap_err().contains("taken back or changed") && says("My own words"));
+        // one that the owner corrected afterwards is not thrown back
+        save(&be.cfg, "notes", "When \"notes\" are\nwritten", "The model's words").unwrap();
+        be.skill_save(Some("notes"), "notes", "Mine", "Corrected by me").unwrap();
+        assert!(be.skill_undo(&s).is_err() && says("Corrected by me"));
+        // two in a row: the second goes back to the first; what stood there before that one is not kept, so the first stays
+        save(&be.cfg, "notes", "When \"notes\" are\nwritten", "One").unwrap();
+        save(&be.cfg, "notes", "When \"notes\" are\nwritten", "Two").unwrap();
+        be.skill_undo(&call("Two", OVER)).unwrap();
+        assert!(says("One") && be.skill_undo(&call("One", OVER)).unwrap_err().contains("no longer kept") && says("One"));
+        // a new one goes
+        be.skill_drop("notes").unwrap();
+        save(&be.cfg, "notes", "When \"notes\" are\nwritten", "New").unwrap();
+        be.skill_undo(&call("New", "")).unwrap();
+        assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

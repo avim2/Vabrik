@@ -35,7 +35,7 @@ fn homes(cfg: &Config) -> Value {
     if cfg.test_mode {
         return ["claude", "codex", "opencode", "pi"].into_iter().map(|a| (a.to_string(), json!(cfg.state_dir.parent().unwrap_or(&cfg.state_dir).join("elsewhere").join(a)))).collect::<serde_json::Map<_, _>>().into();
     }
-    let Some(me) = env("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute()) else { return json!({}) };
+    let Some(me) = crate::os::home() else { return json!({}) };
     // (a folder of Vabrik's own is none of another program's)
     let named = |k: &str| env(k).map(PathBuf::from).filter(|p| p.is_absolute() && !inside(p, &cfg.llm_root));
     let data = named("XDG_DATA_HOME").unwrap_or_else(|| me.join(crate::os::rel(r".local\share")));
@@ -163,7 +163,7 @@ impl Shared {
         let chats = self.cfg.workspace.join("Chats");
         std::fs::create_dir_all(&chats).map_err(|e| format!("Could not make the folder for chats: {}", e))?;
         std::fs::create_dir_all(&self.cfg.sessions_dir).map_err(|e| format!("Could not make the folder for chats: {}", e))?;
-        let home = vars().into_iter().find(|(k, _)| k.eq_ignore_ascii_case("USERPROFILE")).map(|x| PathBuf::from(x.1));
+        let home = crate::os::home();
         let roots = &self.cfg.local_only_roots;
         let mut want: Vec<Value> = {
             let f = self.bring.found.lock().unwrap_or_else(|e| e.into_inner());

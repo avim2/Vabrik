@@ -89,19 +89,11 @@ impl App {
             self.op(Op::Notes, |be| Ok(be.mind_page()));
         }
         ui.add_space(GAP);
-        intro(ui, "Everything you want models to know, in one place.", "About you: told to every model before it answers. On models: what each architect must keep in mind about one of them. Skills: instructions for one kind of work, used with a $ in a message.");
-        ui.horizontal(|ui| {
-            seg(ui, |ui| {
-                for (i, t) in ["You", "Models", "Skills"].into_iter().enumerate() {
-                    let b = seg_btn(ui, self.notes.tab == i, t, None);
-                    probe(&format!("notes:tab:{}", i), &b);
-                    if b.clicked() {
-                        self.notes.tab = i;
-                    }
-                }
-            })
-        });
-        ui.add_space(PAD);
+        match self.notes.tab {
+            1 => intro(ui, "What each architect should keep in mind about one model.", "Every architect that has the model on its team reads your note."),
+            2 => intro(ui, "Instructions for one kind of work.", "Models find them by themselves, and you can use one with a $ in a message."),
+            _ => intro(ui, "What every model should know about you.", "It is told to every model before it answers, companies' models too."),
+        }
         if !self.notes.error.is_empty() {
             let e = self.notes.error.clone();
             let r = ui.add(Label::new(RichText::new(e).font(sans(13.0)).color(BAD())).wrap());
@@ -116,7 +108,14 @@ impl App {
                 self.notes_rows(ui, &cat);
             }
             2 => self.notes_skills(ui),
-            _ => self.notes_you(ui),
+            _ => {
+                self.notes_you(ui);
+                if self.more(ui, "you", "notes on models")
+                    && super::settingsui::lines(ui, |ui, l| l.go(ui, "notes:tab:1", "Notes on models", "What every architect should keep in mind about one of them, such as what it is good at.", ""))
+                {
+                    self.notes_open(1);
+                }
+            }
         }
     }
     fn notes_you(&mut self, ui: &mut Ui) {

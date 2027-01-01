@@ -31,11 +31,11 @@ let ctxWindow = conf.contextWindow || 262144;
 function childEnv() {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   for (const k of Object.keys(env)) if (/^(OD_|DEVIN|WINDSURF|COGNITION|OTEL_|ACP_)/i.test(k)) delete env[k];
-  if (conf.node) env.PATH = path.dirname(conf.node) + ";" + (process.env.PATH || "");
+  if (conf.node) env.PATH = path.dirname(conf.node) + path.delimiter + (process.env.PATH || "");
   return env;
 }
 const V = serveAll({ conf, provider: "devin", childEnv });
-const { steer, settled, unread, out, reply, notify, record, sendCheck, waiting, policy, webAllowed, server, TOKEN, running, delta, flush, say, CWD, WRITES, RUNS } = V;
+const { steer, settled, unread, anew, stopAll, out, reply, notify, record, sendCheck, waiting, policy, webAllowed, server, TOKEN, running, delta, flush, say, CWD, WRITES, RUNS } = V;
 
 // ---------------------------------------------------------------- the settings of a run
 const RUN = path.join(conf.home, "run");
@@ -162,7 +162,7 @@ V.behind = () => mail.splice(0).filter((m) => steer.here(m)).map((m) => "--- " +
 const systemText = () => [conf.append || "", rd(conf.rosterFile), rd(conf.notesFile), rd(conf.memoryFile), rd(conf.mindFile), instructions(), OWN_TOOLS, conf.steers ? WRITES_TOO : ""].filter(Boolean).join("\n\n");
 /// Devin takes a message that begins with one of these for a command of its own (/share, /handoff, /bypass, !command)
 const plain = (t) => (/^\s*[\/!@#$]/.test(t) ? "The message:\n" + t : t);
-const LIMIT = /quota|usage limit|rate limit|out of (usage|credits)|limit (is |was )?reached|insufficient/i, SIGNIN = /not (logged|signed) in|unauthenticated|unauthorized|log ?in (again|required)|authentication (is )?required|invalid (api key|credentials|token)/i;
+const LIMIT = /quota|usage limit|rate limit|out of (usage|credits)|limit (is |was )?reached|insufficient (quota|credits|balance)/i, SIGNIN = /not (logged|signed) in|unauthenticated|unauthorized|log ?in (again|required)|authentication (is )?required|invalid (api key|credentials|token)/i;
 function told(e) {
   const m = String(e?.message || e), d = e?.data === undefined ? "" : typeof e.data === "string" ? e.data : String(e.data?.message || e.data?.details || e.data?.cause || ""), all = d && !m.includes(d) ? m + ": " + d : m;
   if (e?.code === -32000 || SIGNIN.test(all)) return new Error("Devin is not signed in on this PC (" + all.slice(0, 200) + ")");
@@ -215,7 +215,7 @@ async function runTurn({ text, files, scan, before }) {
 }
 async function turn(text, files, scan, before, set) {
   const sys = systemText(), hash = createHash("sha256").update(sys).digest("hex"), b = rd(conf.boardFile);
-  const sent = before + (b ? "(Vabrik: the project's task board as of this turn. It is the record; trust it over your memory of the conversation.)\n" + b + "\n\n---\n\n" + text : text);
+  let sent = before + (b ? "(Vabrik: the project's task board as of this turn. It is the record; trust it over your memory of the conversation.)\n" + b + "\n\n---\n\n" + text : text);
   // nothing leaves before Vabrik's check (files it flags in the folder are withheld from the tools this turn)
   const ck = await sendCheck("prompt", sent, { system: hash !== lastSystem ? sys : null, files: scan, scanFolder: true });
   if (V.aborted) return;
@@ -276,7 +276,7 @@ async function turn(text, files, scan, before, set) {
   if (V.thread) {
     // (a session that is gone, for instance because its folder was emptied: a new one, and the chat says so)
     try { s = { ...(await cx.request("session/load", { sessionId: V.thread, cwd: ROOM, mcpServers: servers })), sessionId: V.thread }; }
-    catch (e) { if (V.aborted || !/not found|no such|unknown session|does not exist/i.test(String(e?.message) + JSON.stringify(e?.data ?? ""))) throw e; V.thread = ""; notify("Devin no longer has this conversation, so it begins a new one here.", "warning"); }
+    catch (e) { if (V.aborted || !/not found|no such|unknown session|does not exist/i.test(String(e?.message) + JSON.stringify(e?.data ?? ""))) throw e; V.thread = ""; sent = await anew(sent); if (V.aborted) return; notify("Devin no longer has this conversation. A new one goes on from what stands here.", "warning"); }
   }
   s ||= await cx.request("session/new", { cwd: ROOM, mcpServers: servers });
   await choose(cx, s.sessionId, s);
@@ -342,7 +342,7 @@ function onRequest(r) {
       queue.length = 0;
       steer.close();
       for (const [k, f] of waiting) { waiting.delete(k); f(undefined); }
-      for (const pid of running) kill(pid);
+      stopAll();
       // (told first, so that it closes its conversation in order; then it ends)
       if (cx) { const c = cx; c.notify("session/cancel", { sessionId: V.thread }); setTimeout(() => kill(c.pid), 700); }
       return reply(id, "abort", {});
@@ -354,7 +354,7 @@ function onRequest(r) {
     default: return reply(id, r.type, null, "unsupported by the Devin adapter: " + r.type);
   }
 }
-function cleanup() { for (const pid of running) kill(pid); for (const a of asides) kill(a.pid); if (cx) kill(cx.pid); for (const d of [...runs]) away(d); }
+function cleanup() { stopAll(); for (const a of asides) kill(a.pid); if (cx) kill(cx.pid); for (const d of [...runs]) away(d); }
 process.on("exit", cleanup);
 
 V.loadOrCreate();

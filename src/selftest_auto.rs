@@ -133,6 +133,19 @@ pub fn auto_e2e(t: &mut T, llm: &Path, base: &Path, pids: &mut Vec<u32>) {
         quiet && no_card && names(&r) == "coder,judge" && r["auto"]["last"]["lines"].to_string().contains("41% of this week used, one team like this took at most 7%") && r["roster"][0]["job"] == json!("mine") && r["roster"][0]["by"].is_null() && r["roster"][1]["by"] == json!("auto") && r["tests"]["cmd"] == json!("node mine.mjs"),
         format!("{} {} {} {} {}", quiet, no_card, r["roster"], r["tests"], r["auto"]["last"]),
     );
+    // the person's own change has an Undo too: whose a role was comes back with it
+    let before = json!({"roster": r["roster"], "auto": r["auto"]});
+    let mut judge = r["roster"][1].clone();
+    judge["maxCopies"] = json!(2);
+    let _ = be.project_set_roster(&pid, &[judge]);
+    let (now, old) = (rec(), be.team_back(&pid, &before, &json!([])));
+    let back = be.team_back(&pid, &before, &now["roster"]);
+    let (is, twice) = (rec(), be.team_back(&pid, &before, &now["roster"]));
+    t.check(
+        "auto: Undo of a change by hand brings back the roles, whose they were and what the architect knew; not once the team was changed again",
+        now["roster"][0]["by"] != json!("auto") && now["auto"]["gone"] == json!(["coder"]) && old.is_err() && back.is_ok() && is["roster"] == r["roster"] && is["auto"]["gone"] == r["auto"]["gone"] && is["auto"]["last"] == r["auto"]["last"] && twice.is_err(),
+        format!("{:?} {} {} {}", back.err(), now["auto"], is["roster"], is["auto"]),
+    );
     let _ = be.project_set_roster(&pid, &[r["roster"][0].clone()]);
     let back = be.run_tool(&pid, &c, &json!({"tool": "team_plan", "why": "again", "roles": [{"name": "Judge", "job": "Looks"}]}));
     t.check(

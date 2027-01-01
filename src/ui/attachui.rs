@@ -22,17 +22,48 @@ pub struct Chip {
 #[derive(Default)]
 pub struct AttUi {
     pub chips: Vec<Chip>,
-    next: u64,
-    picking: bool,
+    pub(super) picking: bool,
     /// files that could not be taken in, and why
     pub notes: Vec<String>,
     /// what the model of the open chat can take, whether the chat stays on this PC, and when that was looked up
     can: Option<(String, f64, Can, bool)>,
     v_down: bool,
 }
+/// one row of numbers for all message boxes: a file that is read belongs to one chip only, wherever that is by then
+fn next() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 impl AttUi {
+    /// nothing in it that would be missed
+    pub(super) fn blank(&self) -> bool {
+        self.chips.is_empty() && self.notes.is_empty() && !self.picking
+    }
+    pub(super) fn join(&mut self, o: AttUi) {
+        self.chips.extend(o.chips);
+        self.notes.extend(o.notes);
+        self.picking |= o.picking;
+    }
+    pub(super) fn ids(&self) -> Vec<String> {
+        self.chips.iter().filter_map(|c| c.info.as_ref()).map(|a| str_of(a, "id").to_string()).collect()
+    }
+    /// files that are kept already
+    pub(super) fn known<'a>(&mut self, cfg: &crate::util::Config, ids: impl Iterator<Item = &'a str>) {
+        for i in ids {
+            match attach::info(cfg, i) {
+                Some(a) => self.chips.push(Chip { n: next(), name: str_of(&a, "name").into(), now: Default::default(), info: Some(a) }),
+                None => self.notes.push("A file of this message is no longer kept. Add it again.".into()),
+            }
+        }
+    }
     pub fn reading(&self) -> bool {
         self.chips.iter().any(|c| c.info.is_none())
+    }
+    /// takes out what is still being read, and gives its names
+    pub fn unread(&mut self) -> Vec<String> {
+        let l = self.chips.iter().filter(|c| c.info.is_none()).map(|c| c.name.clone()).collect();
+        self.chips.retain(|c| c.info.is_some());
+        l
     }
     fn infos(&self) -> Vec<Value> {
         self.chips.iter().filter_map(|c| c.info.clone()).collect()
@@ -73,17 +104,20 @@ pub fn thumb(ui: &mut Ui, a: &Value, size: egui::Vec2) -> egui::Response {
 pub fn wide(ui: &mut Ui, path: &str, name: &str, p: &Value) -> egui::Response {
     const READY: usize = 12;
     let id = egui::Id::new("seen-pics");
-    let mut l: Vec<(String, Option<egui::TextureHandle>)> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    let now = ui.ctx().cumulative_pass_nr();
+    let mut l: Vec<(String, Option<egui::TextureHandle>, u64)> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
     let t = match l.iter().position(|x| x.0 == path) {
         Some(i) => l.remove(i),
         None => {
             let t = crate::media::picture(std::path::Path::new(path), 1200).ok();
-            (path.to_string(), t.map(|(p, ..)| ui.ctx().load_texture(path, egui::ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.rgba), egui::TextureOptions::LINEAR)))
+            (path.to_string(), t.map(|(p, ..)| ui.ctx().load_texture(path, egui::ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.rgba), egui::TextureOptions::LINEAR)), now)
         }
     };
     let tex = t.1.clone();
-    l.push(t);
+    l.push((t.0, t.1, now));
+    // (those of this picture of the window and the one before it stay, however many there are: they would be read from the disk again for each)
     let old = l.len().saturating_sub(READY);
+    let old = l.iter().take(old).take_while(|x| x.2 + 1 < now).count();
     l.drain(..old);
     ui.ctx().data_mut(|d| d.insert_temp(id, l));
     let Some(t) = tex else { return ui.label(egui::RichText::new("This picture cannot be shown.").font(sans(12.5)).color(MUTED())) };
@@ -384,8 +418,7 @@ impl App {
         }
     }
     fn att_add(&mut self, name: String, f: impl FnOnce(&crate::core::Backend, bool, &dyn Fn(&str)) -> Result<Value, String> + Send + 'static) {
-        self.att.next += 1;
-        let n = self.att.next;
+        let n = next();
         let now = Arc::new(Mutex::new("Reading".to_string()));
         self.att.chips.push(Chip { n, name, now: now.clone(), info: None });
         let ctx = self.ctx.clone();
@@ -397,6 +430,10 @@ impl App {
         });
     }
     pub(super) fn on_attach(&mut self, n: u64, r: Result<Value, String>) {
+        // (the box it was put into may not be the open one any more)
+        self.in_box_with(|a| a.chips.iter().any(|c| c.n == n), |s| s.attached(n, r))
+    }
+    fn attached(&mut self, n: u64, r: Result<Value, String>) {
         let at = self.att.chips.iter().position(|c| c.n == n);
         match (r, at) {
             (Ok(v), Some(i)) => {
@@ -414,11 +451,13 @@ impl App {
         }
     }
     pub(super) fn on_picked(&mut self, r: Result<Value, String>) {
-        self.att.picking = false;
-        if let Ok(Value::Array(l)) = r {
-            self.attach_files(l.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
-        }
         self.focus_msg = true;
+        self.in_box_with(|a| a.picking, |s| {
+            s.att.picking = false;
+            if let Ok(Value::Array(l)) = r {
+                s.attach_files(l.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
+            }
+        });
     }
     /// the files that go with the message; the box is empty after that
     pub(super) fn att_out(&mut self) -> Vec<String> {
@@ -427,10 +466,7 @@ impl App {
     }
     /// the message did not go: its files are back in the box
     pub(super) fn att_back(&mut self, ids: Vec<String>) {
-        for a in ids.iter().filter_map(|i| attach::info(&self.be.cfg, i)) {
-            self.att.next += 1;
-            self.att.chips.push(Chip { n: self.att.next, name: str_of(&a, "name").into(), now: Default::default(), info: Some(a) });
-        }
+        self.att.known(&self.be.cfg, ids.iter().map(String::as_str));
     }
 
     /// what was dropped on the window or pasted into the box since the last frame

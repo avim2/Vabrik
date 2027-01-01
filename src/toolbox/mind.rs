@@ -86,7 +86,7 @@ fn get(p: &Path) -> Value {
     crate::store::read_state(p, shape_ok).unwrap_or_else(|| json!({}))
 }
 fn change<T>(p: &Path, folder: Option<&Path>, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
-    let new = || json!({"about": "What is to be remembered in every chat. Vabrik writes this file; the Notes page shows it.", "folder": folder.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), "next": 1, "entries": []});
+    let new = || json!({"about": "What is to be remembered in every chat. Vabrik writes this file; the page About you shows it.", "folder": folder.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), "next": 1, "entries": []});
     change_in(p, new, "The memory", f)
 }
 /// "m3": for every chat; "h3-1a2b...": of a folder that stays on this PC
@@ -187,7 +187,7 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
     let words = given(q, "words");
     let folder = home(here.cfg, &here.cwd);
     // (a folder that stays on this PC and came up here, while the chat does not work in it)
-    let other: Vec<PathBuf> = here.cfg.local_only_roots.iter().filter(|r| Some(*r) != folder.as_ref()).cloned().collect();
+    let other: Vec<PathBuf> = here.cfg.local_only_roots.iter().filter(|r| !folder.as_deref().is_some_and(|f| crate::lookup::stays_here(std::slice::from_ref(*r), f))).cloned().collect();
     if let Some(r) = crate::lookup::named_in(&other, &format!("{}\n{}", text, words)) {
         return Err(format!("Nothing was kept: {} stays on this PC, and what is there stays there.", r.display()));
     }
@@ -209,7 +209,7 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
         let text = super::taste::line_ok(&text, &said)?;
         let s = super::taste::Sign { area, text: &text, words: &said, chat: &chat, model: &here.model, away: here.away, at: now };
         let id = taste_put(here.cfg, folder.as_deref(), &s, Some(instead.as_str()).filter(|i| !i.is_empty()))?;
-        return Ok(format!("Kept as {}, as their taste. Later chats know it where it fits, and the user sees it on the Notes page.", id.split('-').next().unwrap_or("")).into());
+        return Ok(format!("Kept as {}, as their taste. Later chats know it where it fits, and the user sees it under Settings, About you.", id.split('-').next().unwrap_or("")).into());
     }
     let said = agree_with_user(here, &text, &words).map_err(|e| format!("Nothing was kept: {}.", e))?;
     no_secret("The proof", &said)?;
@@ -229,20 +229,22 @@ fn ask(q: &Value, here: &Here) -> Result<Answer, String> {
         };
         if let Some(e) = at.map(|i| &mut l[i]) {
             if e["by"] == json!("owner") {
-                return Err(format!("The user wrote {} themselves: \"{}\". Only they change it, on the Notes page.", short(e), str_of(e, "text")));
+                return Err(format!("The user wrote {} themselves: \"{}\". Only they change it, under Settings, About you.", short(e), str_of(e, "text")));
             }
             if str_of(e, "text") != text {
                 let was = format!("said \"{}\"", str_of(e, "text"));
                 note(e, now, was);
+                // (for Undo beside it in the chat: ruled.rs, kept_undo)
+                e["was"] = ["text", "words", "model", "chat", "at", "used", "away"].iter().map(|k| (k.to_string(), e[*k].clone())).collect::<serde_json::Map<_, _>>().into();
             }
             (e["text"], e["words"], e["model"], e["chat"], e["at"], e["used"], e["away"]) = (json!(text), json!(said), json!(here.model), json!(chat), json!(now), json!(now), json!(here.away));
-            return Ok(format!("Kept as {}, in place of what stood there. The user sees it on the Notes page.", short(e)));
+            return Ok(format!("Kept as {}, in place of what stood there. The user sees it under Settings, About you.", short(e)));
         }
         make_room(l)?;
         let id = format!("{}{}", if tail.is_empty() { "m" } else { "h" }, n);
         l.push(json!({"id": format!("{}{}", id, tail), "text": text, "by": "user", "words": said, "model": here.model, "chat": chat, "away": here.away, "at": now, "used": now}));
         v["next"] = json!(n + 1);
-        Ok(format!("Kept as {}. Later chats know it, and the user sees it on the Notes page.", id))
+        Ok(format!("Kept as {}. Later chats know it, and the user sees it under Settings, About you.", id))
     })
     .map(Into::into)
 }
@@ -313,7 +315,7 @@ pub fn keep(cfg: &Config, id: Option<&str>, text: &str, folder: Option<&Path>) -
                 let was = format!("said \"{}\"", str_of(e, "text"));
                 note(e, now, was);
             }
-            (e["text"], e["by"], e["at"], e["used"]) = (json!(text), json!("owner"), json!(now), json!(now));
+            (e["text"], e["by"], e["at"], e["used"], e["was"]) = (json!(text), json!("owner"), json!(now), json!(now), Value::Null);
             Ok(id.to_string())
         });
     }
@@ -334,6 +336,16 @@ pub fn keep(cfg: &Config, id: Option<&str>, text: &str, folder: Option<&Path>) -
         v["next"] = json!(n + 1);
         Ok(id)
     })
+}
+/// Undo beside one in the chat: only what the model did with it last, so that a line it changed is as it was
+pub fn undo(cfg: &Config, id: &str) -> Result<(), String> {
+    let back = change(&file_of(cfg, id)?, None, |v| {
+        let e = entry_mut(v, id)?;
+        let was = e["was"].take();
+        was.as_object().into_iter().flatten().for_each(|(k, x)| e[k] = x.clone());
+        Ok(was.is_object())
+    })?;
+    if back { Ok(()) } else { forget(cfg, Some(id)) }
 }
 /// one goes, or all of them (None: the notes, "taste": the owner's taste); what stood in the last good copies goes too
 pub fn forget(cfg: &Config, id: Option<&str>) -> Result<(), String> {
@@ -472,6 +484,25 @@ mod tests {
         .unwrap();
         let (here, away) = (told(&c, None, false, ""), told(&c, None, true, ""));
         assert!(here.contains("dog") && here.contains("tea") && !away.contains("dog") && away.contains("tea"), "{}\n{}", here, away);
+        let _ = std::fs::remove_dir_all(c.state_dir.parent().unwrap());
+    }
+    /// Undo beside a line that a model changed brings the old line back; beside a new one it takes it away
+    #[test]
+    fn undo_takes_back_only_what_was_done_last() {
+        let c = desk("undo");
+        change(&general(&c), None, |v| {
+            v["entries"] = json!([{"id": "m1", "text": "The user wants inches", "by": "user", "words": "use inches", "at": 2, "used": 2, "was": {"text": "The user wants metric", "words": "metric please", "at": 1, "used": 1}}, {"id": "m2", "text": "The user has a dog", "by": "user", "at": 1, "used": 1}]);
+            Ok(())
+        })
+        .unwrap();
+        undo(&c, "m1").unwrap();
+        undo(&c, "m2").unwrap();
+        let l = page(&c)["list"].clone();
+        assert!(l.as_array().unwrap().len() == 1 && l[0]["text"] == json!("The user wants metric") && l[0]["words"] == json!("metric please") && l[0]["was"].is_null(), "{}", l);
+        // (what the owner wrote themselves since then is no change of a model's)
+        keep(&c, Some("m1"), "The user wants cubits", None).unwrap();
+        undo(&c, "m1").unwrap();
+        assert_eq!(page(&c)["list"], json!([]));
         let _ = std::fs::remove_dir_all(c.state_dir.parent().unwrap());
     }
     #[test]

@@ -20,8 +20,8 @@ pub const REQ: &str = "own-ask-";
 const CHOICES: usize = 6;
 /// the longest question, choice, and what a choice means, in letters
 const LONG: (usize, usize, usize) = (600, 60, 200);
-/// ... and what the owner may write
-const WORDS: usize = 4_000;
+/// ... and what the owner may write: every message goes in as the answer while the question is open, also one with a long text in it
+const WORDS: usize = 40_000;
 
 pub const TOOL: Tool = Tool {
     name: NAME,
@@ -102,7 +102,7 @@ pub fn answer(card: &Value, a: &Value) -> Result<Value, String> {
         words = "";
     }
     if words.chars().count() > WORDS {
-        return Err("That is too long for an answer. Send it as a message.".into());
+        return Err("That is too long for an answer. Answer the question first, then send this as a message.".into());
     }
     Ok(json!({"picks": picks, "words": words}))
 }
@@ -183,7 +183,8 @@ mod tests {
     #[test]
     fn only_what_stands_on_the_card_can_be_chosen() {
         let c = card(&json!({"question": "Which?", "choices": ["A", "B"]})).unwrap();
-        assert!(answer(&c, &json!({"picks": [2]})).is_err() && answer(&c, &json!({"picks": [0, 1]})).is_err() && answer(&c, &json!({"words": "y".repeat(5000)})).is_err());
+        assert!(answer(&c, &json!({"picks": [2]})).is_err() && answer(&c, &json!({"picks": [0, 1]})).is_err() && answer(&c, &json!({"words": "y".repeat(WORDS + 1)})).is_err());
+        assert_eq!(str_of(&answer(&c, &json!({"words": "y".repeat(5000)})).unwrap(), "words").len(), 5000, "a long text is an answer too");
         let a = answer(&c, &json!({"picks": [1], "words": " but later "})).unwrap();
         assert_eq!((in_words(&c, &a).as_str(), told(&c, Some(&a)).as_str()), ("B, but later", "The owner chose \"B\" and wrote: but later"));
         assert_eq!(answer(&c, &json!({"words": "b."})).unwrap(), json!({"picks": [1], "words": ""}), "a choice in words is that choice");

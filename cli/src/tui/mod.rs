@@ -16,6 +16,7 @@ mod tests;
 mod views;
 
 pub use play::play;
+pub(crate) use single::changed;
 pub use single::single;
 
 use crate::atnames;
@@ -199,8 +200,18 @@ pub struct App {
     moved: Option<Instant>,
     /// the owner writes although a card waits
     writes: bool,
-    /// what was sent and has not arrived yet, by its number: words that could not go out come back into the box
-    sent: HashMap<String, String>,
+    /// the card in the chat whose beginning had no room in the last picture, and those that were read to their end
+    cut: Option<String>,
+    read: HashSet<String>,
+    /// what was sent and has not arrived yet, by its number, with the chat it was written in: words that could not go out come back into its box
+    sent: HashMap<String, (String, String)>,
+    /// the chat in which Esc was pressed last: a message that had not begun yet comes back into its box
+    took: Option<String>,
+    /// the first message of a new chat is on its way, under this number, and what was sent after it goes into the same chat
+    begun: Option<String>,
+    later: HashMap<String, Vec<String>>,
+    /// the open chat could not be read: when that was
+    reread: Option<Instant>,
     nth: u64,
     usage: Vec<(String, u64)>,
     began: Instant,
@@ -244,6 +255,7 @@ pub fn run(p: crate::Place, begin: Begin) -> Result<String, String> {
     // (whatever happens, the terminal is given back before anything is said)
     std::panic::set_hook(Box::new(move |i| {
         sys::write("\x1b[?1049l\x1b[?25h\x1b[?1002l\x1b[?1006l\x1b[?2004l");
+        sys::give_back();
         hook(i)
     }));
     let (tx, rx) = channel();
@@ -270,7 +282,7 @@ pub fn run(p: crate::Place, begin: Begin) -> Result<String, String> {
         }
         if let Some(t) = a.copy.take() {
             let ok = sys::copy(&t);
-            a.say(if ok { "Copied" } else { "The clipboard did not take it" }, !ok);
+            a.say(ok.unwrap_or("The clipboard did not take it"), ok.is_none());
         }
         a.tick();
         let size = sys::size();
@@ -336,7 +348,13 @@ impl App {
             quick: false,
             moved: None,
             writes: false,
+            cut: None,
+            read: HashSet::new(),
             sent: HashMap::new(),
+            took: None,
+            begun: None,
+            later: HashMap::new(),
+            reread: None,
             nth: 0,
             usage: vec![],
             began: Instant::now(),
@@ -452,9 +470,12 @@ impl App {
             let was = std::mem::take(&mut self.edit);
             self.drafts.insert(self.sid.clone().unwrap_or_default(), was);
             self.edit = self.drafts.remove(sid).unwrap_or_default();
-            self.talk = None;
+            (self.talk, self.begun) = (None, None);
             self.sid = Some(sid.into());
-            self.pid = self.row(sid).and_then(|r| r["project"].as_str().map(String::from)).or(self.pid.take());
+            // (one that the list does not know yet was made just now, in the project that is open)
+            if let Some(r) = self.row(sid) {
+                self.pid = r["project"].as_str().map(String::from);
+            }
             (self.back, self.all_open, self.writes, self.files) = (0, false, false, None);
             self.laid.clear();
             self.open.clear();
@@ -464,13 +485,38 @@ impl App {
         self.load_chat(sid);
     }
     fn new_chat(&mut self) {
-        self.edit = Edit::default();
-        (self.sid, self.talk, self.back, self.writes) = (None, None, 0, false);
+        // (what is written in a chat stays with it, and what was begun here before is still here)
+        if let Some(sid) = self.sid.take() {
+            let was = std::mem::replace(&mut self.edit, self.drafts.remove("").unwrap_or_default());
+            self.drafts.insert(sid, was);
+        }
+        (self.talk, self.back, self.writes, self.files) = (None, 0, false, None);
+        // (one that is still on its way becomes a chat of its own)
+        self.begun = None;
         self.laid.clear();
         self.tab = Tab::Chat;
         self.pop.clear();
         self.ask("", "unwatch", json!({}));
         self.commands_for();
+    }
+    /// the open chat is gone: what was being written in it is not
+    fn chat_gone(&mut self) {
+        let was = self.sid.clone();
+        self.new_chat();
+        if let Some(d) = was.and_then(|w| self.drafts.remove(&w)).filter(|d| !d.is_empty()) {
+            self.words_home("", &d.text);
+        }
+    }
+    /// words that did not go out, in the box of the chat they were written in ("" is the new one), above what stands there by now
+    fn words_home(&mut self, chat: &str, t: &str) {
+        let here = self.sid.as_deref().unwrap_or("") == chat;
+        let e = if here { &mut self.edit } else { self.drafts.entry(chat.to_string()).or_default() };
+        let now = e.take();
+        e.set(&if now.trim().is_empty() { t.to_string() } else { format!("{}\n{}", t.trim_end(), now) });
+    }
+    /// the folder of the open chat, or the one a new chat begins in
+    fn base(&self) -> Option<PathBuf> {
+        self.sid.as_ref().and_then(|id| self.row(id)).map(|r| s(r, "cwd")).filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| self.folder.clone())
     }
     fn row(&self, sid: &str) -> Option<&Value> {
         self.rows.iter().find(|r| s(r, "id") == sid)
@@ -489,6 +535,13 @@ impl App {
                 self.note_args(x);
                 if let Some(t) = self.talk.as_mut() {
                     t.on(x);
+                }
+                // (Esc before the model began: the message is no longer on its way)
+                if self.took.as_deref() == Some(s(x, "sid")) && (x["back"].is_object() || s(x, "t") == "working" && x["on"] != json!(true)) {
+                    self.took = None;
+                    if s(x, "t") == "waiting" {
+                        self.words_home(s(x, "sid"), s(&x["back"], "text"));
+                    }
                 }
                 // the chat went back (here, in the window or on another device): it is read anew
                 if s(x, "t") == "rewound" && self.sid.as_deref() == Some(s(x, "sid")) {
@@ -524,19 +577,33 @@ impl App {
                         }
                     }
                     // (the words come back into the box)
-                    "new" | "send" | "command" => {
-                        if let Some(t) = self.sent.remove(of) {
-                            let now = self.edit.take();
-                            self.edit.set(&if now.trim().is_empty() { t } else { format!("{}\n{}", t.trim_end(), now) });
-                        }
-                        if let Some(t) = self.talk.as_mut() {
-                            t.sent = None;
+                    "new" | "send" | "command" | "run" => {
+                        if let Some((chat, t)) = self.sent.remove(of) {
+                            // (what was sent after it had no chat to go to either)
+                            let mut t = t;
+                            if self.begun.as_deref() == Some(of) {
+                                self.begun = None;
+                            }
+                            for x in self.later.remove(of).unwrap_or_default() {
+                                t = format!("{}\n{}", t.trim_end(), x);
+                            }
+                            self.words_home(&chat, &t);
+                            if let Some(t) = self.talk.as_mut().filter(|t| t.sid == chat) {
+                                t.sent = None;
+                            }
                         }
                         self.say(&e, true);
                     }
+                    // (of a chat that was left meanwhile: nothing to do here)
+                    "transcript" if self.sid.as_deref() != Some(of) => {}
                     "transcript" => {
                         self.say(&e, true);
-                        self.new_chat();
+                        // (deleted, or only not to be read for a moment? A message must not go to a new chat because of that)
+                        if self.listed && self.row(of).is_none() && self.talk.is_none() {
+                            self.chat_gone();
+                        } else {
+                            self.reread = Some(Instant::now());
+                        }
                     }
                     // (a card whose answer did not get there waits again)
                     "do" => {
@@ -553,8 +620,8 @@ impl App {
             "sessions" => {
                 self.keep_bar(Tab::You, |a| a.rows = list(&v, "list").to_vec());
                 self.listed = true;
-                if let (Some(id), None) = (self.sid.clone(), self.pid.as_ref()) {
-                    self.pid = self.row(&id).and_then(|r| r["project"].as_str().map(String::from));
+                if let Some(r) = self.sid.as_ref().and_then(|id| self.row(id)) {
+                    self.pid = r["project"].as_str().map(String::from);
                 }
                 self.start();
             }
@@ -606,23 +673,53 @@ impl App {
             }
             "new" => {
                 self.sent.remove(of);
-                if let Some(id) = v["sid"].as_str() {
-                    self.sid = None;
-                    self.open_chat(id);
+                let rest = self.later.remove(of).unwrap_or_default();
+                match v["sid"].as_str() {
+                    // (what was written meanwhile is meant for this chat)
+                    Some(id) if self.sid.is_none() && self.begun.as_deref() == Some(of) => {
+                        self.begun = None;
+                        let more = std::mem::take(&mut self.edit);
+                        self.open_chat(id);
+                        self.edit = more;
+                        for t in rest {
+                            self.send_words(&t);
+                        }
+                    }
+                    // (another chat was opened meanwhile: that one stays)
+                    x => {
+                        for t in rest {
+                            let (words, files) = self.with_files(&t);
+                            let tag = self.sending("send", t);
+                            if let (Some(id), Some(s)) = (x, self.sent.get_mut(&self.nth.to_string())) {
+                                s.0 = id.into();
+                            }
+                            self.ask(&tag, "send", json!({"sid": x, "text": words, "paths": files}));
+                        }
+                        self.lists()
+                    }
                 }
             }
-            "send" => {
+            "send" | "run" => {
                 self.sent.remove(of);
                 self.back = 0;
             }
             "command" => {
-                let was = self.sent.remove(of).unwrap_or_default();
+                let was = self.sent.remove(of).unwrap_or_default().1;
                 self.commanded(&v, was);
             }
             "set" => self.keep_bar(Tab::Settings, |a| a.set = v),
             "model" => {
                 if let Some(t) = self.talk.as_mut() {
                     t.set(&v);
+                }
+            }
+            // (what the chat was started with holds now: its first words go out)
+            "begin" => {
+                if let Some(t) = self.talk.as_mut() {
+                    t.set(&v);
+                }
+                if of == "send" && !self.edit.is_empty() {
+                    self.send();
                 }
             }
             // (a model of a maker that is not in the project yet: the question, over the page as it was)
@@ -670,7 +767,7 @@ impl App {
             "deleted" => {
                 self.say("Deleted", false);
                 if self.sid.as_deref() == Some(of) {
-                    self.new_chat();
+                    self.chat_gone();
                 }
                 self.lists();
             }
@@ -707,10 +804,15 @@ impl App {
             return;
         }
         let b = std::mem::take(&mut self.begin);
+        // (a slip in what it was started with: the words stay in the box, or they would go to another model, or outside the project)
+        let mut wrong = false;
         if let Some(w) = &b.model {
             match self.model_named(w) {
                 Ok(m) => self.fresh.model = Some(m),
-                Err(e) => self.say(&e, true),
+                Err(e) => {
+                    wrong = true;
+                    self.say(&e, true)
+                }
             }
         }
         if let Some(w) = &b.project {
@@ -719,7 +821,10 @@ impl App {
             let hit = l.iter().find(|p| s(p, "name").to_lowercase() == low || s(p, "id") == w).or_else(|| l.iter().find(|p| s(p, "name").to_lowercase().contains(&low)));
             match hit.map(|p| s(p, "id").to_string()) {
                 Some(p) => self.pid = Some(p),
-                None => self.say(&format!("There is no project called \"{}\"", w), true),
+                None => {
+                    wrong = true;
+                    self.say(&format!("There is no project called \"{}\"", w), true)
+                }
             }
         }
         let same = |r: &&Value| b.folder.as_ref().is_some_and(|f| s(r, "cwd").trim_end_matches(['\\', '/']).eq_ignore_ascii_case(f.to_string_lossy().trim_end_matches(['\\', '/'])));
@@ -732,8 +837,25 @@ impl App {
             self.open_chat(&id);
             self.tab = tab;
         }
-        if let Some(t) = b.text.filter(|t| !t.trim().is_empty()) {
-            self.edit.set(&t);
+        let says = b.text.as_ref().is_some_and(|t| !t.trim().is_empty());
+        if let Some(t) = b.text.as_ref().filter(|_| says) {
+            self.edit.set(t);
+        }
+        // a chat that is there already takes over what was asked for before anything goes to it
+        let mut set = json!({"sid": self.sid});
+        if let Some(m) = self.fresh.model.as_ref().filter(|_| b.model.is_some()) {
+            set["model"] = json!({"provider": m["provider"], "id": m["id"]});
+        }
+        if let Some(t) = &b.effort {
+            set["thinking"] = json!(t);
+        }
+        if let Some(m) = &b.mode {
+            set = free_of(set, m);
+        }
+        if wrong {
+        } else if self.sid.is_some() && set.as_object().is_some_and(|o| o.len() > 1) {
+            self.ask(if says { "begin:send" } else { "begin" }, "chat_set", set);
+        } else if says {
             self.send();
         }
         self.load_tab();
@@ -785,6 +907,13 @@ impl App {
     }
     fn free(&self) -> String {
         let f = self.talk.as_ref().map_or(&self.fresh.free, |t| &t.free);
+        // (a new chat of a project begins with what its owner chose for that project)
+        if f.is_empty() && self.talk.is_none() {
+            let w = self.pid.as_ref().and_then(|p| list(&self.projects, "list").iter().find(|x| s(x, "id") == p)).map_or("", |p| s(p, "begins"));
+            if w == "auto+" || !w.is_empty() && !self.nocode() {
+                return w.into();
+            }
+        }
         if f.is_empty() { crate::talk::free_word(if self.catalog["free"].is_string() { &self.catalog } else { &self.catalog["last"] }) } else { f.clone() }
     }
 
@@ -875,11 +1004,40 @@ impl App {
             self.asked = self.question().map(|q| (q, Instant::now()));
         }
     }
+    /// nobody answers what does not stand on the screen: such a card is shown in full first, and answered once its end was there. True: it is shown now
+    fn read_first(&mut self, c: &Value) -> bool {
+        let id = s(c, "reqId");
+        let short = match self.tab {
+            // (in the list a card has one line, and two of its warnings)
+            Tab::You => {
+                let w = (self.size.0.saturating_sub(4)).min(120);
+                let (what, warn) = (one(s(c, "what")), list(c, "warn"));
+                s(c, "tool") != "ask_owner" && (width(&what) > w.saturating_sub(5) || warn.len() > 2 || warn.iter().filter_map(Value::as_str).any(|x| width(&one(x)) > w.saturating_sub(20)))
+            }
+            _ => self.cut.as_deref() == Some(id),
+        };
+        if !short || self.read.contains(id) {
+            return false;
+        }
+        self.card_open(c);
+        self.say("There is more to it than fits. Read it to its end, then answer", false);
+        true
+    }
+    /// all of a card, over the page
+    fn card_open(&mut self, c: &Value) {
+        let l = chat::card_whole(c, &self.look, self.size.0.min(100).saturating_sub(6));
+        let mut p = Pop::text("What it wants to do", l);
+        p.card = s(c, "reqId").into();
+        self.pop.push(p);
+    }
     /// a number, d, or Enter (\n) on a question. False: that is no answer
     fn question_key(&mut self, c: &Value, k: char) -> bool {
         let n = list(&c["input"], "choices").len() as u64;
         let several = c["input"]["several"] == json!(true);
         let pick = k.to_digit(10).map(u64::from).filter(|x| (1..=n).contains(x)).map(|x| x - 1);
+        if (k == '\n' && !self.ticked.is_empty() || pick.is_some()) && self.read_first(c) {
+            return true;
+        }
         let picks = match (k, pick) {
             ('d', _) => vec![],
             ('\n', _) if several && !self.ticked.is_empty() => std::mem::take(&mut self.ticked),
@@ -906,6 +1064,9 @@ impl App {
         }
         let never = s(c, "never");
         let secret = c["secrets"] == json!(true);
+        if matches!(k, 'y' | 'a') && self.read_first(c) {
+            return true;
+        }
         let choice = match k {
             'y' => "once",
             'n' => "deny",
@@ -915,8 +1076,7 @@ impl App {
                 return true;
             }
             'e' => {
-                let l = chat::card_whole(c, &self.look, self.size.0.min(100).saturating_sub(6));
-                self.pop.push(Pop::text("What it wants to do", l));
+                self.card_open(c);
                 return true;
             }
             _ => return false,
@@ -953,8 +1113,8 @@ impl App {
         let text = self.edit.take();
         (self.back, self.offer) = (0, None);
         if let Some(cmd) = text.trim_end().strip_prefix('/').filter(|c| !c.contains('\n') || self.commands.iter().any(|x| c.split_whitespace().next() == Some(s(x, "name")))) {
-            let name = cmd.split_whitespace().next().unwrap_or("").to_lowercase();
-            if self.own_command(&name, cmd[name.len().min(cmd.len())..].trim()) {
+            let (name, rest) = cmd.trim_start().split_once(char::is_whitespace).unwrap_or((cmd.trim(), ""));
+            if self.own_command(&name.to_lowercase(), rest.trim()) {
                 return;
             }
             let mut a = self.place();
@@ -974,7 +1134,7 @@ impl App {
     /// keeps the words until they have arrived; gives the tag under which the answer comes
     fn sending(&mut self, what: &str, text: String) -> String {
         self.nth += 1;
-        self.sent.insert(self.nth.to_string(), text);
+        self.sent.insert(self.nth.to_string(), (self.sid.clone().unwrap_or_default(), text));
         format!("{}:{}", what, self.nth)
     }
     fn send_words(&mut self, text: &str) {
@@ -996,6 +1156,10 @@ impl App {
                 let tag = self.sending("send", text.to_string());
                 self.ask(&tag, "send", json!({"sid": sid, "text": words, "paths": files}));
             }
+            None if self.begun.is_some() => {
+                self.later.entry(self.begun.clone().unwrap_or_default()).or_default().push(text.to_string());
+                self.say("The chat is being started. This goes into it as soon as it is there", false);
+            }
             None => {
                 let mut r = json!({"text": words, "paths": files, "thinking": self.fresh.thinking, "free": self.fresh.free});
                 if let Some(m) = &self.fresh.model {
@@ -1006,13 +1170,14 @@ impl App {
                     None => r["folder"] = json!(self.folder.as_ref().map(|f| f.to_string_lossy().into_owned())),
                 }
                 let tag = self.sending("new", text.to_string());
+                self.begun = Some(self.nth.to_string());
                 self.ask(&tag, "chat_new", r);
             }
         }
     }
     /// pictures and documents named with @ go along as files; other files stay a name the model can read
     fn with_files(&self, text: &str) -> (String, Vec<String>) {
-        let base = self.folder.clone().unwrap_or_default();
+        let base = self.base().unwrap_or_default();
         let is = |w: &str| {
             let p = base.join(w.trim_matches('"'));
             let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -1047,11 +1212,17 @@ impl App {
             "team" => self.go(Tab::Team),
             "board" => self.go(Tab::Board),
             "timeline" => self.go(Tab::Time),
+            "diff" if self.sid.is_some() && self.pid.is_none() => self.say("This chat is in no project. Vabrik's window shows what changed in its folder: /open", false),
             "diff" => self.go(Tab::Changes),
             "help" | "keys" | "shortcuts" => self.pop.push(Pop::written("Keys", HELP)),
             "find" | "search" if !rest.is_empty() => self.ask(&format!("search:{}", rest), "search", json!({"q": rest})),
             "stop" => self.stop(),
-            "open" => self.done = crate::open_window(),
+            "open" => {
+                self.done = crate::open_window();
+                if !self.done {
+                    self.say("There is no screen here for Vabrik's window", true);
+                }
+            }
             _ => return false,
         }
         true
@@ -1103,6 +1274,7 @@ impl App {
     }
     fn stop(&mut self) {
         if let Some(id) = self.sid.clone() {
+            self.took = Some(id.clone());
             self.ask("do", "stop", json!({"sid": id}));
         }
     }
@@ -1264,8 +1436,10 @@ impl App {
         }
         self.writes = true;
         // a file that was dragged into the terminal comes as its place
-        let one = t.trim().trim_matches('"');
-        if !one.contains('\n') && one.len() > 3 && one.as_bytes()[1] == b':' && std::path::Path::new(one).exists() {
+        // (some terminals put it into quotes, or a \ before a blank)
+        let one = t.trim().trim_matches(['"', '\'']);
+        let one = &if cfg!(unix) { one.replace("\\ ", " ") } else { one.to_string() };
+        if !one.contains('\n') && one.len() > 3 && std::path::Path::new(one).is_absolute() && std::path::Path::new(one).exists() {
             self.edit.put(&format!("@{} ", if one.contains(' ') { format!("\"{}\"", one) } else { one.to_string() }));
         } else {
             self.edit.put(t.strip_suffix('\n').unwrap_or(t));
@@ -1386,10 +1560,11 @@ impl App {
             Key::Esc => {
                 if self.back > 0 {
                     self.back = 0;
-                } else if self.busy() {
-                    self.stop();
-                } else if self.card_here().is_some() {
+                } else if self.writes && self.card_here().is_some() {
+                    // (back to the card: the line under it says so)
                     self.writes = false;
+                } else if self.busy() || self.talk.as_ref().is_some_and(|t| t.waiting.is_some()) {
+                    self.stop();
                 }
             }
             Key::Up if m.ctrl => self.scroll(1),
@@ -1446,6 +1621,7 @@ impl App {
     /// is a command or a file being named?
     fn offers(&mut self) {
         let was = self.offer.take();
+        let base = self.base();
         let new = if let Some((at, w)) = self.edit.word('/') {
             let w = w.to_lowercase();
             let mut l: Vec<(String, String)> = self.commands.iter().filter(|c| s(c, "name").starts_with(&w) || list(c, "also").iter().any(|a| a.as_str().is_some_and(|a| a.starts_with(&w)))).map(|c| (s(c, "name").to_string(), s(c, "what").to_string())).collect();
@@ -1456,7 +1632,7 @@ impl App {
             }
             (at, '/', l)
         } else if let Some((at, w)) = self.edit.named('@') {
-            let l = atnames::best(self.files.get_or_insert_with(|| atnames::files_of(self.folder.as_deref())), &w, 40);
+            let l = atnames::best(self.files.get_or_insert_with(|| atnames::files_of(base.as_deref())), &w, 40);
             // (a few other chats, by their titles)
             let q = w.to_lowercase();
             let q = q.strip_prefix("chat: ").unwrap_or(&q).trim().to_string();
@@ -1486,6 +1662,12 @@ impl App {
     // ---------------------------------------------------------------- what goes on by itself
     fn tick(&mut self) {
         self.look_at_card();
+        if self.up && self.reread.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.reread = None;
+            if let Some(id) = self.sid.clone() {
+                self.load_chat(&id);
+            }
+        }
         if self.toast.as_ref().is_some_and(|t| t.2.elapsed() > Duration::from_secs(if t.1 { 9 } else { 4 })) {
             self.toast = None;
         }
@@ -1626,7 +1808,9 @@ impl App {
             parts.push(span(format!("context {:.0}%", f * 100.0), Style::fg(if f > 0.85 { l.warn } else { l.muted })));
         }
         let maker = s(&model, "label").split(' ').next().unwrap_or("").to_string();
-        if let Some((_, n)) = self.usage.iter().find(|u| !maker.is_empty() && u.0.starts_with(&maker)) {
+        // (one of several accounts: "Claude Opus 5.6, Work" and "Claude, Work")
+        let whose = s(&model, "label").split_once(", ").map(|x| format!("{}, {}", maker, x.1));
+        if let Some((_, n)) = self.usage.iter().find(|u| whose.as_ref() == Some(&u.0)).or_else(|| self.usage.iter().find(|u| !maker.is_empty() && u.0.starts_with(&maker))) {
             parts.push(span(format!("week {}%", n), Style::fg(if *n > 85 { l.warn } else { l.muted })));
         }
         let at_work = self.rows.iter().filter(|r| at_work(r)).count();

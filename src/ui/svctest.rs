@@ -1,4 +1,4 @@
-// UI test: a paid service (serviceui.rs) from the Setup page to an answer in a chat, with a stand-in for the service on this PC: a wrong
+// UI test: a paid service (serviceui.rs) from Accounts to an answer in a chat, with a stand-in for the service on this PC: a wrong
 // key, the right one, a model without a price, the limit, the chat, and away again. No real key, and nothing leaves this PC.
 use super::*;
 use super::super::pickui::Fly;
@@ -41,12 +41,12 @@ impl App {
         match stage - SVC_STAGE {
             0 => {
                 self.start_page();
-                self.setup_open();
+                self.set_open("accounts");
                 next
             }
             1 => {
                 scroll_to("svcadd", egui::Align::Center);
-                wait!(ut_still("svcadd"), "UI: paid services: the Setup page offers one");
+                wait!(ut_still("svcadd"), "UI: paid services: Accounts offers one");
                 self.ut_click("svcadd", PointerButton::Primary);
                 next
             }
@@ -129,8 +129,8 @@ impl App {
                 wait!(!self.pj.svc.open && self.pj.svc.view.as_ref().is_some_and(|v| v.len() == 1) && ut_still("svc:stand-in:chat"), "UI: paid services: it is added");
                 let v = self.pj.svc.view.clone().unwrap_or_default();
                 let tried = v[0]["models"].as_array().is_some_and(|l| l.iter().all(|m| m["tried"] == json!("tools")));
-                self.ut_check("UI: paid services: it stands on the Setup page with what it cost and its limit, each model was tried once, and the key is in no field any more", tried && v[0]["usd"].as_f64().is_some_and(|u| u > 0.0) && self.pj.svc.key.is_empty() && !json!(v).to_string().contains(KEY), format!("{:?}", v));
-                whole(self, "UI: paid services: the Setup page is whole with it");
+                self.ut_check("UI: paid services: it stands under Accounts with what it cost and its limit, each model was tried once, and the key is in no field any more", tried && v[0]["usd"].as_f64().is_some_and(|u| u > 0.0) && self.pj.svc.key.is_empty() && !json!(v).to_string().contains(KEY), format!("{:?}", v));
+                whole(self, "UI: paid services: the Accounts page is whole with it");
                 self.ut_shoot("service-added.png");
                 self.ut_click("svc:stand-in:chat", PointerButton::Primary);
                 next
@@ -217,12 +217,12 @@ impl App {
                 next
             }
             24 => {
-                if !self.pj.setup.open {
+                if self.set_at() != Some(("accounts", "")) {
                     if el < 0.6 {
                         ctx.request_repaint();
                         return None;
                     }
-                    self.setup_open();
+                    self.set_open("accounts");
                     self.svc_load();
                 }
                 scroll_to("svc:stand-in:change", egui::Align::Center);
@@ -236,6 +236,11 @@ impl App {
                 whole(self, "UI: paid services: the page for a change is whole");
                 self.ut_shoot("service-change.png");
                 self.ut_click("svcremove", PointerButton::Primary);
+                next
+            }
+            26 => {
+                wait!(self.confirm.is_some() && ut_still("confirm:sure"), "UI: paid services: ... after a question that names it");
+                self.ut_click("confirm:sure", PointerButton::Primary);
                 next
             }
             _ => {

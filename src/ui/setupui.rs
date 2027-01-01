@@ -141,7 +141,7 @@ impl App {
     /// look something up once per visit
     pub(super) fn setup_once(&mut self, key: String, args: &[&str], what: &str) {
         // (one look at a time: a second one in the same moment would be dropped, so it waits for its turn)
-        if !self.pj.setup.tried.contains(&key) && !self.pj.upd.busy && !self.be.updates_job().is_object() {
+        if !self.pj.setup.tried.contains(&key) && !self.pj.upd.busy && crate::updates::free(&self.be.updates_job()) {
             self.pj.setup.tried.push(key);
             self.updates_go(args, false, what.to_string());
         }
@@ -149,25 +149,29 @@ impl App {
 
     pub(super) fn setup_page(&mut self, ui: &mut egui::Ui) {
         self.setup_body(ui);
-        // whatever the setup is doing, a subscription can be used, and a settings file saved or loaded
-        self.subs_section(ui);
-        self.svc_section(ui);
-        self.move_section(ui);
-        self.setup_declined(ui);
-        self.setup_terminal(ui);
-        ui.add_space(WIDE);
+        // (nothing here yet that could answer: an account is the other way to begin)
+        if self.cards.iter().all(crate::cards::packed) {
+            self.subs_section(ui);
+        }
     }
     /// Claude, Gemini, Codex and Devin on the owner's own subscriptions, and DeepSeek with a key: each with its state and its one button (signin.rs)
-    fn subs_section(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Use an account you have", "Optional: models on this PC need none of it. Claude, Gemini, Codex and Devin answer through their makers' own programs, on your own sign-in with the maker, and Vabrik never sees a password. DeepSeek takes a key of yours.");
+    pub(super) fn subs_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Your accounts", "Optional: models on this PC need none of it. Claude, Gemini, Codex and Devin answer through their makers' own programs, on your own sign-in with the maker, and Vabrik never sees a password. DeepSeek takes a key of yours.");
         ui.add_space(TIGHT);
         let cat = self.pj.catalogue.clone();
         self.plans_due();
         let mut go: Option<&str> = None;
+        let mut whose: Option<String> = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             for prov in ["claude", "gemini", "codex", "devin"] {
                 let Some(c) = cat.iter().find(|m| m["provider"] == json!(prov)) else { continue };
+                // (several accounts of Claude's: accountsui.rs)
+                if prov == "claude" && self.be.accounts().several() {
+                    whose = self.accounts_rows(ui);
+                    go = whose.is_some().then_some(prov).or(go);
+                    continue;
+                }
                 let st = str_of(c, "signin");
                 let (out, bad) = (matches!(st, "not-signed-in" | "missing"), st == "error");
                 let r = ui.horizontal(|ui| {
@@ -213,6 +217,9 @@ impl App {
                         self.plan_lines(ui, prov);
                     }
                     ui.add_space(TIGHT);
+                    if prov == "claude" {
+                        self.account_more(ui);
+                    }
                 }
             }
             self.deepseek_row(ui);
@@ -221,9 +228,15 @@ impl App {
         if let Some(p) = go {
             self.pj.setup.open = false;
             self.start_page();
-            let list = self.pick.cat["list"].as_array().cloned().unwrap_or_default();
+            let mut list = self.pick.cat["list"].as_array().cloned().unwrap_or_default();
+            if let Some(a) = &whose {
+                crate::accounts::show_as(&mut list, a);
+            }
             if let Some(m) = super::pickui::everyday(&list, p) {
                 self.choose(p, str_of(m, "id"));
+            }
+            if whose.is_some() {
+                self.next_mut().account = whose;
             }
         }
     }
@@ -237,7 +250,7 @@ impl App {
         if away.iter().all(|p| str_of(p, "id") == "sounds") {
             return (vec![], 0.0);
         }
-        section(ui, "For talking", "Vabrik can listen and read replies aloud, all on this PC. A small voice comes with it. What is ticked here is what suits this PC; without it the small voice speaks.");
+        section(ui, "For talking", "Vabrik can listen and read replies aloud, all on this PC. What is ticked here is what suits this PC; without it the small voice speaks.");
         ui.add_space(TIGHT);
         let best = str_of(v, "best");
         let first = |p: &Value| matches!(str_of(p, "id"), "small" | "listen") || str_of(p, "id") == best;
@@ -259,6 +272,28 @@ impl App {
         let n = away.iter().filter(|p| t.iter().any(|x| x == str_of(p, "id"))).filter_map(|p| p["left"].as_f64()).sum();
         (t, n)
     }
+    /// the small model for any PC: one button, no test on the graphics card
+    pub(super) fn small_line(&mut self, ui: &mut egui::Ui, v: &Value, idle: bool) {
+        let s = &v["small"];
+        if s["have"] != json!(false) || s["can"] == json!(false) {
+            return;
+        }
+        section(ui, "A small model to start with", "Runs on the processor of any PC, without an account and without internet. Good for short questions; for real work pick a bigger one below.");
+        ui.add_space(TIGHT);
+        ui.horizontal(|ui| {
+            let b = button(ui, idle && !self.pj.upd.job.is_object(), &format!("Download it, {}", gb(s["left"].as_f64().unwrap_or(0.0))));
+            probe("small:get", &b);
+            if b.clicked() {
+                self.updates_go(&["small-get"], false, "Downloading the small model".into());
+            }
+            muted(ui, "LFM3 1.7B by LiquidAI. Free, except for companies with a yearly revenue of 10 million dollars or more.", 12.5);
+        });
+        let why = str_of(s, "why");
+        if !why.is_empty() {
+            ui.label(RichText::new(format!("It did not come: {}.", why.trim_end_matches('.'))).font(sans(12.5)).color(WARN()));
+        }
+        ui.add_space(WIDE);
+    }
     fn setup_body(&mut self, ui: &mut egui::Ui) {
         ui.add_space(GAP);
         intro(ui, "Finds the engine and the models that suit this PC, then downloads, tunes and measures them here.", "Everything comes from its publisher, with its checksum: the engine from llama.cpp's own releases on GitHub, the models from Hugging Face. Speeds are measured on this PC, never guessed. A smaller PC gets the best that runs on it, which is not the same as what a bigger one runs. Uncensored and attack-tuned builds are never suggested.");
@@ -267,12 +302,12 @@ impl App {
             return;
         };
         if v["missing"] == json!(true) {
-            notice(ui, "error", None, "The updater did not answer. Its file, updates\\updates.py, belongs in the Vabrik folder.", &[]);
+            notice(ui, "error", None, &crate::updates::no_view(&v), &[]);
             return;
         }
         let run = v["setup"]["run"].clone();
         let job = self.pj.upd.job.clone();
-        let idle = !self.pj.upd.busy && !job.is_object();
+        let idle = !self.pj.upd.busy && crate::updates::free(&job);
         let running = run.is_object() && run["done"] != json!(true);
         // what the page says in its own place below is not said twice
         let below = [&run["why"], &v["setup"]["noList"]["why"]];
@@ -348,7 +383,7 @@ impl App {
         }
 
         // the engine
-        section(ui, "Engine", "llama.cpp runs the models. Each kind of graphics card has its own build. Models are measured on the engine they were set up with. The Updates page can try a model on another one.");
+        section(ui, "Engine", "llama.cpp runs the models. Each kind of graphics card has its own build. Models are measured on the engine they were set up with. Another one can be tried for each model later: Settings, Models on this PC.");
         ui.add_space(TIGHT);
         for e in list(&pc["engines"]) {
             let k = str_of(e, "kind");
@@ -377,7 +412,8 @@ impl App {
         }
 
         // the models
-        section(ui, "Models", "Popular open models from Hugging Face that run on this PC, best first: how big and how new they are, how much they are used, and how many problems they solved where Vabrik's own coding test was run on them. You can add others later on the Updates page.");
+        self.small_line(ui, &v, idle);
+        section(ui, "Models", "Popular open models from Hugging Face that run on this PC, best first: how big and how new they are, how much they are used, and how many problems they solved where Vabrik's own coding test was run on them. You can add others later: Settings, Models on this PC.");
         ui.add_space(TIGHT);
         let sg = &v["setup"]["suggest"];
         if str_of(sg, "kind") != kind {
@@ -501,23 +537,8 @@ impl App {
         ui.add_space(WIDE);
     }
 
-    /// who takes over what a model declines (passon.rs): the app-wide setting, as under a project's Policies
-    fn setup_declined(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(WIDE);
-        section(ui, "When a model declines a task", "For every chat and every project that has no choice of its own under Policies. Never where work stays on this PC.");
-        ui.add_space(TIGHT);
-        match self.pj.policies.get("").cloned() {
-            Some(Some(Ok(v))) => {
-                let r = card().show(ui, |ui| self.policy_rows(ui, "", &v, &["onDecline"])).response;
-                probe("setupdeclined", &r);
-            }
-            Some(Some(Err(e))) => notice(ui, "error", None, &e, &[]),
-            Some(None) => _ = muted(ui, "Loading...", 12.0),
-            None => self.load_policies(""),
-        }
-    }
     /// the program for a terminal (cli, onpath.rs): off until the owner switches it on
-    fn setup_terminal(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn setup_terminal(&mut self, ui: &mut egui::Ui) {
         let cfg = self.be.cfg.clone();
         if !crate::onpath::can(&cfg) {
             return;
@@ -660,7 +681,7 @@ impl App {
             } else {
                 ("waits", None)
             };
-            line("For talking", s, if why.is_empty() { String::new() } else { format!("{} The Voice window can try again.", sentence(why)) });
+            line("For talking", s, if why.is_empty() { String::new() } else { format!("{} Settings, Voice, can try again.", sentence(why)) });
         }
         // the first picture it made here
         for r in trials.iter().filter(|r| r["sample"].is_string()) {
@@ -691,11 +712,11 @@ impl App {
         ui.add_space(TIGHT);
         if done {
             // the programs behind the hosted models: optional, and the owner signs in, never this app
-            muted(ui, "Claude, Gemini, Codex and Devin can work beside these models on their own subscriptions: a project's Team tab shows how to sign in. They are optional.", 12.5);
+            muted(ui, "Claude, Gemini, Codex and Devin can work beside these models on their own subscriptions: you sign in under Settings, Accounts. They are optional.", 12.5);
             // (a team from an earlier setup, or one the owner changed, is not about these models)
             let mine: Vec<&str> = run["results"].as_object().into_iter().flatten().filter(|(_, r)| r["ok"] == json!(true)).map(|(_, r)| str_of(r, "card")).collect();
             if self.pj.templates.iter().any(|t| str_of(t, "name") == crate::updates::TEAM && list(&t["roster"]).iter().all(|r| mine.contains(&str_of(&r["model"], "id")))) {
-                muted(ui, format!("A coder, a reviewer and a reader on these models are saved as the team \"{}\": apply it on a project's Team tab.", crate::updates::TEAM), 12.5);
+                muted(ui, format!("A coder, a reviewer and a reader on these models are saved as the team \"{}\": choose it on a project's Team page, under More options.", crate::updates::TEAM), 12.5);
             }
             ui.add_space(TIGHT);
             // (a model that makes pictures answers in chats, not in projects)
@@ -706,7 +727,7 @@ impl App {
                     probe("setupchat", &b);
                     if b.clicked() {
                         (self.pj.setup.open, self.pj.upd.open, self.sending) = (false, false, true);
-                        self.op(Op::NewSession { prompt: None }, move |be| {
+                        self.op(Op::NewSession { prompt: None, from: self.cur.clone() }, move |be| {
                             let id = be.chat_new(None, None, Some(&json!({"provider": "local", "id": id})), None, None)?;
                             let view = be.chat_view(&id).unwrap_or_default();
                             Ok(json!({"id": id, "view": view}))

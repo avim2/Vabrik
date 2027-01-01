@@ -125,6 +125,38 @@ fn closes(r: &str, mark: &str) -> Option<usize> {
     (!t.is_empty() && !t.contains('\n') && !t.starts_with(' ') && !t.ends_with(' ')).then_some(e)
 }
 
+/// where the bracket closes that was opened before `r`: pairs inside it are passed over
+fn shuts(r: &str, open: u8, shut: u8) -> Option<usize> {
+    let (mut deep, mut off) = (0usize, false);
+    for (i, c) in r.bytes().enumerate() {
+        if off || c == b'\\' {
+            off = !off;
+        } else if c == open {
+            deep += 1;
+        } else if c == shut {
+            if deep == 0 {
+                return Some(i);
+            }
+            deep -= 1;
+        }
+    }
+    None
+}
+/// where an address ends that stands in brackets: at the bracket that nothing in it opened
+fn address_end(u: &str) -> Option<usize> {
+    // (each bracket in turn, and nothing between them: a page full of open ones is read quickly too)
+    let mut open = 0;
+    u.find(')')?;
+    for (i, c) in u.match_indices(['(', ')']) {
+        match c {
+            "(" => open += 1,
+            _ if open == 0 => return Some(i),
+            _ => open -= 1,
+        }
+    }
+    None
+}
+
 fn inline(text: &str, words: &[Vec<char>], size: f32, color: Color32, strong: bool) -> Inline {
     let line = Some(size * 1.55);
     let base = TextFormat { font_id: if strong { bold(size) } else { sans(size) }, color, line_height: line, ..Default::default() };
@@ -172,16 +204,47 @@ fn inline(text: &str, words: &[Vec<char>], size: f32, color: Color32, strong: bo
                 hit = Some((&rest[1..1 + e], &italicf, e + 2, None));
             }
         } else if c == '[' {
-            if let Some(e) = closes(&rest[1..], "](") {
+            // (first the quick look whether there is a link at all: a page may be full of "[")
+            let near = clip(&rest[1..], REACH);
+            let end = near.contains("](").then(|| shuts(near, b'[', b']')).flatten().filter(|&e| {
+                let t = &near[..e];
+                rest[e + 2..].starts_with('(') && !t.is_empty() && !t.contains('\n') && !t.starts_with(' ') && !t.ends_with(' ')
+            });
+            if let Some(e) = end {
                 let u = &rest[e + 3..];
-                if let Some(z) = clip(u, REACH).find(')').filter(|&z| !u[..z].contains(char::is_whitespace)) {
-                    hit = Some((&rest[1..1 + e], &linkf, e + 3 + z + 1, Some(&u[..z])));
+                // (with a title behind it: [text](address "title"))
+                if let Some(z) = address_end(clip(u, REACH)) {
+                    let (to, title) = u[..z].split_once(char::is_whitespace).unwrap_or((&u[..z], ""));
+                    if title.is_empty() || title.trim().len() > 1 && ['"', '\''].iter().any(|q| title.trim().starts_with(*q) && title.trim().ends_with(*q)) {
+                        hit = Some((&rest[1..1 + e], &linkf, e + 3 + z + 1, Some(to)));
+                    }
                 }
             }
         } else if (rest.starts_with("https://") || rest.starts_with("http://")) && !prev.is_alphanumeric() {
-            let e = rest.find(|x: char| x.is_whitespace() || matches!(x, ')' | '>' | '"' | '\'' | '`' | '|')).unwrap_or(rest.len());
+            // (Chinese and Japanese put no blank behind an address)
+            let e = rest.find(|x: char| x.is_whitespace() || matches!(x, '>' | '"' | '\'' | '`' | '|' | '\u{3000}'..='\u{3002}' | '\u{3008}'..='\u{3011}' | '\u{ff01}' | '\u{ff08}' | '\u{ff09}' | '\u{ff0c}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}')).unwrap_or(rest.len());
+            // (a bracket that was opened in it belongs to it)
+            let e = address_end(&rest[..e]).unwrap_or(e);
             let u = rest[..e].trim_end_matches(['.', ',', ';', ':', '!', '?']);
             hit = Some((u, &linkf, u.len(), Some(u)));
+        }
+        // bold is read once more, for the links, the code and the slanted words in it
+        if let Some((t, _, n, None)) = hit.filter(|h| !strong && std::ptr::eq(h.1, &boldf)) {
+            push_hl(&mut out.job, &plain, base.clone(), words);
+            at += plain.chars().count();
+            plain.clear();
+            let inner = inline(t, words, size, TEXT(), true);
+            let from = out.job.text.len();
+            out.job.text.push_str(&inner.job.text);
+            out.job.sections.extend(inner.job.sections.into_iter().map(|mut s| {
+                s.byte_range = s.byte_range.start + from..s.byte_range.end + from;
+                s
+            }));
+            out.links.extend(inner.links.into_iter().map(|(r, u)| (r.start + at..r.end + at, u)));
+            at += inner.job.text.chars().count();
+            prev = t.chars().last().unwrap_or(' ');
+            rest = &rest[n..];
+            continue;
         }
         if let Some((t, f, n, url)) = hit {
             push_hl(&mut out.job, &plain, base.clone(), words);
@@ -267,7 +330,13 @@ fn is_rule(l: &str) -> bool {
 
 /// the cells of a table row ("\|" is a bar inside a cell)
 fn cells(l: &str) -> Vec<String> {
-    let t = l.trim().replace("\\|", "\u{1}");
+    let mut t = l.trim().replace("\\|", "\u{1}");
+    // (a bar inside of code is no border)
+    if t.contains('`') {
+        let mut code = false;
+        let closed = t.matches('`').count() % 2 == 0;
+        t = t.chars().map(|c| { code ^= c == '`'; if code && closed && c == '|' { '\u{1}' } else { c } }).collect();
+    }
     let t = t.strip_prefix('|').unwrap_or(&t);
     let t = t.strip_suffix('|').unwrap_or(t);
     t.split('|').map(|c| c.trim().replace('\u{1}', "|")).collect()
@@ -404,6 +473,19 @@ fn item_quote(t: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// a line that begins a block of code: its sign, how many of them, and what stands behind
+fn fence_of(l: &str) -> Option<(char, usize, &str)> {
+    let t = l.trim_start();
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3 && !(c == '`' && t[n..].contains('`'))).then(|| (c, n, &t[n..]))
+}
+/// ... and the one that ends it: nothing but the same sign, at least as many of them
+fn fence_ends(l: &str, c: char, n: usize) -> bool {
+    let t = l.trim();
+    t.len() >= n && t.chars().all(|x| x == c)
+}
+
 fn blocks(ui: &mut Ui, lines: &[&str], words: &[Vec<char>], color: Color32, depth: usize) {
     let mut i = 0;
     let mut para: Vec<&str> = vec![];
@@ -416,11 +498,11 @@ fn blocks(ui: &mut Ui, lines: &[&str], words: &[Vec<char>], color: Color32, dept
     };
     while i < lines.len() {
         let l = lines[i];
-        if let Some(lang) = l.trim_start().strip_prefix("```") {
+        if let Some((sign, n, lang)) = fence_of(l) {
             flush(ui, &mut para);
             let mut code = vec![];
             i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
+            while i < lines.len() && !fence_ends(lines[i], sign, n) {
                 code.push(lines[i]);
                 i += 1;
             }
@@ -598,12 +680,39 @@ mod tests {
     }
 
     #[test]
+    fn an_address_ends_where_it_ends() {
+        let one = |t: &str| runs(t).1.first().map(|l| l.1.clone()).unwrap_or_default();
+        let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+        assert_eq!(one(&format!("[Rust]({}) is one", wiki)), wiki);
+        assert_eq!(one(&format!("({})", wiki)), wiki);
+        assert_eq!(one("(see https://a.b/c)."), "https://a.b/c");
+        assert_eq!(one("\u{898b}\u{3066} https://a.b/c\u{3002}\u{6b21}"), "https://a.b/c");
+        assert_eq!(runs("[a](https://b.c \"the title\") on"), ("a on".into(), vec![("a".into(), "https://b.c".into())]));
+        assert_eq!(runs("[a](b c)").0, "[a](b c)");
+        // inside of bold, counted from the beginning of the line
+        assert_eq!(runs("\u{e9} **see [a](https://b.c) and `x`** [d](https://e.f)"), ("\u{e9} see a and x d".into(), vec![("a".into(), "https://b.c".into()), ("d".into(), "https://e.f".into())]));
+        assert_eq!(cells("| `a|b` | c \\| d |"), ["`a|b`", "c | d"]);
+        assert!(fence_of("````md").is_some_and(|f| f.1 == 4) && !fence_ends("```", '`', 4) && !fence_ends("```rust", '`', 3) && fence_ends("````", '`', 3) && fence_of("~~~").is_some() && fence_of("```a``` b").is_none());
+    }
+    #[test]
     fn only_web_links_can_be_opened() {
         let (t, l) = runs("see [the docs](https://a.b/c) and https://d.e/f, then [x](file:///c:/windows/system32/calc.exe) [y](ms-settings:)");
         assert_eq!(t, "see the docs and https://d.e/f, then x y");
         assert_eq!(l, vec![("the docs".into(), "https://a.b/c".into()), ("https://d.e/f".into(), "https://d.e/f".into())]);
     }
 
+    #[test]
+    fn a_link_may_have_brackets_in_it() {
+        let one = |t: &str| runs(t).1.first().cloned().unwrap_or_default();
+        let u = "https://a.b/Tower_(London)";
+        for t in [format!("see {}.", u), format!("(see {})", u), format!("[the tower]({})", u), format!("([the tower]({}))", u)] {
+            assert_eq!(one(&t).1, u, "{}", t);
+        }
+        assert_eq!(one("[a [b] c](https://a.b)"), ("a [b] c".into(), "https://a.b".into()));
+        assert_eq!(runs("[1] see [this](https://a.b)"), ("[1] see this".into(), vec![("this".into(), "https://a.b".into())]));
+        // (no bracket ends the link: the address counts for itself, whole)
+        assert_eq!(one("[x](https://a.b/c_(d)").1, "https://a.b/c_(d)");
+    }
     #[test]
     fn blocks_are_recognised() {
         assert_eq!(heading_level("## Two ##"), Some((2, "Two")));

@@ -1,7 +1,7 @@
 // What a terminal says: keys, the mouse, pasted text. How it is asked, its size, and everything put back at the end is each system's own
 // (../os), by hand, so that no other library is needed. On Windows a key comes as a record with its Shift, Ctrl and Alt, also in the older
 // console window; the mouse comes in the letters terminals send for it, and as records in the older one. On Linux all of it comes as letters.
-pub use crate::os::{Raw, copy, listen, size, title};
+pub use crate::os::{Raw, copy, give_back, listen, size, title};
 use std::io::Write;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -62,6 +62,9 @@ pub struct Parser {
     /// the first half of a sign that comes in two
     half: Option<u16>,
     pasting: bool,
+    /// the last mark of a paste that came was the one at its beginning
+    #[cfg_attr(windows, allow(dead_code))]
+    inside: bool,
     /// letters that are the beginning of something
     #[cfg_attr(windows, allow(dead_code))]
     raw: Vec<u8>,
@@ -85,7 +88,7 @@ impl Parser {
         let ctrl = |c: u8| match c {
             b'\r' => (Key::Enter, no),
             // (Ctrl+J: a new line in what is being written. In a paste a line end is a line end)
-            b'\n' => (Key::Enter, Mods { shift: !self.pasting && !self.pasted(), ..no }),
+            b'\n' => (Key::Enter, Mods { shift: !self.inside, ..no }),
             b'\t' => (Key::Tab, no),
             0x7f => (Key::Back, no),
             0x08 => (Key::Back, Mods { ctrl: true, ..no }),
@@ -135,18 +138,13 @@ impl Parser {
             }
         }
     }
-    /// a paste has begun in what came last?
-    fn pasted(&self) -> bool {
-        let find = |w: &str| {
-            let w: Vec<Key> = w.chars().map(|c| if c == '\x1b' { Key::Esc } else { Key::Char(c) }).collect();
-            self.got.windows(w.len()).rposition(|x| x.iter().map(|k| &k.0).eq(w.iter()))
-        };
-        find("\x1b[200~").is_some_and(|a| find("\x1b[201~").is_none_or(|b| b < a))
-    }
     /// a key that has a name: its numbers and its last letter
     fn named(&mut self, kind: u8, t: &str, end: u8) {
         // (the mouse and the ends of a paste are read further on, as the letters they are)
         if kind == b'[' && (t.starts_with('<') || end == b'~' && matches!(t, "200" | "201")) {
+            if end == b'~' {
+                self.inside = t == "200";
+            }
             self.got.push((Key::Esc, Mods::default()));
             self.got.extend(format!("[{}{}", t, end as char).chars().map(|c| (Key::Char(c), Mods::default())));
             return;

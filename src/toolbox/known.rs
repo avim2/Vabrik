@@ -507,7 +507,7 @@ fn proof(here: &Here, folder: &Path, fact: &str, kind: &str, words: &str) -> Res
                 return Err("the user was not sure of it themselves".into());
             }
             let (kept, cut) = part(line, words);
-            agree(fact, &kept, "")?;
+            agree_in(fact, &kept, "", true)?;
             Ok(Proof { kind: "user", value: json!({"kind": "user", "words": kept, "part": cut, "at": now}) })
         }
         _ => Err("proof is one of file, run, user".into()),
@@ -561,6 +561,12 @@ fn commented_out(file: &Path, line: &str) -> bool {
 /// do fact and proof speak of the same? Not understood, only looked at: the numbers, a word in common, and that one does not say the
 /// opposite of the other. `beside`: the file's name, or the command
 fn agree(fact: &str, line: &str, beside: &str) -> Result<(), String> {
+    let of = telling(line);
+    let long = |w: &String| w.chars().count() > 2 || !w.is_ascii() || (w.len() > 1 && w.bytes().all(|b| b.is_ascii_digit()));
+    agree_in(fact, line, beside, telling(fact).iter().any(|w| long(w) && of.contains(w)))
+}
+/// `meet`: they have a word in common, or need none (a person may speak another language than the note is written in)
+fn agree_in(fact: &str, line: &str, beside: &str, meet: bool) -> Result<(), String> {
     let hay = format!("{} {}", line, beside);
     let there = numbers(&hay);
     for n in numbers(fact) {
@@ -568,9 +574,7 @@ fn agree(fact: &str, line: &str, beside: &str) -> Result<(), String> {
             return Err(format!("{} does not stand in the proof (\"{}\")", n, short(line)));
         }
     }
-    let of = telling(line);
-    let long = |w: &String| w.chars().count() > 2 || !w.is_ascii() || (w.len() > 1 && w.bytes().all(|b| b.is_ascii_digit()));
-    if !telling(fact).iter().any(|w| long(w) && of.contains(w)) {
+    if !meet {
         return Err(format!("fact and proof (\"{}\") have no word in common", short(line)));
     }
     let f = mood(fact);
@@ -1210,6 +1214,10 @@ mod tests {
         ] {
             let a = agree(fact, line, "");
             assert_eq!(a.is_ok(), yes, "{} / {}: {:?}", fact, line, a);
+        }
+        // the user's own words may be in another language than the note; numbers and "not" are still looked at
+        for (fact, line, yes) in [("The user lives in Austria", "Ich wohne in \u{d6}sterreich", true), ("The user has 3 children", "Ich habe 2 Kinder", false), ("The user likes dogs", "Ich mag Hunde nicht", false)] {
+            assert_eq!(agree_in(fact, line, "", true).is_ok(), yes, "{} / {}", fact, line);
         }
         assert_eq!(numbers("1,200 1.200 30s 8GB utf8 utf16 limit_28 a1b2 0x1f 1_000_000 3.12.4 12:30 5."), ["1200", "1.200", "30", "8", "0", "1000000", "3.12.4", "12", "30", "5"]);
     }

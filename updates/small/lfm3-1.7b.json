@@ -1,7 +1,7 @@
 {
  "id": "lfm3-1.7b",
  "label": "LFM3 1.7B",
- "description": "A small model that came with Vabrik. It runs on the processor, so it works on any PC and leaves the graphics card free. Good for short questions and simple texts; for real work pick a bigger one.",
+ "description": "A small model for any PC: it runs on the processor and leaves the graphics card free. Good for short questions and simple texts; for real work pick a bigger one.",
  "kind": "llama-server",
  "device": "cpu",
  "packed": true,

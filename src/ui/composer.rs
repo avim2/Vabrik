@@ -23,6 +23,9 @@ const CHAIN_EXAMPLE: &str = r#"{
   "ignore": ["test/run-*/"]
 }"#;
 
+/// keys that stay with the box while it is written in. With Esc among them the cursor does not leave it: what Esc ends is over the box (mod.rs, keys)
+pub(super) const BOX_KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
 impl App {
     /// the messages that go when the model is done, over the box: each can go at once, come back into the box, or go away
     fn queue_rows(&mut self, ui: &mut egui::Ui) {
@@ -184,7 +187,7 @@ impl App {
         // (a low window keeps room for the chat above the box)
         let tall = (ui.ctx().content_rect().height() * 0.3).clamp(60.0, 220.0);
         let te = egui::ScrollArea::vertical().id_salt("msg-scroll").max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
-            ui.add(TextEdit::multiline(&mut self.msg).id(id).hint_text(hint).font(sans(15.0)).desired_rows(1).desired_width(w).frame(egui::Frame::new().inner_margin(pad(GAP, TIGHT))).background_color(egui::Color32::TRANSPARENT).lock_focus(true))
+            ui.add(TextEdit::multiline(&mut self.msg).id(id).hint_text(hint).font(sans(15.0)).desired_rows(1).desired_width(w).frame(egui::Frame::new().inner_margin(pad(GAP, TIGHT))).background_color(egui::Color32::TRANSPARENT).event_filter(BOX_KEYS))
         });
         probe("msgbox", &te.inner);
         if self.focus_msg {
@@ -283,7 +286,7 @@ impl App {
         self.sending = true;
         let dir = self.chain_folder();
         let files = self.att_out();
-        self.op(Op::ChainPlan { files: files.clone() }, move |be| be.chain_plan(Some(dir.as_str()).filter(|s| !s.is_empty()), &req, &files));
+        self.op(Op::ChainPlan { req: req.clone(), files: files.clone(), from: self.cur.clone() }, move |be| be.chain_plan(Some(dir.as_str()).filter(|s| !s.is_empty()), &req, &files));
     }
 
     /// what chain mode needs, for a folder that has no project card

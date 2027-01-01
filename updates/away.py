@@ -12,7 +12,7 @@ def every(U):
     out = []
     for n in sorted(os.listdir(U.CARDS)) if os.path.isdir(U.CARDS) else []:
         c = U.rd(os.path.join(U.CARDS, n), None) if n.endswith(".json") else None
-        if isinstance(c, dict) and isinstance(c.get("server"), dict) and c["server"].get("model"): out.append(dict(c, _file=os.path.join(U.CARDS, n)))
+        if isinstance(c, dict) and isinstance(c.get("server"), dict) and isinstance(c["server"].get("model") or None, str): out.append(dict(c, _file=os.path.join(U.CARDS, n)))
     return out
 
 
@@ -66,13 +66,17 @@ def mark(U, look):
     for d, dirs, names in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith(".") and not os.path.islink(os.path.join(d, x))] if d[len(root):].count(os.sep) < 3 else []
         for n in names:
-            if not other(os.path.join(d, n)): lie.setdefault((n.lower(), os.path.getsize(os.path.join(d, n))), os.path.join(d, n))
-    main = lambda c: os.path.abspath(U.absp(c["server"]["model"])); used = {(os.path.basename(p).lower(), os.path.getsize(p)) for p in map(main, every(U)) if os.path.isfile(p) and not other(p)}
+            # (a link whose drive is not there now has no size: it is passed over)
+            try: other(os.path.join(d, n)) or lie.setdefault((n.lower(), os.path.getsize(os.path.join(d, n))), os.path.join(d, n))
+            except OSError: pass
+    main = lambda c: os.path.abspath(U.absp(c["server"]["model"])); whole = lambda c: all(os.path.isfile(U.absp(x)) for x in (c["server"]["parts"].values() if isinstance(c["server"].get("parts"), dict) else []) if isinstance(x, str))
+    # (one whose part was deleted by hand can be set up again: then only that part is fetched)
+    used = {(os.path.basename(p).lower(), os.path.getsize(p)) for p in map(main, filter(whole, every(U))) if os.path.isfile(p) and not other(p)}
     dest = os.path.join(root, U.slug("%s-%s" % (look.get("maker") or "", look.get("name") or ""))[:60])
     for b in bs:
         ps = [(os.path.basename(p["path"]).lower(), p["size"]) for p in sorted(b.get("parts") or [], key=lambda p: p["path"])] or [(os.path.basename(b["file"]).lower(), b["size"])]
         at = [lie.get(x) for x in ps]; b.pop("have", None); b.pop("at", None)
-        if any(x in used for x in ps) or look.get("path") and norm(look["path"]) in {norm(main(c)) for c in every(U)}: b["have"] = "list"
+        if any(x in used for x in ps) or look.get("path") and norm(look["path"]) in {norm(main(c)) for c in every(U) if whole(c)}: b["have"] = "list"
         elif look.get("path"): pass
         elif b.get("here") or all(at) and (len({os.path.dirname(p) for p in at}) == 1 and look.get("kind") == "text" or all(os.path.dirname(p).lower() == dest.lower() for p in at)):
             b["have"] = "here"
@@ -145,4 +149,4 @@ def act(U, k):
     for d in sorted({os.path.dirname(q) for q in goes}): tidy(U, d)
     if isinstance(S.get("own"), dict) and "loose" in S["own"]: S["own"]["loose"] = own.loose(U)
     if left: U.save(); raise U.Fail("%s is off the list, but %s could not be deleted: something has it open. It stands at the end of the list now; try again there" % (name, os.path.basename(left[0])))
-    U.note("model", "%s was deleted, %.1f GB." % (name, n / 1e9) if goes else "%s was taken off the list. Its file stays where it is." % name)
+    U.note("model", "%s was deleted, %.1f GB." % (name, n / 1e9) if goes else ("%s was taken off the list. Its file stays where it is." if os.path.exists(p) else "%s was taken off the list. Its file was gone already.") % name)

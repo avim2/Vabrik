@@ -31,13 +31,15 @@ fn behind(key: &str) -> Option<&'static str> {
         Some("plus")
     } else if of(&["folder", "place:", "where:"]) {
         Some("where")
-    } else if of(&["nodesbtn", "research", "updbtn", "bringbtn", "notesbtn", "weavesbtn", "pcusebtn", "lookbtn", "archive"]) {
+    } else if of(&["set:"]) {
+        Some("settingsbtn")
+    } else if of(&["research", "weavesbtn", "timedbtn", "archive"]) {
         Some("foot")
     } else if of(&["cloneproject"]) {
         Some("pbnew")
     } else if of(&["scope"]) {
         Some("searchbtn")
-    } else if of(&["newsession", "findrow", "foot", "proj:", "row:", "newproject", "pbnew", "inbox"]) {
+    } else if of(&["newsession", "findrow", "foot", "settingsbtn", "proj:", "row:", "newproject", "pbnew", "inbox"]) {
         // (a narrow window: the sidebar is away)
         Some("menubtn")
     } else {
@@ -81,20 +83,31 @@ pub(super) fn scroll_to(key: &str, align: egui::Align) {
 /// brings a widget into view and says when it is there and standing still. By the clock, not by frames: with the display
 /// asleep hundreds of frames pass before a page has scrolled, and a press on a moving page is a drag, not a click
 pub(super) fn ut_still(key: &str) -> bool {
-    static LAST: Mutex<Option<(String, egui::Rect, Instant)>> = Mutex::new(None);
+    static LAST: Mutex<Vec<(String, egui::Rect, Instant)>> = Mutex::new(Vec::new());
     let mut l = LAST.lock().unwrap();
-    let Some(r) = probe_rect(key) else {
+    let was = l.iter().position(|x| x.0 == key).map(|n| l.swap_remove(n));
+    // (a hair of it at the edge of the page is not in sight)
+    let Some(r) = probe_rect(key).filter(|r| r.height() > 6.0) else {
         scroll_to(key, egui::Align::Center);
-        *l = None;
         return false;
     };
-    match l.as_ref() {
-        Some((k, r0, t)) if k == key && (r0.center() - r.center()).length() < 0.5 => t.elapsed().as_millis() > 200,
-        _ => {
-            *l = Some((key.into(), r, Instant::now()));
-            false
+    let was = was.filter(|w| (w.1.center() - r.center()).length() < 0.5).unwrap_or((key.into(), r, Instant::now()));
+    let still = was.2.elapsed().as_millis() > 200;
+    l.push(was);
+    still
+}
+/// each of these came into sight in its turn: for a page that does not show them all at once. True once; what follows goes on at once
+pub(super) fn ut_each(keys: &[&str]) -> bool {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    if let Some(k) = keys.iter().find(|k| !seen.iter().any(|x| x == *k)) {
+        if ut_still(k) {
+            seen.push(k.to_string());
         }
+        return false;
     }
+    seen.clear();
+    true
 }
 /// remember where a widget is (UI test mode only; otherwise a no-op)
 pub fn probe(key: &str, r: &Response) {
@@ -239,6 +252,8 @@ mod queuetest;
 mod guidetest;
 #[path = "signintest.rs"]
 mod signintest;
+#[path = "accountstest.rs"]
+mod accountstest;
 #[path = "madetest.rs"]
 mod madetest;
 #[path = "pictest.rs"]
@@ -450,8 +465,15 @@ impl App {
             // a page's tab shows once its group is open (homeui.rs): open that first, the caller asks again
             if let Some(g) = super::homeui::group_key(key).filter(|_| self.inject.is_empty()) {
                 let g = format!("tabgroup:{}", g);
-                if probe_rect(&g).is_some() {
-                    self.ut_click(&g, button);
+                // (one that another page leads to: that page first, where its line is brought into sight)
+                match super::homeui::above_key(key) {
+                    Some((t, _)) if self.pj.tab == t => scroll_to(key, egui::Align::Center),
+                    Some((_, k)) if probe_rect(k).is_some() => drop(self.ut_click(k, button)),
+                    _ if probe_rect(&g).is_some() => drop(self.ut_click(&g, button)),
+                    _ => {}
+                }
+                if super::homeui::above_key(key).is_some() {
+                    return false;
                 }
             }
             // in a small panel: open that first (the second click waits until its widget is there, see raw_input_hook)
@@ -651,7 +673,7 @@ impl App {
             }
             5 => {
                 let k = format!("allow:{}", self.ut.as_ref().unwrap().req);
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Allow button visible", ESC_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Allow button visible", ESC_STAGE);
                 next!();
             }
             6 => {
@@ -674,7 +696,7 @@ impl App {
             }
             8 => {
                 let k = format!("deny:{}", self.ut.as_ref().unwrap().req);
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Deny button visible", ESC_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Deny button visible", ESC_STAGE);
                 next!();
             }
             9 => {
@@ -921,7 +943,7 @@ impl App {
             }
             // ---- projects: New project, roster, orchestrator -> sub-agent (approval, diff, Apply), files, git, Commit
             PROJ_STAGE => {
-                wait!(self.ut_click("newproject", PointerButton::Primary), 5.0, "UI: + New project button", END_STAGE);
+                wait!(ut_still("newproject") && self.ut_click("newproject", PointerButton::Primary), 5.0, "UI: + New project button", END_STAGE);
                 next!();
             }
             51 => {
@@ -966,7 +988,6 @@ impl App {
                     ("role:1:job", "writes code on its own branch"),
                     ("!effort", ""),
                     ("!kept", ""),
-                    ("saveroster", ""),
                 ];
                 self.ut.as_mut().unwrap().steps = steps.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
                 next!();
@@ -994,9 +1015,12 @@ impl App {
                         self.ut.as_mut().unwrap().steps.push_front((key, text));
                         return;
                     }
-                    let n: Vec<String> = self.pj.drafts.get(&pid).into_iter().flatten().map(|r| str_of(r, "name").to_string()).collect();
-                    let ok = n == ["reader", "coder"] && self.pj.dirty.contains(&pid) && !self.pj.busy.contains(&pid);
-                    self.ut_check("UI: another effort for the architect leaves roles that are not saved yet where they are", ok, format!("{:?} {:?}", n, self.pj.note.get(&pid)));
+                    let now_is = self.pj.drafts.get(&pid).cloned().unwrap_or_else(|| self.proj(&pid).and_then(|p| p["roster"].as_array().cloned()).unwrap_or_default());
+                    let n: Vec<String> = now_is.iter().map(|r| str_of(r, "name").to_string()).collect();
+                    let ok = n == ["reader", "coder"] && !self.pj.busy.contains(&pid);
+                    self.ut_check("UI: another effort for the architect leaves what is being written on a role where it is", ok, format!("{:?} {:?}", n, self.pj.note.get(&pid)));
+                    // (the field is left: what is written there is saved by itself)
+                    self.ut_click("team:1", PointerButton::Primary);
                     let ut = self.ut.as_mut().unwrap();
                     (ut.frames, ut.t0) = (0, now);
                     return;
@@ -1042,6 +1066,23 @@ impl App {
                     return;
                 }
                 self.ut_shoot("desk-roster.png");
+                // a saved team in place of these two
+                let pid = self.ut.as_ref().unwrap().s2.clone();
+                let had = self.proj(&pid).map(|p| p["roster"].clone()).unwrap_or_default();
+                let mut one = had[0].clone();
+                one["name"] = json!("painter");
+                let r = self.be.template_save("Painters", &[one]);
+                self.ut_check("UI: (setup) a saved team", r.is_ok(), format!("{:?}", r));
+                self.team_take(&pid, had.as_array().map(Vec::as_slice).unwrap_or_default(), "Painters".into());
+                next!(92);
+            }
+            92 => {
+                wait!(ut_still("confirm:sure"), 5.0, "UI: a saved team asks before it takes the place of the roles that are there", 91);
+                let pid = self.ut.as_ref().unwrap().s2.clone();
+                let ro = self.be.lock().projects.recs.get(&pid).map(|r| r["roster"].clone()).unwrap_or_default();
+                let says = matches!(&self.confirm, Some(super::Confirm::Sure { text, .. }) if text.contains("reader, coder"));
+                self.ut_check("UI: a saved team asks before it takes the place of the roles that are there, and names them", says && ro.as_array().is_some_and(|l| l.len() == 2), ro.to_string());
+                self.confirm = None;
                 // the model list (with the notes boxes) sits below the roster: scroll it into view (the row between the two looked for)
                 self.scroll_probe = Some("note:claude/claude-sonnet-5-6".into());
                 next!(91);
@@ -1079,7 +1120,7 @@ impl App {
                 let req = self.convs.get(&ssid).and_then(open_approval);
                 wait!(self.cur.as_deref() == Some(sub.as_str()) && req.is_some(), 15.0, "UI: sub-agent page shows its approval card", END_STAGE);
                 let k = format!("allow:{}", req.unwrap());
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Allow on the sub-agent's write", END_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Allow on the sub-agent's write", END_STAGE);
                 next!();
             }
             63 => {
@@ -1236,7 +1277,7 @@ impl App {
                 let req = self.convs.get(&ssid).and_then(open_approval);
                 wait!(self.cur.as_deref() == Some(sub.as_str()) && req.is_some(), 15.0, "UI: always-verify coder's approval card", END_STAGE);
                 let k = format!("allow:{}", req.unwrap());
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Allow on the always-verify coder's write", END_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Allow on the always-verify coder's write", END_STAGE);
                 next!();
             }
             83 => {
@@ -1710,14 +1751,14 @@ impl App {
                     return;
                 }
                 wait!(self.ut_click("tab:team", PointerButton::Primary), 5.0, "UI: Team tab (contracts)", END_STAGE);
-                self.scroll_probe = Some("contracts:toggle".into());
+                self.scroll_probe = Some("contract:0:toggle".into());
                 next!(133);
             }
             133 => {
                 if self.ut.as_ref().unwrap().frames < 60 {
                     return;
                 }
-                wait!(self.ut_click("contracts:toggle", PointerButton::Primary), 5.0, "UI: Role contracts section under the roster", END_STAGE);
+                wait!(ut_still("contract:0:toggle") && self.ut_click("contract:0:toggle", PointerButton::Primary), 10.0, "UI: a role has a line for its report", END_STAGE);
                 next!();
             }
             134 => {
@@ -1780,6 +1821,14 @@ impl App {
                 let ut = self.ut.as_mut().unwrap();
                 ut.fx = vec![asid.clone(), String::new(), self.attention_sent.to_string()];
                 self.select(&asid);
+                // (the window is minimized until the card is there: then nothing is drawn, and it has to ask for attention all the same)
+                let ctx = self.ctx.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.request_repaint();
+                });
                 next!();
             }
             141 => {
@@ -1793,8 +1842,8 @@ impl App {
                 let before: u32 = self.ut.as_ref().unwrap().fx[2].parse().unwrap_or(0);
                 self.ut_check(
                     "UI: a sub-agent waiting on a card shows 'waiting for you' (architect page chip, its row, the project row); the window asked for attention",
-                    probe_rect(&format!("sub:{}", sub)).is_some() && waits[0].tool == "edit" && waits[0].what.contains("inside.txt") && (self.attention_sent > before || self.attention),
-                    format!("attention {} -> {}", before, self.attention_sent),
+                    probe_rect(&format!("sub:{}", sub)).is_some() && waits[0].tool == "edit" && waits[0].what.contains("inside.txt") && (self.attention_sent > before || self.attention) && self.attention_hidden > 0,
+                    format!("attention {} -> {}, {} while minimized", before, self.attention_sent, self.attention_hidden),
                 );
                 self.ut_shoot("fix-waiting-chip.png");
                 self.ut.as_mut().unwrap().fx[1] = sub;
@@ -1875,7 +1924,7 @@ impl App {
             }
             144 => {
                 let k = format!("allow:{}", self.ut.as_ref().unwrap().req);
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Allow on Claude's edit", END_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Allow on Claude's edit", END_STAGE);
                 next!();
             }
             145 => {
@@ -1892,7 +1941,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 60 {
                     return;
                 }
-                wait!(self.ut_click("tab:team", PointerButton::Primary), 5.0, "UI: Team tab (test command)", END_STAGE);
+                wait!(self.ut_click("tab:settings", PointerButton::Primary), 5.0, "UI: the project's Settings (test command)", END_STAGE);
                 self.scroll_probe = Some("tests:section".into());
                 next!();
             }
@@ -1900,7 +1949,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 60 {
                     return;
                 }
-                wait!(self.ut_click("tests:cmd", PointerButton::Primary), 5.0, "UI: the test command box on the Team tab", END_STAGE);
+                wait!(ut_still("tests:cmd") && self.ut_click("tests:cmd", PointerButton::Primary), 10.0, "UI: the test command box in the project's Settings", END_STAGE);
                 self.ut_text(crate::os::CHECK);
                 next!();
             }
@@ -1908,7 +1957,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 6 {
                     return;
                 }
-                wait!(self.ut_click("tests:save", PointerButton::Primary), 5.0, "UI: Save test command", END_STAGE);
+                wait!(ut_still("tests:save") && self.ut_click("tests:save", PointerButton::Primary), 10.0, "UI: Save test command", END_STAGE);
                 next!();
             }
             149 => {
@@ -1923,7 +1972,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 40 {
                     return;
                 }
-                wait!(probe_rect("tests:last").is_some(), 8.0, "UI: Team tab shows the test command and the last run", END_STAGE);
+                wait!(ut_still("tests:last"), 8.0, "UI: the project's settings show the test command and the last run", END_STAGE);
                 self.ut_shoot("fix-test-command.png");
                 self.scroll_probe = Some("projtop".into());
                 next!();
@@ -2102,7 +2151,7 @@ impl App {
             }
             166 => {
                 let k = format!("always:{}", self.ut.as_ref().unwrap().req);
-                wait!(self.ut_click(&k, PointerButton::Primary), 5.0, "UI: Always allow for this project", END_STAGE);
+                wait!(ut_still(&k) && self.ut_click(&k, PointerButton::Primary), 15.0, "UI: Always allow for this project", END_STAGE);
                 next!();
             }
             167 => {
@@ -2142,17 +2191,17 @@ impl App {
             }
             170 => {
                 let id = self.ut.as_ref().unwrap().req.clone();
-                wait!(probe_rect("rules:list").is_some() && probe_rect(&format!("ruleprop:{}", id)).is_some(), 10.0, "UI: Rules tab shows the architect's proposal card and the rules (who, when, Remove)", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
+                wait!(ut_each(&[&format!("ruleprop:{}", id), "rules:list"]), 15.0, "UI: Rules tab shows the architect's proposal card and the rules (who, when, Remove)", END_STAGE);
                 self.ut_check("UI: Rules tab shows the architect's proposal card and the rules (who, when, Remove)", true, String::new());
                 self.ut_shoot("rules-tab.png");
                 scroll_to("rules:log", egui::Align::Max);
                 next!();
             }
             171 => {
-                wait!(probe_rect("rules:log").is_some(), 10.0, "UI: Rules tab shows the log of automatic yeses (rule, role, model, action, time)", END_STAGE);
+                wait!(ut_still("rules:log"), 10.0, "UI: Rules tab shows the log of automatic yeses (rule, role, model, action, time)", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
@@ -2167,7 +2216,7 @@ impl App {
                     return;
                 }
                 let id = self.ut.as_ref().unwrap().req.clone();
-                wait!(self.ut_click(&format!("ruleprop:accept:{}", id), PointerButton::Primary), 5.0, "UI: Accept on the proposed rule", END_STAGE);
+                wait!(ut_still(&format!("ruleprop:accept:{}", id)) && self.ut_click(&format!("ruleprop:accept:{}", id), PointerButton::Primary), 10.0, "UI: Accept on the proposed rule", END_STAGE);
                 next!();
             }
             173 => {
@@ -2235,7 +2284,7 @@ impl App {
                 }
                 let tid = self.ut.as_ref().unwrap().req.clone();
                 wait!(probe_rect(&format!("card:{}:holdout", tid)).is_some(), 10.0, "UI: the task card shows its hidden checks n/m chip", END_STAGE);
-                wait!(self.ut_click(&format!("card:{}", tid), PointerButton::Primary), 5.0, "UI: the task card (hidden checks)", END_STAGE);
+                wait!(ut_still(&format!("card:{}", tid)) && self.ut_click(&format!("card:{}", tid), PointerButton::Primary), 10.0, "UI: the task card (hidden checks)", END_STAGE);
                 next!();
             }
             176 => {
@@ -2284,14 +2333,18 @@ impl App {
             }
             180 => {
                 let n = self.pj_ut_projects().iter().find(|p| p["id"] == json!(self.ut.as_ref().unwrap().s1)).map(|p| p["queue"]["items"].as_array().map(|a| a.len()).unwrap_or(0)).unwrap_or(0);
-                wait!(probe_rect("queue:list").is_some() && probe_rect("queue:modes").is_some() && n >= 2, 10.0, "UI: the Merge queue tab lists the items (order, state, time, results) and the click/auto setting", END_STAGE);
+                wait!(probe_rect("queue:list").is_some() && probe_rect("queue:settings").is_some() && n >= 2, 10.0, "UI: the Merge queue tab lists the items (order, state, time, results) and the click/auto setting", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
                 self.ut_check("UI: the Merge queue tab lists the items (order, state, time, results) and the click/auto setting", true, format!("{} items", n));
                 self.ut_shoot("queue-tab.png");
-                wait!(self.ut_click("queue:mode:auto", PointerButton::Primary), 5.0, "UI: auto-apply mode button", END_STAGE);
-                next!();
+                wait!(ut_still("queue:settings") && self.ut_click("queue:settings", PointerButton::Primary), 10.0, "UI: Changes leads to the setting", END_STAGE);
+                next!(924);
+            }
+            924 => {
+                wait!(self.pj.tab == super::projui::Tab::Settings && ut_still("queue:mode:auto") && self.ut_click("queue:mode:auto", PointerButton::Primary), 10.0, "UI: auto-apply mode button", END_STAGE);
+                next!(181);
             }
             181 => {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
@@ -2304,7 +2357,7 @@ impl App {
                 wait!(!self.pj.busy.contains(&cpid), 60.0, "UI: the switch to auto-apply finishes", END_STAGE);
                 self.ut_check("UI: the owner switches the queue to auto-apply when green (per project)", true, String::new());
                 self.ut_shoot("queue-auto.png");
-                wait!(self.ut_click("queue:mode:click", PointerButton::Primary), 5.0, "UI: owner-click mode button", END_STAGE);
+                wait!(ut_still("queue:mode:click") && self.ut_click("queue:mode:click", PointerButton::Primary), 10.0, "UI: owner-click mode button", END_STAGE);
                 next!(510);
             }
             // ---- pull requests (pullsui.rs): a bare repository in a folder is the host, a stand-in is gh
@@ -2331,6 +2384,9 @@ impl App {
             }
             511 => {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
+                if self.pj.tab != super::projui::Tab::Queue {
+                    self.open_tab(&cpid, super::projui::Tab::Queue);
+                }
                 let q = self.pj_ut_projects().iter().find(|p| p["id"] == json!(cpid)).and_then(|p| p["queue"]["items"].as_array().and_then(|a| a.iter().find(|i| matches!(str_of(i, "state"), "ready" | "applied")).map(|i| str_of(i, "id").to_string()))).unwrap_or_default();
                 let k = format!("queue:pr:{}", q);
                 if probe_rect(&k).is_none() {
@@ -2408,13 +2464,17 @@ impl App {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
                 let mine = self.pj_ut_projects().iter().find(|p| p["id"] == json!(cpid)).cloned().unwrap_or(Value::Null);
                 let id = str_of(&mine["pulls"][0], "id").to_string();
-                if probe_rect("pulls:all").is_none() {
-                    scroll_to("pulls:all", egui::Align::Center);
+                if probe_rect("pulls:settings").is_none() {
+                    scroll_to("pulls:settings", egui::Align::Center);
                 }
-                wait!(ut_still("pulls:all"), 10.0, "UI: the four steps of the setting are on the card", END_STAGE);
+                wait!(ut_still("pulls:settings"), 10.0, "UI: the Git tab says how far finished work goes, and where that is set", END_STAGE);
                 self.ut_check("UI: pull requests: Repair is offered where a check failed, and Merge cannot be pressed there", probe_rect(&format!("pull:fix:{}", id)).is_some() && crate::pullfix::can_merge(&mine["pulls"][0], false, false, 0).is_err(), mine["pulls"][0].to_string());
-                wait!(self.ut_click("pulls:all", PointerButton::Primary), 5.0, "UI: Do everything", END_STAGE);
-                next!();
+                wait!(self.ut_click("pulls:settings", PointerButton::Primary), 5.0, "UI: from the Git tab to the setting", END_STAGE);
+                next!(925);
+            }
+            925 => {
+                wait!(self.pj.tab == super::projui::Tab::Settings && ut_still("pulls:all") && self.ut_click("pulls:all", PointerButton::Primary), 10.0, "UI: Do everything", END_STAGE);
+                next!(519);
             }
             519 => {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
@@ -2431,7 +2491,9 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 5 {
                     return;
                 }
-                wait!(self.ut_click("pulls:all:no", PointerButton::Primary), 5.0, "UI: Do everything: Cancel", END_STAGE);
+                if probe_rect("pulls:all:yes").is_some() {
+                    wait!(self.ut_click("pulls:all:no", PointerButton::Primary), 5.0, "UI: Do everything: Cancel", END_STAGE);
+                }
                 // its checks pass now
                 let f = PathBuf::from(&self.ut.as_ref().unwrap().proj2).parent().unwrap().with_file_name("gh").join("prs.json");
                 let mut v: Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([{}]));
@@ -2440,6 +2502,11 @@ impl App {
                 next!();
             }
             521 => {
+                if self.pj.tab == super::projui::Tab::Settings {
+                    wait!(self.inject.is_empty() && probe_rect("pulls:way").is_some() && probe_rect("pulls:all:yes").is_none(), 10.0, "UI: Cancel takes the question away", END_STAGE);
+                    let cpid = self.ut.as_ref().unwrap().s1.clone();
+                    return self.open_tab(&cpid, super::projui::Tab::Git);
+                }
                 if probe_rect("pulls:refresh").is_none() {
                     scroll_to("pulls:refresh", egui::Align::Max);
                 }
@@ -2493,18 +2560,72 @@ impl App {
                 let click = self.be.project_get(&cpid).map(|p| p["queue"]["mode"] == json!("click")).unwrap_or(false);
                 wait!(click, 10.0, "UI: back to owner-click", END_STAGE);
                 scroll_to("policy:proj:gitCommit:card", egui::Align::Center);
-                wait!(self.ut_click("tab:policies", PointerButton::Primary), 5.0, "UI: Policies tab", END_STAGE);
-                next!();
+                wait!(self.ut_click("tab:rules", PointerButton::Primary), 5.0, "UI: Permissions tab", END_STAGE);
+                next!(920);
             }
             183 => {
-                wait!(probe_rect("policies:list").is_some() && probe_rect("policy:proj:gitCommit").is_some(), 10.0, "UI: the Policies tab lists each policy with its effect and value", END_STAGE);
+                wait!(ut_still("policy:proj:gitCommit") && probe_rect("policies:list").is_some(), 10.0, "UI: the Policies tab lists each policy with its effect and value", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                self.ut_check("UI: the Policies tab lists each policy with its effect and value (and the app-wide defaults)", true, String::new());
+                self.ut_check("UI: the Policies tab lists each policy with its effect and value ", true, String::new());
                 self.ut_shoot("policies-tab.png");
                 scroll_to("policy:proj:tools:card", egui::Align::Center);
                 next!(900);
+            }
+            // how much the project's chats may do alone: a mode with one press, Auto+ with two, and back to what holds everywhere
+            920 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                let has = |s: &App| str_of(&s.be.project_get(&cpid).unwrap_or_default(), "begins").to_string();
+                let step = self.ut.as_ref().unwrap().frames;
+                if step < 30 {
+                    return;
+                }
+                match (has(self).as_str(), self.pj.policies.get(&cpid).and_then(|v| v.as_ref()?.as_ref().ok().map(|v| str_of(&v["begins"], "own").to_string())).unwrap_or_default().as_str()) {
+                    ("", "") if self.toast_good != "begins" => {
+                        wait!(ut_still("begins:edits") && self.ut_click("begins:edits", PointerButton::Primary), 10.0, "UI: Permissions: a mode for the whole project", END_STAGE);
+                        self.toast_good = "begins".into();
+                    }
+                    ("edits", "edits") => {
+                        if self.inject.is_empty() && ut_still("begins:auto+") {
+                            // (the first press only asks)
+                            self.ut_click("begins:auto+", PointerButton::Primary);
+                            next!(921);
+                        }
+                    }
+                    _ => {
+                        wait!(false, 12.0, "UI: Permissions: a mode for the whole project", END_STAGE);
+                    }
+                }
+            }
+            921 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                if self.ut.as_ref().unwrap().frames < 40 || !self.inject.is_empty() {
+                    return;
+                }
+                let one = str_of(&self.be.project_get(&cpid).unwrap_or_default(), "begins") == "edits";
+                self.ut_check("UI: Permissions: a project gets a mode of its own with one press, and the first press on Auto+ only asks", one, String::new());
+                self.ut_shoot("permissions-project.png");
+                self.ut_click("begins:auto+", PointerButton::Primary);
+                next!(922);
+            }
+            922 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                wait!(str_of(&self.be.project_get(&cpid).unwrap_or_default(), "begins") == "auto+", 10.0, "UI: Permissions: the second press gives the project Auto+", END_STAGE);
+                if self.ut.as_ref().unwrap().frames < 30 || !self.inject.is_empty() {
+                    return;
+                }
+                self.ut_check("UI: Permissions: the second press gives the project Auto+", true, String::new());
+                wait!(ut_still("begins:all") && self.ut_click("begins:all", PointerButton::Primary), 10.0, "UI: Permissions: back to what holds for every chat", END_STAGE);
+                next!(923);
+            }
+            923 => {
+                let cpid = self.ut.as_ref().unwrap().s1.clone();
+                wait!(self.be.project_get(&cpid).is_ok_and(|p| p["begins"].is_null()), 10.0, "UI: Permissions: back to what holds for every chat", END_STAGE);
+                self.ut_check("UI: Permissions: back to what holds for every chat", true, String::new());
+                self.toast_good.clear();
+                scroll_to("policy:proj:gitCommit:card", egui::Align::Center);
+                next!(183);
             }
             // Vabrik's own tools: one switch each, below the words
             900 => {
@@ -2603,11 +2724,11 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 40 {
                     return;
                 }
-                wait!(self.ut_click("tab:policies", PointerButton::Primary), 5.0, "UI: Policies tab (private project)", END_STAGE);
+                wait!(self.ut_click("tab:rules", PointerButton::Primary), 5.0, "UI: Policies tab (private project)", END_STAGE);
                 next!();
             }
             187 => {
-                wait!(probe_rect("policies:locked").is_some() && probe_rect("policy:proj:webCloud:card").is_some(), 10.0, "UI: locked policies show greyed with their reason", END_STAGE);
+                wait!(self.pj.policies.get(&self.ut.as_ref().unwrap().fx[3]).is_some_and(|v| v.is_some()) && (probe_rect("policies:locked").is_some() || ut_still("policies:locked")), 10.0, "UI: locked policies show greyed with their reason", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
@@ -2645,7 +2766,7 @@ impl App {
                     return;
                 }
                 let sub = self.ut.as_ref().unwrap().fx[1].clone();
-                wait!(self.ut_click(&format!("reassign:{}", sub), PointerButton::Primary), 8.0, "UI: Reassign on the declined task", END_STAGE);
+                wait!(ut_still(&format!("reassign:{}", sub)) && self.ut_click(&format!("reassign:{}", sub), PointerButton::Primary), 13.0, "UI: Reassign on the declined task", END_STAGE);
                 next!();
             }
             191 => {
@@ -2672,7 +2793,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 10 {
                     return;
                 }
-                wait!(self.ut_click("reassign:go", PointerButton::Primary), 5.0, "UI: Reassign button in the dialog", END_STAGE);
+                wait!(ut_still("reassign:go") && self.ut_click("reassign:go", PointerButton::Primary), 10.0, "UI: Reassign button in the dialog", END_STAGE);
                 next!();
             }
             194 => {
@@ -2716,11 +2837,11 @@ impl App {
                 next!();
             }
             202 => {
-                wait!(probe_rect("egress:switches").is_some() && probe_rect("egress:instr").is_some(), 10.0, "UI: the Egress tab shows the provider switches and the instruction files", END_STAGE);
+                wait!(probe_rect("egress:permits").is_some() && probe_rect("egress:instr").is_some(), 10.0, "UI: the Egress tab leads to the switches and shows the instruction files", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                self.ut_check("UI: the Egress tab shows a switch per cloud provider, the instruction files the CLIs may load, and the log", probe_rect("egress:switch:claude").is_some() && probe_rect("egress:switch:gemini").is_some(), String::new());
+                self.ut_check("UI: the Egress tab leads to the switches, and shows the instruction files the CLIs may load, and the log", probe_rect("egress:permits").is_some(), String::new());
                 self.ut_shoot("egress-tab.png");
                 // a send carrying a token: the secrets card
                 let (cpid, asid) = (self.ut.as_ref().unwrap().s1.clone(), self.ut.as_ref().unwrap().fx[0].clone());
@@ -2760,7 +2881,7 @@ impl App {
                     return;
                 }
                 let req = self.ut.as_ref().unwrap().fx[5].clone();
-                wait!(self.ut_click(&format!("deny:{}", req), PointerButton::Primary), 5.0, "UI: Keep blocked button", END_STAGE);
+                wait!(ut_still(&format!("deny:{}", req)) && self.ut_click(&format!("deny:{}", req), PointerButton::Primary), 10.0, "UI: Keep blocked button", END_STAGE);
                 next!();
             }
             206 => {
@@ -2782,22 +2903,25 @@ impl App {
                 next!();
             }
             208 => {
-                wait!(probe_rect("egress:check:0").is_some(), 10.0, "UI: the egress log shows each send's check", END_STAGE);
-                if self.ut.as_ref().unwrap().frames < 30 {
-                    return;
+                if self.pj.tab != super::projui::Tab::Rules {
+                    wait!(ut_still("egress:check:0"), 10.0, "UI: the egress log shows each send's check", END_STAGE);
+                    if self.ut.as_ref().unwrap().frames < 30 {
+                        return;
+                    }
+                    self.ut_shoot("egress-log.png");
                 }
-                self.ut_shoot("egress-log.png");
-                wait!(self.ut_click("egress:switch:claude", PointerButton::Primary), 5.0, "UI: Cut Claude now button", END_STAGE);
+                self.pj.tab = super::projui::Tab::Rules;
+                wait!(ut_still("egress:switch:claude") && self.ut_click("egress:switch:claude", PointerButton::Primary), 10.0, "UI: Permissions: Stop sending beside Claude", END_STAGE);
                 next!();
             }
             209 => {
                 let cpid = self.ut.as_ref().unwrap().s1.clone();
                 let off = self.be.project_get(&cpid).map(|p| p["egressOff"]["claude"] == json!(true)).unwrap_or(false);
-                wait!(off, 10.0, "UI: Cut Claude now switches Claude off for the project", END_STAGE);
+                wait!(off, 10.0, "UI: Stop sending cuts Claude off for the project", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                self.ut_check("UI: Cut Claude now switches Claude off for this project (the switch shows OFF)", true, String::new());
+                self.ut_check("UI: Stop sending cuts Claude off for this project, and the page says so", true, String::new());
                 self.ut_shoot("egress-switch-off.png");
                 let _ = self.be.project_provider_switch(&cpid, "claude", false);
                 next!();
@@ -2836,14 +2960,14 @@ impl App {
             }
             213 => {
                 scroll_to("testpack:run", egui::Align::Center);
-                wait!(probe_rect("testpack:run").is_some(), 10.0, "UI: Try this roster on a test pack button", END_STAGE);
+                wait!(ut_still("testpack:run"), 10.0, "UI: Try this roster on a test pack button", END_STAGE);
                 next!();
             }
             214 => {
                 if self.ut.as_ref().unwrap().frames < 40 {
                     return;
                 }
-                wait!(self.ut_click("testpack:run", PointerButton::Primary), 5.0, "UI: Try this roster on a test pack button", END_STAGE);
+                wait!(ut_still("testpack:run") && self.ut_click("testpack:run", PointerButton::Primary), 10.0, "UI: Try this roster on a test pack button", END_STAGE);
                 next!();
             }
             215 => {
@@ -2881,7 +3005,7 @@ impl App {
                 let tb = crate::score::table(&self.pj.ext.records, Some(&spid));
                 self.ut_check("UI: the Score tab (this project) shows pass rate, sample count, confidence, typical time and cost per model and kind", tb.iter().any(|r| r["n"].as_u64().unwrap_or(0) >= 2), format!("{:?}", tb));
                 self.ut_shoot("score-tab.png");
-                wait!(self.ut_click("score:all", PointerButton::Primary), 5.0, "UI: All projects button", END_STAGE);
+                wait!(ut_still("score:all") && self.ut_click("score:all", PointerButton::Primary), 10.0, "UI: All projects button", END_STAGE);
                 next!();
             }
             219 => {
@@ -2906,11 +3030,11 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                wait!(self.ut_click("suggest:0", PointerButton::Primary), 5.0, "UI: the roster's suggest menu", END_STAGE);
+                wait!(ut_still("suggest:0") && self.ut_click("suggest:0", PointerButton::Primary), 10.0, "UI: the roster's suggest menu", END_STAGE);
                 next!();
             }
             222 => {
-                wait!(probe_rect("suggest:0:0").is_some(), 8.0, "UI: suggest lists models for the role's kind", END_STAGE);
+                wait!(ut_still("suggest:0:0"), 8.0, "UI: suggest lists models for the role's kind", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 20 {
                     return;
                 }
@@ -2947,7 +3071,7 @@ impl App {
                 let m = self.pj.ext.morning.clone().unwrap_or(json!({}));
                 self.ut_check("UI: the morning summary lists done / waiting for you / failed with links", m["done"].as_array().map(|a| !a.is_empty()).unwrap_or(false) && probe_rect("morning:done:0").is_some(), m.to_string());
                 self.ut_shoot("resume-morning.png");
-                wait!(self.ut_click("morning:done:0", PointerButton::Primary), 5.0, "UI: a link in the morning summary", END_STAGE);
+                wait!(ut_still("morning:done:0") && self.ut_click("morning:done:0", PointerButton::Primary), 10.0, "UI: a link in the morning summary", END_STAGE);
                 next!();
             }
             225 => {
@@ -2960,14 +3084,14 @@ impl App {
                 self.ut_shoot("resume-link.png");
                 self.pj.ext.morning = None;
                 let _ = self.be.runs_dismiss_summary();
-                scroll_to("tab:policies", egui::Align::Center);
+                scroll_to("tab:rules", egui::Align::Center);
                 next!();
             }
             226 => {
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                wait!(self.ut_click("tab:policies", PointerButton::Primary), 5.0, "UI: Policies tab (long runs)", END_STAGE);
+                self.set_open("devices");
                 next!();
             }
             227 => {
@@ -2983,13 +3107,14 @@ impl App {
                     return;
                 }
                 self.ut_shoot("resume-settings.png");
-                wait!(self.ut_click("runs:keepAwake", PointerButton::Primary), 5.0, "UI: Keep the PC awake checkbox", END_STAGE);
+                wait!(ut_still("runs:keepAwake") && self.ut_click("runs:keepAwake", PointerButton::Primary), 10.0, "UI: Keep the PC awake checkbox", END_STAGE);
                 next!();
             }
             229 => {
                 wait!(self.be.runs_settings()["keepAwake"] == json!(true), 8.0, "UI: Keep the PC awake is saved", END_STAGE);
                 self.ut_check("UI: Long runs: the owner turns keep-awake on (resume on open, pause on sleep, keep awake)", true, String::new());
                 let _ = self.be.runs_set("keepAwake", &json!(false));
+                self.set_close();
                 self.be.power_event("suspend");
                 next!();
             }
@@ -3047,14 +3172,14 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 40 {
                     return;
                 }
-                wait!(self.ut_click("tab:team", PointerButton::Primary), 5.0, "UI: Team tab (playbooks)", END_STAGE);
+                wait!(self.ut_click("tab:settings", PointerButton::Primary), 5.0, "UI: the project's Settings (playbooks)", END_STAGE);
                 next!();
             }
             243 => {
                 if self.ut.as_ref().unwrap().frames == 1 {
                     scroll_to("pb:name", egui::Align::Center);
                 }
-                wait!(probe_rect("pb:name").is_some() && probe_rect("pb:save").is_some(), 10.0, "UI: the Team tab shows the Playbooks box", END_STAGE);
+                wait!(ut_still("pb:name") && probe_rect("pb:save").is_some(), 10.0, "UI: the Team tab shows the Playbooks box", END_STAGE);
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
@@ -3068,7 +3193,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 10 {
                     return;
                 }
-                wait!(self.ut_click("pb:save", PointerButton::Primary), 5.0, "UI: Save as playbook button", END_STAGE);
+                wait!(ut_still("pb:save") && self.ut_click("pb:save", PointerButton::Primary), 10.0, "UI: Save as playbook button", END_STAGE);
                 next!();
             }
             245 => {
@@ -3100,7 +3225,7 @@ impl App {
                 let out = share.join("ui-team.json");
                 self.pj.pb.selected = "UI team".into();
                 self.ut.as_mut().unwrap().fx[11] = out.to_string_lossy().into_owned();
-                wait!(self.ut_click("pb:exportpath", PointerButton::Primary), 5.0, "UI: the export path box", END_STAGE);
+                wait!(ut_still("pb:exportpath") && self.ut_click("pb:exportpath", PointerButton::Primary), 10.0, "UI: the export path box", END_STAGE);
                 self.ut_text(&out.to_string_lossy());
                 next!();
             }
@@ -3108,7 +3233,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 10 {
                     return;
                 }
-                wait!(self.ut_click("pb:export", PointerButton::Primary), 5.0, "UI: Export button", END_STAGE);
+                wait!(ut_still("pb:export") && self.ut_click("pb:export", PointerButton::Primary), 10.0, "UI: Export button", END_STAGE);
                 next!();
             }
             249 => {
@@ -3124,7 +3249,7 @@ impl App {
                     "flow": ["readers map the code", "coder writes", "architect signs off after tests"]}).to_string());
                 let _ = std::fs::write(share.join("leak.json"), json!({"format": "vabrik-playbook", "version": 1, "name": "Leaky", "architect": {"provider": "local", "id": "fake-endpoint"},
                     "roster": [{"name": "coder", "model": {"provider": "local", "id": "fake-endpoint"}, "job": format!("use AKIA{} for the bucket", "Q3ZT7XKD4MBN2P6W")}]}).to_string());
-                wait!(self.ut_click("pb:importpath", PointerButton::Primary), 5.0, "UI: the import path box", END_STAGE);
+                wait!(ut_still("pb:importpath") && self.ut_click("pb:importpath", PointerButton::Primary), 10.0, "UI: the import path box", END_STAGE);
                 self.ut_text(&share.join("shared.json").to_string_lossy());
                 next!();
             }
@@ -3132,7 +3257,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 10 {
                     return;
                 }
-                wait!(self.ut_click("pb:import", PointerButton::Primary), 5.0, "UI: Import button", END_STAGE);
+                wait!(ut_still("pb:import") && self.ut_click("pb:import", PointerButton::Primary), 10.0, "UI: Import button", END_STAGE);
                 next!();
             }
             251 => {
@@ -3141,7 +3266,7 @@ impl App {
                 self.ut_check("UI: Import adds the shared playbook and names the field it did not take in", msg.0.contains("apiKey") && !msg.1, msg.0.clone());
                 let share = PathBuf::from(&self.ut.as_ref().unwrap().fx[11]).parent().unwrap().to_path_buf();
                 self.pj.pb.import_path.clear();
-                wait!(self.ut_click("pb:importpath", PointerButton::Primary), 5.0, "UI: the import path box (second file)", END_STAGE);
+                wait!(ut_still("pb:importpath") && self.ut_click("pb:importpath", PointerButton::Primary), 10.0, "UI: the import path box (second file)", END_STAGE);
                 self.ut_text(&share.join("leak.json").to_string_lossy());
                 next!();
             }
@@ -3149,7 +3274,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 10 {
                     return;
                 }
-                wait!(self.ut_click("pb:import", PointerButton::Primary), 5.0, "UI: Import button (second file)", END_STAGE);
+                wait!(ut_still("pb:import") && self.ut_click("pb:import", PointerButton::Primary), 10.0, "UI: Import button (second file)", END_STAGE);
                 next!();
             }
             253 => {
@@ -3168,7 +3293,7 @@ impl App {
             }
             255 => {
                 // the New project dialog lists the playbooks
-                wait!(self.ut_click("newproject", PointerButton::Primary), 5.0, "UI: + New project (playbook list)", END_STAGE);
+                wait!(ut_still("newproject") && self.ut_click("newproject", PointerButton::Primary), 10.0, "UI: + New project (playbook list)", END_STAGE);
                 next!();
             }
             256 => {
@@ -3199,7 +3324,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 20 {
                     return;
                 }
-                wait!(self.ut_click("pbnew", PointerButton::Primary), 5.0, "UI: the sidebar's Playbook menu (click 1)", END_STAGE);
+                wait!(ut_still("pbnew") && self.ut_click("pbnew", PointerButton::Primary), 10.0, "UI: the sidebar's Playbook menu (click 1)", END_STAGE);
                 next!();
             }
             259 => {
@@ -3223,7 +3348,7 @@ impl App {
                     format!("{:?} {}", names, p["playbook"]["report"]),
                 );
                 self.ut.as_mut().unwrap().fx[13] = str_of(&p, "id").to_string();
-                self.pj.tab = super::projui::Tab::Team;
+                self.pj.tab = super::projui::Tab::Settings;
                 next!();
             }
             261 => {
@@ -3233,7 +3358,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 60 {
                     return;
                 }
-                wait!(probe_rect("pb:report").is_some(), 8.0, "UI: the Team tab shows what the playbook set and replaced", END_STAGE);
+                wait!(ut_still("pb:report"), 8.0, "UI: the Team tab shows what the playbook set and replaced", END_STAGE);
                 self.ut_shoot("playbook-new.png");
                 next!();
             }
@@ -3244,7 +3369,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 30 {
                     return;
                 }
-                wait!(self.ut_click("pb:apply", PointerButton::Primary), 5.0, "UI: Apply playbook menu", END_STAGE);
+                wait!(ut_still("pb:apply") && self.ut_click("pb:apply", PointerButton::Primary), 10.0, "UI: Apply playbook menu", END_STAGE);
                 next!();
             }
             263 => {
@@ -3257,6 +3382,8 @@ impl App {
                 next!();
             }
             264 => {
+                // (it asks first: a team is replaced)
+                wait!(self.pj.pb.sure.is_none() || (self.inject.is_empty() && ut_still("pb:sure:yes") && self.ut_click("pb:sure:yes", PointerButton::Primary), false).1, 10.0, "UI: Apply playbook asks before it replaces the team", END_STAGE);
                 let pid = self.ut.as_ref().unwrap().fx[13].clone();
                 let p = self.proj(&pid).cloned().unwrap_or(json!({}));
                 // the project event can arrive before the apply call has rewritten the architect's memory file
@@ -3285,7 +3412,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 20 {
                     return;
                 }
-                wait!(self.ut_click("pbnew", PointerButton::Primary), 5.0, "UI: the Playbook menu (locked folder)", END_STAGE);
+                wait!(ut_still("pbnew") && self.ut_click("pbnew", PointerButton::Primary), 10.0, "UI: the Playbook menu (locked folder)", END_STAGE);
                 next!();
             }
             267 => {
@@ -3306,11 +3433,11 @@ impl App {
                 let cloud = p["roster"].as_array().map(|a| a.iter().any(|r| r["model"]["provider"] != json!("local"))).unwrap_or(true);
                 self.ut_check(
                     "UI: \"Mixed cloud\" on a folder under a local-only root: the project stays local-only, the architect is local, the Gemini designer is left out, each shown",
-                    p["boundary"]["mode"] == json!("local-only") && p["architect"]["provider"] == json!("local") && !cloud && rep.contains("role \\\"designer\\\" left out") && rep.contains("stays local-only"),
+                    p["boundary"]["mode"] == json!("local-only") && p["architect"]["provider"] == json!("local") && !cloud && rep.contains("role \\\"designer\\\" left out") && rep.contains("the project does too"),
                     rep.chars().take(400).collect::<String>(),
                 );
                 self.ut.as_mut().unwrap().fx[15] = str_of(&p, "id").to_string();
-                self.pj.tab = super::projui::Tab::Team;
+                self.pj.tab = super::projui::Tab::Settings;
                 next!();
             }
             269 => {
@@ -3320,7 +3447,7 @@ impl App {
                 if self.ut.as_ref().unwrap().frames < 60 {
                     return;
                 }
-                wait!(self.ut_click("pb:apply", PointerButton::Primary), 5.0, "UI: Apply playbook menu (locked folder)", END_STAGE);
+                wait!(ut_still("pb:apply") && self.ut_click("pb:apply", PointerButton::Primary), 10.0, "UI: Apply playbook menu (locked folder)", END_STAGE);
                 next!();
             }
             270 => {
@@ -3333,6 +3460,8 @@ impl App {
                 next!();
             }
             271 => {
+                // (it asks first: a team is replaced)
+                wait!(self.pj.pb.sure.is_none() || (self.inject.is_empty() && ut_still("pb:sure:yes") && self.ut_click("pb:sure:yes", PointerButton::Primary), false).1, 10.0, "UI: Apply playbook asks before it replaces the team", END_STAGE);
                 let pid = self.ut.as_ref().unwrap().fx[15].clone();
                 let p = self.proj(&pid).cloned().unwrap_or(json!({}));
                 wait!(p["playbook"]["name"] == json!("UI team") && !self.pj.pb.busy && p["playbook"]["report"].is_object(), 10.0, "UI: Apply on the locked folder", END_STAGE);

@@ -200,7 +200,7 @@ def names_it(U, n):
 # ---------------------------------------------------------------- setting it up
 def get(U, i):
     """its files: those that are here, and the others from their pages"""
-    f = U.st()["finds"][i]
+    f = U.st()["finds"][i]; pictures.gone(U, f)
     if not f.get("model"):
         x = f["parts"][0]; at = films.lies(U, os.path.basename(x["path"]), x["size"], repo=i)
         if at:
@@ -314,7 +314,7 @@ def card(U, i):
     if any(x.get("id") != cid and x.get("label") == name for x in pictures.cards(U)): name += " " + (q.group(1).upper() if q else "2")
     sound = " with sound" if clip and any(p["key"] == "audio_vae_path" for p in r["parts"]) else ""; v = r["values"]; fm = forms(r, f["scale"])
     c = {"id": cid, "label": name, "description": "Makes videos%s (%s). A clip of %d seconds takes about %s on this PC." % (sound, r["title"], m["seconds"], films.spoken(m["film_s"])) if clip else "Makes pictures (%s). About %s each on this PC." % (r["title"], films.spoken(m["picture_s"])),
-        "kind": pictures.KIND, "server": {"port": (old.get("server") or {}).get("port") or pictures.port_for(U), "build": f["build"], "model": f["model"], "parts": f["beside"], "args": f.get("args") or []},
+        "kind": pictures.KIND, "server": {"port": (old.get("server") or {}).get("port") or pictures.port_for(U), "build": f["build"], "model": f["model"], "parts": f["beside"], "args": f.get("args") or [], **pictures.pinned(U)},
         "api": {"modelId": cid, "contextWindow": 4096, "maxTokens": 1, "reasoning": False}, "guard": {"budgetChars": 8000 if clip else 4000}, "measured": m}
     if clip: c["video"] = {"recipe": r["name"], "fps": int(v.get("fps") or 16), "seconds": m["seconds"], "most": max(m["seconds"], r["most"]), "shapes": fm, "words": r["words"], "first": bool(r.get("first"))}
     else: c["pictures"] = {"recipe": r["name"], "steps": int(v["steps"]) if re.fullmatch(r"\d{1,2}", v.get("steps") or "") else 8, "cfg": float(v["cfg_scale"]) if re.fullmatch(r"[\d.]+", v.get("cfg_scale") or "") else 1.0, "shapes": fm}

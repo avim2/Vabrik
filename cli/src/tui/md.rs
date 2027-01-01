@@ -20,6 +20,8 @@ pub fn words(t: &str, base: Style, l: &Look) -> Line {
     let text = |a: usize, b: usize| c[a..b].iter().collect::<String>();
     let (mut i, mut from) = (0, 0);
     let find = |from: usize, w: &[char]| (from..c.len().saturating_sub(w.len() - 1)).find(|&k| c[k..k + w.len()] == *w);
+    // (a sign that is nowhere behind this place is not looked for again: a line of nothing but [ took a second)
+    let (mut no_link, mut no_end) = (false, false);
     while i < c.len() {
         let s = style(bold, ital, gone);
         let next = c.get(i + 1).copied();
@@ -70,9 +72,13 @@ pub fn words(t: &str, base: Style, l: &Look) -> Line {
                     continue;
                 }
             }
-            '[' => {
-                if let Some(m) = find(i, &[']', '(']) {
-                    if let Some(e) = find(m, &[')']).filter(|_| !c[i + 1..m].contains(&'[')) {
+            '[' if !no_link && !no_end => {
+                let m = find(i, &[']', '(']);
+                no_link = m.is_none();
+                if let Some(m) = m {
+                    let e = find(m, &[')']);
+                    no_end = e.is_none();
+                    if let Some(e) = e.filter(|_| !c[i + 1..m].contains(&'[')) {
                         push(&text(from, i), s);
                         let (name, to) = (text(i + 1, m), text(m + 2, e));
                         push(&name, Style { under: true, ..Style::fg(l.blue) });

@@ -81,10 +81,12 @@ const GIT_VERBS: [&str; 30] = [
 ];
 /// credentials locations a Claude role may not read or change (the CLI reads files inside its folder without asking, so
 /// these are deny rules, matched by the CLI itself; approve.ts's list for local models)
-const SECRETS: [&str; 20] = [
-    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*",
+const SECRETS: [&str; 40] = [
+    "**/.git/**", "**/.env", "**/.env.*", "**/secrets/**", "**/secret/**", "**/keys/**", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/.claude/**", "**/.codex/**", "**/.gemini/**", "**/.devin/**", "**/.config/gh/**", "**/.config/devin/**", "**/server-key.txt", "**/creds.env", "**/opencode.json", "**/auth.json", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*",
     // (what Vabrik itself keeps locked up for the person: keys of paid services, connectors, sign-ins for programs)
-    "**/keys.dat", "**/research-keys.json",
+    "**/keys.dat", "**/research-keys.json*",
+    // (keys by their ending or name: the look through the folder before a turn skips what a build makes, and stops at some number)
+    "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore", "**/*.kdbx", "**/*.ppk", "**/.npmrc", "**/.git-credentials", "**/.netrc", "**/_netrc", "**/.pgpass", "**/.pypirc", "**/credentials.toml", "**/.claude.json",
 ];
 /// ... and files named after one, by the same endings as for every other model (shared.mjs): `my-token.txt`, not `tokenizer.c`
 const NAMED: [&str; 6] = ["api-key", "api_key", "apikey", "credential", "password", "token"];
@@ -175,7 +177,7 @@ pub fn account(out: &str) -> String {
 }
 
 /// how a role runs the CLI: the executable (or a test's fake script under node)
-pub(crate) fn cli_command(cfg: &Config) -> Command {
+pub(crate) fn cli_command(cfg: &Config, acc: &str) -> Command {
     let b = &cfg.claude_now();
     let ext = b.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut c = if ext == "mjs" || ext == "js" {
@@ -186,7 +188,7 @@ pub(crate) fn cli_command(cfg: &Config) -> Command {
         Command::new(b)
     };
     apply_clean_env(&mut c, cfg);
-    c.env("CLAUDE_CONFIG_DIR", &cfg.claude_config);
+    c.env("CLAUDE_CONFIG_DIR", cfg.claude_home(acc));
     let path = clean_env(cfg).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|x| x.1).unwrap_or_default();
     if let Some(nd) = cfg.node.parent().filter(|p| !p.as_os_str().is_empty()) {
         c.env("PATH", format!("{}{}{}", nd.display(), crate::os::PATH_SEP, path));
@@ -232,13 +234,14 @@ pub(crate) fn run_with_timeout(mut cmd: Command, ms: u64) -> Result<(Option<i32>
 }
 
 /// the sign-in check (runs `claude auth status --json`; sends no prompt): signed-in | not-signed-in | missing | error
-pub fn check_status(cfg: &Config) -> Value {
+pub fn check_status(cfg: &Config, acc: &str) -> Value {
     if !cfg.claude_now().is_file() {
         return json!({"state": "missing", "text": NOT_HERE, "at": now_ms()});
     }
-    let _ = std::fs::create_dir_all(&cfg.claude_config);
-    let mut c = cli_command(cfg);
-    c.args(["auth", "status", "--json"]).current_dir(&cfg.claude_config);
+    let home = cfg.claude_home(acc);
+    let _ = std::fs::create_dir_all(&home);
+    let mut c = cli_command(cfg, acc);
+    c.args(["auth", "status", "--json"]).current_dir(&home);
     match run_with_timeout(c, 20000) {
         Ok((code, out)) => {
             if parse_status(code, &out) {
@@ -253,8 +256,9 @@ pub fn check_status(cfg: &Config) -> Value {
 
 /// does this version of Claude's program know an option? None: it did not say
 pub fn knows(cfg: &Config, option: &str) -> Option<bool> {
-    let mut c = cli_command(cfg);
-    c.arg("--help").current_dir(&cfg.claude_config);
+    let acc = crate::accounts::read(cfg).first;
+    let mut c = cli_command(cfg, &acc);
+    c.arg("--help").current_dir(cfg.claude_home(&acc));
     run_with_timeout(c, 20000).ok().filter(|r| !r.1.trim().is_empty()).map(|(_, o)| o.contains(option))
 }
 
@@ -265,53 +269,48 @@ pub fn role_conf(perm: &str, od_tools: &[&str], append: &str, roster: Option<&Pa
 }
 
 impl Shared {
-    /// the cached sign-in state (catalogue, model list); "checking" until the first check is done
+    /// the cached sign-in state (catalogue, model list) of the account for new chats; "checking" until the first check is done
     pub fn claude_status(&self) -> Value {
-        self.claude.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.account_status(&self.accounts().first)
     }
-    /// run the sign-in check now and tell the window (model list)
+    /// run the sign-in check of each account now and tell the window (model list)
     pub fn claude_check(&self) -> Value {
-        let mut v = check_status(&self.cfg);
-        self.account_out("claude", &mut v);
-        *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
+        self.accounts().all.iter().for_each(|a| {
+            self.account_check(&a.0);
+        });
         let cat = self.catalogue();
         self.emit(json!({"t": "catalogue", "list": cat}));
-        v
+        self.claude_status()
     }
     /// before a Claude child starts: signed in, or the owner sees why not (Vabrik never signs in itself)
     pub fn claude_ready(&self) -> Result<(), String> {
-        let st = self.claude_status();
-        if st["state"] == json!("signed-in") {
+        if self.accounts_any() {
             return Ok(());
         }
         let st = self.claude_check();
-        if st["state"] == json!("signed-in") { Ok(()) } else { Err(str_of(&st, "text").to_string()) }
+        if self.accounts_any() { Ok(()) } else { Err(str_of(&st, "text").to_string()) }
     }
 
     /// Claude as a source of the Research page: what web-find.mjs starts, in an empty folder
     pub(crate) fn claude_finder(&self) -> Result<Value, String> {
         let cfg = &self.cfg;
         self.claude_ready()?;
+        let acc = self.accounts().first;
+        self.account_ready(&acc)?;
         let empty = cfg.state_dir.join("claude-find");
         std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
-        Ok(json!({"bin": cfg.claude_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.claude_config.to_string_lossy(), "cwd": empty.to_string_lossy(), "model": FINDER, "args": finder_args()}))
+        Ok(json!({"bin": cfg.claude_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "home": cfg.claude_home(&acc).to_string_lossy(), "cwd": empty.to_string_lossy(), "model": FINDER, "args": finder_args()}))
     }
 
     /// the adapter child for a Claude card: node desk\extensions\claude-rpc.mjs, its settings in OD_CLAUDE_CONF
-    pub(crate) fn claude_command(&self, card: &Value, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts) -> Result<Command, String> {
+    pub(crate) fn claude_command(&self, card: &Value, cwd: &str, file: Option<&str>, thinking: Option<&str>, opts: &SpawnOpts, acc: &str) -> Result<Command, String> {
         let cfg = &self.cfg;
         if !cfg.claude_now().is_file() {
             return Err(NOT_HERE.into());
         }
         // never start a Claude child without the CLI's own sign-in (cached; checked again here if it was not signed in)
-        if self.claude_status()["state"] != json!("signed-in") {
-            let mut v = check_status(cfg);
-            self.account_out("claude", &mut v);
-            *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
-            if v["state"] != json!("signed-in") {
-                return Err(str_of(&v, "text").to_string());
-            }
-        }
+        self.account_ready(acc)?;
+        let home = cfg.claude_home(acc);
         // (the per-project provider switch is checked by spawn_pi, which holds the core lock)
         let shim = crate::projects::ext_dir(cfg).join("claude-rpc.mjs");
         if !shim.is_file() {
@@ -322,10 +321,10 @@ impl Shared {
         let od: Vec<String> = rc["odTools"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let boxed = crate::toolbox::way::names().into_iter().map(String::from);
         let args = claude_args(str_of(&rc, "perm"), &model, &od.iter().cloned().chain(boxed).collect::<Vec<_>>());
-        let _ = std::fs::create_dir_all(&cfg.claude_config);
+        let _ = std::fs::create_dir_all(&home);
         // the project's policies (web access, git commit): a file the adapter reads again at every turn (policies.rs)
         let pol = opts.kind.record().map(|pid| crate::policies::policy_file(cfg, pid).to_string_lossy().into_owned());
-        let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": cfg.claude_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "configDir": cfg.claude_config.to_string_lossy(),
+        let conf = json!({"policyFile": pol, "holdoutDir": crate::holdout::root(cfg).to_string_lossy(), "bin": cfg.claude_now().to_string_lossy(), "node": cfg.node.to_string_lossy(), "configDir": home.to_string_lossy(),
             "args": args, "cwd": cwd, "sessionDir": opts.session_dir.clone().unwrap_or_else(|| cfg.sessions_dir.clone()).to_string_lossy(),
             "sessionFile": file, "append": rc["append"], "rosterFile": rc["rosterFile"], "notesFile": rc["notesFile"], "memoryFile": rc["memoryFile"], "mindFile": rc["mindFile"], "boardFile": rc["boardFile"], "odTools": od, "toolbox": crate::toolbox::way::offer_in(cfg, cwd, 2400),
             "mainFolder": rc["mainFolder"], "stateDir": cfg.state_dir.to_string_lossy(), "model": model, "label": card["label"],
@@ -334,7 +333,7 @@ impl Shared {
         cmd.arg(&shim).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         apply_clean_env(&mut cmd, cfg);
         cmd.env("OD_CLAUDE_CONF", conf.to_string());
-        cmd.env("CLAUDE_CONFIG_DIR", &cfg.claude_config);
+        cmd.env("CLAUDE_CONFIG_DIR", &home);
         hidden(&mut cmd);
         Ok(cmd)
     }

@@ -528,7 +528,14 @@ pub fn open_firm(p: &Path) -> std::io::Result<File> {
     use std::io::Seek;
     use std::os::unix::fs::OpenOptionsExt;
     let d = p.parent().unwrap_or(Path::new("."));
-    let mut to = std::fs::OpenOptions::new().read(true).write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(d)?;
+    let open = || { let mut o = std::fs::OpenOptions::new(); o.read(true).write(true).mode(0o600); o };
+    // (a drive of Windows' kind, NTFS or exFAT, knows no file without a name: there it has one for a moment)
+    let mut to = open().custom_flags(libc::O_TMPFILE).open(d).or_else(|_| {
+        let n = d.join(format!(".vabrik-{}", crate::util::rand_hex(8)));
+        let f = open().create_new(true).open(&n)?;
+        std::fs::remove_file(&n)?;
+        Ok::<_, std::io::Error>(f)
+    })?;
     std::io::copy(&mut File::open(p)?, &mut to)?;
     to.rewind()?;
     Ok(to)
@@ -626,7 +633,7 @@ pub fn free_ram() -> Option<u64> {
 pub fn used_ram() -> Option<u64> {
     Some(meminfo("MemTotal:")?.saturating_sub(free_ram()?))
 }
-/// how long nobody has touched this PC's mouse or keyboard. GNOME says it; else the last word in any terminal counts
+/// how long nobody has touched this PC's mouse or keyboard. GNOME says it; without a desktop the last word in any terminal counts
 pub fn idle_ms() -> u64 {
     let desk = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     if desk {
@@ -634,12 +641,13 @@ pub fn idle_ms() -> u64 {
         if let Some(n) = t.split_whitespace().find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().ok().filter(|_| w.ends_with(",)"))) {
             return n;
         }
+        // (a desktop that says nothing: somebody may be there, whatever the terminals say)
+        return 0;
     }
     let typed = |d: &str| std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().chars().next().is_some_and(|c| c.is_ascii_digit())).filter_map(|e| e.metadata().ok()?.accessed().ok()?.elapsed().ok()).min();
     match typed("/dev/pts") {
         Some(t) => t.as_millis() as u64,
-        // (a desktop that says nothing: somebody may be there)
-        None => if desk { 0 } else { u64::MAX / 2 },
+        None => u64::MAX / 2,
     }
 }
 /// is there a driver for the graphics card with Vulkan?

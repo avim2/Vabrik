@@ -45,7 +45,11 @@ impl App {
                 next
             }
             1 => {
-                wait!(ut_still("bringbtn"), "UI: Bring chats over: it stands under More");
+                if self.set_at() != Some(("updates", "")) {
+                    self.set_open("updates");
+                    scroll_to("bringbtn", egui::Align::Center);
+                }
+                wait!(ut_still("bringbtn"), "UI: Bring chats over: it stands in Settings, Updates and help");
                 self.ut_click("bringbtn", PointerButton::Primary);
                 next
             }

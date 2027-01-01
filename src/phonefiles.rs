@@ -359,18 +359,30 @@ mod tests {
         assert_eq!((there(&d).0, there(&d).1.len()), (0, 1));
     }
 
+    /// "Send again" names the files of the message that did not go. They wait with it on the PC, and are not looked for among the new ones
+    #[test]
+    fn a_message_that_did_not_go_goes_again_with_its_files() {
+        let d = desk();
+        let s = link(&d, &pair(&d, "P"));
+        d.be.lock().index["chats"]["s-1"] = json!({"waiting": {"text": "Look at it", "files": ["f-1"], "failed": true}});
+        let go = |f: &str| s.call("send", json!({"sid": "s-1", "text": "Look at it", "files": [f]}), 5000);
+        assert!(go("f-2").is_err_and(|e| e.contains(GONE)));
+        assert!(!go("f-1").is_err_and(|e| e.contains(GONE)));
+    }
     #[test]
     fn a_device_sends_files_only_for_what_it_may_see() {
         let d = desk();
         let s = link(&d, &pair(&d, "P"));
-        for to in [json!({"sid": "s-2"}), json!({"pid": "p-2"}), json!({"sid": "s-9"}), json!({"pid": "p-9"}), json!({})] {
+        // (what is not there is said to be gone, not hidden)
+        let (hid, gone) = ("hidden", "not there any more");
+        for (to, why) in [(json!({"sid": "s-2"}), hid), (json!({"pid": "p-2"}), hid), (json!({"sid": "s-9"}), gone), (json!({"pid": "p-9"}), gone), (json!({}), gone)] {
             let mut a = to.clone();
             a["step"] = json!("start");
             a["name"] = json!("a.txt");
-            assert!(up(&s, a, &[]).is_err_and(|e| e.contains("hidden")), "{}", to);
+            assert!(up(&s, a, &[]).is_err_and(|e| e.contains(why)), "{}", to);
             let mut a = to.clone();
             a["ids"] = json!([]);
-            assert!(s.call("files", a, 5000).is_err(), "{}", to);
+            assert!(s.call("files", a, 5000).is_err_and(|e| e.contains(why)), "{}", to);
         }
         assert!(logged(&d, false, "hidden on other devices"));
         // hidden after the file came: the message is refused, with the file

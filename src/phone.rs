@@ -44,8 +44,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// what the phone may ask for (anything else is refused and logged)
-pub const PHONE_OPS: [&str; 56] = [
-    "hello", "ping", "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "send", "new_session", "stop", "board", "timeline", "log", "upload", "files",
+pub const PHONE_OPS: [&str; 55] = [
+    "hello", "ping", "projects", "sessions", "transcript", "unwatch", "needs", "answer", "escalation_answer", "send", "new_session", "stop", "board", "timeline", "upload", "files",
     // queue.rs
     "queue",
     // pause.rs
@@ -73,10 +73,17 @@ pub const PHONE_OPS: [&str; 56] = [
 /// device can go on asking meanwhile; at most this many at once
 const SLOW: [&str; 18] = ["pause", "names", "command", "page", "pic", "file", "hear", "speak", "work", "work_diff", "work_do", "research_ask", "plan_new", "plan_do", "search", "project_new", "set_page", "set_do"];
 const SLOW_MAX: usize = 4;
+/// what a chat is told: one after the other as it was asked for, but beside the reading, so that a slow model does not leave the
+/// device without an answer to its "are you there" (it would end the link and never hear that its message went)
+const IN_TURN: [&str; 6] = ["send", "queue", "chat_new", "new_session", "chat_set", "stop"];
+/// how many messages with a number are remembered, of all devices together
+const ONCE: usize = 200;
 /// what is only there for a chat of the owner's, not for the work of a role or a subagent (its page is for reading)
 const CHATS_ONLY: [&str; 9] = ["send", "queue", "command", "chat_set", "chat_rename", "chat_archive", "chat_pin", "chat_delete", "suggest"];
 /// what this PC can do beyond the first version ("can" in the first line)
 const CAN: [&str; 23] = ["pagefile", "autoteam", "role_work", "sharp", "pause", "weaves", "suggest", "short", "ask", "subagents", "push", "save", "free", "free+", "files", "pages", "chats", "pics", "team", "work", "research", "plan", "settings"];
+/// so many chats are listed at once
+const LISTED: usize = 200;
 /// session events a phone that follows the session gets live
 const TX_EVENTS: [&str; 22] = ["suggest", "made_more", "tool_pics", "changed", "rewound", "ctx", "aside", "user", "made", "msg_start", "delta", "msg_end", "toolcall", "tool_start", "tool_now", "tool_end", "working", "notice", "error", "approval_done", "waiting", "queue"];
 /// events that wait for one device. A device this far behind is let go: it connects again and loads what is true then
@@ -123,6 +130,8 @@ pub struct PhoneHub {
     m: Mutex<HubInner>,
     /// chat -> the device whose message is being answered there, and how that message begins
     asked: Mutex<HashMap<String, (String, String)>>,
+    /// the messages that came with a number: (the device's key, the number) and what was answered, once it was (`once`)
+    said: Mutex<Vec<((String, String), Option<Value>)>>,
     /// the files that devices sent here and have not used yet
     pub(crate) up: crate::phonefiles::Uploads,
     /// the files on their way to a device
@@ -134,6 +143,46 @@ impl PhoneHub {
     }
     fn a(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, String)>> {
         self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// a message with a number ("once") is done once. A device that did not hear the answer (its link broke) asks with the same number
+    /// again, and gets the first answer. One that failed was not done: it may be tried again
+    fn once(&self, key: &str, n: &str, f: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        if n.is_empty() || n.len() > 64 {
+            return f();
+        }
+        let said = || self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let (k, end) = ((key.to_string(), n.to_string()), now_ms() + 25_000);
+        loop {
+            {
+                let mut l = said();
+                match l.iter().find(|x| x.0 == k) {
+                    Some((_, Some(v))) => {
+                        let mut v = v.clone();
+                        v["again"] = json!(true);
+                        return Ok(v);
+                    }
+                    // (still at it, for the link before)
+                    Some(_) => {}
+                    None => {
+                        l.push((k.clone(), None));
+                        break;
+                    }
+                }
+            }
+            if now_ms() > end {
+                return Err("The PC is still at it. Try again in a moment.".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let r = f();
+        let mut l = said();
+        match &r {
+            Ok(v) if v.is_object() => l.iter_mut().filter(|x| x.0 == k).for_each(|x| x.1 = Some(v.clone())),
+            _ => l.retain(|x| x.0 != k),
+        }
+        let over = l.len().saturating_sub(ONCE);
+        l.drain(..over);
+        r
     }
     /// this device wants to hear when its message in this chat is answered, also when it looks at something else by then
     pub(crate) fn tell(&self, who: &Who, sid: &str, text: &str) {
@@ -194,7 +243,18 @@ impl PhoneHub {
         }
         gone.len()
     }
+    /// a device that follows a chat it may no longer see gets nothing more of it, and hears that this is why (phone_pushes)
+    fn hide(&self, seen: impl Fn(&str) -> bool) {
+        let l: Vec<(Watch, SyncSender<Value>)> = self.g().conns.iter().map(|c| (c.watch.clone(), c.tx.clone())).collect();
+        for (w, tx) in l {
+            if let Some((sid, _)) = w.now().filter(|f| !seen(&f.0)) {
+                unwatch(&w, &sid);
+                let _ = tx.try_send(json!({"t": "unseen", "sid": sid}));
+            }
+        }
+    }
     /// what the connected devices follow now
+    #[cfg(test)]
     fn watches(&self) -> Vec<Watch> {
         self.g().conns.iter().map(|c| c.watch.clone()).collect()
     }
@@ -212,6 +272,10 @@ fn for_device(v: &Value, follows: Option<&(String, u64)>) -> Option<Value> {
     }
     matches!(t, "sessions" | "projects" | "notice").then(|| json!({"t": t}))
 }
+/// the last a device hears of a chat that it may no longer see: without it the chat would be at work there for ever
+fn unseen(sid: &str) -> [Value; 2] {
+    [json!({"t": "working", "sid": sid, "on": false}), json!({"t": "error", "sid": sid, "text": "This chat is not shown on this device any more. The PC decides that."})].map(|e| json!({"ev": "tx", "e": e}))
+}
 /// stop following `sid` (unless the device follows another session by now)
 fn unwatch(w: &Watch, sid: &str) {
     let mut g = w.m.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,6 +284,9 @@ fn unwatch(w: &Watch, sid: &str) {
     }
 }
 
+fn asked_by_a_model(r: &Value) -> bool {
+    !str_of(r, "asked").is_empty() || !str_of(r, "asker").is_empty()
+}
 /// files for a chat that does not exist yet
 fn for_new(req: &Value) -> bool {
     req["new"] == json!("chat") && str_of(req, "sid").is_empty() && str_of(req, "pid").is_empty()
@@ -307,8 +374,26 @@ impl Shared {
     pub(crate) fn phone_sid_visible(&self, sid: &str) -> bool {
         match self.phone_sid_place(sid) {
             (Some(pid), _) => self.phone_pid_visible(&pid),
-            (None, cwd) => !cwd.is_empty() && (crate::termdesk::here() || !self.forced_local(Path::new(&cwd))),
+            (None, cwd) => !cwd.is_empty() && (crate::termdesk::here() || !self.forced_local(Path::new(&cwd)) && self.phone_asker_visible(sid)),
         }
+    }
+    /// a question to the web that a model asked (lookup.rs) says what its chat is about: it is seen where that chat is
+    fn phone_asker_visible(&self, sid: &str) -> bool {
+        let Some(r) = self.row_of(sid).filter(asked_by_a_model) else { return true };
+        let by = str_of(&r, "asker");
+        !by.is_empty() && by != sid && self.phone_sid_visible(by)
+    }
+
+    /// why a device gets nothing of this chat, or of this project
+    fn phone_hidden(&self, sid: &str, pid: &str) -> String {
+        let (of, cwd) = if sid.is_empty() { (Some(pid.to_string()).filter(|p| self.lock().projects.recs.contains_key(p)), String::new()) } else { self.phone_sid_place(sid) };
+        if of.is_none() && cwd.is_empty() {
+            return format!("That {} is not there any more.", if sid.is_empty() { "project" } else { "chat" });
+        }
+        if of.is_none() && self.forced_local(Path::new(&cwd)) {
+            return "This chat's folder stays on the PC, so the chat can only be seen there.".into();
+        }
+        "That project is hidden on your other devices (turn on \"Show on my other devices\" for it on the PC).".into()
     }
 
     /// the owner turns "Show on my other devices" on or off for a project (PC only; the phone cannot change it)
@@ -317,12 +402,7 @@ impl Shared {
             r["phoneShow"] = json!(on);
             Ok(r.clone())
         })?;
-        // a device that follows a session it may no longer see gets nothing more of it
-        for w in self.phones.watches() {
-            if let Some((sid, _)) = w.now().filter(|f| !self.phone_sid_visible(&f.0)) {
-                unwatch(&w, &sid);
-            }
-        }
+        self.phones.hide(|sid| self.phone_sid_visible(sid));
         self.node_log("phone", format!("\"{}\" is now {} on the phone", str_of(&v, "name"), if on { "shown" } else { "hidden" }));
         self.emit_projects();
         self.project_get(pid)
@@ -432,6 +512,20 @@ impl Shared {
         link.timeout(Some(120000));
         let who = Who { fp: &fp, key: &pk, cid };
         let slow = Arc::new(());
+        // (it ends with the last message that was read, also when the link is gone by then)
+        let (turn, todo) = sync_channel::<(Value, Vec<u8>)>(16);
+        {
+            let (me, l2, w2, fp, pk) = (self.clone(), link.clone(), watch.clone(), fp.clone(), pk.clone());
+            std::thread::spawn(move || {
+                for (req, bytes) in todo {
+                    if me.peer_by_key(&pk, true).is_none() {
+                        break;
+                    }
+                    let r = me.phones.once(&pk, str_of(&req, "once"), || me.phone_handle(&Who { fp: &fp, key: &pk, cid }, str_of(&req, "op"), &req, &bytes, &w2));
+                    let _ = l2.send(&answer_to(req["rid"].clone(), r), &[]);
+                }
+            });
+        }
         while let Ok((req, bytes)) = link.recv() {
             // asked again for every request: the pairing may be gone since the last one
             if self.peer_by_key(&pk, true).is_none() {
@@ -439,17 +533,23 @@ impl Shared {
             }
             let rid = req["rid"].clone();
             let op = str_of(&req, "op").to_string();
+            if IN_TURN.contains(&op.as_str()) {
+                if turn.send((req, bytes)).is_err() {
+                    break;
+                }
+                continue;
+            }
             if SLOW.contains(&op.as_str()) && Arc::strong_count(&slow) <= SLOW_MAX {
                 let (me, l2, w2, fp, pk, mine) = (self.clone(), link.clone(), watch.clone(), fp.clone(), pk.clone(), slow.clone());
                 std::thread::spawn(move || {
-                    let r = me.phone_handle(&Who { fp: &fp, key: &pk, cid }, &op, &req, &bytes, &w2);
+                    let r = me.phones.once(&pk, str_of(&req, "once"), || me.phone_handle(&Who { fp: &fp, key: &pk, cid }, &op, &req, &bytes, &w2));
                     let _ = l2.send(&answer_to(rid, r), &[]);
                     drop(mine);
                 });
                 continue;
             }
             let _order = (op == "transcript").then(|| watch.order());
-            let r = self.phone_handle(&who, &op, &req, &bytes, &watch);
+            let r = self.phones.once(&pk, str_of(&req, "once"), || self.phone_handle(&who, &op, &req, &bytes, &watch));
             if link.send(&answer_to(rid, r), &[]).is_err() {
                 break;
             }
@@ -506,6 +606,9 @@ impl Shared {
                     if t == "push" {
                         out.push(json!({"ev": "push", "push": v["push"]}));
                     }
+                    if t == "unseen" {
+                        out.extend(unseen(&sid));
+                    }
                     if t == "approval" {
                         let id = me2.notices.id_of(&format!("card:{}", str_of(&v, "reqId")));
                         if me2.phone_sid_visible(&sid) {
@@ -525,13 +628,19 @@ impl Shared {
                             may = Some((sid.clone(), now_ms(), ok, ok && me2.phone_sid_locked(&sid)));
                         }
                         if may.as_ref().is_some_and(|m| m.2) {
-                            let mut e = if t == "approval" { cap_strings(&v, TEXT_CAP) } else { v };
+                            let card = t == "approval";
+                            let mut e = if card { cap_strings(&v, TEXT_CAP) } else { v };
                             if may.as_ref().is_some_and(|m| m.3) {
                                 for_app_locked(&mut e);
+                            }
+                            // (where a folder lies is for this PC's own terminal)
+                            if card && !crate::termdesk::here() {
+                                e["cwd"] = json!(basename(str_of(&e, "cwd")));
                             }
                             out.push(json!({"ev": "tx", "e": e}));
                         } else {
                             unwatch(w2, &sid);
+                            out.extend(unseen(&sid));
                         }
                     }
                 }
@@ -559,6 +668,7 @@ impl Shared {
     /// one request from the phone, checked against the phone's permission set
     pub(crate) fn phone_handle(self: &Arc<Self>, who: &Who, op: &str, req: &Value, bytes: &[u8], watch: &Watch) -> Result<Value, String> {
         let fp = who.fp;
+        self.boundary_look();
         if !PHONE_OPS.contains(&op) {
             let e = format!("\"{}\" is not allowed from the phone (it can read your projects, answer cards and escalations, chat, send files of its own along, start or stop runs, and change settings; the PC's files, keys, sign-ins, boundaries and pairing stay on the PC)", one_line(op, 40));
             self.phone_log(fp, op, false, format!("refused \"{}\"", one_line(op, 40)));
@@ -566,7 +676,7 @@ impl Shared {
         }
         let sid = str_of(req, "sid").to_string();
         let pid = str_of(req, "pid").to_string();
-        let hidden = "That project is hidden on your other devices (turn on \"Show on my other devices\" for it on the PC).".to_string();
+        let hidden = || self.phone_hidden(&sid, &pid);
         if CHATS_ONLY.contains(&op) && self.phone_sid_visible(&sid) && self.sub_of_sid(&sid).is_some() {
             return Err("This is the work of one of your chat's helpers. Write to the chat that gave it the work.".into());
         }
@@ -578,7 +688,6 @@ impl Shared {
                 let me = self.node_ident();
                 Ok(self.notices_greet(json!({"name": me.name, "fp": odlink::fingerprint(&me.public), "now": now_ms(), "look": self.phone_look()})))
             }
-            "log" => Ok(json!({"list": self.phone_log_read(30)})),
             "push_token" => self.notices_address(&odlink::node_id_of(&odlink::unhex(who.key).unwrap_or_default()), req),
             "told" => {
                 self.notices.told(&odlink::node_id_of(&odlink::unhex(who.key).unwrap_or_default()), req["id"].as_u64().unwrap_or(0));
@@ -587,13 +696,17 @@ impl Shared {
             "projects" => Ok(self.phone_projects()),
             "sessions" => {
                 if !pid.is_empty() && !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
-                Ok(json!({"list": self.phone_sessions(if pid.is_empty() { None } else { Some(&pid) }, req["archived"] == json!(true))}))
+                let mut l = self.phone_sessions(if pid.is_empty() { None } else { Some(&pid) }, req["archived"] == json!(true));
+                // (the older ones are found with the search)
+                let more = l.len().saturating_sub(LISTED);
+                l.truncate(LISTED);
+                Ok(json!({"list": l, "more": more}))
             }
             "transcript" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 // (the place a dot of the timeline leads to: only of a project that this device may see)
                 let spot = if self.phone_pid_visible(str_of(&req["spot"], "pid")) { req["spot"].clone() } else { Value::Null };
@@ -634,7 +747,7 @@ impl Shared {
                 let choice = str_of(req, "choice").to_string();
                 if !self.phone_sid_visible(&sid) {
                     self.phone_log(fp, op, false, format!("refused an answer to a card in a project hidden on other devices ({})", reqid));
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let who = self.phone_who(fp);
                 let what = self.phone_card_what(&sid, &reqid);
@@ -670,7 +783,7 @@ impl Shared {
             }
             "escalation_answer" => {
                 if !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let eid = str_of(req, "eid").to_string();
                 let r = self.esc_answer(&pid, &eid, req["rev"].as_u64(), str_of(req, "text"), &self.phone_who(fp));
@@ -682,10 +795,16 @@ impl Shared {
             }
             "send" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let text = str_of(req, "text").trim().to_string();
-                let r = self.up_claim(who, &req["files"]).and_then(|l| {
+                // ("Send again" names the files of the message that did not go: they wait there with it, chats.rs)
+                let w = self.lock().index["chats"][&sid]["waiting"].clone();
+                let mut files = req["files"].clone();
+                if let (Some(l), Some(kept)) = (files.as_array_mut(), w["files"].as_array().filter(|_| w["failed"] == json!(true))) {
+                    l.retain(|f| !kept.contains(f));
+                }
+                let r = self.up_claim(who, &files).and_then(|l| {
                     let names = names_of(&l);
                     // (before it goes out: the answer may be quicker than this thread)
                     self.phones.tell(who, &sid, &text);
@@ -707,7 +826,7 @@ impl Shared {
             // a message that waits in the queue of a chat: send it now, or take it out (its words come back)
             "queue" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let (qid, take) = (str_of(req, "id").to_string(), str_of(req, "do") == "take");
                 let r = if take { self.queue_take(&sid, &qid) } else { self.queue_now(&sid, &qid) };
@@ -718,7 +837,7 @@ impl Shared {
                 let start = str_of(req, "step") == "start" && !for_new(req);
                 if start && !(if sid.is_empty() { self.phone_pid_visible(&pid) } else { self.phone_sid_visible(&sid) }) {
                     self.phone_log(fp, op, false, "refused a file for a project hidden on other devices".into());
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.up_request(who, req, bytes)
             }
@@ -730,7 +849,7 @@ impl Shared {
                     return Ok(self.up_list(who, &can, &req["ids"]));
                 }
                 if !(if sid.is_empty() { self.phone_pid_visible(&pid) } else { self.phone_sid_visible(&sid) }) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let can = if picked.is_object() { self.attach_can_model(picked) } else { self.attach_can(Some(if sid.is_empty() { &pid } else { &sid })) };
                 Ok(self.up_list(who, &can, &req["ids"]))
@@ -761,14 +880,14 @@ impl Shared {
             "chat_new" => {
                 if !pid.is_empty() && !self.phone_pid_visible(&pid) {
                     self.phone_log(fp, op, false, "refused a chat in a project hidden on other devices".into());
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_chat_new(who, req)
             }
             "chat_set" => {
                 if !self.phone_sid_visible(&sid) {
                     self.phone_log(fp, op, false, "refused a change to a chat of a project hidden on other devices".into());
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_chat_set(who, &sid, req)
             }
@@ -777,7 +896,7 @@ impl Shared {
             // (a web page that stands as a card under an answer: made.rs)
             "page" if str_of(req, "id").starts_with("made-") => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_made(&sid, req)
             }
@@ -789,19 +908,19 @@ impl Shared {
                 }
                 let pid = place.0.unwrap_or_default();
                 if !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 if op == "pages" { self.phone_pages(&pid) } else { self.phone_page(&pid, req) }
             }
             "pic" => {
                 if req["up"].is_null() && !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_pic(who, &sid, req)
             }
             // (of no chat: the phone app itself, made.rs)
             "file" if sid.is_empty() && str_of(req, "file").starts_with(vabrik_phone::APP_FILE) => self.phone_file(who, "", req),
-            "file" if !self.phone_sid_visible(&sid) => Err(hidden),
+            "file" if !self.phone_sid_visible(&sid) => Err(hidden()),
             "file" => self.phone_file(who, &sid, req),
             #[cfg(feature = "voice")]
             "hear" => self.phone_hear(who, req, bytes),
@@ -812,7 +931,7 @@ impl Shared {
                 if !matches!(op, "team" | "work" | "work_diff") {
                     self.phone_log(fp, op, false, "refused a change to a project hidden on other devices".into());
                 }
-                Err(hidden)
+                Err(hidden())
             }
             "team" => self.phone_team(&pid),
             "team_set" => self.phone_team_set(who, &pid, req),
@@ -825,12 +944,12 @@ impl Shared {
                 if op == "set_do" {
                     self.phone_log(fp, op, false, "refused a change to a project hidden on other devices".into());
                 }
-                Err(hidden)
+                Err(hidden())
             }
             "commands" | "command" => {
                 let (s, p) = (Some(sid.as_str()).filter(|x| !x.is_empty()), Some(pid.as_str()).filter(|x| !x.is_empty()));
                 if s.is_some_and(|s| !self.phone_sid_visible(s)) || p.is_some_and(|p| !self.phone_pid_visible(p)) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 if op == "commands" { Ok(self.phone_commands(s, p)) } else { self.phone_command(who, s, p, str_of(req, "text").trim()) }
             }
@@ -838,7 +957,7 @@ impl Shared {
             "names" => {
                 let (s, p) = (Some(sid.as_str()).filter(|x| !x.is_empty()), Some(pid.as_str()).filter(|x| !x.is_empty()));
                 if s.is_some_and(|s| !self.phone_sid_visible(s)) || p.is_some_and(|p| !self.phone_pid_visible(p)) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let sign = str_of(req, "sign").chars().next().unwrap_or('@');
                 Ok(json!({"sign": sign.to_string(), "q": req["q"], "list": self.short_names(s, p, None, sign, str_of(req, "q"), !crate::termdesk::here())}))
@@ -846,22 +965,22 @@ impl Shared {
             // a likely next message for the empty box (suggest.rs)
             "suggest" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 Ok(self.suggest(&sid))
             }
             // the owner's own command in a chat's folder
             "run" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let cmd = str_of(req, "cmd").trim();
-                let r = if self.phone_sid_locked(&sid) { Err("This folder stays on the PC. Run your command there.".into()) } else { self.short_run(&sid, cmd) };
+                let r = if self.phone_sid_locked(&sid) { Err("This folder stays on the PC. Run your command there.".into()) } else if self.short_stays(&sid, cmd) { Err("That command names a folder that stays on the PC. Run it there.".into()) } else { self.short_run(&sid, cmd) };
                 self.phone_log(fp, op, r.is_ok(), format!("in {}: {}{}", sid, one_line(cmd, 200), r.as_ref().err().map(|e| format!(": {}", one_line(e, 120))).unwrap_or_default()));
                 r
             }
             // what fills the context of a chat: only of one the device may see
-            "set_page" | "set_do" if str_of(req, "page").strip_prefix("room:").is_some_and(|s| !self.phone_sid_visible(s)) => Err(hidden),
+            "set_page" | "set_do" if str_of(req, "page").strip_prefix("room:").is_some_and(|s| !self.phone_sid_visible(s)) => Err(self.phone_hidden(str_of(req, "page").trim_start_matches("room:"), "")),
             "set_page" => self.set_page(str_of(req, "page"), &pid),
             "set_do" => self.set_do(who, str_of(req, "page"), &pid, str_of(req, "key"), &req["value"], req["seen"].as_str()),
             "look_set" => {
@@ -876,7 +995,7 @@ impl Shared {
             "plan" => {
                 let id = str_of(req, "id");
                 if id.is_empty() && !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_plan(&pid, id, &|p| self.phone_pid_visible(p))
             }
@@ -889,7 +1008,7 @@ impl Shared {
             "chat_rename" | "chat_archive" | "chat_pin" | "chat_delete" => {
                 if !self.phone_sid_visible(&sid) {
                     self.phone_log(fp, op, false, "refused a change to a chat of a project hidden on other devices".into());
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_chat_keep(who, &sid, op, req)
             }
@@ -898,7 +1017,7 @@ impl Shared {
             "pause" => {
                 if !self.phone_pid_visible(&pid) {
                     self.phone_log(fp, op, false, "refused a pause of a project hidden on other devices".into());
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let r = match str_of(req, "how") {
                     "go" => self.project_resume(&pid),
@@ -914,7 +1033,7 @@ impl Shared {
             }
             "new_session" => {
                 if !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let text = str_of(req, "text").trim().to_string();
                 let l = match self.up_claim(who, &req["files"]) {
@@ -942,7 +1061,7 @@ impl Shared {
             }
             "stop" => {
                 if !self.phone_sid_visible(&sid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 let r = self.session_abort(&sid);
                 self.phone_log(fp, op, r.is_ok(), format!("stopped {}", sid));
@@ -950,13 +1069,13 @@ impl Shared {
             }
             "board" => {
                 if !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 self.phone_board(&pid)
             }
             "timeline" => {
                 if !self.phone_pid_visible(&pid) {
-                    return Err(hidden);
+                    return Err(hidden());
                 }
                 // (a dot was pressed: which chat it belongs to)
                 if let Some(n) = req["at"].as_u64() {
@@ -990,12 +1109,12 @@ impl Shared {
             let cards = needs["cards"].as_array().map(|a| a.iter().filter(|c| c["project"] == json!(id)).count()).unwrap_or(0);
             let escs = needs["escalations"].as_array().map(|a| a.iter().filter(|e| e["pid"] == json!(id) && !crate::checkin::is(e)).count()).unwrap_or(0);
             let board = p["board"].as_array().cloned().unwrap_or_default();
-            let open = board.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused")).count();
+            let open = board.iter().filter(|t| !matches!(str_of(t, "status"), "done" | "failed" | "refused" | "stopped")).count();
             list.push(json!({"id": id, "name": p["name"], "folder": basename(str_of(&p, "folder")), "sessions": mine.len(), "away": p["away"], "paused": crate::pause::is(&p).then(|| crate::pause::say(&p, now_ms())),
                 "working": mine.iter().any(|s| matches!(str_of(s, "status"), "working" | "queued" | "waiting")), "cards": cards, "escalations": escs,
                 "pages": p["pages"].as_array().map(|a| a.len()).unwrap_or(0), "newPages": p["pages"].as_array().map(|a| a.iter().filter(|x| x["seen"] != json!(true)).count()).unwrap_or(0),
                 "work": if p["forcedLocal"] == json!(true) { 0 } else { crate::phonework::waiting_work(&p) }, "model": self.name_of(&p["architect"], &p["architect"]["label"]),
-                "openTasks": open, "tasks": board.len(), "architect": self.name_of(&p["architect"], &p["architect"]["label"]), "updated": mine.iter().filter_map(|s| s["updated"].as_u64()).max()}));
+                "begins": p["begins"], "openTasks": open, "tasks": board.len(), "architect": self.name_of(&p["architect"], &p["architect"]["label"]), "updated": mine.iter().filter_map(|s| s["updated"].as_u64()).max()}));
         }
         let plain = self.phone_sessions(None, false).into_iter().filter(|s| s["project"].is_null()).count();
         json!({"list": list, "hidden": hidden, "plainSessions": plain})
@@ -1006,20 +1125,26 @@ impl Shared {
         let mut l = self.list_sessions();
         l.sort_by_key(|s| s["pinned"] != json!(true));
         let chats = self.lock().index["chats"].clone();
+        let here = crate::termdesk::here();
+        // (what a model asked the web is seen where the chat is that it asked in, as in phone_sid_visible)
+        let open = |s: &Value| match s["project"].as_str() {
+            Some(p) => vis.get(p).copied().unwrap_or(false),
+            None => here || !self.forced_local(Path::new(str_of(s, "cwd"))),
+        };
+        let shut: HashSet<String> = if here { Default::default() } else {
+            let of: HashMap<&str, &Value> = l.iter().map(|s| (str_of(s, "id"), s)).collect();
+            l.iter().filter(|s| asked_by_a_model(s) && !of.get(str_of(s, "asker")).is_some_and(|a| open(a))).map(|s| str_of(s, "id").to_string()).collect()
+        };
         l.into_iter()
             .filter(|s| (s["archived"] == json!(true)) == archived && s["kind"] != json!("chain"))
-            .filter(|s| match s["project"].as_str() {
-                Some(p) => vis.get(p).copied().unwrap_or(false) && pid.map(|x| x == p).unwrap_or(true),
-                None => pid.is_none() && (crate::termdesk::here() || !self.forced_local(Path::new(str_of(s, "cwd")))),
-            })
-            .take(200)
+            .filter(|s| (pid.is_none() || s["project"].as_str() == pid) && !shut.contains(str_of(s, "id")) && open(s))
             .map(|s| {
                 let helpers = crate::subagents::chosen(&chats[str_of(&s, "id")]).map(|c| { let (p, id) = crate::projects::mref_of(&c["model"]); self.chat_label(&p, &id) });
                 let subs: Vec<Value> = s["subs"].as_array().map(|a| a.iter().map(|x| json!({"id": x["id"], "role": x["role"], "status": x["status"], "model": self.name_of(&x["model"], &x["modelLabel"]), "sid": x["sid"], "since": x["started"], "task": x["task"]})).collect()).unwrap_or_default();
                 // (where a chat works is a place on this PC: only its own terminal hears it)
                 let cwd = if crate::termdesk::here() { s["cwd"].clone() } else { Value::Null };
                 json!({"id": s["id"], "title": s["title"], "status": s["status"], "updated": s["updated"], "project": s["project"], "projectName": s["projectName"], "cwd": cwd,
-                    "model": s["model"]["label"], "last": s["last"], "research": s["research"], "archived": s["archived"] == json!(true), "pinned": s["pinned"] == json!(true), "folder": s["folder"], "live": s["live"], "run": s["run"], "unread": s["unread"], "subs": subs, "subagents": helpers})
+                    "model": s["model"]["label"], "last": unmarked(str_of(&s, "last")), "paused": s["paused"], "research": s["research"], "archived": s["archived"] == json!(true), "pinned": s["pinned"] == json!(true), "folder": s["folder"], "live": s["live"], "run": s["run"], "unread": s["unread"], "subs": subs, "subagents": helpers})
             })
             .collect()
     }
@@ -1047,9 +1172,9 @@ impl Shared {
             (pname, role)
         };
         let p = json!({"tool": v["tool"], "input": v["input"]});
-        // (this PC's own terminal can show all of it)
-        let most = if crate::termdesk::here() { 200_000 } else { 2000 };
-        json!({"sid": sid, "reqId": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&p), "input": cap_strings(&v["input"], most), "cwd": v["cwd"],
+        // (this PC's own terminal can show all of it, and hears where the folder lies)
+        let (most, cwd) = if crate::termdesk::here() { (200_000, v["cwd"].clone()) } else { (2000, json!(basename(str_of(v, "cwd")))) };
+        json!({"sid": sid, "reqId": v["reqId"], "tool": v["tool"], "what": crate::rules::card_all(&p), "input": cap_strings(&v["input"], most), "cwd": cwd,
             "warn": v["warn"], "always": v["always"], "never": v["never"], "why": v["why"], "own": v["own"], "plain": v["plain"], "node": v["node"], "project": pid, "projectName": pname, "role": role, "secrets": str_of(v, "reqId").starts_with("sec-"), "at": now_ms()})
     }
     /// the "needs you" list: open cards and open escalations of the projects shown on the phone, and how many are hidden
@@ -1074,7 +1199,7 @@ impl Shared {
         let mut escalations = self.phone_open_escalations();
         let hidden_esc = {
             let c = self.lock();
-            c.projects.recs.values().filter(|r| !self.phone_sees(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null() && !crate::checkin::is(e)).count()).unwrap_or(0)).sum::<usize>()
+            c.projects.recs.values().filter(|r| !self.phone_sees(r)).map(|r| r["escalations"].as_array().map(|a| a.iter().filter(|e| e["answer"].is_null() && !crate::checkin::is(e) && !crate::arch::esc_dead(r, e)).count()).unwrap_or(0)).sum::<usize>()
         };
         escalations.truncate(100);
         json!({"cards": cards, "escalations": escalations, "hidden": hidden + hidden_esc})
@@ -1098,7 +1223,7 @@ impl Shared {
                     out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": text, "from": e["from"], "at": e["at"], "ownerMay": true, "held": crate::checkin::held(&r),
                         "next": if open { e["next"].clone() } else { Value::Null }, "tests": if open { e["tests"].clone() } else { Value::Null }, "rev": e["rev"], "pics": if open { e["pics"].clone() } else { json!([]) },
                         "try": if open { e["try"].clone() } else { Value::Null }, "play": open && e["file"].is_string()}));
-                } else if e["answer"].is_null() {
+                } else if e["answer"].is_null() && !crate::arch::esc_dead(&r, &e) {
                     out.push(json!({"pid": r["id"], "projectName": r["name"], "id": e["id"], "sid": e["sid"], "kind": e["kind"], "text": cap(str_of(&e, "text"), TEXT_CAP), "from": e["from"],
                         "run": e["run"], "step": e["step"], "at": e["at"], "ownerMay": e["kind"] != json!("done")}));
                 }
@@ -1152,7 +1277,7 @@ impl Shared {
                     Some((a, b)) => m.few_marks(l, a, b).into_iter().map(|k| json!([(k.t * 100.0).round() / 100.0, k.k.legend(), num(k)])).collect(),
                     None => l.marks.iter().rev().take(80).filter_map(|&i| m.marks.get(i)).map(|k| json!([k.t, k.k.legend(), num(k)])).collect(),
                 };
-                json!({"role": l.role, "model": labels.get(&l.model).unwrap_or(&l.model), "cloud": l.cloud, "sys": l.sys, "spans": spans, "marks": marks, "waits": l.waits})
+                json!({"role": crate::timeline::called(&l.role), "model": labels.get(&l.model).unwrap_or(&l.model), "cloud": l.cloud, "sys": l.sys, "spans": spans, "marks": marks, "waits": l.waits})
             })
             .collect();
         let counts: Vec<Value> = m.kind_counts.iter().map(|(k, n)| json!([k.legend(), n])).collect();
@@ -1183,6 +1308,53 @@ mod tests {
     use super::*;
     use crate::nodes::tests::{until, Desk};
 
+    /// a removed phone is in no copy of the list: a damaged list is replaced by that copy, and would let it in again
+    #[test]
+    fn a_removed_phone_does_not_come_back_with_a_damaged_list() {
+        let d = Desk::new("R");
+        d.phone("P", &d.code(CodeFor::Control)).unwrap();
+        let id = str_of(&d.be.phone_peers()[0], "id").to_string();
+        // (as after a day of use: the second copy knows the phone)
+        let f = d.be.cfg.state_dir.join("nodes").join("peers.json");
+        std::fs::copy(&f, crate::store::backup_of(&f)).unwrap();
+        d.be.phone_remove(&id).unwrap();
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, &t[..t.len() / 2]).unwrap();
+        assert!(d.be.phone_peers().is_empty() && !std::fs::read_to_string(crate::store::backup_of(&f)).is_ok_and(|t| t.contains(&id)));
+    }
+    /// a chat that is gone is said to be gone; the older ones are counted and found; and a question to the web that a model asked in a hidden
+    /// chat is as hidden as that chat
+    #[test]
+    fn what_a_phone_is_told_of_chats() {
+        let (base, be) = crate::core::of_test(&["kept"]);
+        let who = Who { fp: "", key: "", cid: 0 };
+        let ask = |op: &str, q: Value| be.phone_handle(&who, op, &q, &[], &Default::default());
+        let work = base.join("work");
+        let shut = crate::core::chat_of_test(&be, &base.join("kept"), &["Hello"]);
+        let asked = |by: &str| {
+            let id = crate::core::chat_of_test(&be, &work, &["What does the zebra plan cost?"]);
+            let f = be.cfg.sessions_dir.join(format!("{}.jsonl", id));
+            let t = std::fs::read_to_string(&f).unwrap();
+            let (head, rest) = t.split_once('\n').unwrap();
+            let mut head: Value = serde_json::from_str(head).unwrap();
+            (head["provider"], head["askedBy"]) = (json!("research"), json!({"model": "A model", "sid": by}));
+            std::fs::write(&f, format!("{}\n{}", head, rest)).unwrap();
+            id
+        };
+        let open = crate::core::chat_of_test(&be, &work, &["Hello"]);
+        let (theirs, ours) = (asked(&shut), asked(&open));
+        assert!(ask("transcript", json!({"sid": "no-such"})).is_err_and(|e| e.contains("not there any more")));
+        assert!(ask("transcript", json!({"sid": shut})).is_err_and(|e| e.contains("stays on the PC")));
+        assert!(ask("transcript", json!({"sid": theirs})).is_err() && ask("transcript", json!({"sid": ours, "watch": false})).is_ok());
+        for i in 0..LISTED {
+            crate::core::chat_of_test(&be, &work, &[&format!("Number {}", i)]);
+        }
+        let l = ask("sessions", json!({})).unwrap();
+        assert_eq!((l["list"].as_array().map(Vec::len), l["more"].as_u64()), (Some(LISTED), Some(2)));
+        assert!(!l.to_string().contains(&theirs) && !l.to_string().contains(&shut));
+        assert!(ask("log", json!({"sid": open})).is_err_and(|e| e.contains("not allowed from the phone")));
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn the_phone_app_that_came_along_is_found_with_its_version() {
         let mut c = Config::load(&|_| None);
@@ -1289,6 +1461,47 @@ mod tests {
         assert!(asked > 60, "{}", asked);
         assert_eq!(unsaid, Vec::<String>::new());
     }
+    /// what the team of a run that is over still asked: every answer would be refused, so it does not wait on the phone
+    #[test]
+    fn a_question_nobody_would_hear_does_not_wait() {
+        let d = Desk::new("A");
+        let folder = d.dir.join("proj").to_string_lossy().into_owned();
+        let e = |id: &str, run: Value| json!({"id": id, "sid": "s-1", "kind": "other", "text": "Which colour?", "run": run, "answer": null, "at": 1});
+        d.be.lock().projects.recs.insert("p-1".into(), json!({"id": "p-1", "name": "P", "folder": folder, "sessions": ["s-1"],
+            "dispatches": [{"id": "run-1", "sid": "s-1", "status": "interrupted"}, {"id": "run-2", "sid": "s-1", "status": "escalated"}],
+            "escalations": [e("e-1", json!("run-1")), e("e-2", json!("run-2")), e("e-3", Value::Null)]}));
+        let open = || d.be.phone_open_escalations().iter().map(|e| str_of(e, "id").to_string()).collect::<Vec<_>>();
+        assert_eq!(open(), ["e-2", "e-3"]);
+        assert_eq!(d.be.phone_waits("p-1"), 2);
+        // its chat is deleted: neither the run nor a question without one has anybody left
+        d.be.asks_gone("s-1");
+        assert_eq!(open(), Vec::<String>::new());
+    }
+    /// a message whose answer was lost is asked for with the same number: it is done once, and both hear the same. One that failed is
+    /// tried again, and a number of another device is another number
+    #[test]
+    fn a_message_with_a_number_is_done_once() {
+        let h = PhoneHub::default();
+        let n = std::sync::atomic::AtomicU64::new(0);
+        let go = |key: &str, no: &str| h.once(key, no, || Ok(json!({"sid": format!("s-{}", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst))})));
+        assert_eq!(go("p", "1").unwrap(), json!({"sid": "s-0"}));
+        assert_eq!(go("p", "1").unwrap(), json!({"sid": "s-0", "again": true}));
+        assert_eq!((go("q", "1").unwrap(), go("p", "2").unwrap()), (json!({"sid": "s-1"}), json!({"sid": "s-2"})));
+        assert_eq!((go("p", "").unwrap(), go("p", "").unwrap()), (json!({"sid": "s-3"}), json!({"sid": "s-4"})));
+        assert!(h.once("p", "3", || Err("no".into())).is_err());
+        assert_eq!(go("p", "3").unwrap(), json!({"sid": "s-5"}));
+        // the first is still at it when the second comes, over a new link
+        std::thread::scope(|s| {
+            let a = s.spawn(|| h.once("p", "4", || { std::thread::sleep(Duration::from_millis(300)); Ok(json!({"sid": "slow"})) }));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(go("p", "4").unwrap(), json!({"sid": "slow", "again": true}));
+            assert_eq!(a.join().unwrap().unwrap(), json!({"sid": "slow"}));
+        });
+        for i in 0..ONCE + 20 {
+            let _ = go("r", &i.to_string());
+        }
+        assert_eq!(h.said.lock().unwrap().len(), ONCE);
+    }
     /// the project is hidden while a phone follows its session
     #[test]
     fn hiding_a_project_ends_its_live_transcript() {
@@ -1309,13 +1522,18 @@ mod tests {
             }
             false
         };
+        // (the device is told that nothing works there any more, and why nothing more comes)
+        let told = || {
+            let l: Vec<Value> = std::iter::from_fn(|| s.next_event(800)).filter(|v| v["ev"] == json!("tx")).map(|v| v["e"].clone()).collect();
+            l.len() == 2 && l[0]["t"] == json!("working") && l[0]["on"] == json!(false) && l[1]["t"] == json!("error") && l.iter().all(|e| e["sid"] == json!("s-1"))
+        };
         w.set(Some(("s-1".into(), 0)));
         assert!(seen("one", 3000));
         d.be.project_phone_set("p-1", false).unwrap();
-        assert!(w.now().is_none());
+        assert!(w.now().is_none() && told());
         // hidden some other way (its folder became a private folder): the push looks for itself
         w.set(Some(("s-1".into(), 0)));
-        assert!(!seen("two", 1500));
-        assert!(w.now().is_none());
+        d.be.emit(json!({"t": "delta", "sid": "s-1", "delta": "two"}));
+        assert!(told() && w.now().is_none());
     }
 }

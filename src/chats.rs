@@ -58,7 +58,7 @@ pub(crate) struct Pick {
 }
 
 /// a model as `Live.card_id` names it
-fn card_id(m: &Value) -> String {
+pub(crate) fn card_id(m: &Value) -> String {
     let (p, id) = mref_of(m);
     if p == "local" { id } else { format!("{}:{}", p, id) }
 }
@@ -76,6 +76,17 @@ pub fn by_card(card: Option<&str>, label: &str) -> Value {
     let p = provider(card);
     let id = card.unwrap_or("");
     json!({"provider": p, "id": if p == "local" { id } else { &id[p.len() + 1..] }, "label": short(label)})
+}
+/// the reply that is being written stands last in the history; `od`: what core.rs says of the child beside its messages
+pub(crate) fn partial_into(h: &mut Vec<Value>, od: &Value, me: Option<&Value>) {
+    let Some(b) = od["partial"].as_array() else { return };
+    // (Pi may have the finished reply in its list a moment before it says so)
+    let words = |b: &Value| b.as_array().into_iter().flatten().filter(|x| x["type"] == json!("text")).map(|x| str_of(x, "text")).collect::<String>();
+    let now = words(&od["partial"]);
+    let there = h.last().is_some_and(|l| l["role"] == json!("assistant") && !now.is_empty() && words(&l["blocks"]).starts_with(&now));
+    if !there {
+        h.push(json!({"role": "assistant", "blocks": b, "partial": true, "by": me}));
+    }
 }
 /// one more piece of the reply that is being written, in the blocks as the history has them
 pub fn grow(blocks: &mut Vec<Value>, kind: &str, idx: &Value, more: &str) {
@@ -95,6 +106,16 @@ pub fn after_restart(index: &mut Value) {
         r["waiting"]["why"] = json!("Vabrik was closed before this went out.");
         r["waiting"]["going"] = json!(false);
     }
+    // (what was being answered then: the chat itself does not show that its last answer is not whole)
+    for (id, at) in index["turns"].as_object().cloned().unwrap_or_default() {
+        index["unread"][&id] = json!({"kind": "failed", "at": at, "text": "Vabrik was closed before this answer was done."});
+    }
+    index["turns"] = json!({});
+}
+/// a message of this chat waits for its model
+pub(crate) fn waits(index: &Value, id: &str) -> bool {
+    let w = &index["chats"][id]["waiting"];
+    w.is_object() && w["failed"] != json!(true)
 }
 /// a chat made here that never got a message
 pub fn unused(c: &Core, id: &str) -> bool {
@@ -109,6 +130,20 @@ pub(crate) fn lines(p: &Path) -> Vec<Value> {
 /// everything said in a chat, from its file
 pub fn file_msgs(p: &Path) -> Vec<Value> {
     lines(p).into_iter().filter(|o| o["type"] == json!("message") && o["message"].is_object()).map(|mut o| o["message"].take()).collect()
+}
+/// ... of a very large file only what stands at its end
+pub fn file_msgs_end(p: &Path, room: u64) -> Vec<Value> {
+    let mut b = vec![];
+    let read = std::fs::File::open(p).and_then(|mut f| {
+        let n = f.metadata()?.len();
+        f.seek(SeekFrom::Start(n.saturating_sub(room)))?;
+        f.read_to_end(&mut b)
+    });
+    if read.is_err() {
+        return vec![];
+    }
+    // (the first line is most likely half of one)
+    String::from_utf8_lossy(&b).lines().skip(1).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|o| o["type"] == json!("message") && o["message"].is_object()).map(|mut o| o["message"].take()).collect()
 }
 /// what each whole turn took, as an adapter wrote it down
 pub fn turn_usages(p: &Path) -> Vec<Value> {
@@ -407,16 +442,7 @@ impl Shared {
             let mut beside = Value::Null;
             let (rank, group, now) = match p.as_str() {
                 "claude" | "gemini" | "codex" | "devin" | crate::service::PROVIDER => {
-                    (ready, note) = match str_of(&m, "signin") {
-                        "not-signed-in" if p == crate::service::PROVIDER => (false, "its key is gone".into()),
-                        "not-signed-in" => (false, "signed out".into()),
-                        "missing" => (false, "not installed".into()),
-                        "error" => (false, "sign-in unclear".into()),
-                        // (it may still be chosen: a plan can have changed since)
-                        _ if m["barred"] == json!(true) => (true, "not in your plan".into()),
-                        _ if m["listed"] == json!(false) => (true, "not on your account's list".into()),
-                        _ => (true, String::new()),
-                    };
+                    (ready, note) = crate::accounts::note_of(&p, &m);
                     // (Devin names what each of its models costs the plan)
                     if say.is_empty() {
                         say = str_of(&m, "cost").to_string();
@@ -470,6 +496,10 @@ impl Shared {
                 if !m[k].is_null() {
                     r[k] = m[k].clone();
                 }
+            }
+            // (how it stands with each of several accounts)
+            if m["accounts"].is_object() {
+                r["accounts"] = crate::accounts::notes_for(&m);
             }
             if !beside.is_null() {
                 r["beside"] = beside;
@@ -652,6 +682,13 @@ impl Shared {
             let f = self.cfg.state_dir.join("mind").join("now").join(format!("{}.md", id)).to_string_lossy().into_owned();
             if let Some(rc) = opts.claude.as_mut() {
                 rc["mindFile"] = json!(f);
+                if opts.card.as_ref().is_some_and(|k| str_of(k, "provider") == "claude") {
+                    let acc = self.account_of_chat(id);
+                    if let Some(f) = file {
+                        self.account_carry(&acc, Path::new(f));
+                    }
+                    rc["account"] = json!(acc);
+                }
             }
             opts.env.push(("OD_MIND_FILE".into(), f));
         }
@@ -690,7 +727,7 @@ impl Shared {
                 Err(e) => why = why.or(Some(e)),
             }
         }
-        Err(why.unwrap_or("There is no model yet. Load one on the Models page, or sign in to Claude, Gemini, Codex or Devin.".into()))
+        Err(why.unwrap_or("There is no model yet. Load one under Settings, Models on this PC, or sign in to Claude, Gemini, Codex or Devin.".into()))
     }
     /// where a chat without a project and without a folder of its own works
     pub(crate) fn chats_folder(&self) -> PathBuf {
@@ -703,6 +740,8 @@ impl Shared {
             Some(p) => Some(self.lock().projects.recs.get(p).filter(|_| p != PLAIN).cloned().ok_or("unknown project")?),
             None => None,
         };
+        // (the phone and the terminal say null where nothing was chosen)
+        let model = model.filter(|m| m.is_object());
         let given = cwd.map(str::trim).filter(|s| !s.is_empty());
         let dir = match (&rec, given) {
             (Some(r), _) => PathBuf::from(str_of(r, "folder")),
@@ -733,7 +772,8 @@ impl Shared {
             let mut c = self.lock();
             let mut r = json!({"model": m, "thinking": level, "made": now_ms()});
             if let Some(f) = free {
-                self.freedom_keep(f, &mut r);
+                let above = pid.and_then(|p| crate::freedom::begins(&c.projects, p)).unwrap_or_else(|| self.freedom_all());
+                self.freedom_keep(f, above, &mut r);
             }
             if left {
                 r["choose"] = json!(true);
@@ -798,6 +838,7 @@ impl Shared {
             (None, Some(_)) => Some(p.level.filter(|l| levels_of(card.as_ref()).contains(l)).unwrap_or_else(|| default_level(card.as_ref()))),
             _ => None,
         };
+        let above = self.freedom_above(&self.lock(), id);
         self.chat_put(id, |r| {
             if let Some(c) = card.as_ref().filter(|_| model.is_some()) {
                 r["model"] = mref_for(c);
@@ -809,7 +850,7 @@ impl Shared {
                 r["thinking"] = json!(l);
             }
             if let Some(f) = free {
-                self.freedom_keep(f, r);
+                self.freedom_keep(f, above, r);
             }
         });
         if free.is_some() {
@@ -847,6 +888,7 @@ impl Shared {
         let r = &c.index["chats"][id];
         let waiting = waiting_view(&self.cfg, r);
         let queue = crate::queue::view(&self.cfg, &c, id);
+        let summing = l.is_some_and(|l| l.summing);
         // (Auto and Auto+ are not there in every folder: what holds then is the step below)
         let dir = PathBuf::from(row["cwd"].as_str().or(l.map(|l| l.cwd.as_str())).unwrap_or(""));
         let shut = crate::freedom::locked(&c.projects, str_of(&row, "project"));
@@ -866,8 +908,9 @@ impl Shared {
             model["label"] = json!(self.chat_label(str_of(&model, "provider"), str_of(&model, "id")));
         }
         let mut v = json!({"sid": id, "title": title, "model": model, "thinking": level, "levels": levels, "noAuto": held, "noPlus": held_plus, "cap": chat["cap"], "nocode": chat["nocode"].as_bool().unwrap_or_else(|| self.nocode_all()),
-            "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "subagents": helpers, "changed": self.point_marks(id), "undo": self.point_can_undo(id)});
+            "project": row["project"], "projectName": row["projectName"], "cwd": row["cwd"], "waiting": waiting, "queue": queue, "summing": summing, "subagents": helpers, "changed": self.point_marks(id), "undo": self.point_can_undo(id)});
         free.put(&mut v);
+        self.account_view(&mut v, id);
         Ok(v)
     }
 
@@ -881,6 +924,10 @@ impl Shared {
                 return Ok(self.live_history(l, &m));
             }
         }
+        self.file_history(id)
+    }
+    /// ... as its file has it
+    pub(crate) fn file_history(&self, id: &str) -> Result<Value, String> {
         let row = self.chat_row(id).ok_or(GONE)?;
         let seq = self.txseq.load(Ordering::SeqCst);
         let mut h = to_history(&self.cfg, &file_msgs(Path::new(str_of(&row, "file"))));
@@ -914,15 +961,7 @@ impl Shared {
             _ => msgs,
         };
         let mut h = to_history(&self.cfg, &msgs);
-        if let Some(b) = od["partial"].as_array() {
-            // (Pi may have the finished reply in its list a moment before it says so)
-            let words = |b: &Value| b.as_array().into_iter().flatten().filter(|x| x["type"] == json!("text")).map(|x| str_of(x, "text")).collect::<String>();
-            let now = words(&od["partial"]);
-            let there = h.last().is_some_and(|l| l["role"] == json!("assistant") && !now.is_empty() && words(&l["blocks"]).starts_with(&now));
-            if !there {
-                h.push(json!({"role": "assistant", "blocks": b, "partial": true, "by": me}));
-            }
-        }
+        partial_into(&mut h, od, me.as_ref());
         self.finish(&mut h, pid.as_deref(), me.as_ref());
         self.made_dress(id.as_deref().unwrap_or_default(), &mut h, Path::new(&cwd), pid.as_deref());
         if let Some(id) = &id {
@@ -1005,13 +1044,15 @@ impl Shared {
         let atts = self.attach_take(files, str_of(&row, "cwd"))?;
         crate::pictures::no_files(self.chat_pick(id).card.as_ref(), &atts)?;
         let (whole, _) = crate::attach::compose(text, &atts, &self.attach_can(Some(id)))?;
-        {
+        let named = {
             let mut c = self.lock();
-            if c.index["titles"][id].as_str().is_none_or(|t| t.is_empty()) {
+            let none = c.index["titles"][id].as_str().is_none_or(|t| t.is_empty());
+            if none {
                 c.index["titles"][id] = json!(crate::attach::title(&self.cfg, &whole));
                 self.save_index(&c);
             }
-        }
+            none
+        };
         // its model is at work: the message waits for its turn, in sight. (With another model chosen meanwhile it waits for that)
         if self.at_hand(id) || self.lock().index["chats"][id]["queue"].is_array() {
             if let Some(r) = self.queue_add(id, text, files) {
@@ -1026,33 +1067,82 @@ impl Shared {
             let mut c = self.lock();
             let w = &mut c.index["chats"][id]["waiting"];
             // one that waits already, or did not go: the new words join it
-            let (t0, mut f0) = (str_of(w, "text").to_string(), w["files"].as_array().cloned().unwrap_or_default());
-            let start = !w.is_object() || w["failed"] == json!(true);
+            // (not one that is on its way to the model this moment)
+            let gone = w["going"] == json!(true);
+            let (t0, mut f0) = if gone { Default::default() } else { (str_of(w, "text").to_string(), w["files"].as_array().cloned().unwrap_or_default()) };
+            let start = !w.is_object() || gone || w["failed"] == json!(true);
             f0.extend(files.iter().map(|f| json!(f)));
             let t = [t0.as_str(), text].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
-            *w = json!({"text": t, "files": f0, "why": why, "at": now_ms()});
+            // (it gave the chat its name: taken back, it takes the name along)
+            let named = named || w["named"] == json!(true);
+            // (words that join the ones that wait are the same message)
+            let n = if start { json!(rand_hex(4)) } else { w["n"].clone() };
+            *w = json!({"text": t, "files": f0, "why": why, "at": now_ms(), "n": n});
+            if named {
+                w["named"] = json!(true);
+            }
             self.save_index(&c);
             start
         };
         self.waiting_said(id, None);
         self.push_sessions();
         if start {
-            let (me, id) = (self.clone(), id.to_string());
-            std::thread::spawn(move || me.chat_go(&id));
+            self.chat_start(id);
         }
         Ok(json!({"ok": true, "disposition": "waiting"}))
     }
-    pub(crate) fn chat_go(self: &Arc<Self>, id: &str) {
-        let r = self.prompt_with(id, None, &mut || {
-            let mut c = self.lock();
-            let w = &mut c.index["chats"][id]["waiting"];
-            if !w.is_object() {
-                return None;
+    /// the waiting message of a chat goes when its model is there. One thread for each chat: of a message that was taken back the old one may
+    /// still wait for the model, and takes the next words with it. Not to be called with the core's lock held
+    pub(crate) fn chat_start(self: &Arc<Self>, id: &str) {
+        if !self.goers.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            return;
+        }
+        let (me, id) = (self.clone(), id.to_string());
+        std::thread::spawn(move || {
+            loop {
+                me.chat_go(&id);
+                let mut g = me.goers.lock().unwrap_or_else(|e| e.into_inner());
+                let c = me.lock();
+                if !waits(&c.index, &id) || c.index["chats"][&id]["waiting"]["going"] == json!(true) || me.quitting.load(Ordering::SeqCst) {
+                    g.remove(&id);
+                    return;
+                }
             }
-            w["going"] = json!(true);
-            Some((str_of(w, "text").to_string(), w["files"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()))
         });
+    }
+    fn chat_go(self: &Arc<Self>, id: &str) {
+        let words = |c: &Core| c.index["chats"][id]["waiting"]["n"].clone();
+        let mut was = words(&self.lock());
+        let r = loop {
+            let r = self.prompt_with(id, None, &mut || {
+                let mut c = self.lock();
+                was = words(&c);
+                let w = &mut c.index["chats"][id]["waiting"];
+                if !w.is_object() {
+                    return None;
+                }
+                w["going"] = json!(true);
+                Some((str_of(w, "text").to_string(), w["files"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()))
+            });
+            if matches!(&r, Err(e) if e == crate::core::ON_ITS_WAY) {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            // (as many chats as can be at once are at work: it goes when one of them is done, or the owner takes it back)
+            if !matches!(&r, Err(e) if e == crate::core::ALL_BUSY) {
+                break r;
+            }
+            self.waits_because(id, "Goes when one of the other chats is done.");
+            while !self.quitting.load(Ordering::SeqCst) && waits(&self.lock().index, id) && !self.has_room() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if self.quitting.load(Ordering::SeqCst) || !waits(&self.lock().index, id) {
+                return;
+            }
+        };
         match r {
+            // (other words may wait by now: they go next, chat_start)
+            Ok(v) if v["disposition"] == json!("taken back") => {}
             Ok(_) => {
                 // it goes from the list of what waits in the moment it stands in the chat (waiting_arrived)
                 let end = now_ms() + 3000;
@@ -1068,8 +1158,10 @@ impl Shared {
             }
             Err(e) => {
                 let mut c = self.lock();
+                let other = words(&c) != was;
                 let w = &mut c.index["chats"][id]["waiting"];
-                if e == TAKEN_BACK || !w.is_object() {
+                // (other words wait by now: what went wrong was about those that were taken back)
+                if other || e == TAKEN_BACK || !w.is_object() {
                     return;
                 }
                 w["failed"] = json!(true);
@@ -1083,6 +1175,19 @@ impl Shared {
                 self.push_sessions();
             }
         }
+    }
+    /// what a waiting message says it waits for
+    fn waits_because(self: &Arc<Self>, id: &str, why: &str) {
+        {
+            let mut c = self.lock();
+            if !waits(&c.index, id) || c.index["chats"][id]["waiting"]["why"] == json!(why) {
+                return;
+            }
+            c.index["chats"][id]["waiting"]["why"] = json!(why);
+            self.save_index(&c);
+        }
+        self.waiting_said(id, None);
+        self.push_sessions();
     }
     pub(crate) fn waiting_said(&self, id: &str, back: Option<Value>) {
         let w = waiting_view(&self.cfg, &self.lock().index["chats"][id]);
@@ -1101,6 +1206,14 @@ impl Shared {
                 return false;
             }
             c.index["chats"][id].as_object_mut().map(|m| m.remove("waiting"));
+            // (what Vabrik chose for this message goes with it: the next one may ask for something else. ladder.rs)
+            if c.index["chats"][id]["chose"]["new"] == json!(true) {
+                c.index["chats"][id].as_object_mut().map(|m| m.remove("chose"));
+                c.index["chats"][id]["choose"] = json!(true);
+            }
+            if w["named"] == json!(true) {
+                c.index["titles"].as_object_mut().map(|m| m.remove(id));
+            }
             self.save_index(&c);
             waiting_view(&self.cfg, &json!({"waiting": w}))
         };
@@ -1119,7 +1232,7 @@ impl Shared {
         if l.kind == LiveKind::Research {
             return l.streaming;
         }
-        if r["model"].is_object() && l.card_id.as_deref() != Some(&card_id(&r["model"])) {
+        if r["model"].is_object() && l.card_id.as_deref() != Some(&card_id(&r["model"])) || self.account_moved(&c, id, l) {
             return false;
         }
         if l.streaming || provider(l.card_id.as_deref()) != "local" || l.card_id.as_deref() == Some(crate::practice::CARD) {
@@ -1177,7 +1290,7 @@ impl Shared {
                 continue;
             };
             let chat = matches!(l.kind, LiveKind::Orch { .. } | LiveKind::Plain);
-            if !chat || !r["model"].is_object() || l.card_id.as_deref() == Some(&card_id(&r["model"])) {
+            if !chat || (!r["model"].is_object() || l.card_id.as_deref() == Some(&card_id(&r["model"]))) && !self.account_moved(&c, id, l) {
                 let want = r["thinking"].as_str().filter(|t| chat && *t != l.thinking_level && l.levels.iter().any(|x| x == t)).map(String::from);
                 drop(c);
                 if let Some(t) = want {
@@ -1189,7 +1302,7 @@ impl Shared {
                 return Ok(lid);
             }
             // (after a project's turn its files are looked through once more: orch_turn_end)
-            let busy = l.streaming || !l.pending.is_empty() || !l.odtool.is_empty() || (l.snap.is_some() && now_ms() < t0 + 5000);
+            let busy = l.streaming || l.sending || !l.pending.is_empty() || !l.odtool.is_empty() || (l.snap.is_some() && now_ms() < t0 + 5000);
             if !busy {
                 close_live(&mut c, lid);
                 continue;
@@ -1206,9 +1319,21 @@ impl Shared {
             c.lives.get(&lid).and_then(|l| l.card_id.clone()).filter(|_| own)
         };
         let Some(card) = card else { return Ok(()) };
-        let lease = self.sched_acquire(&card, &format!("chat {}", id.chars().take(8).collect::<String>()))?;
+        let lease = self.sched_wait(&card, &format!("chat {}", id.chars().take(8).collect::<String>()), &self.given_up(id, lid))?;
         self.lock().lives.get_mut(&lid).ok_or("pi exited")?.lease = Some(lease);
         Ok(())
+    }
+    /// while a turn waits for its model: was it stopped, or its message taken back?
+    pub(crate) fn given_up(&self, id: &str, lid: u64) -> impl Fn() -> bool + '_ {
+        let (id, waited) = (id.to_string(), self.lock().index["chats"][id]["waiting"].is_object());
+        move || {
+            let c = self.lock();
+            c.lives.get(&lid).is_none_or(|l| l.halted) || waited && !c.index["chats"][&id]["waiting"].is_object()
+        }
+    }
+    /// does what was said in this chat stay on this PC? It works in a private folder, or one came up in it. `row`: as the list of chats has it
+    pub(crate) fn chat_stays(&self, row: &Value) -> bool {
+        self.forced_local(Path::new(str_of(row, "cwd"))) || crate::lookup::came_up(&self.cfg.local_only_roots, Path::new(str_of(row, "file"))).is_some()
     }
     /// may what was said in a chat go to this maker? Not when other models spoke in it and a folder came up that stays here
     pub(crate) fn may_hear(&self, file: &Path, prov: &str) -> Result<(), String> {
@@ -1300,6 +1425,20 @@ mod tests {
         f
     }
 
+    #[test]
+    fn an_answer_that_was_cut_off_says_so_at_the_next_start() {
+        let mut i = json!({"turns": {"a": 5}, "unread": {"b": {"kind": "done"}}, "chats": {}});
+        after_restart(&mut i);
+        assert!(i["unread"]["a"]["kind"] == json!("failed") && i["unread"]["a"]["at"] == json!(5) && i["unread"]["b"]["kind"] == json!("done") && i["turns"] == json!({}), "{}", i);
+    }
+    #[test]
+    fn of_a_very_large_chat_the_end_is_read() {
+        let l: Vec<Value> = (0..50).map(|n| json!({"type": "message", "message": user(&format!("number {}", n), None, n)})).collect();
+        let f = file("end", &l);
+        let e = file_msgs_end(&f, 600);
+        assert!(!e.is_empty() && e.len() < 10 && text_of(&e[e.len() - 1]["content"]) == "number 49", "{:?}", e);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
     #[test]
     fn the_small_model_goes_after_all_others() {
         let l = [json!({"id": "small", "ready": true, "packed": true}), json!({"id": "away", "ready": false}), json!({"id": "cloud", "ready": true}), json!({"id": "big", "ready": true})];

@@ -74,7 +74,7 @@ fn named(text: &str, cwd: &Path) -> Vec<Vec<PathBuf>> {
             }
         }
         // /home/...  where a word begins
-        let starts = |i: usize| b[i] == b'/' && b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c >= 0x80 || b"._-".contains(c)) && (i == 0 || b[i - 1].is_ascii_whitespace() || b"\"'`(=".contains(&b[i - 1]));
+        let starts = |i: usize| b[i] == b'/' && b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c >= 0x80 || b"._-".contains(c)) && (i == 0 || b[i - 1].is_ascii_whitespace() || b"\"'`(=*".contains(&b[i - 1]));
         let mut i = 0;
         while cfg!(unix) && i + 1 < b.len() {
             if !starts(i) {
@@ -107,7 +107,7 @@ fn named(text: &str, cwd: &Path) -> Vec<Vec<PathBuf>> {
             let t = if t.contains("%20") { t.replace("%20", " ") } else { t.to_string() };
             if kind(&t).is_some() {
                 // a name, or a command that ends with one (`adb install build\x.apk`): the longest that is there counts
-                let from = t.char_indices().filter(|(i, c)| c.is_whitespace() && t[i + 1..].contains(['/', '\\'])).map(|(i, c)| i + c.len_utf8());
+                let from = t.char_indices().filter(|(i, c)| c.is_whitespace() && t[i + c.len_utf8()..].contains(['/', '\\'])).map(|(i, c)| i + c.len_utf8());
                 add([0].into_iter().chain(from).take(8).map(|i| cwd.join(t[i..].trim_start())).collect());
             } else {
                 // (of another command only its words with a place)
@@ -217,7 +217,8 @@ impl Shared {
             _ if film(&real) => "video",
             _ => "other",
         };
-        let mut v = json!({"id": number(&real), "name": real.file_name()?.to_string_lossy(), "bytes": m.len(), "kind": what, "path": real.to_string_lossy(),
+        // ("when": a file that was made again under its name is another one, whatever its size)
+        let mut v = json!({"id": number(&real), "name": real.file_name()?.to_string_lossy(), "bytes": m.len(), "when": ms(m.modified()), "kind": what, "path": real.to_string_lossy(),
             "run": crate::projects::runnable(&real), "stays": self.forced_local(real.parent()?)});
         // (one that Windows can show stands in the chat itself: ui/picui.rs, android/src/chat.rs)
         if let Some((w, h)) = Some(&real).filter(|_| what == "picture").and_then(|p| crate::media::picture_size(p)) {
@@ -423,8 +424,8 @@ impl Shared {
         let root = near.or(p.parent().map(Path::to_path_buf)).ok_or("This file is not on the PC any more.")?;
         let rel = p.strip_prefix(&root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         let may = |x: &Path| x.strip_prefix(&root).is_ok_and(|r| !crate::egress::secret_place(r)) && !self.forced_local(x);
-        let (html, _) = crate::onefile::whole(&root, &rel, &may)?;
-        Ok((crate::pages::wrapped(&name, &name, &html, false), name))
+        let (html, out) = crate::onefile::whole(&root, &rel, &may)?;
+        Ok((crate::onefile::lacking(crate::pages::wrapped(&name, &name, &html, false), &out), name))
     }
     /// the window's buttons. A file that would run is only shown where it lies
     pub fn made_open(&self, sid: &str, id: &str, show: bool) -> Result<Value, String> {
@@ -540,6 +541,9 @@ pub fn made_said(cfg: &Config) -> PathBuf {
 pub fn for_device(l: &Value) -> Value {
     l.as_array().into_iter().flatten().filter(|f| f["stays"] != json!(true)).map(|f| {
         let mut o = json!({"id": f["id"], "name": f["name"], "kind": f["kind"], "bytes": f["bytes"]});
+        if f["when"].is_u64() {
+            o["when"] = f["when"].clone();
+        }
         // (a picture is shown there too: phonechats.rs, "pic")
         if f["w"].is_u64() {
             (o["w"], o["h"], o["pic"]) = (f["w"].clone(), f["h"].clone(), json!(true));
@@ -615,6 +619,15 @@ fn still(cfg: &Config, p: &Path, id: &str, bytes: u64) -> Option<Value> {
 mod tests {
     use super::*;
 
+    /// a blank of more than one byte in a name: an answer with one could end the thread that reads it, and the chat with it
+    #[test]
+    fn a_blank_that_is_no_blank_is_no_accident() {
+        for c in ['\u{a0}', '\u{202f}', '\u{3000}'] {
+            let l = named(&format!("Saved as `out/My{}Song.mp3` and `adb install{}out/x.apk`.", c, c), Path::new("/x"));
+            assert!(l.iter().flatten().any(|p| p.ends_with(format!("My{}Song.mp3", c))), "{:?}", l);
+        }
+    }
+
     #[cfg(windows)]
     fn first(t: &str) -> Vec<String> {
         named(t, Path::new(r"D:\test")).into_iter().map(|l| l[0].to_string_lossy().replace('/', "\\")).collect()
@@ -667,8 +680,9 @@ mod tests {
     fn a_device_hears_no_place_and_nothing_that_stays() {
         let l = json!([{"id": "1", "name": "a.apk", "bytes": 5, "kind": "other", "path": "D:\\test\\a.apk", "run": false, "stays": false}, {"id": "2", "name": "b.pdf", "bytes": 5, "kind": "other", "path": "D:\\x\\b.pdf", "stays": true}]);
         assert_eq!(for_device(&l), json!([{"id": "1", "name": "a.apk", "kind": "other", "bytes": 5}]));
-        let p = json!([{"id": "3", "name": "sea.png", "bytes": 5, "kind": "picture", "path": "D:\\test\\sea.png", "run": false, "stays": false, "w": 768, "h": 448}]);
-        assert_eq!(for_device(&p), json!([{"id": "3", "name": "sea.png", "kind": "picture", "bytes": 5, "w": 768, "h": 448, "pic": true}]));
+        // (when it was written goes along: one that was made again under its name is told from the one before)
+        let p = json!([{"id": "3", "name": "sea.png", "bytes": 5, "when": 1700, "kind": "picture", "path": "D:\\test\\sea.png", "run": false, "stays": false, "w": 768, "h": 448}]);
+        assert_eq!(for_device(&p), json!([{"id": "3", "name": "sea.png", "kind": "picture", "bytes": 5, "when": 1700, "w": 768, "h": 448, "pic": true}]));
         assert_eq!(for_device(&Value::Null), json!([]));
     }
 }

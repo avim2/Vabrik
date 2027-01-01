@@ -11,15 +11,16 @@ Vabrik comes with work of other people. This is what it is, and where in this fo
   https://github.com/git-for-windows/git/releases/tag/v2.55.0.windows.5
   and that of the tools beside it: https://github.com/git-for-windows/MSYS2-packages)
   Pi, and the packages it is made of            pi\node_modules, in each package's own folder
-  LFM3 1.7B by LiquidAI, the small model        models\lfm3-1.7b\LICENSE
   the libraries built into the program and       desk\licences-libraries.txt
   the phone app, about 330
   Hanken Grotesk, the letters of Vabrik         at the end of this file
   Geist Mono, its letters for code              at the end of this file
   scripts for stable-diffusion.cpp, for         at the end of this file
   clips, larger pictures and other models
-  llama.cpp for the processor, its engine       llama.cpp-cpu-b13614\LICENSE-llama.cpp and LICENSE-LLVM-OpenMP
+  llama.cpp for the processor                   llama.cpp-cpu-b13614\LICENSE-llama.cpp and LICENSE-LLVM-OpenMP
 
+The small model (LFM3 1.7B by LiquidAI) and the voice (Kokoro 82M) are not in the setup file. Vabrik fetches them when you switch them on in the
+setup or later; the model's licence text comes with it, in its folder.
 LFM3 is free of charge for everybody but companies with a yearly revenue of 10 million dollars or more: those need a licence from LiquidAI.
 
 Other engines and models and the programs of Anthropic, OpenAI and Google are not in the setup file. Vabrik fetches them from their makers when

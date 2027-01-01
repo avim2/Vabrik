@@ -5,6 +5,8 @@
 // way the real CLI uses it: built-in tools ask the --permission-prompt-tool (Vabrik's approve) first; Vabrik's tools
 // are called directly. Behaviour comes from lines of the prompt that start with "@":
 //   @say <text>            reply text            @think <text>   a thinking block
+//   @note <thought> [:: <words>]   stands before the next tool call, in the same message: its thinking, and behind it what it tells the
+//                          person, as the newer models send it (a thinking block of its own)
 //   @readask <path>        Read a file outside the working folder (asks approve)
 //   @write <path> <text>   Write (asks approve)  @bash <cmd>     Bash (asks approve; never runs anything)
 //   @left <ms>             Bash (asks approve): a program goes on for so long after its command is over
@@ -14,6 +16,11 @@
 //   @runtests [json]       Vabrik's run_tests tool
 //   @call <tool> <json>    a Vabrik tool ($SUB = the last sub-agent id seen in a tool result)
 //   @refuse                reply "DECLINED: ..."  @fail [words]  an error result (exit 1)
+//   @full <words>          an error result with these words, as when a plan is used up. Only for the account in whose folder a file
+//                          fake-full is (accounts.rs); its fake-event.json comes before it
+//   @heard                 say what this account's own record of the conversation has: every line "Remember <words>" of the messages
+//                          before. Needs a file fake-keeps in CLAUDE_CONFIG_DIR: then the program keeps projects/<folder>/<session>.jsonl
+//                          as the real one does, and does not find a conversation that is not there
 //   @model <part> <order>  the order only when this model's name has that part in it
 //   @verdict APPROVE|REJECT  the reply's last line (a review brief gets APPROVE unless @verdict or @noverdict says otherwise)
 //   @arch <json>           dispatch(json), then answer every escalation with "go on" and sign off at the report
@@ -235,12 +242,26 @@ async function callMcp(name, args, toolUseId) {
 }
 
 // ---- stream-json output helpers
-let lastSub = "";
+let lastSub = "", kept = [];
 // what the turn really used (the result event reports it, with a cost, the way the real CLI does)
 const tot = { input: 0, output: 0, cacheRead: 0 };
+let note = null;
 function toolUse(name, input) {
   const id = nid("toolu");
   tot.input += 50; tot.output += 10;
+  if (note) {
+    const mid = nid("msg"), use = { input_tokens: 50, output_tokens: 10 }, send = (event) => out({ type: "stream_event", event, session_id: session, parent_tool_use_id: null });
+    const whole = (block, why) => out({ type: "assistant", message: { id: mid, type: "message", role: "assistant", model, content: [block], stop_reason: why, usage: use }, session_id: session, parent_tool_use_id: null });
+    send({ type: "message_start", message: { id: mid, role: "assistant", model, content: [], usage: use } });
+    note.forEach((x, index) => {
+      send({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } });
+      for (const part of [x.slice(0, 7), x.slice(7)]) if (part) send({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: part } });
+      whole({ type: "thinking", thinking: x, signature: "x" }, null);
+    });
+    note = null;
+    whole({ type: "tool_use", id, name, input }, "tool_use");
+    return id;
+  }
   out({ type: "assistant", message: { id: nid("msg"), type: "message", role: "assistant", model, content: [{ type: "tool_use", id, name, input }], stop_reason: "tool_use",
     usage: { input_tokens: 50, output_tokens: 10 } }, session_id: session, parent_tool_use_id: null });
   return id;
@@ -324,6 +345,16 @@ async function main() {
     out({ type: "result", subtype: "error_during_execution", is_error: true, result: "Not logged in · Please run /login", session_id: session });
     process.exit(1);
   }
+  if (existsSync(path.join(cfgDir, "fake-keeps"))) {
+    const dir = path.join(cfgDir, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-")), f = path.join(dir, session + ".jsonl");
+    if (flag("--resume") && !existsSync(f)) {
+      out({ type: "result", subtype: "error_during_execution", is_error: true, result: "No conversation found with session ID: " + session, session_id: session });
+      process.exit(1);
+    }
+    kept = existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x).prompt) : [];
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(f, JSON.stringify({ prompt }) + "\n");
+  }
   // "Compact now" gives the CLI its own command
   if (prompt.startsWith("/compact")) {
     out({ type: "system", subtype: "compact_boundary", session_id: session, compact_metadata: { trigger: "manual", pre_tokens: 5000, post_tokens: 900 } });
@@ -336,7 +367,8 @@ async function main() {
   const orders = path.join(cfgDir, "fake-next.txt");
   if (existsSync(orders)) { prompt += "\n" + readFileSync(orders, "utf8"); rmSync(orders); }
   if (replays) out({ type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] }, uuid: randomUUID(), isReplay: true, session_id: session, parent_tool_use_id: null });
-  let lines = prompt.split(/\r?\n/);
+  // (what was said in a conversation that is gone orders nothing any more)
+  let lines = (/^\(Vabrik: your program no longer has/m.test(prompt) ? prompt.slice(prompt.lastIndexOf("\n---\n")) : prompt).split(/\r?\n/);
   for (;;) {
     await play(lines);
     if (!replays) break;
@@ -374,10 +406,19 @@ async function play(lines) {
     if (cmd === "@say") text.push(rest);
     else if (cmd === "@deaf") deaf = true;
     else if (cmd === "@think") think.push(rest);
+    else if (cmd === "@note") note = rest.split(" :: ");
     else if (cmd === "@fail") {
       out({ type: "result", subtype: "error_during_execution", is_error: true, result: rest || "fake failure (test)", session_id: session });
       process.exit(1);
-    } else if (cmd === "@refuse") { text.push("DECLINED: the fake model will not do this (test)."); }
+    } else if (cmd === "@full") {
+      if (!existsSync(path.join(cfgDir, "fake-full"))) continue;
+      const ev = path.join(cfgDir, "fake-event.json"), mid = nid("msg");
+      if (existsSync(ev)) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(readFileSync(ev, "utf8")), uuid: randomUUID(), session_id: session });
+      out({ type: "assistant", message: { id: mid, type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: rest }], stop_reason: "stop_sequence", usage: { input_tokens: 0, output_tokens: 0 } }, error: "rate_limit", session_id: session, parent_tool_use_id: null });
+      out({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: rest, session_id: session });
+      process.exit(1);
+    } else if (cmd === "@heard") text.push("heard: " + (kept.flatMap((p) => p.split(/\r?\n/)).filter((l) => l.startsWith("Remember ")).map((l) => l.slice(9)).join(", ") || "nothing"));
+    else if (cmd === "@refuse") { text.push("DECLINED: the fake model will not do this (test)."); }
     else if (cmd === "@verdict") verdict = rest.toUpperCase();
     else if (cmd === "@noverdict") verdict = "NONE";
     // @then <order>: carried out with the next message, which Vabrik writes itself (its tests failed)

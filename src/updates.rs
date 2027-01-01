@@ -35,6 +35,12 @@ pub struct UpdState {
     error: Option<String>,
     /// a setup the owner started found the graphics card taken: when to look again whether it is free
     again: Option<u64>,
+    /// what was switched on in the setup's window: when it is tried (again)
+    want_at: u64,
+}
+/// may a person start something now? Beside a job that gives way they may (Job::soft)
+pub fn free(job: &Value) -> bool {
+    !job.is_object() || job["soft"] == json!(true)
 }
 #[derive(Default)]
 pub struct UpdBox {
@@ -46,6 +52,8 @@ struct Job {
     auto: bool,
     /// it may use the graphics card
     trial: bool,
+    /// what was switched on in the setup's window is being fetched: whatever a person presses goes before it, and it goes on afterwards
+    soft: bool,
     /// a setup that the owner started, and whether it needs the graphics card at this moment: while it downloads it does not
     setup: bool,
     card: bool,
@@ -58,13 +66,15 @@ struct Job {
 
 /// how soon a setup that waits for the graphics card looks again
 const AGAIN: u64 = 20_000;
+/// a download that did not come (no internet) is tried again after this
+const WANT_AGAIN: u64 = 10 * 60_000;
 /// the setup is not finished, nobody stopped it, and it waits for the graphics card
 pub fn card_taken(run: &Value) -> bool {
     run.is_object() && run["done"] != json!(true) && run["stopped"] != json!(true) && run["card"] == json!(true)
 }
 
 /// what of a setup is done without the graphics card: a chat with a local model runs beside it, and it does not wait for model mode
-const NO_CARD: [&str; 3] = ["engine", "download", "library"];
+const NO_CARD: [&str; 4] = ["engine", "download", "library", "voices"];
 fn needs_card(run: &Value) -> bool {
     !run.is_object() || run["done"] == json!(true) || !NO_CARD.contains(&str_of(run, "step"))
 }
@@ -191,6 +201,10 @@ fn setup_done(run: &Value) -> Option<u64> {
     run["at"].as_u64().filter(|_| run["done"] == json!(true) && run["ended"] != json!(true))
 }
 
+/// how everything stands until somebody changes it
+pub fn usual() -> Value {
+    json!({"check": true, "autoOwn": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoTune": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150})
+}
 impl Shared {
     /// after a setup: a coder, a reviewer and a reader on the models that came through it, as a roster template
     fn setup_team(self: &Arc<Self>) {
@@ -226,7 +240,7 @@ impl Shared {
         self.updates.m.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn updates_settings(&self) -> Value {
-        let mut d = json!({"check": true, "autoOwn": true, "when": "away", "awayMinutes": 20, "autoEngine": true, "autoCli": true, "autoMine": true, "autoTune": true, "autoNew": true, "anyLicence": false, "pictures": true, "onMetered": false, "maxFileGb": 45, "monthlyGb": 150});
+        let mut d = usual();
         if let Some(f) = crate::store::read_state(&dir(&self.cfg).join("settings.json"), Value::is_object) {
             for (k, v) in obj(&f) {
                 d[k] = v;
@@ -257,7 +271,7 @@ impl Shared {
     fn updates_put(&self, set: &[(String, Value)]) -> Result<(), String> {
         // only what the owner set is written, so a later default still reaches everything else
         let p = dir(&self.cfg).join("settings.json");
-        let mut f = crate::store::read_state(&p, Value::is_object).unwrap_or(json!({}));
+        let mut f = crate::store::read_to_change(&p, Value::is_object)?.unwrap_or(json!({}));
         for (k, v) in set {
             f[k.as_str()] = v.clone();
         }
@@ -283,11 +297,10 @@ impl Shared {
     }
     /// everything the Updates page shows
     pub fn updates_view(&self) -> Value {
-        let mut v = tool(&self.cfg)
-            .and_then(|t| self.updates_cmd(&t).arg("view").stdin(Stdio::null()).stderr(Stdio::null()).output().ok())
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({"missing": true}));
+        let mut v = match tool(&self.cfg) {
+            None => json!({"missing": true}),
+            Some(t) => seen(self.updates_cmd(&t).arg("view").stdin(Stdio::null()).stderr(Stdio::piped()).output()),
+        };
         v["settings"] = self.updates_settings();
         let mine = EXTRA.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(a) = v["newModels"].as_array_mut() {
@@ -323,7 +336,7 @@ impl Shared {
     }
     pub fn updates_job(&self) -> Value {
         match &self.upd().job {
-            Some(j) => json!({"what": j.what, "auto": j.auto, "trial": j.trial, "text": j.text, "pct": j.pct, "since": j.since}),
+            Some(j) => json!({"what": j.what, "auto": j.auto, "trial": j.trial, "soft": j.soft, "text": j.text, "pct": j.pct, "since": j.since}),
             None => Value::Null,
         }
     }
@@ -353,7 +366,7 @@ impl Shared {
         st.n += 1;
         let n = st.n;
         st.error = None;
-        st.job = Some(Job { n, what: what.into(), auto, trial, setup, card: trial && !(setup && !needs_card(&setup_run(&self.cfg))), pid: ch.id(), stdin: ch.stdin.take(), text: String::new(), pct: None, since: now_ms() });
+        st.job = Some(Job { n, what: what.into(), auto, trial, soft: auto && matches!(args, ["small-get" | "voices-get", ..]), setup, card: trial && !(setup && !needs_card(&setup_run(&self.cfg))), pid: ch.id(), stdin: ch.stdin.take(), text: String::new(), pct: None, since: now_ms() });
         drop(st);
         self.updates_emit(true);
         let me = self.clone();
@@ -442,6 +455,8 @@ impl Shared {
             j.text = "stopping".into();
             (j.n, j.pid)
         };
+        // (what gave way goes on as soon as nothing else runs)
+        self.upd().want_at = 0;
         let end = now_ms() + 120000;
         while self.upd().job.as_ref().is_some_and(|j| j.n == n) {
             if now_ms() > end {
@@ -455,6 +470,9 @@ impl Shared {
     }
     /// the owner pressed Stop: nothing starts by itself for an hour, and a setup that is not finished waits for the owner, also after a restart
     pub fn updates_hold(&self) -> Result<(), String> {
+        if !crate::install::wanted(&self.cfg.llm_root).is_empty() {
+            let _ = crate::install::want(&self.cfg.llm_root, &[]);
+        }
         {
             let mut st = self.upd();
             st.next = now_ms() + 3600000;
@@ -547,7 +565,7 @@ impl Shared {
             self.upd().next = now_ms() + 60000;
             return;
         }
-        if busy || self.updates_again(&s) {
+        if busy || self.updates_again(&s) || self.updates_wanted() {
             return;
         }
         let mut allow = self.updates_allow(&s);
@@ -571,6 +589,37 @@ impl Shared {
         if self.updates_run(&["auto", &allow], true, trial, "Looking for something to update").is_err() {
             self.upd().next = now_ms() + 30 * 60000;
         }
+    }
+    /// what the person switched on in the setup's window is fetched once, one after the other. What breaks off (no internet) is tried again; a Stop of
+    /// theirs ends it, and the Setup page has it
+    pub(crate) fn updates_wanted(self: &Arc<Self>) -> bool {
+        let root = &self.cfg.llm_root;
+        let l = crate::install::wanted(root);
+        let Some(w) = l.first() else { return false };
+        let there = match w.as_str() {
+            "small" => self.updates_small()["have"] == json!(true),
+            _ => self.updates_voices()["list"].as_array().is_some_and(|v| ["small", "listen"].iter().all(|i| v.iter().any(|p| p["id"] == json!(i) && p["have"] == json!(true)))),
+        };
+        if there {
+            let _ = crate::install::want(root, &l[1..]);
+            self.upd().want_at = 0;
+            return self.updates_wanted();
+        }
+        if now_ms() < self.upd().want_at {
+            return false;
+        }
+        self.upd().want_at = now_ms() + if self.cfg.test_mode { 1500 } else { WANT_AGAIN };
+        match w.as_str() {
+            "small" => self.updates_run(&["small-get"], true, false, "Downloading the small model"),
+            _ => self.updates_run(&["voices-get", r#"["small","listen"]"#], true, false, "Downloading the voice"),
+        }
+        .is_ok()
+    }
+    /// the small model for any PC (updates\parts.py): is it here, how much is left to download, and why not yet
+    pub fn updates_small(&self) -> Value {
+        let root = &self.cfg.llm_root;
+        let v = self.updates_part("small");
+        json!({"have": root.join("app").join("cards").join("lfm3-1.7b.json").is_file() && root.join("models").join("lfm3-1.7b").is_dir(), "why": v["why"]})
     }
     fn again_ms(&self) -> u64 {
         if self.cfg.test_mode { 1000 } else { AGAIN }
@@ -654,7 +703,7 @@ impl Shared {
         let v = self.updates_view();
         let found = v["newModels"].as_array().and_then(|a| a.iter().find(|m| m["provider"] == json!(provider) && m["id"] == json!(id))).cloned();
         let p = dir(&self.cfg).join("models.json");
-        let mut l = crate::store::read_state(&p, Value::is_array).unwrap_or(json!([])).as_array().cloned().unwrap_or_default();
+        let mut l = crate::store::read_to_change(&p, Value::is_array)?.unwrap_or(json!([])).as_array().cloned().unwrap_or_default();
         l.retain(|m| m["provider"] != json!(provider) || m["id"] != json!(id));
         if on {
             let m = found.filter(|_| id_ok(id)).ok_or("That model is not one the check found.")?;
@@ -665,6 +714,29 @@ impl Shared {
         self.updates_write_known();
         self.emit(json!({"t": "catalogue", "list": self.catalogue()}));
         Ok(self.updates_view())
+    }
+}
+/// what the updater shows, or why it shows nothing
+fn seen(o: std::io::Result<std::process::Output>) -> Value {
+    let no = |why: String| json!({"missing": true, "why": why});
+    match o {
+        Err(e) => no(format!("Python does not start: {}", e)),
+        Ok(o) => match serde_json::from_slice::<Value>(&o.stdout) {
+            Ok(v) if v.is_object() => v,
+            // (the last line of a Python error says what it was)
+            _ => no(String::from_utf8_lossy(&o.stderr).lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it gave no answer").chars().take(300).collect()),
+        },
+    }
+}
+/// a line of what changed that has a version from before to go back to (rollback in updates.py)
+pub fn undoes(x: &Value) -> bool {
+    matches!(str_of(x, "kind"), "card" | "cli")
+}
+/// for the pages: why there is nothing to see
+pub fn no_view(v: &Value) -> String {
+    match str_of(v, "why") {
+        "" => format!("The updater is not there. Its file, {}, belongs in the Vabrik folder.", crate::os::native("updates/updates.py")),
+        w => format!("The updater stopped with an error: {}", w),
     }
 }
 fn built_in(p: &str, id: &str) -> bool {
@@ -680,6 +752,18 @@ fn built_in(p: &str, id: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// the pages say what is really wrong with the updater, not that its file is missing
+    #[test]
+    fn why_there_is_nothing_to_see() {
+        let o = |out: &str, err: &str| seen(Ok(std::process::Output { status: Default::default(), stdout: out.into(), stderr: err.into() }));
+        assert_eq!(o("{\"cards\": []}", "a warning"), json!({"cards": []}));
+        assert_eq!(no_view(&o("", "Traceback:\n  File \"x\"\nPermissionError: no way in\n\n")), "The updater stopped with an error: PermissionError: no way in");
+        assert!(no_view(&o("[1]", "")).contains("it gave no answer"));
+        assert!(no_view(&seen(Err(std::io::Error::other("no such program")))).contains("Python does not start: no such program"));
+        assert!(no_view(&json!({"missing": true})).contains("belongs in the Vabrik folder"));
+        // (what was fetched has no version from before)
+        assert!(undoes(&json!({"kind": "card"})) && !undoes(&json!({"kind": "engine"})) && !undoes(&json!({})));
+    }
     #[test]
     fn a_metered_connection_is_left_alone_until_the_owner_says_so() {
         let d = std::env::temp_dir().join(format!("od-upd-{}", rand_hex(4)));

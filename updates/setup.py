@@ -103,6 +103,10 @@ def back(st, i):
     """a model that was being measured again keeps the engine and the card it had. Its measurements on the other engine do not count for it"""
     f = st["finds"][i]; w = dict(f["was"], phases=[]); more = others(f, w); st["finds"][i] = dict(w, more=more) if more else w
 
+def lost(U, f):
+    """is a file of it gone from the disk? Then it counts as not begun: what is missing is fetched again"""
+    return bool(f.get("model")) and not all(U.os.path.isfile(U.absp(x)) for x in [f["model"]] + [x for x in (f.get("beside") or {}).values() if isinstance(x, str)])
+
 def act(U, cmd, a, given=None):
     """`given`: models that are not on the list of suggestions, but were looked at in the same way (own.py)"""
     import json
@@ -127,9 +131,9 @@ def act(U, cmd, a, given=None):
         have = U.engines_here(k); one = U.pin(have[0]) if have and any((st["finds"].get(i) or {}).get("status") in BEGUN for i in ids) else None
         for i in ids:
             old = st["finds"].get(i) or {}; new = dict(l.get(i) or {}, status="chosen", why="", asked=True)
-            if old.get("status") in BEGUN:
-                # (another file of the same page, of a model that makes pictures or videos: they are not measured, so nothing else would tell)
-                other = bool(old.get("makes")) and i in l and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []]
+            if old.get("status") in BEGUN and not lost(U, old):
+                # (another file of the same page. Of a model that makes pictures or videos also one of the same name: they are not measured, so nothing else would tell)
+                other = i in l and (bool(old.get("makes")) and [p["sha"] for p in l[i].get("parts") or []] != [p["sha"] for p in old.get("parts") or []] or bool(l[i].get("file") and old.get("file")) and l[i]["file"] != old["file"])
                 if not other and not moved(U, old, k, one): continue
                 # measured again for this engine; until that is through, the card there is stays as it is, and `was` brings the entry back if it fails
                 keep = {x: v for x, v in old.items() if x not in ("phases", "engine", "pin", "measured", "ctx", "note", "was", "more")}; more = others(old if not other or old.get("mine") else dict(old, parts=[]), l.get(i) or old)
@@ -137,7 +141,7 @@ def act(U, cmd, a, given=None):
                 # (another model of the same page: the one that is on the list stays there, with its files)
                 if i in l and old.get("card") and (l[i].get("recipe"), l[i].get("family")) != (old.get("recipe"), old.get("family")): keep.pop("card", None); more = []
                 st["finds"][i] = dict(keep, **new, was=old.get("was") or old, **({"more": more} if more else {}))
-            elif i in l: st["finds"][i] = dict(new, **{x: old[x] for x in ("dir", "more", "spare") if x in old})
+            elif i in l: st["finds"][i] = dict(new, **{x: old[x] for x in ("dir", "more", "spare") + (("card", "incard") if lost(U, old) else ()) if x in old})
             else: old.update(status="chosen", why="", asked=True)
         if lib: import library; library.want(U, lib)
         if voi: import voices; voices.want(U, voi)
@@ -146,14 +150,19 @@ def act(U, cmd, a, given=None):
         S["run"] = {"engine": k, "models": ids, "at": int(time.time() * 1000), "step": "engine", "done": False, "results": {}, "library": lib, "voices": voi}; U.save()
     run(U)
 
-def run(U):
+def run(U, card=True):
     """go on with the setup, and keep the reason when it cannot: the page shows it, also after a restart. What only has to wait is tried again by itself
     after half an hour (after five minutes when the PC was offline); what did not work waits for the owner. `card`: the graphics card was taken, and
-    Vabrik goes on with a setup of the owner's as soon as it is free (src\\updates.rs)"""
+    Vabrik goes on with a setup of the owner's as soon as it is free (src\\updates.rs). `card` False: somebody sits at this PC, so only what needs no graphics card is done"""
     st = U.st(); R = st["setup"].get("run"); hold = st.setdefault("hold", {})
     if not R or R.get("done"): raise U.Fail("there is no setup to go on with")
     hold.pop("setup", None); R.update(why="", stopped=False, card=False)
-    try: go(U)
+    try:
+        try: go(U, card)
+        except OSError as e:
+            if not U.full(e): raise
+            raise U.Wait(U.FULL)
+    except U.Later as e: R.update(why=str(e)); U.save(); raise
     except U.Wait as e: R.update(why=str(e), card=isinstance(e, U.Busy)); hold["setup"] = int((time.time() + (300 if str(e) == U.OFF else 1800)) * 1000); U.save(); raise
     except U.Fail as e: R.update(why=str(e), stopped=not R["done"]); U.save(); raise
     except Exception as e: R.update(why="unexpected: " + repr(e)[:200], stopped=True); U.save(); raise
@@ -171,10 +180,14 @@ def end(U):
         elif f.get("status") in ("chosen", "downloading", "downloaded", "testing"): f.update(status="paused", why="Its setup was stopped. What was downloaded is kept.")
     R.update(done=True, ended=True, stopped=False, why="", step="done"); st.setdefault("hold", {}).pop("setup", None); U.save()
 
-def go(U):
+def go(U, card=True):
     """the setup, from wherever it stopped. One model that does not work does not stop the others"""
     st = U.st(); R = st["setup"]["run"]
-    def at(step): R["step"] = step; U.save()
+    def at(step):
+        R["step"] = step; U.save()
+        if step == "measure" and not card:
+            when = {"always": "It starts when no model is running", "ask": "\"Try again\" starts it"}.get(U.settings()["when"], "It starts when you have been away for a while")
+            raise U.Later("The files are here. The next step needs the graphics card. " + when)
     words = [i for i in R["models"] if not st["finds"][i].get("makes")]; build = ""          # (a model that makes pictures or videos has an engine of its own)
     if (words or not R["models"]) and not U.engines_here():
         at("engine"); U.say("progress", text="Looking for the newest engine", pct=None); U.check_engine(); e = st["engine"]

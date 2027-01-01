@@ -66,7 +66,7 @@ impl App {
             }
             2 => {
                 wait!(probe_rect("kit:strip").is_none() && gamekit::said(&self.be.cfg, &dir("Comets")) == Some(false), "UI: game kit: \"Not now\" takes the line away");
-                self.pj.tab = Tab::Team;
+                self.pj.tab = Tab::Settings;
                 self.scroll_probe = Some("tests:section".into());
                 next
             }
@@ -149,7 +149,7 @@ impl App {
             }
             13 => {
                 wait!(gamekit::on(&self.be.cfg, &dir("Asteroids")) && probe_rect("kit:strip").is_none(), "UI: game kit: \"Use it\" switches it on");
-                self.updates_open();
+                self.set_open("addons");
                 self.scroll_probe = Some("kit:up".into());
                 next
             }

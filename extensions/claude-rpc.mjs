@@ -20,10 +20,10 @@
 // each tool result), which Vabrik keeps as the project's egress log.
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { job, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, denied, gitAsk } from "./shared.mjs";
+import { GONE, SIGNED_OUT, job, makeLog, makeRules, makeToolbox, isOdTool, odToolList, mcpServer, plain, READS, EDITS, denied, gitAsk, soFar } from "./shared.mjs";
 import { kill } from "./procs.mjs";
 import { makeSteer, LEAVE_MS } from "./steer.mjs";
 
@@ -36,6 +36,7 @@ const ctxWindow = () => Math.min(conf.cap || Infinity, real || conf.contextWindo
 
 // ---------------------------------------------------------------- output (Pi RPC framing: one JSON object per line)
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
+const log = makeLog(out);
 function reply(id, command, data, error) {
   if (error) out({ type: "response", id, command, success: false, error: String(error) });
   else out({ type: "response", id, command, success: true, data: data ?? {} });
@@ -66,7 +67,7 @@ function loadOrCreate() {
 }
 function keep(m) {
   messages.push(m);
-  try { appendFileSync(file, JSON.stringify({ type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m }) + "\n"); } catch {}
+  log(file, { type: "message", id: randomBytes(4).toString("hex"), timestamp: new Date().toISOString(), message: m });
 }
 
 // ---------------------------------------------------------------- Vabrik's dialogs (approval cards, ODTOOL)
@@ -158,7 +159,13 @@ let mcpFile = "";
 function mcpConfig(port) {
   const dir = path.join(STATE, "claude-run");
   mkdirSync(dir, { recursive: true });
-  mcpFile = path.join(dir, "mcp-" + sid + ".json");
+  // (each program has a file of its own: one that is just ending takes its file away, and that must not be the next one's)
+  for (const n of readdirSync(dir)) {
+    const m = n.startsWith("mcp-" + sid) && /^-(\d+)\.json$/.exec(n.slice(4 + sid.length));
+    if (n === "mcp-" + sid + ".json") try { unlinkSync(path.join(dir, n)); } catch {}
+    if (m) try { process.kill(Number(m[1]), 0); } catch (e) { if (e?.code === "ESRCH") try { unlinkSync(path.join(dir, n)); } catch {} }
+  }
+  mcpFile = path.join(dir, "mcp-" + sid + "-" + process.pid + ".json");
   // (timeout: a team member may work for an hour, and a card may wait for the owner overnight. Without it Claude's program gives up on a
   // tool that says nothing for five minutes, tells its model that it failed, and the work goes on unseen)
   writeFileSync(mcpFile, JSON.stringify({ mcpServers: { vabrik: { type: "http", timeout: 86400000, url: "http://127.0.0.1:" + port + "/mcp", headers: { Authorization: "Bearer " + TOKEN } } } }));
@@ -252,7 +259,9 @@ function printed(st, id, text) {
   if (!f || !task || path.basename(f) !== task + ".output" || path.basename(path.dirname(f)) !== "tasks" || path.basename(path.dirname(path.dirname(f))) !== st.session) return "";
   try { return lstatSync(f).isFile() ? f : ""; } catch { return ""; }
 }
-const settled = (ab) => { steer.close(); turn = null; out({ type: "agent_settled", aborted: ab }); };
+let summing = false; // it sums up older messages right now
+const roomOver = () => { if (summing) out({ type: "compaction_end", reason: "threshold", result: null, aborted: true, willRetry: false }); summing = false; };
+const settled = (ab) => { roomOver(); steer.close(); turn = null; out({ type: "agent_settled", aborted: ab }); };
 
 function binCommand(args) {
   const b = conf.bin;
@@ -276,13 +285,16 @@ async function lastGone() {
   kill(p.pid);
   await gone;
 }
-async function runTurn({ text, files, scan, before, suggest }) {
-  busy = true; aborted = false; stopAfter = null;
-  out({ type: "agent_start" });
-  const user = { role: "user", content: [{ type: "text", text }], to: "claude", timestamp: Date.now() };
-  out({ type: "message_start", message: user });
-  keep(user);
-  out({ type: "message_end", message: user });
+/// `anew`: the same message once more, in a new conversation
+async function runTurn({ text, files, scan, before, suggest, anew }) {
+  if (!anew) {
+    busy = true; aborted = false; stopAfter = null;
+    out({ type: "agent_start" });
+    const user = { role: "user", content: [{ type: "text", text }], to: "claude", timestamp: Date.now() };
+    out({ type: "message_start", message: user });
+    keep(user);
+    out({ type: "message_end", message: user });
+  }
   const sys = systemText();
   const sysFile = path.join(STATE, "claude-run", "system-" + sid + ".md");
   try { writeFileSync(sysFile, sys); } catch {}
@@ -337,6 +349,13 @@ async function runTurn({ text, files, scan, before, suggest }) {
   const env = cliEnv(instr);
   // (a program that asks nobody for its feature list leaves them off by itself)
   if (next1) env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = "true";
+  // (stopped while this was waiting for an answer: there was no program to end yet)
+  if (aborted) {
+    settled(true); busy = false;
+    const next = queue.shift();
+    if (next !== undefined) runTurn(next);
+    return;
+  }
   let p;
   try {
     p = spawn(cmd, argv, { cwd: CWD, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -345,10 +364,14 @@ async function runTurn({ text, files, scan, before, suggest }) {
   }
   child = p;
   let stderr = "";
-  p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
+  // (said by "close", which comes after it)
+  p.on("error", (e) => { stderr = existsSync(CWD) ? "Claude Code did not start: " + e.message : "The folder of this chat is not there any more: " + CWD; });
+  p.stderr.setEncoding("utf8").on("data", (d) => { stderr = (stderr + d).slice(-4000); });
   p.stdin.on("error", () => {}); // (a CLI that ends early closes its side while a big message is still on its way)
   if (next1 || talks) p.stdin.write(input); else p.stdin.end(input);
   const st = turn = newTurnState();
+  owed = false;
+  st.resumed = resume && !anew;
   const rl = readline.createInterface({ input: p.stdout });
   let over; const answered = new Promise((r) => { over = r; });
   p.on("close", over);
@@ -364,7 +387,7 @@ async function runTurn({ text, files, scan, before, suggest }) {
     clearTimeout(quiet);
     if (e.type === "prompt_suggestion") { st.said = true; p.stdin.end(); if (!p.quiet) out({ type: "od_suggest", text: String(e.suggestion ?? e.text ?? "") }); return; }
     if (st.over) return;
-    if (e.type === "user" && e.isReplay) { steer.here({ id: e.uuid, text: textOf(e.message?.content) }); return; }
+    if (e.type === "user" && e.isReplay) { if (steer.here({ id: e.uuid, text: textOf(e.message?.content) })) owed = true; return; }
     onEvent(st, e, p);
     // (all that went on is over, and the model did not come back: then this was the end)
     if (e.type === "assistant" || e.type === "stream_event") st.rests = false;
@@ -386,6 +409,16 @@ async function runTurn({ text, files, scan, before, suggest }) {
   } else if (suggest && !st.said) out({ type: "od_suggest", text: "" });
   child = null;
   flush(st);
+  // (it keeps its conversations for some weeks only, or its folder was emptied: a new one that is told what was said)
+  if (st.resumed && !aborted && (st.lost || !st.result && GONE.test(stderr))) {
+    clearTimeout(quiet);
+    steer.close();
+    claudeSession = randomUUID(); started = false; lastSystem = ""; lastKept = "";
+    for (const m of messages) delete m.claudeOk;
+    const t = soFar(messages.slice(0, -1));
+    out({ type: "extension_ui_request", id: randomUUID(), method: "notify", notifyType: "warning", message: "Claude no longer has this conversation. A new one goes on from what stands here." });
+    return runTurn({ text, files, scan, before: t ? t + "\n\n---\n\n" : before, suggest, anew: true });
+  }
   if (!st.result && !aborted && !st.stopped) {
     const msg = (stderr.trim() || "Claude Code ended without a result").slice(-800);
     pushError(st, msg);
@@ -426,7 +459,7 @@ function cliEnv(instr) {
   const env = { ...process.env, CLAUDE_CONFIG_DIR: conf.configDir, DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
     CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1", CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", MCP_TOOL_TIMEOUT: "86400000", MCP_TIMEOUT: "60000" };
-  if (conf.node) env.PATH = path.dirname(conf.node) + ";" + (process.env.PATH || "");
+  if (conf.node) env.PATH = path.dirname(conf.node) + path.delimiter + (process.env.PATH || "");
   if (!instr) env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1"; else delete env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
   delete env.OD_CLAUDE_CONF;
   let room = {}; try { room = JSON.parse(readFileSync(path.join(STATE, "context.json"), "utf8")); } catch {}
@@ -442,8 +475,9 @@ function cliEnv(instr) {
 // the CLI summed up the older messages: what it kept it does not say
 function madeRoom(e) {
   const m = e.compact_metadata || {};
+  summing = false;
   const before = m.pre_tokens || null, after = m.post_tokens || null;
-  try { appendFileSync(file, JSON.stringify({ type: "made_room", timestamp: new Date().toISOString(), before, after }) + "\n"); } catch {}
+  log(file, { type: "made_room", timestamp: new Date().toISOString(), before, after });
   out({ type: "compaction_end", reason: m.trigger === "manual" ? "manual" : "threshold", result: { tokensBefore: before, estimatedTokensAfter: after }, aborted: false, willRetry: false });
 }
 // "Compact now": the CLI's own /compact on this chat's session, with no tool and nothing else said
@@ -528,8 +562,25 @@ function noteUsage(st, id, u, final) {
   }
   st.usage.set(id, next);
 }
+// What a newer Claude tells the person between two steps comes as a thinking block of its own, right before the call
+// (platform.claude.com/docs, "Progress updates"). Of two in a row the first is its thinking and the second is for the reader: that one
+// becomes text here, so that it is seen in the window, on the phone and in the terminal. One alone is its thinking, unless the
+// owner has just written in the middle of the work and had no word since: then it is the answer.
+let owed = false;
 function startMsg(st, id) {
-  st.cur = { id, blocks: [], streamed: false, started: false, shown: new Set() };
+  st.cur = { id, blocks: [], kinds: [], say: -1, streamed: false, started: false, shown: new Set() };
+}
+const readers = (c, i) => i === c.say || (c.blocks[i]?.type === "thinking" && c.blocks[i - 1]?.type === "thinking");
+/** a call follows: had the owner a word in this message? If not, the thought before it is the one */
+function answer(c) {
+  if (!owed) return;
+  const i = c.blocks.length - 2, b = c.blocks[i];
+  if (c.blocks.some((x, k) => (x.type === "text" && x.text) || readers(c, k))) owed = false;
+  else if (b?.type === "thinking" && b.thinking) {
+    owed = false;
+    c.say = i;
+    if (c.streamed) out({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: i, delta: b.thinking } });
+  }
 }
 // message_start goes out with the message's first content, never for an empty one
 function begin(c) {
@@ -562,8 +613,9 @@ function flush(st) {
       content.push({ type: "text", text: b.text });
     } else if (b.type === "thinking") {
       if (!b.thinking) return;
-      if (!c.streamed) { begin(c); out({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: i, delta: b.thinking } }); }
-      content.push({ type: "thinking", thinking: b.thinking });
+      const told = readers(c, i);
+      if (!c.streamed) { begin(c); out({ type: "message_update", assistantMessageEvent: { type: told ? "text_delta" : "thinking_delta", contentIndex: i, delta: b.thinking } }); }
+      content.push(told ? { type: "text", text: b.thinking.trim() } : { type: "thinking", thinking: b.thinking });
     } else if (b.type === "tool_use") {
       // Vabrik's names (read, write, edit, bash, find, grep; delegate, ...), as Pi uses them
       showTool(st, c, b, i);
@@ -571,6 +623,7 @@ function flush(st) {
     }
   });
   if (!content.length && !c.started) return; // nothing to show: no phantom empty reply
+  if (content.some((b) => b.type === "text")) owed = false;
   let input = 0, output = 0;
   if (!st.counted.has(c.id)) {
     st.counted.add(c.id);
@@ -611,7 +664,7 @@ function turnUsage(e, run = {}) {
   const r = { type: "od_usage", provider: "claude", model: conf.model, usage: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
     costUsd: typeof now.cost === "number" ? Math.max(0, now.cost - (was.cost || 0)) : null, models, turns: e.num_turns || 0, ms: e.duration_ms || 0, ...(real ? { window: real } : {}) };
   out(r);
-  try { appendFileSync(file, JSON.stringify({ ...r, type: "turn_usage", timestamp: new Date().toISOString() }) + "\n"); } catch {}
+  log(file, { ...r, type: "turn_usage", timestamp: new Date().toISOString() });
 }
 /** should another model than the chosen one answer all the same, the chat says so, once for each */
 const others = new Set();
@@ -634,11 +687,16 @@ function onEvent(st, e, p) {
         elsewho(ev.message?.model);
       } else if (ev.type === "message_delta") {
         if (st.cur) noteUsage(st, st.cur.id, ev.usage, true);
+      } else if (ev.type === "content_block_start") {
+        if (st.cur) st.cur.kinds[ev.index ?? 0] = ev.content_block?.type;
       } else if (ev.type === "content_block_delta") {
         if (!st.cur) startMsg(st, "stream-" + randomUUID());
-        const d = ev.delta || {};
+        const d = ev.delta || {}, i = ev.index ?? 0;
         if (d.type === "text_delta" && d.text) { st.cur.streamed = true; begin(st.cur); out({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: ev.index ?? 0, delta: d.text } }); }
-        else if (d.type === "thinking_delta" && d.thinking) { st.cur.streamed = true; begin(st.cur); out({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: ev.index ?? 0, delta: d.thinking } }); }
+        else if (d.type === "thinking_delta" && d.thinking) {
+          st.cur.streamed = true; begin(st.cur); st.cur.kinds[i] = "thinking";
+          out({ type: "message_update", assistantMessageEvent: { type: st.cur.kinds[i - 1] === "thinking" ? "text_delta" : "thinking_delta", contentIndex: i, delta: d.thinking } });
+        }
       }
       return;
     }
@@ -656,7 +714,7 @@ function onEvent(st, e, p) {
         if ((b?.type === "text" || b?.type === "thinking") && st.cur.blocks.some((x) => x.type === b.type && (x.text ?? x.thinking) === (b.text ?? b.thinking))) continue;
         st.cur.blocks.push(b);
         // a tool call is shown at once (its approval card may follow before the message ends)
-        if (b?.type === "tool_use") showTool(st, st.cur, b, st.cur.blocks.length - 1);
+        if (b?.type === "tool_use") { answer(st.cur); showTool(st, st.cur, b, st.cur.blocks.length - 1); }
       }
       return;
     }
@@ -700,8 +758,11 @@ function onEvent(st, e, p) {
       st.result = e;
       turnUsage(e, p);
       if (e.is_error) {
-        const msg = String(e.result || e.error || e.subtype || "Claude Code reported an error");
-        pushError(st, /not logged in|login|authenticat|sign in/i.test(msg) ? "Claude is not signed in on this PC (" + msg.slice(0, 200) + ")" : msg.slice(0, 2000));
+        const why = (Array.isArray(e.errors) ? e.errors : []).map((x) => (typeof x === "string" ? x : x?.message || "")).filter(Boolean).join("\n");
+        const msg = String(e.result || e.error || why || e.subtype || "Claude Code reported an error");
+        // (runTurn begins a new one)
+        if (st.resumed && GONE.test(msg) && !st.usage.size && !st.tools.size) { st.lost = true; return; }
+        pushError(st, SIGNED_OUT.test(msg) ? "Claude is not signed in on this PC (" + msg.slice(0, 200) + ")" : msg.slice(0, 2000));
       }
       return;
     }
@@ -709,9 +770,11 @@ function onEvent(st, e, p) {
       if (e.subtype === "init" && !started) {
         // the CLI has created its session: later turns --resume it
         started = true;
-        try { appendFileSync(file, JSON.stringify({ type: "claude_started", claudeSession }) + "\n"); } catch {}
+        log(file, { type: "claude_started", claudeSession });
       }
       if (e.subtype === "init") st.session = e.session_id;
+      // (its service refused and the program asks again by itself, up to ten times and for minutes: said once, and not of a hiccup that is over in a second)
+      if (e.subtype === "api_retry" && e.attempt >= 2 && !st.retried) { st.retried = true; out({ type: "extension_ui_request", id: randomUUID(), method: "notify", notifyType: "warning", message: "Claude's service is busy or cannot be reached. Claude's program keeps trying" + (e.max_retries ? ", up to " + e.max_retries + " times" : "") + "." }); }
       if (e.subtype === "task_started" && e.tool_use_id) st.tasks.set(e.tool_use_id, e.task_id);
       if (e.subtype === "task_updated" && e.patch?.is_backgrounded === true) for (const [id, t] of st.tasks) if (t === e.task_id) went(st, id);
       if (e.subtype === "task_notification" && st.left.has(e.tool_use_id)) {
@@ -727,7 +790,7 @@ function onEvent(st, e, p) {
         if (!["completed", "failed"].includes(e.status) && !aborted && child?.stdin.writable)
           child.stdin.write(JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content: [{ type: "text", text: "(Vabrik: the command that went on in the background " + (all ? "ran into its time limit of " + Math.round(all / 1000) + " seconds and was stopped" : "was stopped") + ". What it printed until then is in " + f + ". Go on with your work.)" }] } }) + "\n");
       }
-      if (e.subtype === "status" && e.status === "compacting") out({ type: "compaction_start", reason: "threshold" });
+      if (e.subtype === "status" && e.status === "compacting") { summing = true; out({ type: "compaction_start", reason: "threshold" }); }
       if (e.subtype === "compact_boundary") madeRoom(e);
       return;
     // how full the owner's subscription is (src\plans.rs)
@@ -767,6 +830,13 @@ function onRequest(r) {
     case "set_thinking_level":
       thinking = String(r.level ?? thinking);
       return reply(id, "set_thinking_level", {});
+    // the plan is used up and another account of the owner's goes on in this conversation (src\accounts.rs). `anew`: that one does not have it
+    case "account":
+      if (busy) return reply(id, "account", null, "It is at work.");
+      conf.configDir = String(r.home);
+      tight = false;
+      if (r.anew) { started = false; claudeSession = randomUUID(); for (const m of messages) delete m.claudeOk; }
+      return reply(id, "account", {});
     case "abort": {
       aborted = busy;
       queue.length = 0;

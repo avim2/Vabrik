@@ -35,6 +35,8 @@ const BRIEF: usize = 16_000;
 const RUNS: usize = 40;
 /// a run is looked after by itself for so long; later only when the person presses "Look now"
 const DAYS: u64 = 14;
+/// a run that has said nothing new for so long, with the last word its own, is through
+const RESTS: u64 = 3 * 60_000;
 /// so much of a chat is kept here; all of it stands on claude.ai
 const KEPT: (usize, usize) = (160, 12_000);
 /// is it time to look after this run again? Every minute while it works, seldom once it has answered or gone quiet
@@ -82,6 +84,7 @@ pub(crate) fn fitting(rec: &mut Value) {
 /// where a project's work may run. Every place that changes it goes through here
 pub(crate) fn bound(rec: &mut Value, boundary: Value) {
     rec["boundary"] = boundary;
+    crate::freedom::shut(rec);
     fitting(rec);
 }
 /// what the program gets around it: its own settings, and no hook that lies in the repository runs when it switches a branch
@@ -123,8 +126,9 @@ fn read(screen: &str, dir: &Path) -> Sees {
     if screen.contains("Trust this folder?") {
         // (a long path goes over two lines)
         let after = bare(screen.split("Trust this folder?").nth(1).unwrap_or(""));
-        let want = bare(&dir.to_string_lossy());
-        return if after.strip_prefix(&want).is_some_and(|r| r.starts_with("files")) { Sees::Trust } else { Sees::Asks("It asks to trust another folder.".into()) };
+        // (a folder that is reached through a link is named by its real place)
+        let own = |d: &Path| after.strip_prefix(&bare(&d.to_string_lossy())).is_some_and(|r| r.starts_with("files"));
+        return if own(dir) || realpath(dir).is_ok_and(|d| own(&d)) { Sees::Trust } else { Sees::Asks("It asks to trust another folder.".into()) };
     }
     if lines.iter().any(|l| l.starts_with("Error:")) || lines.iter().any(|l| l.contains("enter to confirm") || l.contains("Enter to confirm")) {
         return Sees::Asks(one_line(&lines.join(" "), 400));
@@ -135,9 +139,9 @@ fn read(screen: &str, dir: &Path) -> Sees {
 fn chosen(screen: &str, words: &str) -> bool {
     screen.lines().any(|l| l.trim_start().strip_prefix('\u{276f}').is_some_and(|r| r.trim_start().starts_with(words)))
 }
-/// does a worker of the team wait for this run right now?
+/// does a worker of the team wait for this run right now? (one that was cut off when Vabrik closed does, as long as it goes on)
 pub(crate) fn waited_for(rec: &Value, run: &Value) -> bool {
-    run["sub"].is_string() && rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| s["id"] == run["sub"] && matches!(str_of(s, "status"), "queued" | "working" | "waiting" | "interrupted")))
+    run["sub"].is_string() && rec["subs"].as_array().is_some_and(|a| a.iter().any(|s| s["id"] == run["sub"] && (crate::projects::at_work(s) || s["status"] == json!("interrupted") && s["resumable"] == json!(true))))
 }
 /// where the work of a run stands, for its card: (how, why not)
 pub fn work_stands<'a>(rec: &'a Value, run: &Value) -> Option<(&'static str, &'a str)> {
@@ -160,13 +164,13 @@ fn title_of(task: &str) -> String {
 }
 
 /// start one and wait until it says that it began
-fn begin(cfg: &Config, dir: &Path, task: &str, model: &str, still: &dyn Fn() -> bool) -> Result<(String, String), Not> {
+fn begin(cfg: &Config, acc: &str, dir: &Path, task: &str, model: &str, still: &dyn Fn() -> bool) -> Result<(String, String), Not> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // (it may have waited here, and the person may have switched it off meanwhile)
     if !still() {
         return Err(Not::Begun(format!("{} Nothing was sent.", OFF)));
     }
-    let c = crate::claude::cli_command(cfg);
+    let c = crate::claude::cli_command(cfg, acc);
     let title = title_of(task);
     let mut args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     args.extend(["--setting-sources", "user", "--strict-mcp-config", "--no-chrome", "--name", &title].map(String::from));
@@ -268,8 +272,8 @@ fn notice(screen: &str) -> bool {
     screen.rsplit("Session resumed").next().is_some_and(|l| l.lines().any(|l| l.trim_start().to_lowercase().starts_with("enter to confirm")))
 }
 /// fetch the chat of a run into `room`, a copy of the project of its own
-fn fetch(cfg: &Config, room: &Path, id: &str, still: &dyn Fn() -> bool) -> Result<String, String> {
-    let c = crate::claude::cli_command(cfg);
+fn fetch(cfg: &Config, acc: &str, room: &Path, id: &str, still: &dyn Fn() -> bool) -> Result<String, String> {
+    let c = crate::claude::cli_command(cfg, acc);
     let mut args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     args.extend(["--setting-sources", "user", "--strict-mcp-config", "--no-chrome", "--teleport", id].map(String::from));
     let vars = around(cfg, &c);
@@ -414,6 +418,11 @@ impl Shared {
         }
         Ok(json!({"ok": true}))
     }
+    /// new files that were never given to git: they are not on GitHub, so the cloud does not have them
+    pub(crate) fn cloud_new(&self, dir: &Path) -> Vec<String> {
+        let o = git(&self.cfg, &["ls-files", "--others", "--exclude-standard", "-z"], dir).unwrap_or_default();
+        String::from_utf8_lossy(&o).split('\0').filter(|f| !f.is_empty()).map(String::from).collect()
+    }
     /// is the folder exactly what GitHub has? (its address, the branch, the commit)
     pub(crate) fn cloud_ready(&self, dir: &Path) -> Result<(Remote, String, String), String> {
         let say = |a: &[&str]| git(&self.cfg, a, dir).map(|o| String::from_utf8_lossy(&o).trim().to_string());
@@ -440,10 +449,20 @@ impl Shared {
     }
     /// one task goes there. Blocks for some seconds: called beside the window
     pub fn cloud_run(self: &Arc<Self>, pid: &str, task: &str, model: &str) -> Result<Value, String> {
-        self.cloud_send(pid, task, model, None)
+        self.cloud_send(pid, task, model, None, false)
+    }
+    /// the same after the question about files that are only here
+    pub fn cloud_run_without(self: &Arc<Self>, pid: &str, task: &str, model: &str) -> Result<Value, String> {
+        self.cloud_send(pid, task, model, None, true)
+    }
+    /// ... their names, for the question: whoever works in the cloud does not have them. None: there are none
+    pub(crate) fn cloud_lacks(&self, dir: &Path) -> Option<String> {
+        let l = self.cloud_new(dir);
+        let more = if l.len() > 5 { format!(" and {} more", l.len() - 5) } else { String::new() };
+        (!l.is_empty()).then(|| format!("{}{}", l[..l.len().min(5)].join(", "), more))
     }
     /// `who`: a worker of the team, its role and its task without the brief around it (cloudwork.rs); None: the owner sends it
-    pub(crate) fn cloud_send(self: &Arc<Self>, pid: &str, task: &str, model: &str, who: Option<(&str, &str, &str)>) -> Result<Value, String> {
+    pub(crate) fn cloud_send(self: &Arc<Self>, pid: &str, task: &str, model: &str, who: Option<(&str, &str, &str)>, without: bool) -> Result<Value, String> {
         let task = task.trim();
         if task.is_empty() {
             return Err("Say what is to be done.".into());
@@ -458,16 +477,21 @@ impl Shared {
             return Err(OFF.into());
         }
         self.claude_ready()?;
-        let hits = crate::egress::scan_text(task, self.entropy_of(pid));
-        if !hits.is_empty() {
+        // (a run stays with the account it began with: only that one can open it)
+        let acc = self.account_away(&rec, who.map(|w| (w.0, w.1)));
+        self.account_ready(&acc)?;
+        if self.cloud_finds(pid, task) {
             return Err("There is what looks like a password or a key in the task, so it was not sent. Take it out first.".into());
         }
         let (r, branch, head) = self.cloud_ready(&dir)?;
+        if let Some(l) = self.cloud_lacks(&dir).filter(|_| !without) {
+            return Ok(json!({"ask": format!("Run it without your new files?\n\nThey are not on GitHub, so Claude does not have them there: {}. If the task needs them, commit and push them first.", l), "task": task, "model": model}));
+        }
         let before: Vec<String> = self.cloud_heads(&dir)?.into_iter().map(|h| h.0).collect();
         // (in the list of what left this PC before it leaves: whatever happens to the program or to this one, it stands there)
         let log = |how: &str, why: &str| self.egress_log(pid, None, who.map(|w| w.0), who.map_or("owner", |w| w.1), "claude", model, "cloud run", task, task.len() as u64, vec![], vec![], how, why);
         log("sent", &format!("a task for the cloud; it works with {} on {}", branch, r.slug));
-        let (id, url) = begin(&self.cfg, &dir, task, model, &self.cloud_still(pid)).map_err(|e| match e {
+        let (id, url) = begin(&self.cfg, &acc, &dir, task, model, &self.cloud_still(pid)).map_err(|e| match e {
             Not::Begun(e) => {
                 log("blocked", "the task before this line did not begin in the cloud");
                 e
@@ -477,13 +501,18 @@ impl Shared {
         self.with_proj(pid, |r| {
             let a = r["cloud"]["runs"].as_array().cloned().unwrap_or_default();
             let mut l = vec![json!({"id": id, "url": url, "task": task, "title": title_of(who.map_or(task, |w| w.2)), "model": model, "at": now_ms(), "branch": branch, "head": head, "state": "runs", "before": before, "said": [],
-                "sub": who.map(|w| w.0), "role": who.map(|w| w.1)})];
+                "sub": who.map(|w| w.0), "role": who.map(|w| w.1), "account": Some(&acc).filter(|a| !a.is_empty())})];
             l.extend(a);
             l.truncate(RUNS);
             r["cloud"]["runs"] = json!(l);
             Ok(l)
         }).map(|l| self.cloud_tidy(pid, &dir, &l))?;
         Ok(json!({"ok": true, "id": id, "url": url}))
+    }
+    /// does something in it look like a password or a key? (Without what the owner said is none, in this project)
+    fn cloud_finds(&self, pid: &str, t: &str) -> bool {
+        let fps = self.fps_of(pid);
+        crate::egress::scan_text(t, self.entropy_of(pid)).iter().any(|h| !fps.contains(&crate::egress::fingerprint(h.rule, &h.text)))
     }
     /// one more message for a run, from the owner
     pub fn cloud_say(self: &Arc<Self>, pid: &str, id: &str, words: &str) -> Result<Value, String> {
@@ -499,11 +528,13 @@ impl Shared {
         if words.is_empty() || words.chars().count() > TASK || !rec["cloud"]["runs"].as_array().is_some_and(|a| a.iter().any(|r| r["id"] == json!(id))) {
             return Err("That could not be sent.".into());
         }
-        if !crate::egress::scan_text(words, self.entropy_of(pid)).is_empty() {
+        if self.cloud_finds(pid, words) {
             return Err("There is what looks like a password or a key in it, so it was not sent.".into());
         }
         let waits = rec["cloud"]["runs"].as_array().into_iter().flatten().any(|r| r["id"] == json!(id) && waited_for(&rec, r));
-        let mut c = crate::claude::cli_command(&self.cfg);
+        let acc = rec["cloud"]["runs"].as_array().into_iter().flatten().find(|r| r["id"] == json!(id)).map_or("", |r| str_of(r, "account")).to_string();
+        self.account_ready(&acc)?;
+        let mut c = crate::claude::cli_command(&self.cfg, &acc);
         // (in a folder with nothing in it: should the program ever read a file that a message names, there is none)
         let room = self.cfg.state_dir.join("cloud-say");
         std::fs::create_dir_all(&room).map_err(|e| e.to_string())?;
@@ -546,6 +577,7 @@ impl Shared {
         let room = self.cfg.state_dir.join("worktrees").join(pid).join(format!("cloud-{}", id));
         let say = |a: &[&str], d: &Path| git(&self.cfg, a, d).map(|o| String::from_utf8_lossy(&o).trim().to_string());
         self.claude_ready()?;
+        self.account_ready(str_of(run, "account"))?;
         let still = self.cloud_still(pid);
         // (one at a time, and the copy is made and removed only under the same lock)
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -558,14 +590,16 @@ impl Shared {
             say(&["-c", &hooks, "worktree", "add", "--detach", "--force", &room.to_string_lossy(), str_of(run, "head")], dir)?;
         }
         let was = now_ms();
-        let mut l: Vec<Value> = chat_of(&fetch(&self.cfg, &room, id, &still)?).into_iter().map(|s| json!({"who": s.who, "text": s.text.chars().take(KEPT.1).collect::<String>()})).collect();
+        let mut l: Vec<Value> = chat_of(&fetch(&self.cfg, str_of(run, "account"), &room, id, &still)?).into_iter().map(|s| json!({"who": s.who, "text": s.text.chars().take(KEPT.1).collect::<String>()})).collect();
         l.drain(..l.len().saturating_sub(KEPT.0));
         // (it goes to the branch of the session, if that has one)
         let branch = say(&["symbolic-ref", "--short", "-q", "HEAD"], &room).unwrap_or_default();
         let tip = say(&["rev-parse", "HEAD"], &room).unwrap_or_default();
         self.cloud_mark(pid, id, |r| {
             // (the last word is Claude's, and the same as at the look before: it rests)
-            let same = r["chat"] == json!(l) && l.last().is_some_and(|x| x["who"] == json!("claude"));
+            // (for some minutes: "I'll write the file now" and then a minute of work is no end)
+            let rest = if self.cfg.test_mode { 0 } else { RESTS };
+            let same = r["chat"] == json!(l) && l.last().is_some_and(|x| x["who"] == json!("claude")) && was.saturating_sub(r["changed"].as_u64().unwrap_or(0)) >= rest;
             if r["chat"] != json!(l) {
                 r["changed"] = json!(was);
             }
@@ -636,8 +670,7 @@ impl Shared {
         self.with_proj(pid, |r| {
             let a = r["subs"].as_array_mut().ok_or("The project's record has no list of work.")?;
             a.push(s.clone());
-            let n = a.len();
-            a.drain(..n.saturating_sub(crate::projects::MAX_SUBS));
+            crate::projects::subs_trim(a);
             Ok(())
         })?;
         piece["sub"] = json!(sid);
@@ -756,5 +789,28 @@ mod tests {
         assert_eq!(read(b, d), Sees::Began { id: "session_01AbCdEfGhIjKl".into(), url: "https://claude.ai/code/session_01AbCdEfGhIjKl".into() });
         assert!(matches!(read("Error: Unable to create cloud session", d), Sees::Asks(_)));
         assert!(matches!(read("Let cloud sessions use this machine's MCP servers?\n ❯ No\n   Yes\n enter to confirm", d), Sees::Asks(_)));
+    }
+    /// closed in the middle and not taken up again: nobody waits for that run any more
+    #[test]
+    fn who_waits_for_a_run() {
+        let w = |st: &str, res: bool| waited_for(&json!({"subs": [{"id": "sub-1", "status": st, "resumable": res}]}), &json!({"sub": "sub-1"}));
+        assert!(w("working", false) && w("interrupted", true) && !w("interrupted", false) && !w("stopped", false));
+    }
+    /// a folder that is reached through a link is asked about by its real name
+    #[test]
+    fn the_question_names_the_real_folder() {
+        let (_, d, repo) = crate::saved::tests::place("linked");
+        let real = realpath(&repo).unwrap();
+        let link = d.join("link");
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&repo).output().is_ok_and(|o| o.status.success());
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&repo, &link).is_ok();
+        assert!(made);
+        let ask = |p: &Path| TRUST.replace("D:\\work\\garden", &p.to_string_lossy());
+        assert_eq!(read(&ask(&real), &link), Sees::Trust);
+        assert_ne!(read(&ask(&d), &link), Sees::Trust);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

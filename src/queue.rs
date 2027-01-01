@@ -36,7 +36,7 @@ fn live<'a>(c: &'a Core, id: &str) -> Option<&'a crate::core::Live> {
 }
 /// a turn runs, or a message is on its way to one
 pub(crate) fn at_work(c: &Core, id: &str) -> bool {
-    live(c, id).is_some_and(|l| l.streaming || !l.pending.is_empty()) || c.index["chats"][id]["waiting"]["going"] == json!(true)
+    live(c, id).is_some_and(|l| l.streaming || l.sending || !l.pending.is_empty()) || c.index["chats"][id]["waiting"]["going"] == json!(true)
 }
 /// what the owner wrote is on its way in, at the model's next step
 pub(crate) fn comes_in(c: &Core, id: &str) -> bool {
@@ -196,8 +196,7 @@ impl Shared {
         self.queue_said(id);
         self.waiting_said(id, None);
         self.push_sessions();
-        let (me, id) = (self.clone(), id.to_string());
-        std::thread::spawn(move || me.chat_go(&id));
+        self.chat_start(id);
         true
     }
     /// "Send now"
@@ -223,7 +222,7 @@ impl Shared {
                 self.save_index(&c);
                 drop(c);
                 self.queue_said(id);
-                return self.session_abort(id);
+                return self.turn_abort(id);
             }
             let m = l[at].clone();
             self.save_index(&c);

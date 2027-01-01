@@ -15,12 +15,12 @@ const COLUMNS: [(&str, &[&str]); 6] = [
     ("Blocked", &["blocked"]),
     ("Review", &["review"]),
     ("Done", &["done"]),
-    ("Stopped", &["failed", "refused"]),
+    ("Stopped", &["failed", "refused", "stopped"]),
 ];
 
 pub fn status_color(st: &str) -> egui::Color32 {
     match st {
-        "planned" => MUTED(),
+        "planned" | "stopped" => MUTED(),
         "queued" => ACCENT2(),
         "running" => ACCENT(),
         "blocked" => WARN(),
@@ -30,7 +30,7 @@ pub fn status_color(st: &str) -> egui::Color32 {
     }
 }
 
-const BOARD_ABOUT: &str = "Vabrik keeps this board for the architect: every delegated piece of work is a task, with its full report, the report check, diff, verdicts and escalations. The architect reads a digest of it every turn. Only the architect's sign-off moves a task to Done.";
+const BOARD_ABOUT: &str = "Vabrik keeps this board for the architect: every piece of work it hands out is a task, with the report, the changes, what the judges said and the questions that came up. The architect reads a short version of it every turn. Only its sign-off moves a task to Done.";
 
 fn short(s: &str, n: usize) -> String {
     let t: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -54,7 +54,7 @@ fn dur(ms: u64) -> String {
 
 impl App {
     /// register a probe and, when the UI test asked for it, scroll the widget into view
-    fn probe_scroll(&mut self, key: &str, r: &egui::Response, align: Align) {
+    pub(super) fn probe_scroll(&mut self, key: &str, r: &egui::Response, align: Align) {
         probe(key, r);
         if self.scroll_probe.as_deref() == Some(key) {
             self.scroll_probe = None;
@@ -80,7 +80,14 @@ impl App {
                     "brief" => {
                         self.pj.brief_draft.remove(&pid);
                     }
-                    "note" => self.pj.board_note.clear(),
+                    // (what was written since stays)
+                    "note" => {
+                        if let Some((k, was)) = self.pj.note_sent.take()
+                            && self.pj.board_note.get(&k) == Some(&was)
+                        {
+                            self.pj.board_note.remove(&k);
+                        }
+                    }
                     "contract" => {
                         if let Some((k, was)) = self.pj.contract_sent.take() {
                             self.pj.contract_drafts.retain(|k2, d| *k2 != k || *d != was);
@@ -170,11 +177,18 @@ impl App {
             muted(ui, format!("+{} older", col.len() - 30), 11.5);
         }
     }
+    /// this task of this project is the open one on its board. (Every project counts from t-1, and two boards may stand side by side)
+    pub(super) fn board_open(&mut self, pid: &str, task: String) {
+        (self.pj.board_sel, self.pj.board_of) = (Some(task), pid.into());
+    }
+    pub(super) fn board_picked(&self, pid: &str) -> Option<&str> {
+        self.pj.board_sel.as_deref().filter(|_| self.pj.board_of == pid)
+    }
     /// a card is open: the board becomes a list on the left, the task has the rest of the page (in a narrow window all of it)
     pub(super) fn board_split(&mut self, ui: &mut egui::Ui, pid: &str) -> bool {
         let Some(p) = self.proj_rc(pid) else { return false };
         let tasks = p["board"].as_array().cloned().unwrap_or_default();
-        let Some(t) = self.pj.board_sel.clone().and_then(|id| tasks.iter().find(|t| t["id"] == json!(id)).cloned()) else { return false };
+        let Some(t) = self.board_picked(pid).and_then(|id| tasks.iter().find(|t| t["id"] == json!(id)).cloned()) else { return false };
         let area = ui.available_rect_before_wrap().shrink2(egui::vec2(16.0, 0.0));
         let task = |me: &mut Self, ui: &mut egui::Ui, right: egui::Rect| {
             ui.painter().rect_filled(right, BOX, BG2());
@@ -212,7 +226,7 @@ impl App {
 
     fn board_card(&mut self, ui: &mut egui::Ui, pid: &str, t: &Value) {
         let id = str_of(t, "id").to_string();
-        let on = self.pj.board_sel.as_deref() == Some(id.as_str());
+        let on = self.board_picked(pid) == Some(id.as_str());
         let st = str_of(t, "status");
         // a sub-agent of this task waits for the owner's approval
         let subs: Vec<String> = t["subs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -227,7 +241,7 @@ impl App {
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.add(egui::Label::new(RichText::new(short(str_of(t, "title"), 70)).font(sans(13.5)).color(TEXT())).wrap().selectable(false));
                 let mut line = format!("{}, {}", id, str_of(t, "kind"));
-                if matches!(st, "queued" | "failed" | "refused") {
+                if matches!(st, "queued" | "failed" | "refused" | "stopped") {
                     line = format!("{}, {}", line, st);
                 }
                 ui.add(egui::Label::new(RichText::new(line).font(din(12.5)).color(if matches!(st, "failed" | "refused") { BAD() } else { MUTED() })).truncate().selectable(false));
@@ -307,8 +321,7 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            self.pj.board_sel = if on { None } else { Some(id.clone()) };
-            self.pj.board_note.clear();
+            if on { self.pj.board_sel = None } else { self.board_open(pid, id.clone()) }
         }
     }
 
@@ -371,7 +384,7 @@ impl App {
             match t["reportStatus"].as_str() {
                 Some("incomplete") => {
                     let miss = t["missing"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                    notice(ui, "error", Some("Incomplete report"), &format!("Still missing after one reminder: {}. The architect was told (escalation).", miss), &[]);
+                    notice(ui, "error", Some("Incomplete report"), &format!("Still missing after one reminder: {}. The architect was told.", miss), &[]);
                 }
                 Some("complete") => {
                     let asked = t["checks"].as_array().map(|a| a.iter().any(|c| c["asked"] == json!(true))).unwrap_or(false);
@@ -418,7 +431,7 @@ impl App {
                 ui.scope(|ui| notice(ui, "error", Some("Signed off without a judge's yes."), &format!("Why: {}. The {}'s reason: {}", str_of(u, "why"), str_of(u, "by"), str_of(u, "reason")), &[]));
             }
             if runs.is_empty() {
-                muted(ui, if has_cmd { "Not run on this task yet." } else { "This project has no test command (set it on the Team tab)." }, 12.0);
+                muted(ui, if has_cmd { "Not run on this task yet." } else { "This project has no tests yet. Vabrik finds them by itself, or you name a command in its Settings." }, 12.0);
             }
             for (i, r) in runs.iter().rev().take(6).enumerate() {
                 let pass = r["pass"] == json!(true);
@@ -490,17 +503,20 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(str_of(&n, "text")).font(sans(12.5)).color(TEXT())).wrap());
                 });
             }
-            let te = ui.add(TextEdit::multiline(&mut self.pj.board_note).desired_rows(2).desired_width(f32::INFINITY).hint_text("A note on this task: the architect reads it in its next turn's board digest"));
+            let key = (pid.to_string(), id.clone());
+            let te = ui.add(TextEdit::multiline(self.pj.board_note.entry(key.clone()).or_default()).desired_rows(2).desired_width(f32::INFINITY).hint_text("A note on this task: the architect reads it in its next turn's board digest"));
             probe("board:notebox", &te);
             if self.scroll_probe.as_deref() == Some("board:notebox") {
                 self.scroll_probe = None;
                 te.scroll_to_me(Some(Align::Center));
             }
             let busy = self.pj.busy.contains(pid);
-            let b = primary(ui, !busy && !self.pj.board_note.trim().is_empty(), "Add note");
+            let note = self.pj.board_note[&key].clone();
+            let b = primary(ui, !busy && !note.trim().is_empty(), "Add note");
             probe("board:addnote", &b);
             if b.clicked() {
-                let (p2, t2, n2) = (pid.to_string(), id.clone(), self.pj.board_note.clone());
+                let (p2, t2, n2) = (pid.to_string(), id.clone(), note.clone());
+                self.pj.note_sent = Some((key, note));
                 self.pj.busy.insert(pid.to_string());
                 self.op(Op::Proj(POp::Board { pid: pid.to_string(), what: "note" }), move |be| be.board_owner_note(&p2, &t2, &n2));
             }
@@ -518,13 +534,16 @@ impl App {
         section(ui, "Project brief", "Goals, conventions and don'ts for this project. It goes into the standing instructions of every role: the architect, the dispatcher and every sub-agent, and comes back after a conversation is summarised. Only you change it; the architect can propose changes below.");
         ui.add_space(TIGHT);
         let saved = str_of(p, "brief").to_string();
-        let mut draft = self.pj.brief_draft.get(&pid).cloned().unwrap_or_else(|| saved.clone());
+        let (mut draft, began) = self.pj.brief_draft.get(&pid).cloned().unwrap_or_else(|| (saved.clone(), saved.clone()));
         let te = ui.add(TextEdit::multiline(&mut draft).desired_rows(8).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("Goals:\n- ...\nConventions:\n- ...\nDon'ts:\n- ..."));
         probe("mem:brief", &te);
         if te.changed() {
-            self.pj.brief_draft.insert(pid.clone(), draft.clone());
+            self.pj.brief_draft.insert(pid.clone(), (draft.clone(), began.clone()));
         }
         let dirty = draft.trim() != saved.trim();
+        if dirty && began.trim() != saved.trim() {
+            ui.add(egui::Label::new(RichText::new("The brief was changed since you began to write, and that change is not in your text. \"Undo changes\" shows the brief as it is now.").font(sans(12.5)).color(WARN())).wrap());
+        }
         ui.horizontal(|ui| {
             let b = primary(ui, dirty && !self.pj.busy.contains(&pid), "Save brief");
             probe("mem:save", &b);
@@ -547,7 +566,7 @@ impl App {
         let props = p["briefProposals"].as_array().cloned().unwrap_or_default();
         heading(ui, "Brief changes proposed by the architect");
         if props.is_empty() {
-            muted(ui, "None. The architect proposes changes with propose_brief; nothing changes until you accept one.", 12.0);
+            muted(ui, "None. The architect can propose changes; nothing changes until you accept one.", 12.0);
         }
         let mut order: Vec<&Value> = props.iter().filter(|x| x["status"] == json!("open")).collect();
         order.extend(props.iter().rev().filter(|x| x["status"] != json!("open")).take(10));
@@ -602,7 +621,7 @@ impl App {
             ui.add_space(TIGHT);
         }
         ui.add_space(GAP);
-        section(ui, "Decisions log", "What the architect decided and why (decision_log). Every role sees the latest decisions with the brief.");
+        section(ui, "Decisions log", "What the architect decided and why. Every role sees the latest decisions with the brief.");
         let ds = p["decisions"].as_array().cloned().unwrap_or_default();
         if ds.is_empty() {
             muted(ui, "No decisions logged yet.", 12.0);
@@ -628,87 +647,4 @@ impl App {
             .response;
         self.probe_scroll("mem:decisions", &r, Align::Min);
     }
-
-    // ---------------------------------------------------------------- contracts (Team tab, under the roster)
-    pub(super) fn contracts_section(&mut self, ui: &mut egui::Ui, p: &Value) {
-        let pid = str_of(p, "id").to_string();
-        let roster = p["roster"].as_array().cloned().unwrap_or_default();
-        if roster.is_empty() {
-            return;
-        }
-        let written = roster.iter().filter(|r| p["contracts"].get(str_of(r, "name").to_lowercase()).map(|c| c.is_object()).unwrap_or(false)).count();
-        let open_key = egui::Id::new(("contracts-open", &pid));
-        let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
-        let hb = ui
-            .horizontal(|ui| {
-                let b = quiet(ui, |ui| ui.add(egui::Button::new((RichText::new(if open { ic::DOWN } else { ic::RIGHT }.to_string()).font(icons(11.0)).color(MUTED()), RichText::new(format!("Role contracts ({} of {} written)", written, roster.len())).font(din(14.0)).color(TEXT())))));
-                about(ui, "What \"done\" means for each role, and what its report must contain. The architect writes them, you can edit them.");
-                b
-            })
-            .inner;
-        self.probe_scroll("contracts:toggle", &hb, Align::Min);
-        if hb.clicked() {
-            open = !open;
-            ui.ctx().data_mut(|d| d.insert_temp(open_key, open));
-        }
-        if !open {
-            return;
-        }
-        for (i, r) in roster.iter().enumerate() {
-            let name = str_of(r, "name").to_string();
-            let key = (pid.clone(), name.to_lowercase());
-            let c = p["contracts"].get(name.to_lowercase()).cloned().filter(|c| c.is_object());
-            let def = crate::board::default_contract(r);
-            let (mut done, mut parts) = self.pj.contract_drafts.get(&key).cloned().unwrap_or_else(|| {
-                let src = c.clone().unwrap_or_else(|| def.clone());
-                (str_of(&src, "done").to_string(), src["parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | ")).unwrap_or_default())
-            });
-            let fr = card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&name).font(bold(12.5)).color(TEXT()));
-                    match &c {
-                        Some(c) => chip(ui, &format!("by {}", str_of(c, "by")), Some(OK())),
-                        None => chip(ui, "not written yet (defaults shown)", Some(WARN())),
-                    };
-                    if crate::board::is_code_role(r) {
-                        chip(ui, "code role", Some(ACCENT()));
-                    }
-                });
-                ui.label(RichText::new("Done means").font(sans(11.5)).color(MUTED()));
-                let a = ui.add(TextEdit::multiline(&mut done).desired_rows(3).desired_width(f32::INFINITY));
-                probe(&format!("contract:{}:done", i), &a);
-                ui.label(RichText::new("Required report parts (separated by |)").font(sans(11.5)).color(MUTED()));
-                let b = ui.add(TextEdit::singleline(&mut parts).desired_width(f32::INFINITY));
-                probe(&format!("contract:{}:parts", i), &b);
-                if a.changed() || b.changed() {
-                    self.pj.contract_drafts.insert(key.clone(), (done.clone(), parts.clone()));
-                }
-                ui.horizontal(|ui| {
-                    let dirty = self.pj.contract_drafts.contains_key(&key) || c.is_none();
-                    let s = primary(ui, dirty && !self.pj.busy.contains(&pid), if c.is_none() { "Save as contract" } else { "Save contract" });
-                    self.probe_scroll(&format!("contract:{}:save", i), &s, Align::Center);
-                    if s.clicked() {
-                        let (p2, n2, d2) = (pid.clone(), name.clone(), done.clone());
-                        let pv: Vec<String> = parts.split('|').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                        self.pj.busy.insert(pid.clone());
-                        self.pj.contract_sent = Some((key.clone(), (done.clone(), parts.clone())));
-                        self.op(Op::Proj(POp::Board { pid: pid.clone(), what: "contract" }), move |be| be.project_contract_set(&p2, &n2, &d2, &pv));
-                    }
-                    if button(ui, true, "Fill defaults").on_hover_text("The defaults for this kind of role (code roles: real build, listed in the build, nothing commented out, everything wired)").clicked() {
-                        let dp = def["parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
-                        self.pj.contract_drafts.insert(key.clone(), (str_of(&def, "done").to_string(), dp));
-                    }
-                    if self.pj.contract_drafts.contains_key(&key) && button(ui, true, "Undo").clicked() {
-                        self.pj.contract_drafts.remove(&key);
-                    }
-                });
-            });
-            if i == 0 {
-                probe("contract:first", &fr.response);
-            }
-            ui.add_space(HAIR);
-        }
-    }
 }
-

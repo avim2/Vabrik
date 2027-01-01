@@ -38,6 +38,22 @@ pub struct Sched {
     pub cpu: HashMap<String, (u32, u64)>,
 }
 
+/// a limit for a wait that looks every moment. Only time in which this PC was awake counts: a longer gap between two looks was sleep
+struct Awake {
+    last: u64,
+    left: u64,
+}
+impl Awake {
+    fn new(ms: u64) -> Awake {
+        Awake { last: now_ms(), left: ms }
+    }
+    fn over(&mut self, now: u64) -> bool {
+        self.left = self.left.saturating_sub(now.saturating_sub(self.last).min(5000));
+        self.last = now;
+        self.left == 0
+    }
+}
+
 /// may a request for the running model go before older requests for other models? (pure: unit-tested)
 pub fn batch_ok(older_other_waited_ms: Option<u64>, batched: usize, max_n: usize, max_wait_ms: u64) -> bool {
     match older_other_waited_ms {
@@ -195,6 +211,10 @@ impl Shared {
 
     /// wait until `card` is the running model and hold it; the queue is first come, first served across cards
     pub fn sched_acquire(self: &Arc<Self>, card: &str, who: &str) -> Result<Lease, String> {
+        self.sched_wait(card, who, &|| false)
+    }
+    /// ... until `stop` says that nobody wants it any more: then it leaves the queue, and its model is not loaded for nothing
+    pub(crate) fn sched_wait(self: &Arc<Self>, card: &str, who: &str, stop: &dyn Fn() -> bool) -> Result<Lease, String> {
         // a cloud model holds no local model server: nothing to schedule. Nor does the tutorial's own (practice.rs), which
         // answers beside whatever the person has loaded
         if crate::claude::is_cloud_card(card) || card == crate::practice::CARD {
@@ -214,7 +234,7 @@ impl Shared {
             t
         };
         self.emit_sched();
-        let deadline = now_ms() + self.cfg.sched_timeout_ms;
+        let mut limit = Awake::new(self.cfg.sched_timeout_ms);
         let remove = |me: &Arc<Self>| {
             let mut s = me.sched.m.lock().unwrap_or_else(|e| e.into_inner());
             s.queue.retain(|q| q.0 != ticket);
@@ -225,6 +245,11 @@ impl Shared {
             if self.quitting.load(Ordering::SeqCst) {
                 remove(self);
                 return Err("Vabrik is closing.".into());
+            }
+            if stop() {
+                remove(self);
+                self.emit_sched();
+                return Err(crate::core::STOPPED.into());
             }
             // model state first (core lock), then the scheduler lock: never the other way round
             let (cur, phase, plain_busy) = {
@@ -290,7 +315,12 @@ impl Shared {
                 r?;
                 continue;
             }
-            if now_ms() > deadline {
+            // (as long as another model works or loads, or all runs rest, waiting is right, however long that takes. The limit is for a card that nobody has
+            // and that does not come all the same)
+            if paused || held > 0 || plain_busy || s.swapping.is_some() {
+                limit = Awake::new(self.cfg.sched_timeout_ms);
+            }
+            if limit.over(now_ms()) {
                 drop(s);
                 remove(self);
                 self.emit_sched();
@@ -332,7 +362,7 @@ impl Shared {
             let mut s = self.sched.m.lock().unwrap_or_else(|e| e.into_inner());
             s.log.push(json!({"ev": "start", "card": card, "pid": pid, "t": now_ms()}));
         }
-        let end = now_ms() + self.cfg.sched_timeout_ms;
+        let mut limit = Awake::new(self.cfg.sched_timeout_ms);
         loop {
             let (phase, cid) = {
                 let c = self.lock();
@@ -350,7 +380,7 @@ impl Shared {
                 "crashed" | "stopped" => return Err(format!("The model card \"{}\" did not start (it {}).", card, phase)),
                 _ => {}
             }
-            if now_ms() > end || self.quitting.load(Ordering::SeqCst) {
+            if limit.over(now_ms()) || self.quitting.load(Ordering::SeqCst) {
                 return Err(format!("The model card \"{}\" did not become ready in time.", card));
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -419,13 +449,13 @@ impl Shared {
             }
         };
         drop(starts);
-        let end = now_ms() + self.cfg.sched_timeout_ms;
+        let mut limit = Awake::new(self.cfg.sched_timeout_ms);
         let mut looks = 0u32;
         loop {
             if crate::core::http_status(&crate::pictures::health(&p, port), 2000) == Some(200) {
                 break;
             }
-            if now_ms() > end || self.quitting.load(Ordering::SeqCst) {
+            if limit.over(now_ms()) || self.quitting.load(Ordering::SeqCst) {
                 return Err(format!("The CPU model \"{}\" did not become ready in time.", card));
             }
             // (its program ended by itself, or was stopped meanwhile: nothing to wait for)
@@ -498,6 +528,28 @@ impl Shared {
 mod tests {
     use super::*;
 
+    /// Stop while a chat waits for the graphics card: it leaves the queue, and its model is not loaded any more
+    #[test]
+    fn who_is_stopped_leaves_the_queue() {
+        let (cfg, d, _) = crate::saved::tests::place("queue");
+        let (be, _rx) = Shared::new(cfg);
+        be.sched.m.lock().unwrap().leases.insert("a".into(), 1);
+        let t0 = std::time::Instant::now();
+        let r = be.sched_wait("b", "chat 1", &|| t0.elapsed() > Duration::from_millis(300));
+        assert!(matches!(&r, Err(e) if e == crate::core::STOPPED) && t0.elapsed() < Duration::from_secs(5));
+        let v = be.sched_view();
+        assert!(v["queue"] == json!([]) && v["swapping"].is_null() && !be.lock().running(), "{}", v);
+        be.quitting.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn sleep_is_no_waiting() {
+        let mut a = Awake { last: 1000, left: 10_000 };
+        assert!(!a.over(4000) && a.left == 7000);
+        // (eight hours of sleep, then a clock that was set back)
+        assert!(!a.over(4000 + 8 * 3_600_000) && a.left == 2000);
+        assert!(!a.over(5000) && a.left == 2000 && a.over(7000));
+    }
     #[test]
     fn batching_rules() {
         assert!(batch_ok(None, 0, 16, 1000), "nothing older waits: go");

@@ -36,6 +36,10 @@ pub struct Pop {
     sel: usize,
     from: usize,
     high: usize,
+    /// it shows all of this card, or its question is as long as that: whoever saw its end has read it
+    pub card: String,
+    /// there are lines of the question below that were not in sight yet
+    more: bool,
 }
 enum What {
     List { kind: Kind, of: String, rows: Vec<Row>, find: Edit },
@@ -47,7 +51,7 @@ enum What {
 }
 impl Pop {
     fn new(title: &str, what: What) -> Pop {
-        Pop { title: one(title), what, sel: 0, from: 0, high: 10 }
+        Pop { title: one(title), what, sel: 0, from: 0, high: 10, card: String::new(), more: false }
     }
     pub fn list(title: &str, kind: Kind, rows: Vec<Row>) -> Pop {
         Pop::list_of(title, kind, "", rows)
@@ -228,8 +232,12 @@ impl App {
             }
             What::Ask { tag, op, req, careful, .. } => match k {
                 Key::Char(_) if !*careful && !meant => {}
+                // (a question that is higher than the window: the rest of it first)
+                Key::Down | Key::PageDown | Key::Char(' ') => p.from += if k == Key::Down { 1 } else { page as usize },
+                Key::Up | Key::PageUp => p.from = p.from.saturating_sub(if k == Key::Up { 1 } else { page as usize }),
+                Key::Char('y' | 'Y') if p.more => p.from += page as usize,
                 Key::Char('y' | 'Y') if !m.ctrl && !*careful => return self.yes(tag, op, req),
-                Key::Enter if *careful && p.sel == 3 => return self.yes(tag, op, req),
+                Key::Enter if *careful && p.sel == 3 && !p.more => return self.yes(tag, op, req),
                 Key::Char('n' | 'N') => return,
                 Key::Char(c) if *careful => {
                     let c = c.to_ascii_lowercase();
@@ -429,7 +437,7 @@ impl App {
                 // (a second line where there is something to say)
                 let two = |i: usize| !rows[i].head && !matches!(kind, Kind::Chat) && !rows[i].say.is_empty();
                 let per = |i: usize| if two(i) { 2 } else { 1 };
-                let high = (shown.iter().map(|&i| per(i)).sum::<usize>()).clamp(1, most.saturating_sub(4));
+                let high = (shown.iter().map(|&i| per(i)).sum::<usize>()).min(most.saturating_sub(4)).max(1);
                 let y = frame(g, high + 3);
                 g.put(x + 2, y, &p.title, Style::fg(l.accent).bold());
                 let e = g.put(x + 2, y + 1, "❯ ", Style::fg(l.accent));
@@ -504,11 +512,17 @@ impl App {
             }
             What::Ask { text, yes, careful, .. } => {
                 let t = md::lay(text, inner, &l);
-                let y = frame(g, t.len() + 2);
-                for (i, t) in t.iter().enumerate() {
+                let high = t.len().min(most.saturating_sub(2).max(1));
+                let y = frame(g, high + 2);
+                p.from = p.from.min(t.len() - high);
+                for (i, t) in t.iter().skip(p.from).take(high).enumerate() {
                     g.line(x + 2, y + i, x + w - 2, t);
                 }
-                let yy = y + t.len() + 1;
+                let yy = y + high + 1;
+                (p.high, p.more) = (high, t.len() > high + p.from);
+                if p.more {
+                    g.put_to(x + 2, yy - 1, x + w - 2, &format!("{} more lines, Down shows them", t.len() - high - p.from), Style::fg(l.warn));
+                }
                 if *careful {
                     let e = g.put(x + 2, yy, "Type yes and press Enter: ", Style::fg(l.warn));
                     g.put(e, yy, &"yes"[..p.sel.min(3)], Style::fg(l.text).bold());
@@ -529,7 +543,7 @@ impl App {
                     What::Written { text } => md::lay(text, inner, &l),
                     _ => vec![],
                 };
-                let high = lines.len().clamp(1, most - 2);
+                let high = lines.len().min(most - 2).max(1);
                 let y = frame(g, high + 2);
                 g.put_to(x + 2, y, x + w - 2, &p.title, Style::fg(l.accent).bold());
                 p.from = p.from.min(lines.len().saturating_sub(high));
@@ -537,6 +551,9 @@ impl App {
                     g.line(x + 2, y + 2 + i, x + w - 2, t);
                 }
                 let more = lines.len().saturating_sub(high + p.from);
+                if more == 0 && !p.card.is_empty() {
+                    self.read.insert(p.card.clone());
+                }
                 foot(g, y + 2 + high, &if more > 0 { format!("{} more lines below  Esc back", more) } else { "Esc back".to_string() });
                 p.high = high;
             }

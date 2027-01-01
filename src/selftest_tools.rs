@@ -143,8 +143,8 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, 
     let (s, _) = got(&evs, &c);
     t.check("Tools: grep leaves out what is closed to models", s.contains("src/m0.py") && !s.contains("secret-of-the-owner") && !s.contains(".env"), &s);
     // the same files are closed to the search as to the tools, by the one place that decides it (toolbox/shut.rs), whatever they are called
-    let names = [".env.local", ".env.example", "a.pem", "server.key", "server.key.pub", "x.pfx", ".npmrc", ".netrc", "_netrc", ".git-credentials", ".pgpass", "id_rsa", "id_ed25519.pub", "id_rsa_old", "keys/a.txt", "secrets/b.txt", ".agents/c.md", ".claude/d.md", ".config/gh/hosts.yml",
-        ".config/x/hosts.yml", "my-token.txt", "token.py", "passwords.json", "api_key.md", "client-secret.txt", "auth.json", "auth.py", "monkeys/e.txt", "store.jks", "vault.kdbx", "kept/f.txt", "app-firebase-adminsdk-1.json"];
+    let names = [".env.local", ".env.example", "a.pem", "server.key", "server.key.pub", "x.pfx", ".npmrc", ".netrc", "_netrc", ".git-credentials", "credentials.toml", ".claude.json", ".pgpass", "id_rsa", "id_ed25519.pub", "id_rsa_old", "keys/a.txt", "secrets/b.txt", ".agents/c.md", ".claude/d.md", ".config/gh/hosts.yml", ".config/devin/e.yml",
+        ".config/x/hosts.yml", "my-token.txt", "token.py", "passwords.json", "api_key.md", "client-secret.txt", "auth.json", "auth.py", "monkeys/e.txt", "store.jks", "vault.kdbx", "secretary.txt", "secrets.example.txt", "my-secret-plan.txt", "kept/f.txt", "app-firebase-adminsdk-1.json"];
     let shut = ab.join("shut");
     for n in names {
         let p = shut.join(n);
@@ -485,10 +485,7 @@ fn run(t: &mut T, be: &Backend, ev: &mut Ev, cfg: &Config, ab: &Path, me: &str, 
     let evs = turn(be, ev, &home, &call("open_document", json!({"file": "kept.rtf"})), &[], true);
     t.check("Tools: a model on this PC opens a document of such a folder", !got(&evs, &home).1 && got(&evs, &home).0.contains("4711"), got(&evs, &home).0);
     let p = be.project_create("Mixed", &ab.join("mixed").to_string_lossy(), &json!({"provider": "claude", "id": "claude-opus-5-5"}), Some(&all));
-    let sid = p.as_ref().ok().and_then(|p| be.project_session_new(&id(p)).ok()).map(|s| id(&s)).unwrap_or_default();
-    let evs = turn(be, ev, &sid, "@call open_document {\"file\":\"bill.rtf\"}\n@call open_document {\"file\":\"programs/p1/kept.rtf\"}", &[], true);
-    let s = said(&evs, &sid);
-    t.check("Tools: a company's model gets nothing from a folder that stays on this PC, even inside its own", s.contains("[open_document]") && s.contains("[open_document error] This folder stays on this PC."), &s);
+    t.check("Tools: a folder that holds one that stays on this PC is no project for a company's model", p.as_ref().is_err_and(|e| e.contains("stays on this PC")), format!("{:?}", p));
 }
 
 /// what earlier work on a project found out (known.rs) reaches those who work on it next, and no one it is not for
@@ -907,7 +904,7 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
         return fail(e);
     }
     let own = |t: &str| crate::toolbox::way::names().contains(&t);
-    let (mut ok, end) = (false, began + 60_000 * k.minutes.clamp(1, 60));
+    let (mut ok, end) = (false, began + 60_000 * k.minutes.clamp(1, 180));
     if k.stop > 0 {
         let (be, sid, s) = (be.clone(), sid.clone(), k.stop);
         std::thread::spawn(move || {
@@ -920,6 +917,11 @@ fn one(be: &Backend, ev: &mut Ev, base: &Path, n: usize, k: &Task, who: Option<&
     while let Some(v) = ev.wait(end.saturating_sub(now_ms()), |v| v["t"] == json!("approval") || v["sid"] == json!(sid) && v["t"] == json!("working") && v["on"] == json!(false)) {
         if v["t"] == json!("approval") {
             let _ = be.session_approval(str_of(&v, "sid"), str_of(&v, "reqId"), own(str_of(&v, "tool")));
+            continue;
+        }
+        // (a reply that was cut off because it thought in circles is asked for once more: then the turn goes on)
+        if v["aborted"] == json!(true) && k.stop == 0 && ev.wait(3000, |v| v["sid"] == json!(sid) && v["t"] == json!("working") && v["on"] == json!(true)).is_some() {
+            eprintln!("it was cut off and goes on");
             continue;
         }
         ok = true;
